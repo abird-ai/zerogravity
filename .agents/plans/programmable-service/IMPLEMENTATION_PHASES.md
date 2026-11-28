@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; PS-F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, adapters and resource/control observations implemented; remaining F2 resource/observation/checkpoint contracts precede PS-F3
+Status: PS-F1 accepted; PS-F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, checkpoint envelopes, adapters and resource/control observations implemented; remaining F2 resource/observation contracts precede PS-F3
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -201,8 +201,12 @@ model-record deletion. Named definition details use the existing detail grant.
 Arbitrary mathematics,
 multi-kernel transforms, wire tensor execution and full-route activation remain
 later capabilities. The CPU/no-submission durable command scope is implemented;
-generic GPU physical-domain recovery remains unadvertised and independent. Broader
-observation/resource/checkpoint contracts and remaining exit conditions stay open.
+generic GPU physical-domain recovery remains unadvertised and independent.
+Committed GGUF CPU checkpoint metadata/compatibility now uses the existing codec,
+source authority, bounded integrity reader and authoring collection. Restricted
+queries expose immutable observations; actual restore retains full native state
+validation, admission and SessionAuthority publication. Full task continuation is
+not implied. Broader observation/resource contracts and remaining exits stay open.
 Prepared plans do not yet pin every later-stage model owner; that F3 requirement
 is unchanged.
 

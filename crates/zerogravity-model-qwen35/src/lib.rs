@@ -44,6 +44,8 @@ use std::sync::Arc;
 mod checkpoint;
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 pub use checkpoint::QwenCheckpoint;
+#[cfg(all(feature = "state-checkpoint", feature = "cpu"))]
+pub use checkpoint::{CommittedCheckpointCompatibility, CommittedCheckpointMetadata};
 mod forward;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod hybrid_decoder;

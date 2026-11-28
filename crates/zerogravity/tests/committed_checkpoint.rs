@@ -10,7 +10,8 @@ use std::{
     path::{Path, PathBuf},
 };
 use zerogravity::{
-    Error,
+    Error, Service,
+    client::adapter::{Grants, Query, QueryResult},
     qwen35::LoadedQwenModel,
     resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner, TransferAdmission},
 };
@@ -44,6 +45,28 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
     let _cleanup = Temp(directory.clone());
     let host = admission(2 * 1024 * 1024 * 1024);
     let short = admission(1024 * 1024);
+    let io_short = admission(1);
+    let service = Service::embedded_blocking().unwrap();
+    let client = service.client();
+    let checkpoints = client.checkpoints();
+    let observer = client.restricted(Grants {
+        observe: true,
+        private_details: true,
+        ..Default::default()
+    });
+    let public = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        public
+            .query(Query::Checkpoints {})
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    assert!(checkpoints.list().unwrap().is_empty());
     let path = directory.join("session.zg");
     let open = |name: &str| {
         let folder = root.join(name);
@@ -64,6 +87,75 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
         let mut receiving = reloaded.new_session().unwrap();
         let (_, stale) = receiving.next_logits(17).unwrap();
         let before = receiving.state_fingerprint();
+        // Retained source-envelope/integrity facts carry no numerical restore grant.
+        let snapshot = checkpoints.import_cpu(&source, &path, &host).unwrap();
+        let metadata = &snapshot.metadata;
+        assert_eq!(metadata.compatibility.format_version, 2);
+        assert_eq!(
+            metadata.compatibility.numerical_profile,
+            "qwen35/gguf/reference-cpu-v1"
+        );
+        assert_eq!(
+            metadata.compatibility,
+            source.committed_checkpoint_compatibility().unwrap()
+        );
+        assert_eq!(metadata.position, 2);
+        assert_eq!(metadata.state_bytes, original.state_bytes() as u64);
+        assert_eq!(
+            metadata.layer_count as usize,
+            source.geometry().layers.len()
+        );
+        assert_eq!(metadata.file_bytes, fs::metadata(&path).unwrap().len());
+        assert_eq!(metadata.payload_bytes + 32, metadata.file_bytes);
+        assert_eq!(reserved(&host), 0);
+        assert_eq!(original.state_fingerprint(), committed);
+        assert_eq!(
+            (
+                receiving.root_id(),
+                receiving.position(),
+                receiving.state_fingerprint()
+            ),
+            (0, 0, before)
+        );
+        assert!(
+            checkpoints
+                .compatible_cpu(snapshot.reference, &reloaded)
+                .unwrap()
+        );
+        assert_eq!(
+            checkpoints.get(snapshot.reference).unwrap().metadata,
+            *metadata
+        );
+        let QueryResult::Checkpoint(observed) = observer
+            .query(Query::Checkpoint {
+                reference: snapshot.reference,
+            })
+            .unwrap()
+        else {
+            panic!("checkpoint metadata");
+        };
+        assert_eq!(observed.reference, snapshot.reference);
+        assert_eq!(observed.metadata, *metadata);
+        let QueryResult::Checkpoints(inventory) = observer.query(Query::Checkpoints {}).unwrap()
+        else {
+            panic!("checkpoint inventory");
+        };
+        assert_eq!(inventory.len(), 1);
+        assert_eq!(inventory[0].reference, snapshot.reference);
+        assert_eq!(inventory[0].metadata, *metadata);
+        assert_eq!(
+            public
+                .query(Query::Checkpoint {
+                    reference: snapshot.reference
+                })
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "permission_denied"
+        );
+        assert!(checkpoints.import_cpu(&source, &path, &io_short).is_err());
+        assert_eq!(reserved(&io_short), 0);
+        assert_eq!(checkpoints.list().unwrap().len(), 1);
         assert!(matches!(
             receiving.restore_committed_checkpoint(&path, &short),
             Err(Error::Resource(_))
@@ -91,6 +183,12 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
         file.seek(SeekFrom::End(-1)).unwrap();
         file.write_all(&[last[0] ^ 1]).unwrap();
         drop(file);
+        assert!(checkpoints.import_cpu(&source, &path, &host).is_err());
+        assert_eq!(checkpoints.list().unwrap().len(), 1);
+        assert_eq!(
+            checkpoints.get(snapshot.reference).unwrap().metadata,
+            *metadata
+        );
         assert!(
             receiving
                 .restore_committed_checkpoint(&path, &host)
@@ -107,8 +205,37 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
         );
         original.save_committed_checkpoint(&path, &host).unwrap();
 
+        // A different schema/profile cannot become inspected or restored state.
+        let mut file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(16)).unwrap();
+        file.write_all(&3u32.to_le_bytes()).unwrap();
+        drop(file);
+        assert!(checkpoints.import_cpu(&source, &path, &host).is_err());
+        assert!(matches!(
+            receiving.restore_committed_checkpoint(&path, &host),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(reserved(&host), 0);
+        assert_eq!(checkpoints.list().unwrap().len(), 1);
+        assert_eq!(
+            (
+                receiving.root_id(),
+                receiving.position(),
+                receiving.state_fingerprint()
+            ),
+            (0, 0, before)
+        );
+        original.save_committed_checkpoint(&path, &host).unwrap();
+
         if name == "qwen35-0.8b" {
             let foreign = open("qwen35-2b");
+            assert!(
+                !checkpoints
+                    .compatible_cpu(snapshot.reference, &foreign)
+                    .unwrap()
+            );
+            assert!(checkpoints.import_cpu(&foreign, &path, &host).is_err());
+            assert_eq!(checkpoints.list().unwrap().len(), 1);
             let mut other = foreign.new_session().unwrap();
             assert!(matches!(
                 other.restore_committed_checkpoint(&path, &host),
@@ -154,9 +281,17 @@ fn committed_cpu_checkpoint_restores_exact_continuation_and_retains_import_charg
         );
         drop(imported);
         assert_eq!(reserved(&host), 0);
+        checkpoints.forget(snapshot.reference).unwrap();
+        assert!(checkpoints.get(snapshot.reference).is_err());
+        assert!(checkpoints.list().unwrap().is_empty());
+        assert_eq!(metadata.position, 2);
+        drop(snapshot);
         println!(
             "COMMITTED_CHECKPOINT_PASS model={name} vocab={} frontier=3",
             actual.len()
         );
     }
+    service.shutdown_blocking().unwrap();
+    assert!(client.inspect().unwrap().runtime.status.closed);
+    assert_eq!(reserved(&host), 0);
 }

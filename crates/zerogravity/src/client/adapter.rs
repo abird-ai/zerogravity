@@ -10,6 +10,12 @@ use super::inspection::{
 use super::observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationPage,
 };
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+use super::{CheckpointRef, CheckpointSnapshot};
 use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReference, TaskSnapshot};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 use super::{RegionReference, RegionSnapshot};
@@ -79,6 +85,9 @@ pub struct Capabilities {
     pub definition_domains: Vec<DefinitionDomain>,
     pub preparation_kinds: Vec<PreparationKind>,
     pub program_inspection: Option<ProgramInspectionCapabilities>,
+    /// Validated envelope/source/extent/SHA256 facts from trusted native imports.
+    /// Does not promise finite-value/fingerprint validation, restore or task continuation.
+    pub checkpoint_inspection: bool,
 }
 
 /// Safe metadata from an immutable imported recording, independent of preparation support.
@@ -277,6 +286,20 @@ pub enum Query {
     },
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparations {},
+    #[cfg(all(
+        feature = "cpu",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    ))]
+    Checkpoint {
+        reference: CheckpointRef,
+    },
+    #[cfg(all(
+        feature = "cpu",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    ))]
+    Checkpoints {},
     ResourceInspection {
         query: ResourceQuery,
     },
@@ -373,6 +396,18 @@ pub enum QueryResult {
     Preparation(PreparationSnapshot),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparations(Vec<PreparationSnapshot>),
+    #[cfg(all(
+        feature = "cpu",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    ))]
+    Checkpoint(CheckpointSnapshot),
+    #[cfg(all(
+        feature = "cpu",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    ))]
+    Checkpoints(Vec<CheckpointSnapshot>),
     ResourceInspection(Box<ResourceObservation>),
     ObservationStart(ObservationCursor),
     Observations(ObservationPage),
@@ -669,6 +704,11 @@ impl AdapterClient {
                         None
                     }
                 },
+                checkpoint_inspection: cfg!(all(
+                    feature = "cpu",
+                    feature = "model-qwen35",
+                    feature = "state-checkpoint"
+                )),
                 observations: ObservationCapabilities {
                     stream: ObservationStream::ControlInvalidations,
                     retained_events: OBSERVATION_CAPACITY,
@@ -682,6 +722,14 @@ impl AdapterClient {
             query,
             Query::ModelNodes { .. } | Query::ModelRegion { .. } | Query::MappingRegion { .. }
         ) {
+            self.require(self.grants.private_details)?;
+        }
+        #[cfg(all(
+            feature = "cpu",
+            feature = "model-qwen35",
+            feature = "state-checkpoint"
+        ))]
+        if matches!(query, Query::Checkpoint { .. } | Query::Checkpoints {}) {
             self.require(self.grants.private_details)?;
         }
         match query {
@@ -816,6 +864,28 @@ impl AdapterClient {
                 .client
                 .preparations()
                 .map(QueryResult::Preparations)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(
+                feature = "cpu",
+                feature = "model-qwen35",
+                feature = "state-checkpoint"
+            ))]
+            Query::Checkpoint { reference } => self
+                .client
+                .checkpoints()
+                .get(reference)
+                .map(QueryResult::Checkpoint)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(
+                feature = "cpu",
+                feature = "model-qwen35",
+                feature = "state-checkpoint"
+            ))]
+            Query::Checkpoints {} => self
+                .client
+                .checkpoints()
+                .list()
+                .map(QueryResult::Checkpoints)
                 .map_err(|error| self.error(error, None)),
             Query::ResourceInspection { query } => self
                 .client

@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, CPU regions, restricted adapters, durable recipes and keyed CPU preparation, resource inspection and control observations implemented. Fresh-source recovery and bounded CPU attempt continuity are qualified; remaining resource/observation/checkpoint contracts and PS-F3 remain open. Generic GPU domain recovery stays separate.
+Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, CPU regions, restricted adapters, durable recipes and keyed CPU preparation, resource/control observations and committed CPU checkpoint inspection implemented. Fresh-source recovery and bounded CPU attempt continuity are qualified; remaining resource/observation contracts and PS-F3 remain open. Generic GPU domain recovery stays separate.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -460,7 +460,7 @@ templates require fresh native authentication and recording; prepared handles,
 physical commands/domain reconciliation and neural continuation remain separate.
 The v1 semantic fingerprint encoding is an explicit persistence contract.
 
-### Durable keyed CPU preparation — this implementation commit
+### `abfbaa7a` — Durable keyed CPU preparation
 
 - [x] Extend the same bounded atomic store to retain preparation identity, resolved
   MappingRecipe, original OperationId and immutable terminal facts. V1/v2 reads
@@ -500,6 +500,40 @@ unkeyed preparation, region execution and neural state remain ephemeral. This
 closes the CPU/no-submission command-continuity scope, not generic GPU epoch
 recovery, neural continuation or the remaining F2/F3 foundation.
 
+### Committed CPU checkpoint inspection — this implementation commit
+
+- [x] Expose owned codec/version/profile, actual model/state identity, frontier,
+  numerical bytes and serialized extent from the existing committed GGUF CPU
+  checkpoint. Share its header parser with restore; preserve the v2 wire format.
+- [x] Inspect source/envelope/extent and complete SHA256 integrity with original
+  host-admitted fixed scratch. Allocate no neural arrays, publish no root and
+  expose no source, file or restore authority through serialized metadata.
+  Numerical/domain/fingerprint checks remain authoritative in original restore.
+- [x] Add native SDK import/get/list/forget and actual-source compatibility
+  comparison. Retain immutable observations in the existing bounded authoring
+  collection; snapshots neither pin files nor imply their current contents.
+- [x] Expose feature-truthful restricted checkpoint queries with observe/detail
+  grants before lookup and strict reference-only schemas. No wire ingestion,
+  arbitrary file read or task-resume endpoint is introduced.
+- [x] Pass 102 SDK library tests, including checkpoint grants, feature truth,
+  wrong-kind/foreign/expired references and strict request decoding.
+- [x] Qualify the existing cached 0.8B/2B checkpoint lifecycle through SDK/adapter
+  inspection and fresh-source compatibility: all 248,320 continuation logits match
+  bit-for-bit on each model; original state fingerprints, stale attempts and
+  last-reader import-charge retirement pass (177.87 s, no download). Wrong source,
+  unsupported schema, corruption and insufficient inspection/restore budgets refuse
+  without publishing metadata or changing the receiving committed root.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,782 Rust test
+  executions, zero failures, 122 explicit skips across 335 suites (577.70 s).
+  Strict Clippy, feature boundaries, portable release CLI, actual TUI/Web,
+  operational logs, installer and script checks pass. Full semantic and cleanup
+  output inspected; no new model download, GPU launch or performance claim.
+
+Inspection establishes envelope compatibility and corruption detection, not full
+numerical-state validity or permission to restore. Original restore reopens and
+validates current bytes, admits storage and publishes through SessionAuthority.
+Sampler/history, prefix-cache credentials and full task continuation remain absent.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -518,14 +552,18 @@ reuse these owners for F2 rather than adding another registry or UI-private SDK.
 PS-F1 is accepted. Task/model/mapping authoring and original inspection are in
 place, including durable recipe recovery through fresh authenticated owners.
 Keyed CPU preparation now provides durable acceptance/outcomes and safe unstarted
-reconciliation. Complete remaining PS-F2 resource/observation/checkpoint contracts
+reconciliation. Complete remaining PS-F2 resource/observation contracts
 before PS-F3 safe live ownership. GPU epoch recovery remains unadvertised and does
 not gate the qualified CPU/no-submission foundation scope.
 Backend parity remains in its independent plans.
 
-Next coherent unit: expose the existing committed CPU checkpoint codec's owned
-metadata/compatibility contract through SDK and restricted adapters; qualify exact
-native continuation and refusal without replacing source/state/resource owners.
+The committed CPU checkpoint metadata/compatibility surface is now implemented.
+Next coherent F2 closeout: project the existing RegionHandle::host_buffer_bytes
+through Resources/adapter as an exact prepared-region per-execution host advisory,
+then qualify public Client conformance using the existing model/mapping lifecycle.
+No estimate grants admission. Reconcile conditional transport/profile/worker and
+GPU-recovery items to their owning later consumers; preserve explicit unsupported
+capabilities. Then move to F3 live registration and admitted-composition ownership.
 Live policy transitions belong with their actual F3 consumer; generalized
 continuation, telemetry and GPU recovery do not become new foundation gates.
 
@@ -588,8 +626,9 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
 - [ ] Extend resource policy/control and advisory demand where original consumers
   support them. Distinguish saved defaults, desired/applied policy and actual
   admission; elasticity/tiering remain explicit and no allocator belongs in F2.
-- [ ] Establish checkpoint envelope/compatibility contracts using existing codecs;
-  distinguish records/rerun from resumable task state.
+- [x] Establish checkpoint envelope/compatibility contracts using the existing
+  committed GGUF CPU codec, with original-source inspection and advisory target
+  compatibility. Distinguish records/rerun, numerical restore and full task resume.
 - [ ] Establish recognized primitive/artifact/provider extension boundaries;
   implement worker IPC only with the actual PS-X consumer.
 - [ ] Complete native Client/adapter conformance, supported draft preparation,

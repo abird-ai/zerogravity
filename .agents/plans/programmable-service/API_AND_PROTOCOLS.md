@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 accepted; F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, checkpoint envelopes, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,7 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Task/model/mapping authoring, restricted adapters and bounded durability are implemented as described below; remaining capability/resource/checkpoint contracts remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Task/model/mapping authoring, restricted adapters and bounded durability are implemented as described below; remaining capability/resource contracts remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
 
 ### Current serial-task authoring surface
 
@@ -402,6 +402,64 @@ This initial consumer prepares the original CPU RMS region without device
 submission or neural-state publication. Success does not retire its source or
 prepared owner. Region execution, GPU domain recovery and resumable neural state
 retain their separate lifetimes and capability requirements.
+
+### Current committed CPU checkpoint inspection
+
+With `cpu + model-qwen35 + state-checkpoint`, the existing production GGUF CPU v2
+codec exposes `CommittedCheckpointCompatibility` and
+`CommittedCheckpointMetadata`. Compatibility includes codec version, the original
+numerical profile and actual source/geometry/numerical/state-layout identity.
+Metadata adds committed position, numerical-state bytes, layer count and serialized
+body/file lengths. Numerical bytes are not an admission budget or allocator RSS.
+
+```rust
+// Existing native session and already-held GGUF source; explicit local persistence.
+session.save_committed_checkpoint(&path, &host)?;
+
+let checkpoints = zg.checkpoints();
+let saved = checkpoints.import_cpu(&source, &path, &host)?;
+let facts = checkpoints.get(saved.reference)?;
+let available = checkpoints.list()?;
+
+let compatible = checkpoints.compatible_cpu(saved.reference, &fresh_source)?;
+// The existing native restore remains the authority for actual state publication.
+receiving.restore_committed_checkpoint(&path, &host)?;
+checkpoints.forget(saved.reference)?;
+```
+
+Native import uses the original codec and held model. It checks version, source
+identity, frontier/geometry bounds, exact serialized extent, declared layer count
+and state bytes, then streams complete SHA256 verification through the existing
+bounded file reader. Original host admission covers fixed scratch; inspection
+creates no neural arrays, session root, device state or restore permit. The
+checksum detects corruption; it is not authentication against a file writer.
+
+`CheckpointRef { service_id, id }` names one immutable observation in the existing
+authoring collection, sharing its count/known-byte limits. `CheckpointSnapshot`
+contains that reference and metadata only. It retains no path, descriptor, source
+owner, token history or tensor payload. Lookup/list do no filesystem I/O; explicit
+forget and Service shutdown expire lookup. Observations are process-local and
+can be imported again from an explicitly authorized file after restart.
+
+A snapshot may outlive changes to its file. `compatible_cpu` compares its observed
+contract with an actual held native source's contract; it does not establish that
+current file contents can restore. Inspection intentionally leaves state-domain,
+finite-value and numerical-fingerprint validation to original restore. Restore
+independently reads current bytes, validates the complete candidate, admits its
+retained storage and publishes through the original SessionAuthority. Failure
+leaves the receiving committed root unchanged.
+
+Restricted `Checkpoint { reference }` and `Checkpoints {}` queries require
+observe plus private-details grants before resolution; their owned results reuse
+the same metadata types. `checkpoint_inspection` advertises exactly the compiled
+codec intersection. The adapter cannot ingest a path, source, metadata assertion
+or restore permit. Trusted native import establishes observations first; later
+transport/capability work supplies additional authorized source operations.
+
+This is the existing committed numerical-state scope. It restores neither sampler
+nor conversation history, grants no prefix-cache identity and cannot resume a whole
+task/pipeline. Other families, GPU codecs and broader continuation remain explicit
+capability increments.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |

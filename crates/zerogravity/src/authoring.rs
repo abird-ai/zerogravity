@@ -16,6 +16,12 @@ pub use program_recipes::{MappingRecipe, ModelRecipe};
 mod programs;
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub use programs::{MappingDefinition, MappingDescription, MappingEdit};
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+mod checkpoints;
 mod recipes;
 pub(crate) use recipes::RecipeStore;
 pub use recipes::{RecipeRef, RecipeStoreInfo, RecipeStoreLimits, StoreId, StoredRecipe};
@@ -229,6 +235,12 @@ enum Value {
     MappingRevision(Arc<programs::MappingRecord>),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     PreparedMapping(Arc<crate::client::execution::PreparedMapping>),
+    #[cfg(all(
+        feature = "cpu",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    ))]
+    Checkpoint(Box<zerogravity_model_qwen35::CommittedCheckpointMetadata>),
 }
 const RECORD_BYTES: usize = size_of::<Entry>() + 2 * size_of::<usize>();
 pub(crate) const MAX_EDITS: usize = 64;

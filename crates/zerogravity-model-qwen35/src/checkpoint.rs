@@ -17,6 +17,8 @@ use std::io::{Read, Write};
 
 #[cfg(all(feature = "state-checkpoint", feature = "cpu"))]
 mod committed;
+#[cfg(all(feature = "state-checkpoint", feature = "cpu"))]
+pub use committed::{CommittedCheckpointCompatibility, CommittedCheckpointMetadata};
 
 #[cfg(feature = "diagnostic-cpu-checkpoint")]
 const MAGIC: [u8; 16] = *b"ZGQWENCPU_STATE1";

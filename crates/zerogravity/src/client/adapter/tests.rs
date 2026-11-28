@@ -231,6 +231,14 @@ fn grants_deny_before_mutation_and_private_inspection_is_separate() {
         capabilities.program_inspection.is_some(),
         cfg!(all(feature = "cache", target_os = "linux"))
     );
+    assert_eq!(
+        capabilities.checkpoint_inspection,
+        cfg!(all(
+            feature = "cpu",
+            feature = "model-qwen35",
+            feature = "state-checkpoint"
+        ))
+    );
     service.shutdown_blocking().unwrap();
 }
 
@@ -1522,5 +1530,133 @@ fn keyed_preparation_wire_types_reject_authority_and_wrong_reference_fields() {
     assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
     for private in ["private_detail", "recipe", "source", "program", "grants"] {
         assert!(encoded["value"].get(private).is_none());
+    }
+}
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+#[test]
+fn checkpoint_inspection_checks_grants_before_retained_reference_resolution() {
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let draft = client
+        .drafts()
+        .create(definition(client.shared.id))
+        .unwrap();
+    let revision = client.drafts().freeze(draft).unwrap();
+    let wrong_kind = CheckpointRef {
+        service_id: client.shared.id,
+        id: revision.id,
+    };
+    let foreign = CheckpointRef {
+        service_id: client.shared.id.wrapping_add(1),
+        ..wrong_kind
+    };
+    let unknown = CheckpointRef {
+        id: u64::MAX,
+        ..wrong_kind
+    };
+    for grants in [
+        Grants::default(),
+        Grants {
+            observe: true,
+            ..Default::default()
+        },
+        Grants {
+            private_details: true,
+            ..Default::default()
+        },
+    ] {
+        let adapter = client.restricted(grants);
+        for query in [
+            Query::Checkpoints {},
+            Query::Checkpoint {
+                reference: wrong_kind,
+            },
+            Query::Checkpoint { reference: foreign },
+            Query::Checkpoint { reference: unknown },
+        ] {
+            let error = adapter.query(query).unwrap_err();
+            assert_eq!(
+                (error.status, error.code.as_ref()),
+                (403, "permission_denied")
+            );
+            assert_eq!(error.private_detail.is_some(), grants.private_details);
+        }
+    }
+    let inspector = client.restricted(Grants {
+        observe: true,
+        private_details: true,
+        ..Default::default()
+    });
+    assert!(matches!(
+        inspector.query(Query::Checkpoints {}).unwrap(),
+        QueryResult::Checkpoints(checkpoints) if checkpoints.is_empty()
+    ));
+    for (reference, status, code) in [
+        (wrong_kind, 409, "authoring_kind_mismatch"),
+        (foreign, 409, "foreign_authoring_reference"),
+        (unknown, 404, "authoring_not_found"),
+    ] {
+        let error = inspector
+            .query(Query::Checkpoint { reference })
+            .unwrap_err();
+        assert_eq!((error.status, error.code.as_ref()), (status, code));
+        assert!(error.operation.is_none());
+        assert!(error.private_detail.is_some());
+    }
+    client.drafts().remove_revision(revision).unwrap();
+    let error = inspector
+        .query(Query::Checkpoint {
+            reference: wrong_kind,
+        })
+        .unwrap_err();
+    assert_eq!(
+        (error.status, error.code.as_ref()),
+        (410, "authoring_expired")
+    );
+    assert!(client.drafts().get(draft).is_ok());
+    service.shutdown_blocking().unwrap();
+}
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+#[test]
+fn checkpoint_wire_queries_accept_only_retained_references_and_no_ingestion_or_restore() {
+    let reference = CheckpointRef {
+        service_id: 7,
+        id: 11,
+    };
+    for query in [Query::Checkpoints {}, Query::Checkpoint { reference }] {
+        let encoded = serde_json::to_value(&query).unwrap();
+        let decoded: Query = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+        for field in ["path", "file", "source", "metadata", "execute", "grants"] {
+            let mut forged = encoded.clone();
+            forged[field] = serde_json::json!({});
+            assert!(serde_json::from_value::<Query>(forged).is_err());
+        }
+    }
+    let encoded = serde_json::to_value(Query::Checkpoint { reference }).unwrap();
+    for field in ["version", "path", "source", "metadata", "permit"] {
+        let mut forged = encoded.clone();
+        forged["reference"][field] = serde_json::json!(1);
+        assert!(serde_json::from_value::<Query>(forged).is_err());
+    }
+    for kind in [
+        "import_checkpoint",
+        "restore_checkpoint",
+        "resume_checkpoint",
+        "checkpoint_compatibility",
+    ] {
+        let forged = serde_json::json!({ "kind": kind, "reference": reference });
+        assert!(serde_json::from_value::<Query>(forged.clone()).is_err());
+        assert!(serde_json::from_value::<Command>(forged).is_err());
     }
 }

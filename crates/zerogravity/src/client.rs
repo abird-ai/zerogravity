@@ -42,6 +42,18 @@ pub use resources::{
 };
 mod recipes;
 pub use recipes::Recipes;
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+mod checkpoints;
+#[cfg(all(
+    feature = "cpu",
+    feature = "model-qwen35",
+    feature = "state-checkpoint"
+))]
+pub use checkpoints::{CheckpointRef, CheckpointSnapshot, Checkpoints};
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub mod inspection;
 #[cfg(all(feature = "cache", target_os = "linux"))]

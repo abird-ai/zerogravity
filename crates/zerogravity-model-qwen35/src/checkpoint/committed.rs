@@ -13,9 +13,35 @@ const MAGIC: [u8; 16] = *b"ZGQWENCPU_STATE2";
 const VERSION: u32 = 2;
 // The wire schema fixes this exact CPU reference policy. Change the schema
 // version on an incompatible numerical/layout change, not the model label.
-const PROFILE: &[u8] = b"qwen35/gguf/reference-cpu-v1";
+const PROFILE: &str = "qwen35/gguf/reference-cpu-v1";
 const HEADER_BYTES: u64 = 16 + 4 + 32;
 const MAX_PAYLOAD_BYTES: u64 = MAX_QWEN_STATE_BYTES as u64 + 16 * 1024 * 1024;
+
+/// Exact supported codec and held source/geometry/numerical/state-layout identity.
+/// Descriptive data, never authority to import or publish state.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedCheckpointCompatibility {
+    pub format_version: u32,
+    pub numerical_profile: String,
+    pub model_state_identity: [u8; 32],
+}
+
+/// Source envelope and SHA256 integrity observed on one held file descriptor.
+/// Inspection does not establish finite-state or numerical fingerprint validity,
+/// grant restore, or retain any session state. Restore validates the complete
+/// state independently before its original authority publishes a replacement.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedCheckpointMetadata {
+    pub compatibility: CommittedCheckpointCompatibility,
+    pub position: u64,
+    pub state_bytes: u64,
+    /// Serialized body, excluding the 32-byte SHA256 trailer.
+    pub payload_bytes: u64,
+    pub file_bytes: u64,
+    pub layer_count: u32,
+}
 
 fn reserve(
     host: &TransferAdmission,
@@ -36,13 +62,92 @@ fn reserve(
 }
 
 impl LoadedQwenModel {
+    /// Identity of this model's existing committed native GGUF CPU codec.
+    /// Different process-local source allocations may share this identity only
+    /// when their actual source bytes and semantic/numerical layout agree.
+    pub fn committed_checkpoint_compatibility(&self) -> Result<CommittedCheckpointCompatibility> {
+        Ok(CommittedCheckpointCompatibility {
+            format_version: VERSION,
+            numerical_profile: PROFILE.to_owned(),
+            model_state_identity: self.committed_checkpoint_identity()?,
+        })
+    }
+
+    /// Inspect a trusted local envelope against this held model. Streams the
+    /// complete SHA256 integrity check with original host-admitted fixed scratch;
+    /// no neural arrays, session root or restore credential are created.
+    /// State domain tags, finite values and the numerical fingerprint are not
+    /// inspected; successful inspection does not establish restore validity.
+    pub fn inspect_committed_checkpoint(
+        &self,
+        path: &Path,
+        host: &TransferAdmission,
+    ) -> Result<CommittedCheckpointMetadata> {
+        let _scratch = reserve(host, AllocationClass::Scratch, io::IO_WORKSPACE_BYTES)?;
+        let compatibility = self.committed_checkpoint_compatibility()?;
+        io::read_checked(path, MAX_PAYLOAD_BYTES, |reader, payload_bytes| {
+            let (position, state_bytes) = self.read_committed_header(
+                reader,
+                payload_bytes,
+                compatibility.model_state_identity,
+            )?;
+            let layer_count = get_u32(reader)?;
+            if layer_count as usize != self.state_specs.len() {
+                return Err(Error::Malformed("checkpoint wrong layer count".into()));
+            }
+            if get_u64(reader)? != state_bytes as u64 {
+                return Err(Error::Malformed("checkpoint state size mismatch".into()));
+            }
+            std::io::copy(reader, &mut std::io::sink())?;
+            Ok(CommittedCheckpointMetadata {
+                compatibility,
+                position: position as u64,
+                state_bytes: state_bytes as u64,
+                payload_bytes,
+                file_bytes: payload_bytes + 32,
+                layer_count,
+            })
+        })
+    }
+
+    fn read_committed_header(
+        &self,
+        reader: &mut dyn Read,
+        payload_bytes: u64,
+        identity: [u8; 32],
+    ) -> Result<(usize, usize)> {
+        let mut magic = [0; 16];
+        reader.read_exact(&mut magic)?;
+        if magic != MAGIC || get_u32(reader)? != VERSION {
+            return Err(Error::Unsupported(
+                "committed CPU checkpoint format/profile".into(),
+            ));
+        }
+        let mut stored_identity = [0; 32];
+        reader.read_exact(&mut stored_identity)?;
+        if stored_identity != identity {
+            return Err(Error::State(
+                "committed checkpoint source/geometry/numerical identity mismatch".into(),
+            ));
+        }
+        let position = usize::try_from(get_u64(reader)?)
+            .map_err(|_| Error::Limit("checkpoint frontier exceeds platform".into()))?;
+        let state_bytes = checked_bytes(self, position)?;
+        if payload_bytes != self.committed_wire_bytes(position, state_bytes)? {
+            return Err(Error::Malformed(
+                "committed checkpoint file extent differs from source geometry".into(),
+            ));
+        }
+        Ok((position, state_bytes))
+    }
+
     /// Content + actual semantic geometry, not a caller/path-derived digest.
     /// Only the existing finite owned GGUF CPU model is eligible.
     fn committed_checkpoint_identity(&self) -> Result<[u8; 32]> {
         self.require_execution_profile()?;
         let g = &self.geometry;
         let mut hash = Sha256::new();
-        hash.update(PROFILE);
+        hash.update(PROFILE.as_bytes());
         hash.update(self.weights.gguf_content_sha256()?);
         for value in [
             g.hidden_size,
@@ -179,28 +284,9 @@ impl QwenDenseCpu {
         let _scratch = reserve(host, AllocationClass::Scratch, scratch)?;
         let identity = self.model.committed_checkpoint_identity()?;
         let candidate = io::read_checked(path, MAX_PAYLOAD_BYTES, |reader, file_bytes| {
-            let mut magic = [0; 16];
-            reader.read_exact(&mut magic)?;
-            if magic != MAGIC || get_u32(reader)? != VERSION {
-                return Err(Error::Unsupported(
-                    "committed CPU checkpoint format/profile".into(),
-                ));
-            }
-            let mut stored_identity = [0; 32];
-            reader.read_exact(&mut stored_identity)?;
-            if stored_identity != identity {
-                return Err(Error::State(
-                    "committed checkpoint source/geometry/numerical identity mismatch".into(),
-                ));
-            }
-            let position = usize::try_from(get_u64(reader)?)
-                .map_err(|_| Error::Limit("checkpoint frontier exceeds platform".into()))?;
-            let payload = checked_bytes(&self.model, position)?;
-            if file_bytes != self.model.committed_wire_bytes(position, payload)? {
-                return Err(Error::Malformed(
-                    "committed checkpoint file extent differs from source geometry".into(),
-                ));
-            }
+            let (position, payload) = self
+                .model
+                .read_committed_header(reader, file_bytes, identity)?;
             let lease = reserve(
                 host,
                 AllocationClass::ProviderEnvelope,
