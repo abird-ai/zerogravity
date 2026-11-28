@@ -29,6 +29,8 @@ mod run;
 pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
 pub mod adapter;
+mod recipes;
+pub use recipes::Recipes;
 mod tasks;
 pub use tasks::{Drafts, TaskHandle, TaskReference, TaskSnapshot, TaskStageSnapshot};
 mod settings;
@@ -63,6 +65,14 @@ impl Client {
     }
     pub fn restricted(&self, grants: adapter::Grants) -> adapter::AdapterClient {
         adapter::AdapterClient::new(self.clone(), grants)
+    }
+    /// Trusted command namespace, not a tenant or authorization boundary.
+    pub fn restricted_scoped(
+        &self,
+        grants: adapter::Grants,
+        scope: impl Into<String>,
+    ) -> adapter::AdapterClient {
+        adapter::AdapterClient::new_scoped(self.clone(), grants, scope.into())
     }
     /// Advanced borrowed view; the Service remains the shutdown owner.
     pub fn runtime(&self) -> &crate::Runtime {

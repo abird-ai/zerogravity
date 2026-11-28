@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 serial-task authoring and restricted native adapter unit implemented; broader contracts, durable records and observation remain open. PS-F3 remains open.
+Status: PS-F1 accepted. PS-F2 serial-task authoring/adapters and durable keyed portable recipes implemented; model/mapping contracts, durable physical commands and observation remain open. PS-F3 remains open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -245,7 +245,7 @@ The F1 acceptance conditions below are complete.
 Model-scoped listener `/health` now returns only the selected original registration
 and alias; global scheduler/catalog diagnostics remain outside that exposed scope.
 
-### Serial-task authoring and restricted native adapters — this implementation commit
+### `63a9cf18` — Serial-task authoring and restricted native adapters
 
 - [x] Add bounded Service-scoped task drafts, exact optimistic versions, atomic
   batches of existing PipelinePatch edits, structural validation, immutable
@@ -284,6 +284,41 @@ authoring, closed-region qualification or new MCP transport is claimed.
 Prepared plans currently preserve original registration checks, not all future
 stage model owners; full admitted-composition pinning and activation remain F3.
 
+### Durable task recipes and command replay — this implementation commit
+
+- [x] Add portable TaskRecipe over the original Config and selected pipeline.
+  Required model slots remain the original model IDs; saved data contains no
+  registration, prepared owner or execution permit. Explicit fresh bindings
+  produce the existing checked TaskDefinition.
+- [x] Add an optional bounded local Unix recipe store, with persistent store
+  identity, immutable references and scoped command keys in one atomic snapshot.
+  Same key/intent returns its original result; changed intent conflicts.
+  Keys are retained until store retirement; capacity refuses without eviction.
+- [x] Reuse shared atomic publication with the existing configuration editor:
+  private staged bytes, file sync, rename/no-clobber create and parent sync.
+  Typed uncertain-publication errors preserve native causes and require
+  reconciliation with the original key. Replays sync the observed publication.
+- [x] Add native recipe save/get/list/lookup and restricted adapter equivalents.
+  Host-selected command namespaces do not grant tenant isolation; current
+  grants are checked on replay and private recipe inspection.
+- [x] Advertise durability only for SaveTaskRecipe. Existing drafts, live
+  preparations and managed outcomes retain their process-local semantics.
+  Corrupt, incompatible, oversized, deleted and replaced stores fail closed.
+- [x] Pass the cached Qwen 0.8B lifecycle with save/key replay, Service shutdown,
+  store reopen, explicit fresh model binding, draft edit/freeze/preparation and
+  original run/stream/retirement. Results match the original sequential SDK
+  baseline in text, final-stage usage and finish reason (66.95 s; no download).
+- [x] Pass focused persistence/replay/grant checks, strict CPU/service Clippy and
+  the complete isolated `scripts/check.sh` gate: 2,711 Rust test executions,
+  zero failures, 118 explicit skips across 331 suites. Release CLI, actual
+  TUI/Web flows, operational logging, installer and script checks pass; full
+  semantic and cleanup outputs inspected. No new GPU physical qualification.
+
+Durable physical dispatch, interrupted/unknown execution and domain epoch
+reconciliation remain open. A reopened recipe never proves model/device
+retirement. The store uses explicit synchronous cold filesystem I/O and an
+existing caller-selected parent directory; embedding remains ephemeral by default.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -312,8 +347,12 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   immutable freeze/derive and exact retained preparations over loaded models.
 - [ ] Extend the same boundary to distinct model/mapping drafts and their
   original semantic/provider contracts.
-- [ ] Exercise existing source/model definitions, a serial pipeline and one
-  actual closed-region preparation; unsupported general edits refuse precisely.
+- [ ] Exercise existing source/model definitions and one actual closed-region
+  preparation; serial task preparation is qualified above. Current CPU GGUF
+  recording is invocation-based and has no production region provider; current
+  general GPU providers override whole-model preparation only. Reuse original
+  source-template/provider owners for an actual region consumer; descriptors
+  alone cannot close this condition. Unsupported edits must refuse precisely.
 - [ ] Preserve canonical ModelProgram/ForwardPlan, complete ports/shapes/source/
   parameter/numerical/state/effect/observation contracts and original binding.
 - [x] Expose owned serial-task operation/result schemas, capabilities and safe
@@ -322,12 +361,16 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   enforcement without introducing a general identity-management framework.
 - [ ] Extend owned contracts and grants to the remaining F2 capability/resource
   operations and actual transport identity scopes.
-- [ ] Atomically deduplicate scoped command intent before resolving floating
-  inputs/defaults; retain resolved recipe and operation before durable dispatch.
+- [x] Atomically save/replay scoped portable-task recipe commands with bounded
+  retention, immutable results and fresh-binding recovery.
+- [ ] Extend deduplication to commands with resolved sources and physical effects;
+  retain resolved recipe and operation before durable dispatch.
   Distinguish attempt identity, ephemeral/durable acknowledgement, current grants
   and bounded result/deduplication retention.
-- [ ] Persist immutable recipes/artifact references before durable acknowledgement;
-  reuse atomic storage and add an index only for actual consistency needs.
+- [x] Persist portable task recipes and their command results before durable
+  acknowledgement, reusing atomic publication without a separate index.
+- [ ] Extend persisted recipes to original authenticated model/artifact identities
+  and the remaining model/mapping domains.
 - [ ] Reconcile service/domain epochs, interrupted and completion-unknown work;
   affected admission remains fenced until original trusted retirement proof.
 - [ ] Keep queryable terminal results separate from bounded notification delivery;

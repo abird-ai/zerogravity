@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; initial F2 serial-task/adapter surface implemented; remaining F2/F3 surfaces remain target contracts
+Status: PS-F1 accepted; F2 serial-task/adapters and durable portable recipes implemented; remaining F2/F3 surfaces remain target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -58,18 +58,64 @@ identity isolation. The view exposes no native Client/runtime or execution handl
 A preparation command returns an accepted OperationId; dropping its wait does
 not cancel preparation. Operation query/cancel is limited to task preparations.
 
-Capabilities report the actual limits, `Ephemeral` durability and
-`command_deduplication: false`. Recipes, preparations and outcomes do not survive
-Service restart. References are process-local and callers must discard them
-across host restarts; durable epoch reconciliation remains open. Full MCP
-transport, adapter inference, broader program/resource commands and durable
-acknowledgements remain later work.
+Capabilities report actual limits and keep the general command surface
+`Ephemeral` with `command_deduplication: false`. Drafts, revisions, preparations
+and managed outcomes remain process-local; callers discard those references
+across host restarts. Explicit portable recipe persistence is described below.
+Full MCP transport, adapter inference, broader program/resource commands and
+durable physical command/epoch reconciliation remain later work.
 
 Task results contain the exact TaskReference and final model registration.
 Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
 initial-stage submission. This does not claim aggregate pipeline accounting.
 Current preparation/run checks reject stale registrations; retaining every
 future stage model owner through live retirement remains F3.
+
+### Current durable recipe surface
+
+`authoring::TaskRecipe` stores the original Config and selected pipeline, with
+model slots taken from the existing graph. `TaskDefinition::recipe()` produces
+portable authoring data; `recipe.bind(current_bindings)` constructs a fresh
+TaskDefinition for normal validation/preparation. It carries no live registration,
+model owner, source-access grant or device permit.
+
+Opt in with `ServiceBuilder::recipe_store(path, RecipeStoreLimits)`. The absolute
+file path must have an existing parent directory. The current implementation
+requires Unix file/directory synchronization; defaults are 64 command records and
+4 MiB of serialized store data. Ordinary embedding creates no store implicitly.
+These methods perform explicit synchronous cold filesystem I/O.
+
+```rust
+let saved = zg.recipes().save("review-v1", definition.recipe())?;
+// After reopening the same configured store:
+let recipe = zg.recipes().get(saved)?;
+let draft = zg.drafts().create(recipe.bind(current_bindings))?;
+let revision = zg.drafts().freeze(draft)?;
+let task = zg.prepare_task(revision).await?;
+```
+
+One transaction publishes the submitted recipe, command key and immutable
+RecipeRef. Same key/intent returns the original reference, including after
+reopen; different intent conflicts. File and parent synchronization precede
+success. Unknown publication preserves its native cause and requires lookup or
+retry with the original key. Existing handles refuse a disappeared/replaced
+store; corrupt/incompatible/oversized state is never replaced with empty state.
+
+`recipes().lookup(key)` recovers a command result and `list()` returns bounded
+references. `recipes_in(scope)` and `restricted_scoped(grants, scope)` let a trusted
+host choose the command namespace; namespaces do not isolate recipe visibility
+or grant authority. Keys are never automatically evicted or reused. Capacity
+refuses new saves; retiring the store ends that deduplication horizon.
+
+Adapters expose SaveTaskRecipe, SavedRecipes, SavedRecipe and SavedCommand through
+their existing typed commands/queries. Save and replay require the current author
+grant; recipe contents require observation plus private-detail grants.
+Capabilities expose optional store facts and a specific durable_commands list
+containing SaveTaskRecipe. Other commands retain their current ephemeral behavior.
+
+Recipe recovery remains separate from execution recovery. Preparing a recovered
+recipe authenticates/binds current owners through the existing native path;
+it does not resume old sessions or prove that prior physical work retired.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |

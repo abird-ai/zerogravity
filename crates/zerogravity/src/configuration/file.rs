@@ -1,11 +1,8 @@
 //! Atomic, optimistic document replacement. A short parent-directory lock
 //! serializes our writers; an editor never holds the lock while open.
 use super::*;
-use std::{
-    fs::{self, File, OpenOptions},
-    io::{ErrorKind, Write},
-    sync::atomic::{AtomicU64, Ordering},
-};
+use crate::atomic_file::{PublicationError, Temporary, lock_parent, publish, sync_parent};
+use std::{fs, io::ErrorKind};
 
 pub struct ConfigFile {
     path: PathBuf,
@@ -58,20 +55,7 @@ impl ConfigFile {
         if self.original.as_deref() == Some(bytes) {
             return Ok(());
         }
-        let staged = Temporary::new(parent, bytes)?;
-        if self.exists() {
-            fs::rename(&staged.path, &self.path)?;
-        } else {
-            // Atomic no-clobber create, even if another writer ignores our lock.
-            fs::hard_link(&staged.path, &self.path)?;
-            fs::remove_file(&staged.path).map_err(|error| {
-                Error::State(format!(
-                    "configuration created but staging cleanup failed: {error}"
-                ))
-            })?;
-        }
-        sync_parent(&lock)?;
-        Ok(())
+        publish(&self.path, self.exists(), bytes, &lock).map_err(PublicationError::into_core)
     }
 
     /// Return the exact published observation without a racy filesystem reread.
@@ -89,13 +73,13 @@ impl ConfigFile {
         let lock = lock_parent(self.path.parent().expect("absolute file parent"))?;
         self.require_current()?;
         fs::remove_file(&self.path)?;
-        sync_parent(&lock)
+        sync_parent(&lock).map_err(|error| PublicationError::Unknown(error).into_core())
     }
 
     /// Caller owns editor invocation; all frontends use the same final
     /// replacement. Invalid, canceled and stale drafts leave old bytes intact.
     pub fn edit(&self, editor: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-        let staged = Temporary::new(&std::env::temp_dir(), self.bytes())?;
+        let staged = Temporary::yaml(&std::env::temp_dir(), self.bytes())?;
         editor(&staged.path)?;
         let candidate = read_optional(&staged.path)?
             .ok_or_else(|| bad("editor removed configuration draft"))?;
@@ -120,71 +104,5 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
         )),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
-    }
-}
-
-fn lock_parent(parent: &Path) -> Result<File> {
-    // Unix flock can lock an open directory; no extra persistent file.
-    #[cfg(unix)]
-    let file = File::open(parent)?;
-    #[cfg(not(unix))]
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(parent.join(".config-lock"))?;
-    file.lock()?;
-    Ok(file)
-}
-
-fn sync_parent(lock: &File) -> Result<()> {
-    #[cfg(unix)]
-    lock.sync_all().map_err(|error| {
-        Error::State(format!(
-            "configuration publication occurred but directory durability is unknown: {error}"
-        ))
-    })?;
-    #[cfg(not(unix))]
-    let _ = lock;
-    Ok(())
-}
-
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Temporary {
-    path: PathBuf,
-}
-impl Temporary {
-    fn new(parent: &Path, bytes: &[u8]) -> Result<Self> {
-        for _ in 0..64 {
-            let path = parent.join(format!(
-                ".zg-config-{}-{}.yaml",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&path) {
-                Ok(mut file) => {
-                    let staged = Self { path };
-                    file.write_all(bytes)?;
-                    file.sync_all()?;
-                    return Ok(staged);
-                }
-                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(Error::State("configuration staging name exhausted".into()))
-    }
-}
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }

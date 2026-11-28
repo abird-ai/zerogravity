@@ -2,6 +2,7 @@
 use crate::{Runtime, RuntimeBuilder, control::ControlError, runtime::text::ServiceError};
 use std::{
     future::Future,
+    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, Condvar, Mutex,
@@ -41,6 +42,7 @@ pub(crate) struct Shared {
     pub(crate) operations: operations::Registry,
     pub(crate) authoring: crate::authoring::Registry,
     pub(crate) tasks: tasks::PreparedTasks,
+    pub(crate) recipes: Option<crate::authoring::RecipeStore>,
     pub(crate) operational: crate::operational::Log,
 }
 /// One application owner; dropping a client view never closes this owner.
@@ -54,6 +56,7 @@ pub struct ServiceBuilder {
     runtime: RuntimeBuilder,
     retention: OperationRetention,
     authoring: crate::authoring::AuthoringLimits,
+    recipes: Option<(PathBuf, crate::authoring::RecipeStoreLimits)>,
     max_collected_runs: usize,
     operational: crate::operational::Log,
 }
@@ -67,6 +70,7 @@ impl Default for ServiceBuilder {
             }),
             retention: OperationRetention::default(),
             authoring: crate::authoring::AuthoringLimits::default(),
+            recipes: None,
             max_collected_runs: 256,
             operational: crate::operational::Log::default(),
         }
@@ -89,6 +93,15 @@ impl ServiceBuilder {
         self.authoring = limits;
         self
     }
+    /// Explicit durable recipe store. Its parent directory must already exist.
+    pub fn recipe_store(
+        mut self,
+        path: impl Into<PathBuf>,
+        limits: crate::authoring::RecipeStoreLimits,
+    ) -> Self {
+        self.recipes = Some((path.into(), limits));
+        self
+    }
     pub fn max_collected_runs(mut self, limit: usize) -> Self {
         self.max_collected_runs = limit;
         self
@@ -98,6 +111,10 @@ impl ServiceBuilder {
     }
     pub fn build_blocking(self) -> Result<Service> {
         let retention = self.retention.validate()?;
+        let recipes = self
+            .recipes
+            .map(|(path, limits)| crate::authoring::RecipeStore::open(path, limits))
+            .transpose()?;
         let runtime = self.runtime.build()?;
         runtime.set_operational(self.operational.clone());
         let (sender, receiver) = mpsc::channel();
@@ -121,6 +138,7 @@ impl ServiceBuilder {
             operations: operations::Registry::new(id, retention),
             authoring,
             tasks: tasks::PreparedTasks::new(self.authoring),
+            recipes,
             operational: self.operational,
         });
         let worker_shared = Arc::clone(&shared);

@@ -1,9 +1,12 @@
-//! Version 1 ephemeral task-authoring boundary for authenticated adapters.
+//! Version 1 task-authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
-//! No transport, command-key deduplication, durable acknowledgement or inference.
+//! Only SaveTaskRecipe has durable scoped-key replay; other commands are ephemeral.
 use super::{Client, OperationId, TaskReference, TaskSnapshot};
 use crate::{
-    authoring::{DraftRef, RevisionRef, TaskDefinition, TaskEdit, ValidationReport},
+    authoring::{
+        DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, TaskDefinition, TaskEdit, TaskRecipe,
+        ValidationReport,
+    },
     control::ControlError,
     runtime::text::ServiceError,
     service::{CancelStatus, OperationKind, OperationState, RetainedValue, TerminalState},
@@ -25,6 +28,7 @@ pub struct Grants {
 pub struct AdapterClient {
     client: Client,
     grants: Grants,
+    command_scope: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +54,14 @@ pub struct Capabilities {
     pub operation_ttl_millis: u64,
     pub prepared_max_count: usize,
     pub prepared_max_bytes: usize,
+    pub recipe_store: Option<RecipeStoreInfo>,
+    pub durable_commands: Vec<DurableCommand>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DurableCommand {
+    SaveTaskRecipe,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -63,6 +75,9 @@ pub enum Query {
     Operation { id: OperationId },
     Task { reference: TaskReference },
     Tasks,
+    SavedRecipes,
+    SavedRecipe { reference: RecipeRef },
+    SavedCommand { key: String },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -74,13 +89,20 @@ pub enum QueryResult {
     Operation(TaskOperation),
     Task(TaskSnapshot),
     Tasks(Vec<TaskSnapshot>),
+    SavedRecipes(Vec<RecipeRef>),
+    SavedRecipe(TaskRecipe),
+    SavedCommand(RecipeRef),
 }
 
 /// Every mutation is checked against the immutable view before native dispatch.
-/// Repeating a command is a fresh invocation; there is no deduplication key.
+/// Only SaveTaskRecipe replays a scoped key; other commands are fresh invocations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    SaveTaskRecipe {
+        key: String,
+        recipe: TaskRecipe,
+    },
     CreateDraft {
         definition: TaskDefinition,
     },
@@ -113,6 +135,7 @@ pub enum Command {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum CommandResult {
+    SavedRecipe(RecipeRef),
     Draft(DraftRef),
     Revision(RevisionRef),
     Removed,
@@ -168,7 +191,14 @@ pub type Result<T> = std::result::Result<T, ErrorInfo>;
 
 impl AdapterClient {
     pub(super) fn new(client: Client, grants: Grants) -> Self {
-        Self { client, grants }
+        Self::new_scoped(client, grants, "service".into())
+    }
+    pub(super) fn new_scoped(client: Client, grants: Grants, command_scope: String) -> Self {
+        Self {
+            client,
+            grants,
+            command_scope,
+        }
     }
     pub fn grants(&self) -> Grants {
         self.grants
@@ -178,6 +208,19 @@ impl AdapterClient {
             let authoring = self.client.shared.authoring.limits();
             let operations = self.client.shared.operations.retention();
             let prepared = self.client.shared.tasks.limits();
+            let recipe_store = self
+                .client
+                .shared
+                .recipes
+                .as_ref()
+                .map(|store| store.info())
+                .transpose()
+                .map_err(|error| self.error(error, None))?;
+            let durable_commands = if recipe_store.is_some() {
+                vec![DurableCommand::SaveTaskRecipe]
+            } else {
+                Vec::new()
+            };
             return Ok(QueryResult::Capabilities(Capabilities {
                 version: 1,
                 service_id: self.client.shared.id,
@@ -192,11 +235,34 @@ impl AdapterClient {
                 operation_ttl_millis: u64::try_from(operations.ttl.as_millis()).unwrap_or(u64::MAX),
                 prepared_max_count: prepared.max_count,
                 prepared_max_bytes: prepared.max_bytes,
+                recipe_store,
+                durable_commands,
             }));
         }
         self.require(self.grants.observe)?;
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            Query::SavedRecipes => self
+                .client
+                .recipes()
+                .list()
+                .map(QueryResult::SavedRecipes)
+                .map_err(|error| self.error(error, None)),
+            Query::SavedRecipe { reference } => {
+                self.require(self.grants.private_details)?;
+                self.client
+                    .recipes()
+                    .get(reference)
+                    .map(QueryResult::SavedRecipe)
+                    .map_err(|error| self.error(error, None))
+            }
+            Query::SavedCommand { key } => self
+                .client
+                .recipes_in(&self.command_scope)
+                .lookup(&key)
+                .map(QueryResult::SavedCommand)
+                .map_err(|error| self.error(error, None)),
+
             Query::Draft { reference } => {
                 self.require(self.grants.private_details)?;
                 self.client
@@ -251,6 +317,12 @@ impl AdapterClient {
         }
         let drafts = self.client.drafts();
         let result = match command {
+            Command::SaveTaskRecipe { key, recipe } => self
+                .client
+                .recipes_in(&self.command_scope)
+                .save(&key, recipe)
+                .map(CommandResult::SavedRecipe),
+
             Command::CreateDraft { definition } => {
                 drafts.create(definition).map(CommandResult::Draft)
             }

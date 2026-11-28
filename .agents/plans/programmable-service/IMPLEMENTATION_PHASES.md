@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; first PS-F2 serial-task/adapter unit implemented; remaining F2 contracts, records and observation precede PS-F3 live ownership
+Status: PS-F1 accepted; PS-F2 serial-task/adapters and durable recipe replay implemented; remaining F2 contracts, physical command recovery and observation precede PS-F3 live ownership
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -173,9 +173,11 @@ The cold atomic route-set transaction is the F1 consumer. Sequential live regist
 reuse Config/PipelinePatch and exact loaded-model bindings. Native preparation,
 retained task lookup/list/forget and RunBuilder use the original engine plan and
 receipts. The restricted Client exposes owned version-1 authoring/preparation
-commands, observations, safe errors and service-wide grants. These records are
-ephemeral; capabilities explicitly report no command deduplication. Model/mapping
-authoring, actual closed-region qualification, durable command/restart records,
+commands, observations, safe errors and service-wide grants. Optional portable
+task recipes now persist with scoped keyed replay in a bounded atomic store;
+reopening requires explicit fresh model bindings before preparation. Only
+SaveTaskRecipe advertises durable deduplication. Model/mapping authoring, actual
+closed-region qualification, durable physical commands/domain recovery,
 resource/observation extensions and the remaining exit conditions below stay open.
 Prepared plans do not yet pin every later-stage model owner; that F3 requirement
 is unchanged.

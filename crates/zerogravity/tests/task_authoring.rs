@@ -9,7 +9,7 @@ use std::{
 };
 use zerogravity::{
     Service,
-    authoring::{TaskBinding, TaskDefinition, TaskEdit},
+    authoring::{RecipeRef, TaskBinding, TaskEdit, TaskRecipe},
     client::{
         ModelReference, RunResult, TaskSnapshot, UsageScope,
         adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
@@ -44,10 +44,118 @@ struct Evidence {
     retired: String,
 }
 
+struct RecipeDirectory(std::path::PathBuf);
+impl Drop for RecipeDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn review_graph() -> TestResult<pipelines::Config> {
+    let graph = pipelines::parse_document(
+        br#"
+schema: zerogravity.pipeline.v1
+model:
+  - id: writer
+    target: qwen3.5-0.8b
+  - id: reviewer
+    target: qwen3.5-0.8b
+pipeline:
+  - name: review
+    input: text
+    output: text
+    step:
+      - id: draft
+        kind: llm
+        model: writer
+      - id: review
+        kind: llm
+        model: reviewer
+    link:
+      - from: input.value
+        to: draft.text
+      - from: draft.text
+        to: review.text
+      - from: review.text
+        to: output.value
+"#,
+    )?
+    .check()?
+    .config;
+    Ok(graph)
+}
+fn save_then_close(path: std::path::PathBuf, recipe: TaskRecipe) -> TestResult<RecipeRef> {
+    let service = Service::builder()
+        .recipe_store(path, Default::default())
+        .build_blocking()?;
+    let result = (|| -> TestResult<RecipeRef> {
+        let client = service.client();
+        let adapter = client.restricted(Grants {
+            author: true,
+            ..Default::default()
+        });
+        let command = Command::SaveTaskRecipe {
+            key: "review-v1".into(),
+            recipe,
+        };
+        let command: Command = serde_json::from_slice(&serde_json::to_vec(&command)?)?;
+        let CommandResult::SavedRecipe(reference) = adapter.command(command.clone())? else {
+            return Err(unexpected(
+                "recipe save did not return its durable reference",
+            ));
+        };
+        let CommandResult::SavedRecipe(replayed) = adapter.command(command)? else {
+            return Err(unexpected(
+                "recipe replay did not return its original result",
+            ));
+        };
+        if reference != replayed {
+            return Err(unexpected("same command key created another recipe"));
+        }
+        Ok(reference)
+    })();
+    let cleanup = service.shutdown_blocking();
+    let reference = result?;
+    cleanup?;
+    Ok(reference)
+}
+
 #[test]
 #[ignore = "existing authorized local Qwen 0.8B GGUF; run alone; no download"]
 fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
-    let service = Service::embedded_blocking().unwrap();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = RecipeDirectory(
+        std::env::temp_dir().join(format!("zg-task-recipes-{}-{nonce}", std::process::id())),
+    );
+    std::fs::create_dir(&directory.0).unwrap();
+    let path = directory.0.join("recipes.json");
+    let graph = review_graph().unwrap();
+    let mut initial = graph.clone();
+    initial.pipelines[0].steps.truncate(1);
+    initial.pipelines[0].links = vec![
+        pipelines::PipelineEdge {
+            from: "input.value".into(),
+            to: "draft.text".into(),
+        },
+        pipelines::PipelineEdge {
+            from: "draft.text".into(),
+            to: "output.value".into(),
+        },
+    ];
+    let saved = save_then_close(
+        path.clone(),
+        TaskRecipe {
+            graph: initial,
+            pipeline: "review".into(),
+        },
+    )
+    .unwrap();
+    let service = Service::builder()
+        .recipe_store(path, Default::default())
+        .build_blocking()
+        .unwrap();
     let client = service.client();
     let result = (|| -> TestResult<Evidence> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -81,69 +189,44 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
         }
         let model = models.remove(0);
         let reference = model.reference();
-        let graph = pipelines::parse_document(
-            br#"
-schema: zerogravity.pipeline.v1
-model:
-  - id: writer
-    target: qwen3.5-0.8b
-  - id: reviewer
-    target: qwen3.5-0.8b
-pipeline:
-  - name: review
-    input: text
-    output: text
-    step:
-      - id: draft
-        kind: llm
-        model: writer
-      - id: review
-        kind: llm
-        model: reviewer
-    link:
-      - from: input.value
-        to: draft.text
-      - from: draft.text
-        to: review.text
-      - from: review.text
-        to: output.value
-"#,
-        )?
-        .check()?
-        .config;
-        let mut initial = graph.clone();
-        initial.pipelines[0].steps.truncate(1);
-        initial.pipelines[0].links = vec![
-            pipelines::PipelineEdge {
-                from: "input.value".into(),
-                to: "draft.text".into(),
-            },
-            pipelines::PipelineEdge {
-                from: "draft.text".into(),
-                to: "output.value".into(),
-            },
-        ];
         let adapter = client.restricted(Grants {
             observe: true,
             author: true,
             prepare: true,
             private_details: false,
         });
+        let reader = client.restricted(Grants {
+            observe: true,
+            private_details: true,
+            ..Default::default()
+        });
+        let QueryResult::SavedRecipe(recipe) =
+            reader.query(Query::SavedRecipe { reference: saved })?
+        else {
+            return Err(unexpected("reopened store did not recover the recipe"));
+        };
+        let QueryResult::SavedCommand(replayed) = reader.query(Query::SavedCommand {
+            key: "review-v1".into(),
+        })?
+        else {
+            return Err(unexpected(
+                "reopened store did not recover the command result",
+            ));
+        };
+        if saved != replayed {
+            return Err(unexpected("reopened command changed its result"));
+        }
         let create = Command::CreateDraft {
-            definition: TaskDefinition {
-                graph: initial,
-                pipeline: "review".into(),
-                bindings: vec![
-                    TaskBinding {
-                        model: "writer".into(),
-                        reference: reference.clone(),
-                    },
-                    TaskBinding {
-                        model: "reviewer".into(),
-                        reference: reference.clone(),
-                    },
-                ],
-            },
+            definition: recipe.bind(vec![
+                TaskBinding {
+                    model: "writer".into(),
+                    reference: reference.clone(),
+                },
+                TaskBinding {
+                    model: "reviewer".into(),
+                    reference: reference.clone(),
+                },
+            ]),
         };
         let create: Command = serde_json::from_slice(&serde_json::to_vec(&create)?)?;
         let response: CommandResult =

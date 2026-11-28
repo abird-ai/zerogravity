@@ -225,6 +225,8 @@ fn grants_deny_before_mutation_and_private_inspection_is_separate() {
     assert_eq!(capabilities.authoring_max_count, 2);
     assert_eq!(capabilities.durability, Durability::Ephemeral);
     assert!(!capabilities.command_deduplication);
+    assert!(capabilities.recipe_store.is_none());
+    assert!(capabilities.durable_commands.is_empty());
     service.shutdown_blocking().unwrap();
 }
 
@@ -305,4 +307,162 @@ fn operation_queries_and_cancellation_cannot_access_other_native_kinds_or_servic
     assert!(foreign.command(Command::CancelOperation { id }).is_err());
     foreign_service.shutdown_blocking().unwrap();
     service.shutdown_blocking().unwrap();
+}
+
+#[test]
+fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
+    use crate::authoring::RecipeStoreLimits;
+    struct StoreDirectory(std::path::PathBuf);
+    impl Drop for StoreDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let directory = std::env::temp_dir().join(format!(
+        "zerogravity-adapter-recipes-{}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let directory = StoreDirectory(directory);
+    let path = directory.0.join("recipes.json");
+    let limits = RecipeStoreLimits::default();
+    let service = Service::builder()
+        .recipe_store(path.clone(), limits)
+        .build_blocking()
+        .unwrap();
+    let client = service.client();
+    let recipe = definition(client.shared.id).recipe();
+    let command = Command::SaveTaskRecipe {
+        key: "save-chat".into(),
+        recipe: recipe.clone(),
+    };
+    let denied = client.restricted_scoped(
+        Grants {
+            observe: true,
+            ..Default::default()
+        },
+        "alpha",
+    );
+    assert_eq!(
+        denied.command(command.clone()).unwrap_err().code.as_ref(),
+        "permission_denied"
+    );
+    assert!(client.recipes().list().unwrap().is_empty());
+    let grants = Grants {
+        author: true,
+        observe: true,
+        ..Default::default()
+    };
+    let alpha = client.restricted_scoped(grants, "alpha");
+    let CommandResult::SavedRecipe(first) = alpha.command(command.clone()).unwrap() else {
+        panic!("saved recipe")
+    };
+    let CommandResult::SavedRecipe(replay) = alpha.command(command.clone()).unwrap() else {
+        panic!("saved recipe")
+    };
+    assert_eq!(first, replay);
+    assert_eq!(
+        denied.command(command).unwrap_err().code.as_ref(),
+        "permission_denied"
+    );
+    assert_eq!(
+        alpha
+            .query(Query::SavedRecipe { reference: first })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    let QueryResult::SavedCommand(found) = alpha
+        .query(Query::SavedCommand {
+            key: "save-chat".into(),
+        })
+        .unwrap()
+    else {
+        panic!("command lookup")
+    };
+    assert_eq!(found, first);
+    let mut changed = recipe.clone();
+    changed.graph.models[0].target = "qwen3.5-2b".into();
+    assert!(
+        alpha
+            .command(Command::SaveTaskRecipe {
+                key: "save-chat".into(),
+                recipe: changed.clone()
+            })
+            .is_err()
+    );
+    let beta = client.restricted_scoped(grants, "beta");
+    let CommandResult::SavedRecipe(second) = beta
+        .command(Command::SaveTaskRecipe {
+            key: "save-chat".into(),
+            recipe: changed,
+        })
+        .unwrap()
+    else {
+        panic!("saved recipe")
+    };
+    assert_ne!(first, second);
+    let QueryResult::SavedRecipes(all) = alpha.query(Query::SavedRecipes).unwrap() else {
+        panic!("saved recipes")
+    };
+    assert_eq!(all.len(), 2); // Namespaces do not provide tenant isolation.
+    let QueryResult::Capabilities(capabilities) = alpha.query(Query::Capabilities).unwrap() else {
+        panic!("capabilities")
+    };
+    assert_eq!(capabilities.recipe_store.unwrap().entries, 2);
+    assert_eq!(
+        capabilities.durable_commands,
+        [DurableCommand::SaveTaskRecipe]
+    );
+    assert_eq!(capabilities.durability, Durability::Ephemeral);
+    assert!(!capabilities.command_deduplication);
+    service.shutdown_blocking().unwrap();
+    let reopened = Service::builder()
+        .recipe_store(path, limits)
+        .build_blocking()
+        .unwrap();
+    let client = reopened.client();
+    let detailed = client.restricted_scoped(
+        Grants {
+            observe: true,
+            private_details: true,
+            ..Default::default()
+        },
+        "alpha",
+    );
+    let QueryResult::SavedRecipe(restored) = detailed
+        .query(Query::SavedRecipe { reference: first })
+        .unwrap()
+    else {
+        panic!("saved recipe")
+    };
+    assert_eq!(
+        serde_json::to_value(restored).unwrap(),
+        serde_json::to_value(recipe).unwrap()
+    );
+    let QueryResult::SavedCommand(found) = detailed
+        .query(Query::SavedCommand {
+            key: "save-chat".into(),
+        })
+        .unwrap()
+    else {
+        panic!("command lookup")
+    };
+    assert_eq!(found, first);
+    assert!(
+        detailed
+            .command(Command::SaveTaskRecipe {
+                key: "save-chat".into(),
+                recipe: definition(client.shared.id).recipe()
+            })
+            .is_err()
+    );
+    reopened.shutdown_blocking().unwrap();
 }

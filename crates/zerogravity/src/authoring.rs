@@ -1,4 +1,4 @@
-//! Ephemeral serial-task recipes over the existing pipeline definition.
+//! Serial-task authoring over the existing pipeline definition.
 //! Validation grants no source access, registration, execution or resource permit.
 use crate::{
     client::ModelReference,
@@ -8,6 +8,10 @@ use crate::{
     runtime::text::ServiceError,
     service::Result,
 };
+mod recipes;
+pub(crate) use recipes::RecipeStore;
+pub use recipes::{RecipeRef, RecipeStoreInfo, RecipeStoreLimits, StoreId};
+
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
@@ -96,28 +100,57 @@ impl Default for AuthoringLimits {
         }
     }
 }
+/// Portable task structure. Required binding slots are the declared model IDs;
+/// loading a recipe never restores a registration or source permission.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRecipe {
+    pub graph: Config,
+    pub pipeline: String,
+}
+impl TaskRecipe {
+    pub fn validate(&self) -> Result<usize> {
+        validate_graph(&self.graph, &self.pipeline)
+    }
+    /// Supply fresh exact registrations; ordinary draft creation checks them.
+    pub fn bind(self, bindings: Vec<TaskBinding>) -> TaskDefinition {
+        TaskDefinition {
+            graph: self.graph,
+            pipeline: self.pipeline,
+            bindings,
+        }
+    }
+}
+fn validate_graph(graph: &Config, pipeline: &str) -> Result<usize> {
+    if graph.models.iter().any(|model| {
+        model.source.is_some()
+            || model.model_config.is_some()
+            || model.tokenizer.is_some()
+            || model.snapshot.is_some()
+            || model.native_artifacts.is_some()
+    }) {
+        return Err(refusal(
+            422,
+            "unsupported_task_definition",
+            "loaded-owner task recipes cannot contain unresolved source declarations",
+        ));
+    }
+    Ok(graph
+        .language_chain(pipeline)
+        .map_err(definition_error)?
+        .len())
+}
 impl TaskDefinition {
+    pub fn recipe(&self) -> TaskRecipe {
+        TaskRecipe {
+            graph: self.graph.clone(),
+            pipeline: self.pipeline.clone(),
+        }
+    }
     /// Pure checking of the supported serial task and declared exact bindings.
     /// Registration liveness is checked separately by original preparation.
     pub fn validate(&self, service_id: u64) -> Result<ValidationReport> {
-        if self.graph.models.iter().any(|model| {
-            model.source.is_some()
-                || model.model_config.is_some()
-                || model.tokenizer.is_some()
-                || model.snapshot.is_some()
-                || model.native_artifacts.is_some()
-        }) {
-            return Err(refusal(
-                422,
-                "unsupported_task_definition",
-                "loaded-owner task recipes cannot contain unresolved source declarations",
-            ));
-        }
-        let stages = self
-            .graph
-            .language_chain(&self.pipeline)
-            .map_err(definition_error)?
-            .len();
+        let stages = validate_graph(&self.graph, &self.pipeline)?;
         if self.bindings.len() != self.graph.models.len() {
             return Err(invalid_bindings());
         }
