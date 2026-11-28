@@ -245,7 +245,8 @@ fn legacy_task_records_replay_without_rewrite_and_migrate_only_on_successful_app
     assert_eq!(store.save("owner", "legacy", recipe()).unwrap(), first);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
-    assert_eq!(migrated["version"], 2);
+    assert_eq!(migrated["version"], 3);
+    assert_eq!(migrated["preparations"], serde_json::json!([]));
     assert_eq!(migrated["entries"][0]["recipe"]["kind"], "task");
     assert!(migrated["entries"][0].get("submitted").is_none());
     drop(store);
@@ -475,4 +476,280 @@ fn mixed_recipe_bytes_and_submitted_intent_corruption_fail_closed() {
             "invalid_recipe_store"
         );
     }
+}
+
+#[test]
+fn version_two_reads_without_rewrite_and_rejects_future_fields() {
+    let temp = Temp::new();
+    let store_id = [5; 16];
+    let legacy = serde_json::json!({
+        "version": 2, "store_id": store_id,
+        "entries": [{"scope": "owner", "key": "old", "id": 1,
+            "recipe": {"kind": "task", "value": recipe()}}],
+    });
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(temp.file(), &bytes).unwrap();
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    assert_eq!(
+        store.save("owner", "old", recipe()).unwrap(),
+        RecipeRef { store_id, id: 1 }
+    );
+    assert_eq!(fs::read(temp.file()).unwrap(), bytes);
+    let mut future = legacy;
+    future["preparations"] = serde_json::json!([]);
+    fs::write(temp.file(), serde_json::to_vec(&future).unwrap()).unwrap();
+    assert_eq!(code(store.info()), "invalid_recipe_store");
+    fs::write(temp.file(), bytes).unwrap();
+    store.save("owner", "new", recipe()).unwrap();
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    assert_eq!(migrated["version"], 3);
+    assert_eq!(migrated["preparations"], serde_json::json!([]));
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn operation(service: u64, sequence: u64) -> OperationId {
+    serde_json::from_value(serde_json::json!({"service": service, "sequence": sequence})).unwrap()
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn preparation_acceptance_deduplicates_before_native_resolution_and_shares_bounds() {
+    let temp = Temp::new();
+    let limits = RecipeStoreLimits {
+        max_count: 2,
+        ..Default::default()
+    };
+    let a = Arc::new(RecipeStore::open(temp.file(), limits).unwrap());
+    let b = Arc::new(RecipeStore::open(temp.file(), limits).unwrap());
+    let resolves = Arc::new(AtomicU64::new(0));
+    let submitted = RevisionRef {
+        service_id: 81,
+        id: 2,
+    };
+    let mut joins = Vec::new();
+    for store in [Arc::clone(&a), Arc::clone(&b)] {
+        let resolves = Arc::clone(&resolves);
+        joins.push(std::thread::spawn(move || {
+            store
+                .accept_preparation("owner", "prepare", submitted, || {
+                    resolves.fetch_add(1, Ordering::Relaxed);
+                    Ok((operation(81, 1), mapping_recipe(), 7usize))
+                })
+                .unwrap()
+        }));
+    }
+    let first = joins.remove(0).join().unwrap();
+    let second = joins.remove(0).join().unwrap();
+    assert_eq!(resolves.load(Ordering::Relaxed), 1);
+    assert_eq!(first.0, second.0);
+    assert_eq!(
+        usize::from(first.1.is_some()) + usize::from(second.1.is_some()),
+        1
+    );
+    let record = first.0;
+    assert!(matches!(record.state, PreparationState::Accepted));
+    assert_eq!(a.preparation_lookup("owner", "prepare").unwrap(), record);
+    assert_eq!(
+        code(a.save("owner", "prepare", recipe())),
+        "command_conflict"
+    );
+    let changed = RevisionRef {
+        service_id: 82,
+        ..submitted
+    };
+    assert_eq!(
+        code(
+            a.accept_preparation::<()>("owner", "prepare", changed, || panic!("conflict resolved"))
+        ),
+        "command_conflict"
+    );
+    a.save("owner", "recipe", recipe()).unwrap();
+    assert_eq!(a.info().unwrap().entries, 2);
+    assert_eq!(
+        code(
+            a.accept_preparation::<()>("owner", "recipe", submitted, || panic!(
+                "recipe key resolved"
+            ))
+        ),
+        "command_conflict"
+    );
+    assert_eq!(
+        code(
+            a.accept_preparation::<()>("owner", "full", submitted, || panic!(
+                "full store resolved"
+            ))
+        ),
+        "authoring_capacity"
+    );
+    drop((a, b));
+    let reopened = RecipeStore::open(temp.file(), limits).unwrap();
+    let (replayed, native) = reopened
+        .accept_preparation::<()>("owner", "prepare", submitted, || {
+            panic!("restart replay resolved")
+        })
+        .unwrap();
+    assert_eq!(replayed, record);
+    assert!(native.is_none());
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn preparation_dispatch_and_interruption_are_atomic_and_terminals_immutable() {
+    use crate::service::PreparationFailure;
+    let temp = Temp::new();
+    let a = Arc::new(RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap());
+    let b = Arc::new(RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap());
+    let submitted = RevisionRef {
+        service_id: 91,
+        id: 3,
+    };
+    let op = operation(91, 1);
+    assert!(a.preparations().unwrap().is_empty());
+    assert_eq!(
+        code(a.preparation_get(PreparationRef {
+            store_id: a.info().unwrap().store_id,
+            id: 1,
+        })),
+        "preparation_not_found"
+    );
+    let (record, _) = a
+        .accept_preparation("owner", "race", submitted, || {
+            Ok((op, mapping_recipe(), ()))
+        })
+        .unwrap();
+    let reference = record.reference;
+    let starter = {
+        let a = Arc::clone(&a);
+        std::thread::spawn(move || a.start_preparation(reference, op).unwrap())
+    };
+    let interrupter = {
+        let b = Arc::clone(&b);
+        std::thread::spawn(move || b.interrupt_preparation(reference).unwrap())
+    };
+    let started = starter.join().unwrap();
+    let interrupted = interrupter.join().unwrap();
+    assert_eq!(
+        matches!(interrupted.state, PreparationState::Started),
+        started
+    );
+    if started {
+        assert_eq!(
+            code(a.start_preparation(reference, op)),
+            "preparation_state_conflict"
+        );
+        let failed = PreparationState::Failed(PreparationFailure::PreparationFailed);
+        let terminal = a.finish_preparation(reference, op, failed.clone()).unwrap();
+        assert_eq!(
+            a.finish_preparation(reference, op, failed).unwrap(),
+            terminal
+        );
+        assert_eq!(
+            code(a.finish_preparation(
+                reference,
+                op,
+                PreparationState::Failed(PreparationFailure::Cancelled)
+            )),
+            "preparation_state_conflict"
+        );
+        assert_eq!(b.interrupt_preparation(reference).unwrap(), terminal);
+    } else {
+        assert!(matches!(interrupted.state, PreparationState::Interrupted));
+        assert!(!a.start_preparation(reference, op).unwrap());
+        assert_eq!(
+            code(a.finish_preparation(
+                reference,
+                op,
+                PreparationState::Failed(PreparationFailure::PreparationFailed)
+            )),
+            "preparation_state_conflict"
+        );
+    }
+    assert_eq!(
+        code(a.start_preparation(reference, operation(92, 1))),
+        "preparation_state_conflict"
+    );
+    let (pending, _) = a
+        .accept_preparation("owner", "pending", submitted, || {
+            Ok((operation(91, 2), mapping_recipe(), ()))
+        })
+        .unwrap();
+    assert!(
+        a.start_preparation(pending.reference, pending.operation)
+            .unwrap()
+    );
+    let records = a.preparations().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0], a.preparation_get(reference).unwrap());
+    assert_eq!(records[1].reference, pending.reference);
+    assert!(matches!(records[1].state, PreparationState::Started));
+    let reopened = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    assert_eq!(reopened.preparations().unwrap(), records);
+    let mut corrupt: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    corrupt["preparations"][0]["record"]["operation"]["service"] = 92.into();
+    fs::write(temp.file(), serde_json::to_vec(&corrupt).unwrap()).unwrap();
+    assert_eq!(code(a.preparation_get(reference)), "invalid_recipe_store");
+    assert_eq!(code(a.preparations()), "invalid_recipe_store");
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn recipe_appends_preserve_preparation_terminal_headroom() {
+    use crate::service::PreparationFailure;
+    let temp = Temp::new();
+    let limits = RecipeStoreLimits {
+        max_bytes: 6000,
+        ..Default::default()
+    };
+    let store = RecipeStore::open(temp.file(), limits).unwrap();
+    let op = operation(101, 1);
+    let submitted = RevisionRef {
+        service_id: 101,
+        id: 4,
+    };
+    let (record, _) = store
+        .accept_preparation("owner", "prepare", submitted, || {
+            Ok((op, mapping_recipe(), ()))
+        })
+        .unwrap();
+    let mut saved = 0;
+    for index in 0..64 {
+        match store.save("owner", &format!("recipe-{index}"), recipe()) {
+            Ok(_) => saved += 1,
+            Err(error) => {
+                assert_eq!(error.into_service().code, "authoring_capacity");
+                break;
+            }
+        }
+    }
+    assert!(saved > 0);
+    assert!(
+        fs::metadata(temp.file()).unwrap().len() as usize + PREPARATION_RESERVE <= limits.max_bytes
+    );
+    assert!(store.start_preparation(record.reference, op).unwrap());
+    let terminal = store
+        .finish_preparation(
+            record.reference,
+            op,
+            PreparationState::Failed(PreparationFailure::PreparationFailed),
+        )
+        .unwrap();
+    assert!(matches!(terminal.state, PreparationState::Failed(_)));
+    store.save("owner", "after-terminal", recipe()).unwrap();
+    assert!(fs::metadata(temp.file()).unwrap().len() as usize <= limits.max_bytes);
+}
+
+#[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+#[test]
+fn unsupported_build_accepts_only_empty_preparation_journals() {
+    let temp = Temp::new();
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    assert_eq!(state["version"], 3);
+    assert_eq!(state["preparations"], serde_json::json!([]));
+    state["preparations"] = serde_json::json!([{}]);
+    fs::write(temp.file(), serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(code(store.info()), "invalid_recipe_store");
 }

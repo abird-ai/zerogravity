@@ -15,6 +15,12 @@ use std::{
 
 pub(crate) mod collector;
 mod operations;
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub(crate) mod preparations;
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub use preparations::{
+    PreparationFailure, PreparationRef, PreparationSnapshot, PreparationState, PreparationStatus,
+};
 pub(crate) mod tasks;
 pub use operations::{
     CancelStatus, ExpiryReason, OperationId, OperationKind, OperationPage, OperationRetention,
@@ -336,16 +342,69 @@ impl Shared {
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
         project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
     ) -> Operation<T> {
-        let completion = Arc::new(Completion::default());
+        self.submit_reserved_with(None, kind, work, project).0
+    }
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    pub(crate) fn reserve_recorded(
+        self: &Arc<Self>,
+        kind: OperationKind,
+    ) -> Result<ReservedOperation> {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut admission = self
             .admission
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut id = None;
+        if admission.closed {
+            return Err(closed());
+        }
+        if admission.busy {
+            return Err(ServiceError::new(
+                409,
+                "management_busy",
+                "another management operation is active",
+            )
+            .into());
+        }
+        let id = self.operations.reserve(kind, Arc::clone(&cancel))?;
+        admission.busy = true;
+        admission.active_cancel = Some(Arc::clone(&cancel));
+        Ok(ReservedOperation {
+            shared: Arc::clone(self),
+            id,
+            kind,
+            cancel,
+            armed: true,
+        })
+    }
+    fn submit_reserved_with<T: Send + 'static>(
+        self: &Arc<Self>,
+        reservation: Option<ReservedOperation>,
+        kind: Option<OperationKind>,
+        work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
+        project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
+    ) -> (Operation<T>, bool) {
+        let completion = Arc::new(Completion::default());
+        let cancel = reservation.as_ref().map_or_else(
+            || Arc::new(AtomicBool::new(false)),
+            |reservation| Arc::clone(&reservation.cancel),
+        );
+        debug_assert!(
+            reservation
+                .as_ref()
+                .is_none_or(|reservation| Some(reservation.kind) == kind)
+        );
+        let reserved = reservation.is_some();
+        let mut id = reservation.as_ref().map(|reservation| reservation.id);
+        let mut sent = false;
+        let mut admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let mut disconnected_event = None;
         let refused = if admission.closed {
             Some(closed())
+        } else if reserved {
+            None
         } else if admission.busy {
             Some(ControlError::Service(ServiceError::new(
                 409,
@@ -363,8 +422,21 @@ impl Shared {
         } else {
             None
         };
+        if let Some(mut reservation) = reservation {
+            reservation.armed = false;
+        }
         if let Some(error) = refused {
-            completion.publish(Err(error));
+            if reserved {
+                admission.busy = false;
+                admission.active_cancel = None;
+                if let Some(id) = id {
+                    let native = Arc::new(error);
+                    self.operations.finish(id, Err(Arc::clone(&native)));
+                    completion.publish(Err(ControlError::Shared(native)));
+                }
+            } else {
+                completion.publish(Err(error));
+            }
         } else {
             admission.busy = true;
             admission.active_cancel = Some(Arc::clone(&cancel));
@@ -463,6 +535,8 @@ impl Shared {
                 } else {
                     completion.publish(Err(error));
                 }
+            } else {
+                sent = true;
             }
         }
         drop(admission);
@@ -475,10 +549,69 @@ impl Shared {
                     success: false,
                 });
         }
-        Operation {
-            completion,
-            id,
-            cancel: Some(cancel),
+        (
+            Operation {
+                completion,
+                id,
+                cancel: Some(cancel),
+            },
+            sent,
+        )
+    }
+}
+/// Owns an admitted management slot until durable publication permits enqueue.
+pub(crate) struct ReservedOperation {
+    shared: Arc<Shared>,
+    id: OperationId,
+    kind: OperationKind,
+    cancel: Arc<AtomicBool>,
+    armed: bool,
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+impl ReservedOperation {
+    pub(crate) fn id(&self) -> OperationId {
+        self.id
+    }
+    pub(crate) fn submit<T: Send + 'static>(
+        self,
+        work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
+        project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
+    ) -> Result<Operation<T>> {
+        let shared = Arc::clone(&self.shared);
+        let kind = self.kind;
+        let (operation, sent) = shared.submit_reserved_with(Some(self), Some(kind), work, project);
+        if sent {
+            Ok(operation)
+        } else {
+            match operation.wait() {
+                Err(error) => Err(error),
+                Ok(_) => unreachable!("unsubmitted operation succeeded"),
+            }
+        }
+    }
+}
+impl Drop for ReservedOperation {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut admission = self
+                .shared
+                .admission
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            admission.busy = false;
+            admission.active_cancel = None;
+            drop(admission);
+            self.shared.operations.finish(
+                self.id,
+                Err(Arc::new(
+                    ServiceError::new(
+                        503,
+                        "preparation_not_dispatched",
+                        "durable preparation was not dispatched",
+                    )
+                    .into(),
+                )),
+            );
         }
     }
 }
@@ -735,5 +868,50 @@ mod tests {
             matches!(retained.as_ref(), ControlError::Core(crate::Error::InvalidInput(message)) if message == "exact native cause")
         );
         service.shutdown_blocking().unwrap();
+    }
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[test]
+    fn durable_reservation_blocks_admission_and_shutdown_refuses_unqueued_work() {
+        let mut service = Service::embedded_blocking().unwrap();
+        let shared = Arc::clone(&service.shared);
+        let reservation = shared
+            .reserve_recorded(OperationKind::PrepareMapping)
+            .unwrap();
+        let dropped_id = reservation.id();
+        let error = shared.submit(|_, _| Ok(())).wait().unwrap_err();
+        assert!(
+            matches!(error.original(), ControlError::Service(error) if error.code == "management_busy")
+        );
+        drop(reservation);
+        assert!(matches!(shared.operations.get(dropped_id).unwrap().state,
+            OperationState::Completed(result) if result.is_err()));
+        assert_eq!(shared.submit(|_, _| Ok(17)).wait().unwrap(), 17);
+
+        let reservation = shared
+            .reserve_recorded(OperationKind::PrepareMapping)
+            .unwrap();
+        let refused_id = reservation.id();
+        let shutdown = service.begin_shutdown().unwrap();
+        let executed = Arc::new(AtomicBool::new(false));
+        let effect = Arc::clone(&executed);
+        let error = reservation
+            .submit(
+                move |_, _| {
+                    effect.store(true, Ordering::Release);
+                    Ok(())
+                },
+                |_| RetainedValue::Done,
+            )
+            .err()
+            .expect("closed reservation refuses enqueue");
+        assert!(
+            matches!(error.original(), ControlError::Service(error) if error.code == "service_closed")
+        );
+        assert!(!executed.load(Ordering::Acquire));
+        assert!(!shared.admission.lock().unwrap().busy);
+        assert!(matches!(shared.operations.get(refused_id).unwrap().state,
+            OperationState::Completed(result) if result.is_err()));
+        shutdown.wait().unwrap();
+        service.join().unwrap();
     }
 }

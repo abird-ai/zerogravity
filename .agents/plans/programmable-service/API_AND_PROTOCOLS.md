@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 task/model/mapping authoring, inspection and durable recipes, CPU regions, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 accepted; F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,7 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Serial-task authoring and restricted owned adapter contracts are implemented as described below; broader capability/program accessors and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Task/model/mapping authoring, restricted adapters and bounded durability are implemented as described below; remaining capability/resource/checkpoint contracts remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
 
 ### Current serial-task authoring surface
 
@@ -55,14 +55,16 @@ with observation, authoring, preparation and private-detail grants fixed by the
 trusted embedder. Full recipe inspection needs private-detail access; safe
 preparation facts and errors do not. These grants are service-wide, not tenant
 identity isolation. The view exposes no native Client/runtime or execution handle.
-A preparation command returns an accepted OperationId; dropping its wait does
-not cancel preparation. Operation query/cancel is limited to task and supported
+An ordinary preparation command returns an accepted OperationId; dropping its wait
+does not cancel preparation. Explicit keyed CPU preparation returns durable attempt
+facts, as described below. Operation query/cancel is limited to task and supported
 mapping preparations.
 
 Capabilities report actual limits and keep the general command surface
-`Ephemeral` with `command_deduplication: false`. Drafts, revisions, preparations
-and managed outcomes remain process-local; callers discard those references
-across host restarts. Explicit portable recipe persistence is described below.
+`Ephemeral` with `command_deduplication: false`. Drafts, revisions, live preparations
+and ordinary managed outcomes remain process-local; callers discard those references
+across host restarts. Explicit recipe saves and keyed CPU preparation advertise their
+own durable capabilities; their retained records do not recreate live references.
 Full MCP transport, adapter inference, broader program/resource commands and
 durable physical command/epoch reconciliation remain later work.
 
@@ -319,23 +321,87 @@ restart reuse; it is reference isolation, never authorization or physical retire
 proof. Restore checks compatibility before publishing an authoring record;
 ordinary closed-region and provider admission still apply.
 
-Version 2 store entries tag Task/Model/Mapping and retain submitted intent. Legacy
-version 1 task stores open and replay without rewriting; only a successful append
-migrates them, preserving store identity, references and keys. All kinds share
-the same count/byte limits and publication transaction. Unsupported kinds fail closed.
+Version 3 retains tagged Task/Model/Mapping entries and preparation attempts. Legacy
+v1/v2 stores open and replay without rewriting; a successful mutation migrates them,
+preserving store identity, references and keys. All kinds share count/byte limits,
+one command-key namespace and the publication transaction. Unsupported kinds fail
+closed; builds without CPU preparation can read an empty preparation journal.
 `get_record(reference)` returns StoredRecipe for kind discovery; existing task
 `get` and typed `get_model/get_mapping` refuse wrong-kind references.
 
 Adapters expose SaveTaskRecipe/SaveModelRecipe/SaveMappingRecipe, SavedRecipes,
 SavedRecord, typed SavedRecipe/SavedModelRecipe/SavedMappingRecipe and SavedCommand.
 Save and replay require the current author grant; contents require observation plus
-private-detail grants. Configured-store capabilities list the supported save commands
-as durable; the general command surface remains Ephemeral. Wire adapters cannot
+private-detail grants. Configured-store capabilities list supported save commands and, on CPU/cache/Linux,
+PrepareMapping as durable; the general command surface remains Ephemeral. Wire adapters cannot
 construct source authority, restore a native program or submit raw tensor execution.
 
 Recipe recovery remains separate from execution recovery. Preparing a recovered
 recipe authenticates/binds current owners through the existing native path;
 it does not resume old sessions or prove that prior physical work retired.
+
+### Current durable CPU preparation surface
+
+On CPU/cache/Linux, the configured recipe store also retains explicit keyed mapping
+preparations. Ordinary `prepare_mapping` stays ephemeral and uses the same native
+preparation helper. The durable call returns a snapshot of acceptance/current state,
+not a completed RegionHandle:
+
+```rust
+let accepted = zg.prepare_mapping_keyed("rms-prepare-v1", mapping)?;
+let current = zg.preparation(accepted.reference)?;
+let replay = zg.prepare_mapping_keyed("rms-prepare-v1", mapping)?;
+// accepted.reference == replay.reference, regardless of later live-record deletion.
+
+// After reopening the same store:
+let history = zg.preparation_command("rms-prepare-v1")?;
+let attempts = zg.preparations()?; // bounded, acceptance order
+// current_region is present only while the original preparation is retained.
+// A fresh imported/restored mapping needs a new key to start another attempt.
+```
+
+`PreparationRef { store_id, id }` names one attempt; no separate attempt hierarchy.
+`PreparationSnapshot` contains its reference, `PreparationStatus`, and optional
+`current_operation/current_region`. Status is Accepted, Started, Succeeded with
+the original RegionSnapshot, Failed with a safe failure class, Interrupted, or
+CompletionUnknown. Historical success retains its original references as facts;
+only the optional current fields identify objects still available in this Service.
+Queries/listing never prepare, restore a native owner or replay an effect.
+
+Acceptance compares scope/key/kind/exact submitted RevisionRef before live lookup
+or management admission. New attempts capture the resolved MappingRecipe and pin
+the original native region/source owner, reserve the existing management slot and
+OperationId, then sync the accepted record before enqueue. A worker must atomically
+sync Accepted → Started before native preparation. Terminal publication precedes
+reporting successful completion; a failed terminal write leaves durable completion
+unknown. Native failure remains available through its original operation even when
+journal publication also fails. One key never dispatches a second attempt.
+
+`reconcile_preparation(reference)` atomically changes only Accepted → Interrupted;
+the same store lock prevents that attempt's worker from subsequently starting.
+Started attempts cannot be declared retired by another Service. Without an active
+original operation, they project CompletionUnknown until their original owner
+records a terminal. A different Service ID, process death or elapsed time grants
+no ResourceArbiter credit. Reconciliation does not cancel already-started work;
+the ordinary operation cancellation surface remains distinct.
+
+Recipes and attempts share the existing default 64 records / 4 MiB store. Each
+pending attempt reserves 4 KiB for bounded terminal publication; all writers retain
+that headroom. Reopening under a lower byte limit permits inspection when saved
+bytes fit; mutations must also fit pending terminal headroom. Terminal facts are
+immutable, keys never auto-evict, and exact replay
+remains valid after live-record deletion or operation expiry. Inventory spans the
+configured store; command namespaces do not create tenant isolation. Only private
+recipe APIs expose recipe contents. No index, extra journal or background poller
+is introduced; explicit cold operations perform synchronous filesystem I/O.
+
+Adapter `PrepareMappingKeyed` and `ReconcilePreparation` require the current
+prepare grant, including replay. `Preparation`, `PreparationCommand` and
+`Preparations` queries require observe and return the same safe snapshots.
+This initial consumer prepares the original CPU RMS region without device
+submission or neural-state publication. Success does not retire its source or
+prepared owner. Region execution, GPU domain recovery and resumable neural state
+retain their separate lifetimes and capability requirements.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |

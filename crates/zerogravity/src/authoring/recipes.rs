@@ -1,7 +1,11 @@
-//! Explicit cold durable recipe transactions; no model or execution restoration.
+//! Bounded durable recipes and preparation journals; no execution restoration.
 #[cfg(all(feature = "cache", target_os = "linux"))]
 use super::{MappingRecipe, ModelRecipe};
 use super::{RevisionRef, TaskRecipe, capacity, refusal};
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+use crate::service::{
+    OperationId, PreparationRef, PreparationState, preparations::PreparationRecord,
+};
 use crate::{atomic_file, control::ControlError, service::Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -78,6 +82,65 @@ struct State {
     version: u32,
     store_id: StoreId,
     entries: Vec<Entry>,
+    preparations: Vec<PreparationEntry>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateV2 {
+    version: u32,
+    store_id: StoreId,
+    entries: Vec<Entry>,
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreparationEntry {
+    scope: String,
+    key: String,
+    record: PreparationRecord,
+}
+// Empty journals remain readable without the native preparation capability.
+#[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+#[derive(Serialize, Deserialize)]
+enum PreparationEntry {}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+const PREPARATION_RESERVE: usize = 4096;
+impl State {
+    fn count(&self) -> usize {
+        self.entries.len().saturating_add(self.preparations.len())
+    }
+    fn preparation_key(&self, scope: &str, key: &str) -> bool {
+        #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+        {
+            self.preparations
+                .iter()
+                .any(|entry| entry.scope == scope && entry.key == key)
+        }
+        #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+        {
+            let _ = (scope, key);
+            false
+        }
+    }
+    fn reserved_bytes(&self) -> usize {
+        #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+        {
+            self.preparations
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.record.state,
+                        PreparationState::Accepted | PreparationState::Started
+                    )
+                })
+                .count()
+                .saturating_mul(PREPARATION_RESERVE)
+        }
+        #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+        {
+            0
+        }
+    }
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,11 +263,12 @@ impl RecipeStore {
                     ));
                 }
                 let state = State {
-                    version: 2,
+                    version: 3,
                     store_id,
                     entries: Vec::new(),
+                    preparations: Vec::new(),
                 };
-                let bytes = encode(&state, limits.max_bytes)?;
+                let bytes = encode_state(&state, limits.max_bytes)?;
                 atomic_file::publish(&path, false, &bytes, &lock).map_err(publication)?;
                 store_id
             }
@@ -274,7 +338,10 @@ impl RecipeStore {
                 id: entry.id,
             });
         }
-        if observed.state.entries.len() >= self.limits.max_count {
+        if observed.state.preparation_key(scope, key) {
+            return Err(command_conflict());
+        }
+        if observed.state.count() >= self.limits.max_count {
             return Err(capacity());
         }
         let id = u64::try_from(observed.state.entries.len())
@@ -290,7 +357,7 @@ impl RecipeStore {
         };
         entry.validate()?;
         observed.state.entries.push(entry);
-        let bytes = encode(&observed.state, self.limits.max_bytes)?;
+        let bytes = encode_state(&observed.state, self.limits.max_bytes)?;
         atomic_file::publish(&self.path, true, &bytes, &lock).map_err(publication)?;
         Ok(RecipeRef {
             store_id: self.store_id,
@@ -373,7 +440,7 @@ impl RecipeStore {
         sync(&observed.file, &lock)?;
         Ok(RecipeStoreInfo {
             store_id: self.store_id,
-            entries: observed.state.entries.len(),
+            entries: observed.state.count(),
             bytes: observed.bytes,
             limits: self.limits,
         })
@@ -398,6 +465,248 @@ impl RecipeStore {
         }
         Ok(observed)
     }
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+impl RecipeStore {
+    pub(crate) fn accept_preparation<N>(
+        &self,
+        scope: &str,
+        key: &str,
+        submitted: RevisionRef,
+        resolve: impl FnOnce() -> Result<(OperationId, MappingRecipe, N)>,
+    ) -> Result<(PreparationRecord, Option<N>)> {
+        check_key(scope, key)?;
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let mut observed = self.observe()?;
+        if let Some(entry) = observed
+            .state
+            .preparations
+            .iter()
+            .find(|entry| entry.scope == scope && entry.key == key)
+        {
+            if entry.record.submitted != submitted {
+                return Err(command_conflict());
+            }
+            preparation_sync(&observed.file, &lock)?;
+            return Ok((entry.record.clone(), None));
+        }
+        if observed
+            .state
+            .entries
+            .iter()
+            .any(|entry| entry.scope == scope && entry.key == key)
+        {
+            return Err(command_conflict());
+        }
+        if observed.state.count() >= self.limits.max_count {
+            return Err(capacity());
+        }
+        let id = u64::try_from(observed.state.preparations.len())
+            .ok()
+            .and_then(|id| id.checked_add(1))
+            .ok_or_else(|| {
+                refusal(
+                    500,
+                    "preparation_id_exhausted",
+                    "preparation sequence exhausted",
+                )
+            })?;
+        let (operation, recipe, native) = resolve()?;
+        let record = PreparationRecord {
+            reference: PreparationRef {
+                store_id: self.store_id,
+                id,
+            },
+            operation,
+            submitted,
+            recipe,
+            state: PreparationState::Accepted,
+        };
+        record.validate()?;
+        observed.state.preparations.push(PreparationEntry {
+            scope: scope.into(),
+            key: key.into(),
+            record: record.clone(),
+        });
+        let bytes = encode_state(&observed.state, self.limits.max_bytes)?;
+        atomic_file::publish(&self.path, true, &bytes, &lock).map_err(preparation_publication)?;
+        Ok((record, Some(native)))
+    }
+    pub(crate) fn preparation_get(&self, reference: PreparationRef) -> Result<PreparationRecord> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        let index = self.preparation_index(&observed.state, reference)?;
+        preparation_sync(&observed.file, &lock)?;
+        Ok(observed.state.preparations[index].record.clone())
+    }
+    pub(crate) fn preparation_lookup(&self, scope: &str, key: &str) -> Result<PreparationRecord> {
+        check_key(scope, key)?;
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        let entry = observed
+            .state
+            .preparations
+            .iter()
+            .find(|entry| entry.scope == scope && entry.key == key)
+            .ok_or_else(preparation_missing)?;
+        preparation_sync(&observed.file, &lock)?;
+        Ok(entry.record.clone())
+    }
+    pub(crate) fn preparations(&self) -> Result<Vec<PreparationRecord>> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        preparation_sync(&observed.file, &lock)?;
+        Ok(observed
+            .state
+            .preparations
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect())
+    }
+    /// A successful, synced transition is the sole permission to dispatch.
+    pub(crate) fn start_preparation(
+        &self,
+        reference: PreparationRef,
+        operation: OperationId,
+    ) -> Result<bool> {
+        let record = self.update_preparation(reference, |record| {
+            if record.operation != operation {
+                return Err(preparation_conflict());
+            }
+            match record.state {
+                PreparationState::Accepted => {
+                    record.state = PreparationState::Started;
+                    Ok(true)
+                }
+                PreparationState::Interrupted => Ok(false),
+                _ => Err(preparation_conflict()),
+            }
+        })?;
+        Ok(matches!(record.state, PreparationState::Started))
+    }
+    pub(crate) fn finish_preparation(
+        &self,
+        reference: PreparationRef,
+        operation: OperationId,
+        state: PreparationState,
+    ) -> Result<PreparationRecord> {
+        use crate::service::PreparationFailure;
+        if !matches!(
+            state,
+            PreparationState::Succeeded(_) | PreparationState::Failed(_)
+        ) {
+            return Err(preparation_conflict());
+        }
+        encode(&state, PREPARATION_RESERVE)?;
+        self.update_preparation(reference, |record| {
+            if record.operation != operation {
+                return Err(preparation_conflict());
+            }
+            if record.state == state {
+                return Ok(false);
+            }
+            let allowed = matches!(record.state, PreparationState::Started)
+                || (matches!(record.state, PreparationState::Accepted)
+                    && matches!(
+                        state,
+                        PreparationState::Failed(
+                            PreparationFailure::ManagementUnavailable
+                                | PreparationFailure::PublicationFailed
+                        )
+                    ));
+            if !allowed {
+                return Err(preparation_conflict());
+            }
+            record.state = state;
+            Ok(true)
+        })
+    }
+    /// CAS fencing: only an accepted attempt can become provably interrupted.
+    pub(crate) fn interrupt_preparation(
+        &self,
+        reference: PreparationRef,
+    ) -> Result<PreparationRecord> {
+        self.update_preparation(reference, |record| {
+            if matches!(record.state, PreparationState::Accepted) {
+                record.state = PreparationState::Interrupted;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+    fn preparation_index(&self, state: &State, reference: PreparationRef) -> Result<usize> {
+        if reference.store_id != self.store_id {
+            return Err(refusal(
+                409,
+                "wrong_recipe_store",
+                "preparation belongs to another durable store",
+            ));
+        }
+        state
+            .preparations
+            .iter()
+            .position(|entry| entry.record.reference == reference)
+            .ok_or_else(preparation_missing)
+    }
+    fn update_preparation(
+        &self,
+        reference: PreparationRef,
+        update: impl FnOnce(&mut PreparationRecord) -> Result<bool>,
+    ) -> Result<PreparationRecord> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let mut observed = self.observe()?;
+        let index = self.preparation_index(&observed.state, reference)?;
+        if !update(&mut observed.state.preparations[index].record)? {
+            preparation_sync(&observed.file, &lock)?;
+        } else {
+            observed.state.preparations[index].record.validate()?;
+            let bytes = encode_state(&observed.state, self.limits.max_bytes)?;
+            atomic_file::publish(&self.path, true, &bytes, &lock)
+                .map_err(preparation_publication)?;
+        }
+        Ok(observed.state.preparations[index].record.clone())
+    }
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn preparation_conflict() -> ControlError {
+    refusal(
+        409,
+        "preparation_state_conflict",
+        "preparation attempt or journal state conflicts",
+    )
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn preparation_missing() -> ControlError {
+    refusal(
+        404,
+        "preparation_not_found",
+        "durable preparation is unknown",
+    )
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn preparation_publication(error: atomic_file::PublicationError) -> ControlError {
+    match error {
+        atomic_file::PublicationError::Before(error) => error.into(),
+        atomic_file::PublicationError::Unknown(error) => preparation_unknown(error),
+    }
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn preparation_sync(file: &File, parent: &File) -> Result<()> {
+    file.sync_all()
+        .map_err(|error| preparation_unknown(crate::Error::Io(error)))?;
+    atomic_file::sync_parent(parent).map_err(preparation_unknown)
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+fn preparation_unknown(error: crate::Error) -> ControlError {
+    let mut failure = crate::runtime::text::ServiceError::from_core(
+        503,
+        "preparation_publication_unknown",
+        error,
+    );
+    failure.message =
+        "preparation journal durability is unknown; reconcile the original command key".into();
+    failure.into()
 }
 fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
     match fs::symlink_metadata(path) {
@@ -431,7 +740,7 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
                 return Err(corrupt());
             }
             State {
-                version: 2,
+                version: 3,
                 store_id: legacy.store_id,
                 entries: legacy
                     .entries
@@ -444,12 +753,25 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
                         submitted: None,
                     })
                     .collect(),
+                preparations: Vec::new(),
             }
         }
-        2 => serde_json::from_slice(&bytes).map_err(|_| corrupt())?,
+        2 => {
+            let legacy: StateV2 = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+            if legacy.version != 2 {
+                return Err(corrupt());
+            }
+            State {
+                version: 3,
+                store_id: legacy.store_id,
+                entries: legacy.entries,
+                preparations: Vec::new(),
+            }
+        }
+        3 => serde_json::from_slice(&bytes).map_err(|_| corrupt())?,
         _ => return Err(corrupt()),
     };
-    if state.version != 2 || state.store_id == [0; 16] || state.entries.len() > limits.max_count {
+    if state.version != 3 || state.store_id == [0; 16] || state.count() > limits.max_count {
         return Err(corrupt());
     }
     let mut keys = BTreeSet::new();
@@ -458,6 +780,21 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
             || check_key(&entry.scope, &entry.key).is_err()
             || !keys.insert((&entry.scope, &entry.key))
             || entry.validate().is_err()
+        {
+            return Err(corrupt());
+        }
+    }
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    for (index, entry) in state.preparations.iter().enumerate() {
+        if entry.record.reference
+            != (PreparationRef {
+                store_id: state.store_id,
+                id: index as u64 + 1,
+            })
+            || check_key(&entry.scope, &entry.key).is_err()
+            || !keys.insert((&entry.scope, &entry.key))
+            || entry.record.validate().is_err()
+            || encode(&entry.record.state, PREPARATION_RESERVE).is_err()
         {
             return Err(corrupt());
         }
@@ -521,6 +858,19 @@ fn wrong_kind() -> ControlError {
 }
 fn missing() -> ControlError {
     refusal(404, "recipe_not_found", "durable recipe is unknown")
+}
+fn command_conflict() -> ControlError {
+    refusal(
+        409,
+        "command_conflict",
+        "command key already names a different submitted command",
+    )
+}
+fn encode_state(state: &State, limit: usize) -> Result<Vec<u8>> {
+    let available = limit
+        .checked_sub(state.reserved_bytes())
+        .ok_or_else(capacity)?;
+    encode(state, available)
 }
 fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>> {
     struct Bounded {

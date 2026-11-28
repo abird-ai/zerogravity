@@ -519,6 +519,12 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         ]);
         commands
     };
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    let durable_commands = {
+        let mut commands = durable_commands;
+        commands.push(DurableCommand::PrepareMapping);
+        commands
+    };
     assert_eq!(capabilities.durable_commands, durable_commands);
     assert_eq!(capabilities.durability, Durability::Ephemeral);
     assert!(!capabilities.command_deduplication);
@@ -965,6 +971,10 @@ fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks()
             Command::PrepareMapping {
                 reference: task_revision,
             },
+            Command::PrepareMappingKeyed {
+                key: "prepare".into(),
+                reference: task_revision,
+            },
             Command::ForgetRegion { reference: region },
         ] {
             assert_eq!(
@@ -1281,5 +1291,236 @@ fn program_inspection_wire_queries_reject_constructor_fields_and_draft_versions(
         let mut forged = encoded;
         forged["query"]["execute"] = serde_json::json!(true);
         assert!(serde_json::from_value::<Query>(forged).is_err());
+    }
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn keyed_preparation_checks_current_grants_and_shared_key_intent_before_resolution() {
+    use crate::authoring::RecipeStoreLimits;
+    struct StoreDirectory(std::path::PathBuf);
+    impl Drop for StoreDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let directory = std::env::temp_dir().join(format!(
+        "zerogravity-adapter-preparations-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let directory = StoreDirectory(directory);
+    let service = Service::builder()
+        .recipe_store(
+            directory.0.join("recipes.json"),
+            RecipeStoreLimits::default(),
+        )
+        .build_blocking()
+        .unwrap();
+    let client = service.client();
+    let grants = Grants {
+        observe: true,
+        prepare: true,
+        ..Default::default()
+    };
+    let adapter = client.restricted_scoped(grants, "alpha");
+    let denied = client.restricted_scoped(
+        Grants {
+            observe: true,
+            author: true,
+            ..Default::default()
+        },
+        "alpha",
+    );
+    client
+        .recipes_in("alpha")
+        .save("same-key", definition(client.shared.id).recipe())
+        .unwrap();
+    let foreign = RevisionRef {
+        service_id: client.shared.id.wrapping_add(1),
+        id: u64::MAX,
+    };
+    let command = Command::PrepareMappingKeyed {
+        key: "same-key".into(),
+        reference: foreign,
+    };
+    assert_eq!(
+        denied.command(command.clone()).unwrap_err().code.as_ref(),
+        "permission_denied"
+    );
+    assert_eq!(
+        adapter.command(command).unwrap_err().code.as_ref(),
+        "command_conflict"
+    );
+    // A different scope has no prior key: ordinary native reference validation applies.
+    assert_ne!(
+        client
+            .restricted_scoped(grants, "beta")
+            .command(Command::PrepareMappingKeyed {
+                key: "same-key".into(),
+                reference: foreign,
+            })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "command_conflict"
+    );
+    assert!(
+        client
+            .operations()
+            .list(None, 1)
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let reference = PreparationRef {
+        store_id: [3; 16],
+        id: 1,
+    };
+    assert_eq!(
+        denied
+            .command(Command::ReconcilePreparation { reference })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    for query in [
+        Query::Preparation { reference },
+        Query::PreparationCommand {
+            key: "same-key".into(),
+        },
+    ] {
+        assert_eq!(
+            client
+                .restricted(Grants {
+                    prepare: true,
+                    private_details: true,
+                    ..Default::default()
+                })
+                .query(query.clone())
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "permission_denied"
+        );
+        // Safe outcomes need observation only; a lookup failure is not a grant denial.
+        assert_ne!(
+            denied.query(query).unwrap_err().code.as_ref(),
+            "permission_denied"
+        );
+    }
+    assert_eq!(
+        client
+            .restricted(Grants::default())
+            .query(Query::Preparations {})
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    assert!(matches!(
+        denied.query(Query::Preparations {}).unwrap(),
+        QueryResult::Preparations(preparations) if preparations.is_empty()
+    ));
+    let QueryResult::Capabilities(capabilities) = adapter.query(Query::Capabilities).unwrap()
+    else {
+        panic!("capabilities")
+    };
+    assert!(
+        capabilities
+            .durable_commands
+            .contains(&DurableCommand::PrepareMapping)
+    );
+    assert_eq!(capabilities.durability, Durability::Ephemeral);
+    assert!(!capabilities.command_deduplication);
+    service.shutdown_blocking().unwrap();
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn keyed_preparation_wire_types_reject_authority_and_wrong_reference_fields() {
+    use crate::service::{PreparationFailure, PreparationStatus};
+    let reference = PreparationRef {
+        store_id: [3; 16],
+        id: 1,
+    };
+    for command in [
+        Command::PrepareMappingKeyed {
+            key: "prepare-rms".into(),
+            reference: RevisionRef {
+                service_id: 7,
+                id: 2,
+            },
+        },
+        Command::ReconcilePreparation { reference },
+    ] {
+        let encoded = serde_json::to_value(command).unwrap();
+        let decoded: Command = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+        for field in ["grants", "source", "recipe", "operation", "region"] {
+            let mut injected = encoded.clone();
+            injected[field] = serde_json::json!({});
+            assert!(serde_json::from_value::<Command>(injected).is_err());
+        }
+        let mut wrong_reference = encoded;
+        wrong_reference["reference"]["version"] = 1.into();
+        assert!(serde_json::from_value::<Command>(wrong_reference).is_err());
+    }
+    for query in [
+        Query::Preparation { reference },
+        Query::PreparationCommand {
+            key: "prepare-rms".into(),
+        },
+        Query::Preparations {},
+    ] {
+        let encoded = serde_json::to_value(query).unwrap();
+        let decoded: Query = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+        let mut injected = encoded;
+        injected["grants"] = serde_json::json!({"prepare": true});
+        assert!(serde_json::from_value::<Query>(injected).is_err());
+    }
+    assert!(
+        serde_json::from_value::<Command>(serde_json::json!({
+            "kind": "prepare_mapping_keyed",
+            "key": "prepare-rms",
+            "reference": reference,
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<Query>(serde_json::json!({
+            "kind": "preparation",
+            "reference": {"service_id": 7, "sequence": 1},
+        }))
+        .is_err()
+    );
+    let snapshot = PreparationSnapshot {
+        reference,
+        state: PreparationStatus::Failed(PreparationFailure::Panicked),
+        current_operation: None,
+        current_region: None,
+    };
+    let result = QueryResult::Preparation(snapshot.clone());
+    let encoded = serde_json::to_value(result).unwrap();
+    let decoded: QueryResult = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+    let result = QueryResult::Preparations(vec![snapshot.clone()]);
+    let encoded = serde_json::to_value(result).unwrap();
+    let decoded: QueryResult = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+    assert!(encoded["value"][0].get("recipe").is_none());
+    assert!(encoded["value"][0].get("key").is_none());
+    let result = CommandResult::Preparation(snapshot);
+    let encoded = serde_json::to_value(result).unwrap();
+    let decoded: CommandResult = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+    for private in ["private_detail", "recipe", "source", "program", "grants"] {
+        assert!(encoded["value"].get(private).is_none());
     }
 }

@@ -1,6 +1,6 @@
 //! Version 1 authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
-//! Recipe-save commands have durable scoped-key replay; other commands are ephemeral.
+//! Recipe-save and keyed mapping preparation commands have durable scoped-key replay.
 #[cfg(all(feature = "cache", target_os = "linux"))]
 use super::inspection::{
     MAX_PROGRAM_METADATA_BYTES, MAX_PROGRAM_NAME_BYTES, MAX_PROGRAM_OPERANDS, MAX_PROGRAM_PAGE,
@@ -17,6 +17,8 @@ use super::{RegionReference, RegionSnapshot};
 use crate::authoring::{
     MappingDefinition, MappingDescription, MappingEdit, MappingRecipe, ModelRecipe,
 };
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+use crate::service::{PreparationRef, PreparationSnapshot};
 use crate::{
     authoring::{
         DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, StoredRecipe, TaskDefinition, TaskEdit,
@@ -208,6 +210,8 @@ pub enum DurableCommand {
     SaveModelRecipe,
     #[cfg(all(feature = "cache", target_os = "linux"))]
     SaveMappingRecipe,
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    PrepareMapping,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -263,6 +267,16 @@ pub enum Query {
     },
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Regions,
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Preparation {
+        reference: PreparationRef,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    PreparationCommand {
+        key: String,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Preparations {},
     ResourceInspection {
         query: ResourceQuery,
     },
@@ -355,6 +369,10 @@ pub enum QueryResult {
     Region(RegionSnapshot),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Regions(Vec<RegionSnapshot>),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Preparation(PreparationSnapshot),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Preparations(Vec<PreparationSnapshot>),
     ResourceInspection(Box<ResourceObservation>),
     ObservationStart(ObservationCursor),
     Observations(ObservationPage),
@@ -376,7 +394,7 @@ pub enum QueryResult {
 }
 
 /// Every mutation is checked against the immutable view before native dispatch.
-/// Recipe-save commands replay scoped keys; other commands are fresh invocations.
+/// Recipe-save and keyed mapping preparation commands replay scoped keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -424,6 +442,15 @@ pub enum Command {
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     PrepareMapping {
         reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    PrepareMappingKeyed {
+        key: String,
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    ReconcilePreparation {
+        reference: PreparationRef,
     },
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     ForgetRegion {
@@ -480,6 +507,8 @@ pub enum CommandResult {
     Revision(RevisionRef),
     Removed,
     Accepted(OperationId),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Preparation(PreparationSnapshot),
     Cancellation(Cancellation),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -570,6 +599,12 @@ impl AdapterClient {
                         DurableCommand::SaveModelRecipe,
                         DurableCommand::SaveMappingRecipe,
                     ]);
+                    commands
+                };
+                #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                let commands = {
+                    let mut commands = commands;
+                    commands.push(DurableCommand::PrepareMapping);
                     commands
                 };
                 commands
@@ -764,6 +799,24 @@ impl AdapterClient {
                 .map(QueryResult::Region)
                 .map_err(|error| self.error(error, None)),
 
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::Preparation { reference } => self
+                .client
+                .preparation(reference)
+                .map(QueryResult::Preparation)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::PreparationCommand { key } => self
+                .client
+                .preparation_command_in(&self.command_scope, &key)
+                .map(QueryResult::Preparation)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::Preparations {} => self
+                .client
+                .preparations()
+                .map(QueryResult::Preparations)
+                .map_err(|error| self.error(error, None)),
             Query::ResourceInspection { query } => self
                 .client
                 .resources()
@@ -876,9 +929,10 @@ impl AdapterClient {
     pub fn command(&self, command: Command) -> Result<CommandResult> {
         match &command {
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-            Command::PrepareMapping { .. } | Command::ForgetRegion { .. } => {
-                self.require(self.grants.prepare)?
-            }
+            Command::PrepareMapping { .. }
+            | Command::PrepareMappingKeyed { .. }
+            | Command::ReconcilePreparation { .. }
+            | Command::ForgetRegion { .. } => self.require(self.grants.prepare)?,
             Command::PrepareTask { .. }
             | Command::CancelOperation { .. }
             | Command::ForgetTask { .. } => {
@@ -953,6 +1007,16 @@ impl AdapterClient {
                 .client
                 .forget_region(reference)
                 .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Command::PrepareMappingKeyed { key, reference } => self
+                .client
+                .prepare_mapping_keyed_in(&self.command_scope, &key, reference)
+                .map(CommandResult::Preparation),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Command::ReconcilePreparation { reference } => self
+                .client
+                .reconcile_preparation(reference)
+                .map(CommandResult::Preparation),
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
             Command::PrepareMapping { reference } => {
                 let operation = self.client.prepare_mapping(reference);

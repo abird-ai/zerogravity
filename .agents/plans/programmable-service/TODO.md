@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, actual CPU closed-region preparation, restricted adapters, durable keyed task/model/mapping recipes, resource inspection and control observations implemented. Fresh-source recovery is qualified; durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
+Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, CPU regions, restricted adapters, durable recipes and keyed CPU preparation, resource inspection and control observations implemented. Fresh-source recovery and bounded CPU attempt continuity are qualified; remaining resource/observation/checkpoint contracts and PS-F3 remain open. Generic GPU domain recovery stays separate.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -425,7 +425,7 @@ operations expose topology and explicitly unavailable detailed metadata. No new
 model math, physical provider support, raw capture, MCP transport or durability
 is claimed; remaining F2 recovery and F3 ownership stay open.
 
-### Durable model and mapping recipe recovery — this implementation commit
+### `acf966a1` — Durable model and mapping recipe recovery
 
 - [x] Extend the existing bounded atomic store with tagged task/model/mapping
   records and original submitted revision intent. Preserve task APIs and strict
@@ -460,6 +460,46 @@ templates require fresh native authentication and recording; prepared handles,
 physical commands/domain reconciliation and neural continuation remain separate.
 The v1 semantic fingerprint encoding is an explicit persistence contract.
 
+### Durable keyed CPU preparation — this implementation commit
+
+- [x] Extend the same bounded atomic store to retain preparation identity, resolved
+  MappingRecipe, original OperationId and immutable terminal facts. V1/v2 reads
+  and replays preserve bytes; a mutation writes v3 without changing prior refs.
+  Recipes and preparations share scoped keys/count/bytes. Pending attempts reserve
+  4 KiB each for a terminal; every writer preserves that headroom.
+- [x] Resolve/pin original native inputs and reserve the existing management slot;
+  sync acceptance before enqueue. The worker must atomically publish Started
+  before original CPU preparation, then publish its terminal before native success.
+  RAII handles publication refusal and shutdown before enqueue.
+- [x] Replay before live lookup or busy admission; same key never creates another
+  attempt. Expose SDK/adapter submit, lookup, bounded inventory and reconciliation
+  with current prepare/observe grants. Historical outcomes expose no recreated
+  live owner; explicit new keys create fresh attempts.
+- [x] Reconcile only Accepted → Interrupted, atomically fencing the worker's start.
+  A foreign Service is not proof of death. Started work without a current original
+  outcome remains CompletionUnknown; no replay or ResourceArbiter release follows.
+  Terminal publication failure remains uncertain and preserves native error causes.
+- [x] Pass 100 focused SDK library tests, including migration, shared key/capacity,
+  dispatch/interruption, terminal headroom, grants and shutdown/reservation checks.
+- [x] Qualify cached Qwen 0.8B concurrent keyed submission → one preparation →
+  exact existing CPU output → deleted revisions → retained historical reopen →
+  explicit new-key rerun → complete original host retirement (201.28 s).
+  Reuse accepted fresh-source/numerical qualification for unchanged native paths.
+  No download, GPU launch, device recovery or performance claim.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,780 Rust test
+  executions, zero failures, 122 explicit skips across 335 suites (562.91 s).
+  Strict Clippy, feature boundaries, portable release CLI, actual TUI/Web,
+  operational logs, installer and script checks pass; all semantic/cleanup
+  output inspected. The first gate exposed permissive unit-variant inventory
+  decoding; an empty struct variant preserves the wire shape and rejects injected
+  fields. Its focused regression and the complete corrected gate pass.
+
+PreparationRef identifies one durable attempt. Success records preparation facts;
+it does not mean its original source/executable owners have retired. Ordinary
+unkeyed preparation, region execution and neural state remain ephemeral. This
+closes the CPU/no-submission command-continuity scope, not generic GPU epoch
+recovery, neural continuation or the remaining F2/F3 foundation.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -477,9 +517,17 @@ reuse these owners for F2 rather than adding another registry or UI-private SDK.
 
 PS-F1 is accepted. Task/model/mapping authoring and original inspection are in
 place, including durable recipe recovery through fresh authenticated owners.
-Complete PS-F2 durable physical commands and remaining resource/observation/recovery
-contracts before PS-F3 safe live ownership.
+Keyed CPU preparation now provides durable acceptance/outcomes and safe unstarted
+reconciliation. Complete remaining PS-F2 resource/observation/checkpoint contracts
+before PS-F3 safe live ownership. GPU epoch recovery remains unadvertised and does
+not gate the qualified CPU/no-submission foundation scope.
 Backend parity remains in its independent plans.
+
+Next coherent unit: expose the existing committed CPU checkpoint codec's owned
+metadata/compatibility contract through SDK and restricted adapters; qualify exact
+native continuation and refusal without replacing source/state/resource owners.
+Live policy transitions belong with their actual F3 consumer; generalized
+continuation, telemetry and GPU recovery do not become new foundation gates.
 
 ### PS-F2 — Programmable contracts, records and observation
 
@@ -509,10 +557,12 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   operations and actual transport identity scopes.
 - [x] Atomically save/replay scoped portable-task recipe commands with bounded
   retention, immutable results and fresh-binding recovery.
-- [ ] Extend deduplication to commands with resolved sources and physical effects;
-  retain resolved recipe and operation before durable dispatch.
-  Distinguish attempt identity, ephemeral/durable acknowledgement, current grants
-  and bounded result/deduplication retention.
+- [x] Extend deduplication to supported CPU mapping preparation: retain resolved
+  recipe and original operation before dispatch, immutable attempt outcomes,
+  bounded inventory/replay and explicit new-key rerun. Distinguish durable facts
+  from current live references; current grants apply to first submission/replay.
+- [ ] Extend durable dispatch only when new supported effect consumers require it;
+  arbitrary preparation/device submission is not advertised by this CPU scope.
 - [x] Persist portable task recipes and their command results before durable
   acknowledgement, reusing atomic publication without a separate index.
 - [x] Persist supported original authenticated model/mapping recipes, with exact
@@ -520,8 +570,12 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   recordings require explicit later capability support, not a parallel graph IR.
 - [x] Issue restart-random, JSON-safe Service reference namespaces for durable
   command intent; preserve existing typed native/wire references.
-- [ ] Reconcile physical-domain epochs, interrupted and completion-unknown work;
-  affected admission remains fenced until original trusted retirement proof.
+- [x] Reconcile CPU attempts without invented retirement: atomically interrupt
+  unstarted work; preserve Started/CompletionUnknown until the original owner
+  records an outcome. Never infer death from a different Service or restore credit.
+- [ ] Qualify physical-domain epochs with a real device-dispatch consumer; affected
+  admission stays fenced until original trusted retirement proof. Generic GPU
+  recovery is not required for the CPU/no-submission foundation exit.
 - [x] Keep retained management terminals separate from bounded control delivery;
   expose exact gaps, per-Service cursors, original timestamps and operation IDs.
 - [ ] Extend observation provenance/coverage and budgets to execution/profile
