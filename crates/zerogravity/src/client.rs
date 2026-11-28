@@ -28,6 +28,9 @@ use native_load::native_aliases;
 mod run;
 pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
+pub mod adapter;
+mod tasks;
+pub use tasks::{Drafts, TaskHandle, TaskReference, TaskSnapshot, TaskStageSnapshot};
 mod settings;
 pub use settings::{ConfigurationSnapshot, ConfigurationTarget, SettingChange, Settings};
 mod discovery;
@@ -57,6 +60,9 @@ pub struct Client {
 impl Client {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+    pub fn restricted(&self, grants: adapter::Grants) -> adapter::AdapterClient {
+        adapter::AdapterClient::new(self.clone(), grants)
     }
     /// Advanced borrowed view; the Service remains the shutdown owner.
     pub fn runtime(&self) -> &crate::Runtime {
@@ -304,13 +310,16 @@ fn handles(client: &Client) -> Result<Vec<ModelHandle>> {
     Ok(result)
 }
 /// Exact process-local registration; an alias alone is never an execution permit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ModelReference {
     pub alias: String,
     pub registration_id: u64,
-    service_id: u64,
+    pub(crate) service_id: u64,
 }
 impl ModelReference {
+    pub fn service_id(&self) -> u64 {
+        self.service_id
+    }
     pub(crate) fn borrowed(&self) -> RegisteredModel<'_> {
         RegisteredModel {
             alias: &self.alias,

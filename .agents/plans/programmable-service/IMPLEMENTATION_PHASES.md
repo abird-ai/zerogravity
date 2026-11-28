@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; next PS-F2 contracts, records and observation, then PS-F3 live ownership
+Status: PS-F1 accepted; first PS-F2 serial-task/adapter unit implemented; remaining F2 contracts, records and observation precede PS-F3 live ownership
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -168,6 +168,17 @@ The cold atomic route-set transaction is the F1 consumer. Sequential live regist
 ### PS-F2 — Programmable contracts, records and observation
 
 **Outcome:** every later client and capability uses one native authoring/control model.
+
+**Current implementation:** bounded serial-task drafts and immutable revisions
+reuse Config/PipelinePatch and exact loaded-model bindings. Native preparation,
+retained task lookup/list/forget and RunBuilder use the original engine plan and
+receipts. The restricted Client exposes owned version-1 authoring/preparation
+commands, observations, safe errors and service-wide grants. These records are
+ephemeral; capabilities explicitly report no command deduplication. Model/mapping
+authoring, actual closed-region qualification, durable command/restart records,
+resource/observation extensions and the remaining exit conditions below stay open.
+Prepared plans do not yet pin every later-stage model owner; that F3 requirement
+is unchanged.
 
 **API:** [Typed authoring/live references](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control) and [commands, errors and observations](API_AND_PROTOCOLS.md#5-operations-errors-and-observation). Establish these native shapes now; later adapters add transport, and capability lanes add supported semantics.
 

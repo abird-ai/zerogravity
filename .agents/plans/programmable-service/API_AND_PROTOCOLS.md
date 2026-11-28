@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2/F3 remain target contracts
+Status: PS-F1 accepted; initial F2 serial-task/adapter surface implemented; remaining F2/F3 surfaces remain target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,62 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Capability/program accessors, owned adapter commands/grants and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Serial-task authoring and restricted owned adapter contracts are implemented as described below; broader capability/program accessors and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+
+### Current serial-task authoring surface
+
+`authoring::TaskDefinition` contains the original `pipelines::Config`, a selected
+pipeline name and exact `TaskBinding` model references. The supported capability
+is `loaded_serial_language`: original structural validation, serial language
+stages and existing registrations. Definitions cannot embed mutable source,
+sidecar, snapshot or native-artifact paths. A recipe is not a model owner.
+
+```rust
+let drafts = zg.drafts();
+let draft = drafts.create(definition)?;
+let draft = drafts.edit(draft, edits)?; // Vec<TaskEdit>; exact prior version
+let revision = drafts.freeze(draft)?;
+let task = zg.prepare_task(revision).await?;
+let answer = task.run("Review this text.").max_tokens(64).await?;
+let reference = task.reference();
+let recovered = zg.task(reference)?; // original retained preparation
+```
+
+`derive(revision)` creates an independent draft. Invalid edit batches do not
+publish partial changes; stale versions and foreign Service references refuse.
+`tasks()` lists bounded retained preparation snapshots, including after an
+operation outcome expires. `forget_task(reference)` removes future lookup;
+existing native handles and admitted receipts keep their original plan. No lookup
+silently prepares another plan. Shutdown releases Service retention before
+original owner cleanup.
+
+`ServiceBuilder::authoring_limits(AuthoringLimits)` applies the same count/known-byte
+limits separately to the authoring collection and prepared-task collection
+(default 64 records / 4 MiB each). Authoring bytes mean serialized recipe/control
+size, not allocator-exact RSS. Prepared control bytes cover known snapshots;
+original native plan/resource charges remain in their existing owners.
+
+`zg.restricted(client::adapter::Grants)` creates an owned adapter-facing view.
+Version-1 `Query`/`Command` enums and typed results use the same native methods,
+with observation, authoring, preparation and private-detail grants fixed by the
+trusted embedder. Full recipe inspection needs private-detail access; safe
+preparation facts and errors do not. These grants are service-wide, not tenant
+identity isolation. The view exposes no native Client/runtime or execution handle.
+A preparation command returns an accepted OperationId; dropping its wait does
+not cancel preparation. Operation query/cancel is limited to task preparations.
+
+Capabilities report the actual limits, `Ephemeral` durability and
+`command_deduplication: false`. Recipes, preparations and outcomes do not survive
+Service restart. References are process-local and callers must discard them
+across host restarts; durable epoch reconciliation remains open. Full MCP
+transport, adapter inference, broader program/resource commands and durable
+acknowledgements remain later work.
+
+Task results contain the exact TaskReference and final model registration.
+Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
+initial-stage submission. This does not claim aggregate pipeline accounting.
+Current preparation/run checks reject stale registrations; retaining every
+future stage model owner through live retirement remains F3.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |

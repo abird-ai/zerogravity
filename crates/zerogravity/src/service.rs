@@ -14,6 +14,7 @@ use std::{
 
 pub(crate) mod collector;
 mod operations;
+pub(crate) mod tasks;
 pub use operations::{
     CancelStatus, ExpiryReason, OperationId, OperationKind, OperationPage, OperationRetention,
     OperationSnapshot, OperationState, RetainedResult, RetainedValue, TerminalState,
@@ -38,6 +39,8 @@ pub(crate) struct Shared {
     admission: Mutex<Admission>,
     pub(crate) collector: collector::Handle,
     pub(crate) operations: operations::Registry,
+    pub(crate) authoring: crate::authoring::Registry,
+    pub(crate) tasks: tasks::PreparedTasks,
     pub(crate) operational: crate::operational::Log,
 }
 /// One application owner; dropping a client view never closes this owner.
@@ -50,6 +53,7 @@ pub struct Service {
 pub struct ServiceBuilder {
     runtime: RuntimeBuilder,
     retention: OperationRetention,
+    authoring: crate::authoring::AuthoringLimits,
     max_collected_runs: usize,
     operational: crate::operational::Log,
 }
@@ -62,6 +66,7 @@ impl Default for ServiceBuilder {
                 ..Default::default()
             }),
             retention: OperationRetention::default(),
+            authoring: crate::authoring::AuthoringLimits::default(),
             max_collected_runs: 256,
             operational: crate::operational::Log::default(),
         }
@@ -80,6 +85,10 @@ impl ServiceBuilder {
         self.retention = retention;
         self
     }
+    pub fn authoring_limits(mut self, limits: crate::authoring::AuthoringLimits) -> Self {
+        self.authoring = limits;
+        self
+    }
     pub fn max_collected_runs(mut self, limit: usize) -> Self {
         self.max_collected_runs = limit;
         self
@@ -96,6 +105,7 @@ impl ServiceBuilder {
         let id = NEXT_SERVICE
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| crate::Error::Limit("service identity exhausted".into()))?;
+        let authoring = crate::authoring::Registry::new(id, self.authoring)?;
         let mut collector = collector::Collector::start(self.max_collected_runs)?;
         let collector_handle = collector.handle();
         let shared = Arc::new(Shared {
@@ -109,6 +119,8 @@ impl ServiceBuilder {
             }),
             collector: collector_handle,
             operations: operations::Registry::new(id, retention),
+            authoring,
+            tasks: tasks::PreparedTasks::new(self.authoring),
             operational: self.operational,
         });
         let worker_shared = Arc::clone(&shared);
@@ -121,6 +133,7 @@ impl ServiceBuilder {
                             work(&worker_shared.runtime, &cancel);
                         }
                         Command::Shutdown(completion) => {
+                            worker_shared.tasks.clear();
                             completion.publish(shutdown_owned(
                                 &worker_shared.runtime,
                                 &mut collector,
@@ -130,6 +143,7 @@ impl ServiceBuilder {
                         }
                     }
                 }
+                worker_shared.tasks.clear();
                 let _ = shutdown_owned(
                     &worker_shared.runtime,
                     &mut collector,

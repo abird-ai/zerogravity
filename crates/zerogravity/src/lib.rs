@@ -12,6 +12,7 @@ pub use zerogravity_artifacts::acquisition;
 pub use zerogravity_artifacts::cache;
 pub use zerogravity_artifacts::{artifact, codecs, json_allocation, sharded};
 pub mod artifacts;
+pub mod authoring;
 pub mod builtins;
 pub mod client;
 pub mod configuration;

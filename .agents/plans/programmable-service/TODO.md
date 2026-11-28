@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted, including original CPU plan adoption and the assembled lifecycle/frontend gate. Next PS-F2 programmable contracts, records and observation; PS-F3 remains open.
+Status: PS-F1 accepted. PS-F2 serial-task authoring and restricted native adapter unit implemented; broader contracts, durable records and observation remain open. PS-F3 remains open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -174,7 +174,7 @@ Full F1 acceptance, F2 durability and F3 live registration remain open.
   suites; release CLI, authentic TUI/Web, operational logs, installer and script
   checks pass. Full output and original cleanup outcomes were inspected.
 
-### CPU plan adoption and PS-F1 exit — this implementation commit
+### `273d626b` — CPU plan adoption and PS-F1 exit
 
 - [x] Add `ModelLoadRequest::CpuPlanned(run::cpu::Plan)` through the existing
   native cold catalog operation and exact model-reference recovery. Keep Plan
@@ -245,6 +245,45 @@ The F1 acceptance conditions below are complete.
 Model-scoped listener `/health` now returns only the selected original registration
 and alias; global scheduler/catalog diagnostics remain outside that exposed scope.
 
+### Serial-task authoring and restricted native adapters — this implementation commit
+
+- [x] Add bounded Service-scoped task drafts, exact optimistic versions, atomic
+  batches of existing PipelinePatch edits, structural validation, immutable
+  freeze/derive and explicit deletion. Reuse the original Config and graph
+  validator; loaded exact model references are the only supported bindings.
+- [x] Prepare frozen serial language tasks through original Runtime pipeline
+  preparation, matching each stage to its exact declared registration.
+  Retain original prepared plans independently of a dropped operation observer;
+  provide bounded list, exact lookup and explicit forget.
+- [x] Run tasks through the existing RunBuilder, native pipeline receipt,
+  stream and collector. Results identify the preparation and final model;
+  usage is explicitly FinalStage and request_id is the initial submission.
+- [x] Expose owned version-1 task queries/commands/results, capabilities and safe
+  errors through a restricted Client. Grants are service-wide and immutable;
+  mutation/detail checks precede native dispatch. No trusted Client/runtime or
+  execution handle escapes this view.
+- [x] Bound authoring and prepared-plan control retention independently by count
+  and known bytes. Actual execution reservations remain in original owners;
+  Service shutdown releases its plan retention before joining those owners.
+- [x] Pass focused atomic-edit, scope/immutability/capacity, serde, grant and
+  safe-error tests. The cached Qwen 0.8B two-stage SDK/adapter lifecycle matches
+  ordinary sequential model runs in text, final-stage usage and finish reason;
+  streamed output matches, dropped preparation waits recover, forget and exact
+  unload refuse stale lookup/run, and joined shutdown completes (66.45 s;
+  no new download).
+- [x] Pass strict CPU/service Clippy and the complete isolated `scripts/check.sh`
+  gate: 2,705 Rust test executions, zero failures, 118 explicit skips across
+  331 suites. Release CLI, actual TUI/Web, operational logging, installer and
+  script checks pass; full semantic and cleanup outputs inspected. The initial
+  900 s gate reached release compilation after all Rust tests passed but timed
+  out there; the unchanged-source full rerun completed successfully.
+
+This is the first F2 unit, not the F2 exit. Records and acknowledgements are
+ephemeral; no command-key deduplication, restart recovery, model/mapping draft
+authoring, closed-region qualification or new MCP transport is claimed.
+Prepared plans currently preserve original registration checks, not all future
+stage model owners; full admitted-composition pinning and activation remain F3.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -260,24 +299,29 @@ Source-provider definitions and shared orchestration live in the SDK facade
 and Service. Retain execution-provider contracts in their original layer;
 reuse these owners for F2 rather than adding another registry or UI-private SDK.
 
-PS-F1 is accepted. Start PS-F2 contracts, durable records and observation,
-then PS-F3 safe live ownership. Backend parity remains in its independent plans.
+PS-F1 is accepted. Continue PS-F2 from the serial-task unit above into model/mapping
+contracts, durable records and observation, then PS-F3 safe live ownership.
+Backend parity remains in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
 
 Contract: [typed authoring](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control)
 and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and-observation).
 
-- [ ] Add distinct task/model/mapping drafts, scoped IDs, atomic bounded edits,
-  validation, immutable freeze/derive and exact prepared references.
+- [x] Establish serial-task drafts, scoped IDs, atomic bounded edits, validation,
+  immutable freeze/derive and exact retained preparations over loaded models.
+- [ ] Extend the same boundary to distinct model/mapping drafts and their
+  original semantic/provider contracts.
 - [ ] Exercise existing source/model definitions, a serial pipeline and one
   actual closed-region preparation; unsupported general edits refuse precisely.
 - [ ] Preserve canonical ModelProgram/ForwardPlan, complete ports/shapes/source/
   parameter/numerical/state/effect/observation contracts and original binding.
-- [ ] Expose owned native operation/result schemas, capabilities and typed
-  errors through Client; borrowed native interfaces remain valid Rust APIs.
-- [ ] Establish adapter grant context and Service-side mutation/private-detail
+- [x] Expose owned serial-task operation/result schemas, capabilities and safe
+  typed errors through restricted Client; borrowed native interfaces remain valid.
+- [x] Establish service-wide adapter grants and native mutation/private-detail
   enforcement without introducing a general identity-management framework.
+- [ ] Extend owned contracts and grants to the remaining F2 capability/resource
+  operations and actual transport identity scopes.
 - [ ] Atomically deduplicate scoped command intent before resolving floating
   inputs/defaults; retain resolved recipe and operation before durable dispatch.
   Distinguish attempt identity, ephemeral/durable acknowledgement, current grants

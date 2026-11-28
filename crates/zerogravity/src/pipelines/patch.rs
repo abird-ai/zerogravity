@@ -6,7 +6,8 @@ use super::{
 use crate::context_filter::{ContextFilter, ContextFilterPlan, ContextSource, default_sources};
 use crate::{Error, Result, run_policy::Entrypoint};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChatContextPatch {
     pub from_model: Option<String>,
     pub enabled: Option<bool>,
@@ -16,7 +17,8 @@ pub struct ChatContextPatch {
 }
 
 /// Structural configuration only, never context access or model execution.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PipelinePatch {
     pub name: Option<String>,
     pub input: Option<ValueKind>,

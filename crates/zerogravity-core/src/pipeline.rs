@@ -14,6 +14,8 @@ use crate::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "kebab-case"))]
 pub enum ValueKind {
     Text,
     AudioPcm,
@@ -281,6 +283,8 @@ impl ComponentRegistry {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct ModelInstance {
     pub id: String,
     pub target: String,
@@ -292,17 +296,23 @@ pub struct ModelInstance {
     pub native_artifacts: Option<String>,
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct PipelineNode {
     pub id: String,
     pub kind: String,
     pub model: Option<String>,
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct PipelineEdge {
     pub from: String,
     pub to: String,
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Pipeline {
     pub name: String,
     pub input: ValueKind,
@@ -318,6 +328,8 @@ pub struct Pipeline {
 /// A later model-specific ASR/translation backend must explicitly prove it
 /// accepts these hints; incompatible models fail rather than pretending.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct ChatContextPolicy {
     pub enabled: bool,
     pub from_model: String,
@@ -334,12 +346,16 @@ impl ChatContextPolicy {
 }
 
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct ApiRoute {
     pub path: String,
     pub protocol: String,
     pub pipeline: String,
 }
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Config {
     pub models: Vec<ModelInstance>,
     pub pipelines: Vec<Pipeline>,

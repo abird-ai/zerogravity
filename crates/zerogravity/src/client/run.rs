@@ -1,5 +1,5 @@
 //! Foreground inference over the original bounded native receipt.
-use super::{ModelHandle, ModelReference};
+use super::{Client, ModelHandle, ModelReference, TaskHandle, TaskReference};
 use crate::{
     control::ControlError,
     run::{OutputPoll, OutputStream, ResponseEvent, TextControls},
@@ -32,8 +32,11 @@ pub struct Usage {
 #[derive(Clone, Debug)]
 pub struct RunResult {
     output: Arc<String>,
+    /// Original submission identity; the initial stage for serial tasks.
     pub request_id: Option<u64>,
+    /// Final output owner for a serial task.
     pub model: ModelReference,
+    pub task: Option<TaskReference>,
     pub finish_reason: &'static str,
     usage: Usage,
 }
@@ -59,9 +62,21 @@ impl RunEvent {
         }
     }
 }
+enum RunTarget {
+    Model(ModelHandle),
+    Task(TaskHandle),
+}
+impl RunTarget {
+    fn client(&self) -> &Client {
+        match self {
+            Self::Model(model) => &model.client,
+            Self::Task(task) => &task.client,
+        }
+    }
+}
 #[must_use = "run builders are cold until awaited or streamed"]
 pub struct RunBuilder {
-    model: Option<ModelHandle>,
+    target: Option<RunTarget>,
     input: String,
     max_tokens: usize,
     chat: bool,
@@ -72,10 +87,21 @@ pub struct RunBuilder {
 impl RunBuilder {
     pub(super) fn new(model: ModelHandle, input: String) -> Self {
         Self {
-            model: Some(model),
+            target: Some(RunTarget::Model(model)),
             input,
             max_tokens: 256,
             chat: true,
+            observe_tokens: false,
+            max_result_bytes: 16 * 1024 * 1024,
+            stream: None,
+        }
+    }
+    pub(super) fn task(task: TaskHandle, input: String) -> Self {
+        Self {
+            target: Some(RunTarget::Task(task)),
+            input,
+            max_tokens: 256,
+            chat: false,
             observe_tokens: false,
             max_result_bytes: 16 * 1024 * 1024,
             stream: None,
@@ -99,12 +125,15 @@ impl RunBuilder {
         self
     }
     fn submit(&mut self, streaming: bool) -> std::result::Result<RunStream, ServiceError> {
-        let model = self.model.take().expect("run builder consumed once");
-        model
-            .client
+        let target = self.target.take().expect("run builder consumed once");
+        let client = target.client();
+        client
             .shared
             .require_open()
             .map_err(ControlError::into_service)?;
+        if let RunTarget::Task(task) = &target {
+            task.require_current().map_err(ControlError::into_service)?;
+        }
         if self.max_result_bytes == 0 {
             return Err(ServiceError::new(
                 400,
@@ -115,20 +144,46 @@ impl RunBuilder {
         let max_output = self.max_tokens.try_into().map_err(|_| {
             ServiceError::new(400, "invalid_request", "max_tokens must be positive")
         })?;
-        let original = model.client.shared.runtime.control().invoke(
-            model.reference.borrowed(),
-            &self.input,
-            TextControls {
-                max_output,
-                chat: self.chat,
-                stream: streaming,
-                observe_tokens: self.observe_tokens,
-            },
-        )?;
+        let controls = TextControls {
+            max_output,
+            chat: self.chat,
+            stream: streaming,
+            observe_tokens: self.observe_tokens,
+        };
+        let (original, model, task) = match &target {
+            RunTarget::Model(model) => (
+                client.shared.runtime.control().invoke(
+                    model.reference.borrowed(),
+                    &self.input,
+                    controls,
+                )?,
+                model.reference.clone(),
+                None,
+            ),
+            RunTarget::Task(task) => {
+                let model = task
+                    .data
+                    .snapshot
+                    .stages
+                    .last()
+                    .ok_or_else(|| {
+                        ServiceError::new(409, "invalid_task", "prepared task has no final stage")
+                    })?
+                    .model
+                    .clone();
+                let original = client.shared.runtime.submit_task(crate::run::TextTask {
+                    target: crate::run::TaskTarget::Pipeline(&task.data.plan),
+                    input: &self.input,
+                    controls,
+                })?;
+                (original, model, Some(task.reference()))
+            }
+        };
         let request_id = original.request_id();
         Ok(RunStream {
             original: Some(original),
-            model: model.reference,
+            model,
+            task,
             request_id,
             max_result_bytes: self.max_result_bytes,
             terminal: None,
@@ -138,10 +193,10 @@ impl RunBuilder {
     /// Dropping the public handle requests cancellation; collection continues.
     pub async fn start(mut self) -> std::result::Result<RunHandle, ServiceError> {
         let collector = self
-            .model
+            .target
             .as_ref()
             .expect("run builder consumed once")
-            .client
+            .client()
             .shared
             .collector
             .clone();
@@ -180,6 +235,7 @@ impl Future for RunBuilder {
 pub struct RunStream {
     original: Option<Box<dyn OutputStream>>,
     model: ModelReference,
+    task: Option<TaskReference>,
     request_id: Option<u64>,
     max_result_bytes: usize,
     terminal: Option<std::result::Result<RunResult, ServiceError>>,
@@ -213,12 +269,17 @@ impl RunStream {
                     output: Arc::new(output),
                     request_id: self.request_id,
                     model: self.model.clone(),
+                    task: self.task,
                     finish_reason,
                     usage: Usage {
                         prompt_tokens,
                         cached_prompt_tokens,
                         completion_tokens,
-                        scope: UsageScope::Model,
+                        scope: if self.task.is_some() {
+                            UsageScope::FinalStage
+                        } else {
+                            UsageScope::Model
+                        },
                     },
                 };
                 self.terminal = Some(Ok(result.clone()));
@@ -499,6 +560,7 @@ mod tests {
                 registration_id: 5,
                 service_id: 1,
             },
+            task: None,
             request_id: Some(41),
             max_result_bytes: budget,
             terminal: None,
@@ -605,6 +667,7 @@ mod collector_tests {
                     registration_id: 5,
                     service_id: 1,
                 },
+                task: None,
                 request_id: Some(41),
                 max_result_bytes: 1024 * 1024,
                 terminal: None,

@@ -11,7 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct OperationId {
     service: u64,
     sequence: u64,
@@ -26,6 +28,7 @@ impl OperationId {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationKind {
+    PrepareTask,
     Load,
     LoadCheck,
     Pull,
@@ -46,6 +49,7 @@ pub enum OperationKind {
 #[derive(Clone, Debug)]
 pub enum RetainedValue {
     Done,
+    Task(crate::client::TaskSnapshot),
     Serving(crate::control::ServeBinding),
     #[cfg(all(feature = "cache", target_os = "linux"))]
     Cached(Arc<crate::control::CachedModelDetail>),
@@ -72,6 +76,25 @@ impl RetainedValue {
     fn accounted_bytes(&self) -> usize {
         let payload = match self {
             Self::Done | Self::Serving(_) => 0,
+            Self::Task(task) => task
+                .name
+                .capacity()
+                .saturating_add(
+                    task.stages
+                        .capacity()
+                        .saturating_mul(size_of::<crate::client::TaskStageSnapshot>()),
+                )
+                .saturating_add(
+                    task.stages
+                        .iter()
+                        .map(|stage| {
+                            stage
+                                .id
+                                .capacity()
+                                .saturating_add(stage.model.alias.capacity())
+                        })
+                        .sum::<usize>(),
+                ),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Self::Cached(value) => crate::client::cache::cached_bytes(value),
             #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -208,6 +231,9 @@ pub(crate) struct Registry {
     records: Mutex<Records>,
 }
 impl Registry {
+    pub(crate) fn retention(&self) -> OperationRetention {
+        self.policy
+    }
     pub(crate) fn new(service: u64, policy: OperationRetention) -> Self {
         Self {
             service,

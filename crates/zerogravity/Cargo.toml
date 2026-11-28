@@ -79,7 +79,7 @@ diagnostic-gdn-trace = ["model-qwen35", "zerogravity-model-qwen35/diagnostic-gdn
 diagnostic-cpu-checkpoint = ["model-qwen35", "zerogravity-model-qwen35/diagnostic-cpu-checkpoint"]
 
 [dependencies]
-zerogravity-core = { path = "../zerogravity-core" }
+zerogravity-core = { path = "../zerogravity-core", features = ["serde"] }
 zerogravity-engine = { path = "../zerogravity-engine" }
 zerogravity-serving = { path = "../zerogravity-serving", optional = true }
 zerogravity-artifacts = { path = "../zerogravity-artifacts" }
