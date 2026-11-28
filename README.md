@@ -1,12 +1,12 @@
 # zerogravity
 
-**The blazingly fast inference stack you can program live.**
+**The inference stack you can program live.**
 
-Run models from the terminal or with a few lines of Rust. Compose pipelines,
-inspect execution, and make the stack yours—from model definitions to the kernels
-beneath them.
+Run models and program every layer of inference — from pipelines and kernels to
+memory and scheduling. Use the Rust SDK or let your agent inspect, measure and
+improve the stack through MCP.
 
-One native runtime, from your local model to distributed servers and autonomous fleets.
+One native runtime. From local models to distributed fleets.
 
 [Quick start](#quick-start) · [Rust SDK](#sdk-at-a-glance) ·
 [Make it yours](#make-the-stack-yours) · [Live programming](#live-programming) ·
