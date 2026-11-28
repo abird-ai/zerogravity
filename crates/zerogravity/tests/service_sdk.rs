@@ -394,13 +394,44 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
         time::{Duration, Instant},
     };
     use zerogravity::{
-        Service,
+        Client, Service,
         authoring::{TaskBinding, TaskDefinition},
-        client::UsageScope,
+        client::{
+            UsageScope,
+            adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
+        },
         models::{ModelLifecycle, ModelLoadRequest},
         pipelines::ModelInstance,
         runtime::TextConfig,
+        service::{ActivationRef, ActivationSnapshot, ActivationStatus, OperationState},
     };
+    struct StoreDirectory(std::path::PathBuf);
+    impl Drop for StoreDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn published(client: &Client, reference: ActivationRef) -> ActivationSnapshot {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let snapshot = client.activation(reference).unwrap();
+            match &snapshot.state {
+                ActivationStatus::Published(_) => {
+                    let operation = snapshot.current_operation.expect("original live operation");
+                    if let OperationState::Completed(outcome) =
+                        client.operations().get(operation).unwrap().state
+                    {
+                        outcome.as_ref().as_ref().unwrap();
+                        return snapshot;
+                    }
+                }
+                ActivationStatus::Accepted | ActivationStatus::Started => {}
+                other => panic!("unexpected durable activation outcome: {other:?}"),
+            }
+            assert!(Instant::now() < deadline, "durable activation deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     fn completion(address: SocketAddr, body: &str) -> (u16, serde_json::Value) {
         let mut connection = TcpStream::connect(address).unwrap();
         connection
@@ -429,7 +460,19 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
         declared: vec![(alias.into(), path)],
         config,
     };
-    let service = Service::embedded_blocking().unwrap();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = StoreDirectory(
+        std::env::temp_dir().join(format!("zg-live-activation-{}-{stamp}", std::process::id())),
+    );
+    std::fs::create_dir(&directory.0).unwrap();
+    let store_path = directory.0.join("commands.json");
+    let service = Service::builder()
+        .recipe_store(&store_path, Default::default())
+        .build_blocking()
+        .unwrap();
     let client = service.client();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut first = client
@@ -540,6 +583,11 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
             })
             .unwrap();
         let revision = client.drafts().freeze(draft).unwrap();
+        let recipe = client.drafts().revision(revision).unwrap().recipe();
+        let saved_recipe = client
+            .recipes()
+            .save("chain-recipe", recipe.clone())
+            .unwrap();
         let task = client.prepare_task(revision).wait().unwrap();
         let snapshot = task.inspect().unwrap();
         assert_eq!(snapshot.stages.len(), 2);
@@ -547,12 +595,71 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
         assert_eq!(snapshot.stages[1].model, b.reference());
         let second_client = service.client();
         assert_eq!(
+            serde_json::to_value(second_client.recipes().get(saved_recipe).unwrap()).unwrap(),
+            serde_json::to_value(&recipe).unwrap()
+        );
+        assert_eq!(
             second_client
                 .task(snapshot.reference)
                 .unwrap()
                 .inspect()
                 .unwrap(),
             snapshot
+        );
+
+        let next_draft = client
+            .drafts()
+            .create(TaskDefinition {
+                graph: language_pipeline::graph(vec![ModelInstance {
+                    id: "writer".into(),
+                    target: "qwen3.5-0.8b".into(),
+                    source: None,
+                    model_config: None,
+                    tokenizer: None,
+                    snapshot: None,
+                    native_artifacts: None,
+                }]),
+                pipeline: "chain".into(),
+                bindings: vec![TaskBinding {
+                    model: "writer".into(),
+                    reference: a.reference(),
+                }],
+            })
+            .unwrap();
+        let next_revision = client.drafts().freeze(next_draft).unwrap();
+        let next_task = client.prepare_task(next_revision).wait().unwrap();
+        let inactive = client.task_binding("assistant").unwrap();
+        assert_eq!(inactive.reference.generation, 0);
+        assert!(inactive.task.is_none());
+        let activation = client
+            .activate_task_keyed("activate-chain", "assistant", task.reference(), 0)
+            .unwrap();
+        let activated = published(&client, activation.reference);
+        let ActivationStatus::Published(active) = &activated.state else {
+            panic!("published task binding");
+        };
+        assert_eq!(active.reference.generation, 1);
+        assert_eq!(active.task, Some(snapshot.reference));
+        assert_eq!(client.task_binding("assistant").unwrap(), *active);
+        assert_eq!(activated.current_binding, Some(active.reference.clone()));
+        assert_eq!(
+            client
+                .activate_task_keyed("activate-chain", "assistant", task.reference(), 0)
+                .unwrap(),
+            activated
+        );
+        assert!(
+            client
+                .activate_task_keyed("activate-chain", "assistant", next_task.reference(), 0)
+                .is_err()
+        );
+        assert_eq!(
+            client
+                .forget_task(task.reference())
+                .unwrap_err()
+                .into_service()
+                .code,
+            "active_task_binding"
         );
 
         let mut cancelled = task.run(input).max_tokens(2).submit_blocking().unwrap();
@@ -581,10 +688,149 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
         assert_eq!(completion(address, &private).0, 404);
 
         let b_completed = b.inspect().unwrap().performance.completed_requests;
-        let admitted = task.run(input).max_tokens(2).submit_blocking().unwrap();
+        let old_binding = client.bound_task(active.reference.clone()).unwrap();
+        let stale_builder = old_binding.run(input).max_tokens(2);
+        let admitted = old_binding
+            .run(input)
+            .max_tokens(2)
+            .submit_blocking()
+            .unwrap();
         let pinned = b.inspect().unwrap();
         assert!(pinned.admitted_requests > 0);
         assert_eq!(pinned.performance.completed_requests, b_completed);
+
+        let replacement_command = Command::ActivateTaskKeyed {
+            key: "activate-writer".into(),
+            name: "assistant".into(),
+            reference: next_task.reference(),
+            expected_generation: active.reference.generation,
+        };
+        let prepare_only = client.restricted(Grants {
+            prepare: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            prepare_only
+                .command(replacement_command.clone())
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "permission_denied"
+        );
+        assert_eq!(client.task_binding("assistant").unwrap(), *active);
+        let adapter = client.restricted(Grants {
+            activate: true,
+            observe: true,
+            ..Default::default()
+        });
+        let CommandResult::Activation(replacement) = adapter.command(replacement_command).unwrap()
+        else {
+            panic!("adapter accepted durable activation");
+        };
+        let replaced = published(&client, replacement.reference);
+        let ActivationStatus::Published(current) = &replaced.state else {
+            panic!("replacement task binding");
+        };
+        assert_eq!(current.reference.generation, 2);
+        assert_eq!(current.task, Some(next_task.reference()));
+        assert_eq!(client.task_binding("assistant").unwrap(), *current);
+        let QueryResult::TaskBinding(observed) = adapter
+            .query(Query::TaskBinding {
+                name: "assistant".into(),
+            })
+            .unwrap()
+        else {
+            panic!("adapter current task binding");
+        };
+        assert_eq!(observed, *current);
+        let QueryResult::Operation(operation) = adapter
+            .query(Query::Operation {
+                id: replaced.current_operation.unwrap(),
+            })
+            .unwrap()
+        else {
+            panic!("adapter activation operation");
+        };
+        let TaskOperationState::BindingSucceeded(terminal_binding) = operation.state else {
+            panic!("adapter activation terminal");
+        };
+        assert_eq!(terminal_binding, *current);
+        let QueryResult::Activation(observed) = adapter
+            .query(Query::Activation {
+                reference: replaced.reference,
+            })
+            .unwrap()
+        else {
+            panic!("adapter durable activation");
+        };
+        assert_eq!(observed, replaced);
+        assert_eq!(stale_builder.wait().unwrap_err().code, "stale_task_binding");
+        assert_eq!(
+            client
+                .activate_task("assistant", task.reference(), 0)
+                .wait()
+                .unwrap_err()
+                .into_service()
+                .code,
+            "stale_task_binding"
+        );
+        assert_eq!(
+            client
+                .deactivate_task(active.reference.clone())
+                .wait()
+                .unwrap_err()
+                .into_service()
+                .code,
+            "stale_task_binding"
+        );
+        let mut foreign = task.reference();
+        foreign.service_id += 1;
+        assert_eq!(
+            client
+                .activate_task("assistant", foreign, current.reference.generation)
+                .wait()
+                .unwrap_err()
+                .into_service()
+                .code,
+            "wrong_service"
+        );
+        let forgotten = client.prepare_task(next_revision).wait().unwrap();
+        client.forget_task(forgotten.reference()).unwrap();
+        assert_eq!(
+            client
+                .activate_task(
+                    "assistant",
+                    forgotten.reference(),
+                    current.reference.generation,
+                )
+                .wait()
+                .unwrap_err()
+                .into_service()
+                .code,
+            "prepared_task_unavailable"
+        );
+        assert_eq!(client.task_binding("assistant").unwrap(), *current);
+        let new_output = client
+            .bound_task(current.reference.clone())
+            .unwrap()
+            .run(input)
+            .max_tokens(2)
+            .wait()
+            .unwrap();
+        assert_eq!(new_output.text(), answer.text());
+        assert_eq!(new_output.finish_reason, answer.finish_reason);
+        assert_eq!(new_output.usage().scope, UsageScope::FinalStage);
+        assert_eq!(
+            new_output.usage().prompt_tokens,
+            answer.usage().prompt_tokens
+        );
+        assert_eq!(
+            new_output.usage().completion_tokens,
+            answer.usage().completion_tokens
+        );
+        assert_eq!(new_output.model, a.reference());
+        assert_eq!(new_output.task, Some(next_task.reference()));
+        client.forget_task(snapshot.reference).unwrap();
         let retirement = second_client.unload(b.reference());
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -631,22 +877,103 @@ fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owne
         let rerun = a.run(input).chat(false).max_tokens(2).wait().unwrap();
         assert_eq!(rerun.text(), answer.text());
         assert_eq!(rerun.usage(), answer.usage());
-        client.forget_task(snapshot.reference).unwrap();
+        let replay = client
+            .activate_task_keyed("activate-chain", "assistant", task.reference(), 0)
+            .unwrap();
+        assert_eq!(replay.reference, activated.reference);
+        assert_eq!(replay.state, activated.state);
+        assert!(replay.current_binding.is_none());
+        assert_eq!(client.task_binding("assistant").unwrap(), *current);
+
+        let deactivation = client
+            .deactivate_task_keyed("retire-assistant", current.reference.clone())
+            .unwrap();
+        let deactivated = published(&client, deactivation.reference);
+        let ActivationStatus::Published(retired) = &deactivated.state else {
+            panic!("retired task binding");
+        };
+        assert_eq!(retired.reference.generation, 3);
+        assert!(retired.task.is_none());
+        assert_eq!(client.task_binding("assistant").unwrap(), *retired);
+        assert!(client.bound_task(current.reference.clone()).is_err());
+        client.forget_task(next_task.reference()).unwrap();
         drop(task);
+        drop(next_task);
         client.unload(a.reference()).wait().unwrap();
         assert!(
             a_weak.upgrade().is_none(),
             "joined A retirement retains no executable source"
         );
         assert_eq!(client.inspect().unwrap().runtime.status.loaded_owners, 0);
-        address
+        (
+            address,
+            activated,
+            replaced,
+            deactivated,
+            saved_recipe,
+            recipe,
+        )
     }));
     let cleanup = service.shutdown_blocking();
     cleanup.unwrap();
-    let address = match result {
-        Ok(address) => address,
+    let (address, activated, replaced, deactivated, saved_recipe, recipe) = match result {
+        Ok(result) => result,
         Err(panic) => std::panic::resume_unwind(panic),
     };
     assert!(client.inspect().unwrap().runtime.status.closed);
     assert!(TcpStream::connect(address).is_err());
+
+    let reopened = Service::builder()
+        .recipe_store(&store_path, Default::default())
+        .build_blocking()
+        .unwrap();
+    let fresh = reopened.client();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_eq!(
+            fresh.recipes().lookup("chain-recipe").unwrap(),
+            saved_recipe
+        );
+        let recovered_recipe = fresh.recipes().get(saved_recipe).unwrap();
+        assert_eq!(recovered_recipe.validate().unwrap(), 2);
+        assert_eq!(
+            serde_json::to_value(recovered_recipe).unwrap(),
+            serde_json::to_value(&recipe).unwrap()
+        );
+        for (key, expected) in [
+            ("activate-chain", &activated),
+            ("activate-writer", &replaced),
+            ("retire-assistant", &deactivated),
+        ] {
+            let historical = fresh.activation_command(key).unwrap();
+            assert_eq!(historical.reference, expected.reference);
+            assert_eq!(historical.state, expected.state);
+            assert!(historical.current_operation.is_none());
+            assert!(historical.current_binding.is_none());
+            assert_eq!(
+                fresh.reconcile_activation(historical.reference).unwrap(),
+                historical
+            );
+        }
+        let ActivationStatus::Published(original) = &activated.state else {
+            panic!("historical activation");
+        };
+        let historical = fresh
+            .activate_task_keyed("activate-chain", "assistant", original.task.unwrap(), 0)
+            .unwrap();
+        assert_eq!(historical.reference, activated.reference);
+        assert_eq!(historical.state, activated.state);
+        assert!(historical.current_binding.is_none());
+        assert!(fresh.bound_task(original.reference.clone()).is_err());
+        assert!(fresh.task(original.task.unwrap()).is_err());
+        let inactive = fresh.task_binding("assistant").unwrap();
+        assert_eq!(inactive.reference.generation, 0);
+        assert!(inactive.task.is_none());
+        assert!(fresh.tasks().unwrap().is_empty());
+        assert_eq!(fresh.inspect().unwrap().runtime.status.loaded_owners, 0);
+    }));
+    reopened.shutdown_blocking().unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    assert!(fresh.inspect().unwrap().runtime.status.closed);
 }

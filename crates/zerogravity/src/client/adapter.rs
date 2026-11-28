@@ -16,7 +16,10 @@ use super::observations::{
     feature = "state-checkpoint"
 ))]
 use super::{CheckpointRef, CheckpointSnapshot};
-use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReference, TaskSnapshot};
+use super::{
+    Client, OperationId, ResourceObservation, ResourceQuery, TaskBindingReference,
+    TaskBindingSnapshot, TaskReference, TaskSnapshot,
+};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 use super::{RegionReference, RegionResourceEstimate, RegionSnapshot};
 #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -32,7 +35,10 @@ use crate::{
     },
     control::ControlError,
     runtime::text::ServiceError,
-    service::{CancelStatus, OperationKind, OperationState, RetainedValue, TerminalState},
+    service::{
+        ActivationRef, ActivationSnapshot, CancelStatus, OperationKind, OperationState,
+        RetainedValue, TerminalState,
+    },
 };
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +49,9 @@ pub struct Grants {
     pub observe: bool,
     pub author: bool,
     pub prepare: bool,
+    /// Publish or retire future-request task bindings; preparation alone cannot publish.
+    #[serde(default)]
+    pub activate: bool,
     pub private_details: bool,
 }
 
@@ -84,6 +93,8 @@ pub struct Capabilities {
     pub observations: ObservationCapabilities,
     pub definition_domains: Vec<DefinitionDomain>,
     pub preparation_kinds: Vec<PreparationKind>,
+    /// Generation-guarded serial-task publication for future requests.
+    pub task_activation: bool,
     pub program_inspection: Option<ProgramInspectionCapabilities>,
     /// Validated envelope/source/extent/SHA256 facts from trusted native imports.
     /// Does not promise finite-value/fingerprint validation, restore or task continuation.
@@ -217,6 +228,8 @@ pub struct ObservationCapabilities {
 #[serde(rename_all = "snake_case")]
 pub enum DurableCommand {
     SaveTaskRecipe,
+    ActivateTask,
+    DeactivateTask,
     #[cfg(all(feature = "cache", target_os = "linux"))]
     SaveModelRecipe,
     #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -335,6 +348,17 @@ pub enum Query {
         reference: TaskReference,
     },
     Tasks,
+    TaskBinding {
+        name: String,
+    },
+    TaskBindings,
+    Activation {
+        reference: ActivationRef,
+    },
+    ActivationCommand {
+        key: String,
+    },
+    Activations,
     SavedRecipes,
     SavedRecipe {
         reference: RecipeRef,
@@ -427,6 +451,10 @@ pub enum QueryResult {
     Operation(TaskOperation),
     Task(TaskSnapshot),
     Tasks(Vec<TaskSnapshot>),
+    TaskBinding(TaskBindingSnapshot),
+    TaskBindings(Vec<TaskBindingSnapshot>),
+    Activation(ActivationSnapshot),
+    Activations(Vec<ActivationSnapshot>),
     SavedRecipes(Vec<RecipeRef>),
     SavedRecipe(TaskRecipe),
     SavedRecord(StoredRecipe),
@@ -536,6 +564,27 @@ pub enum Command {
     PrepareTask {
         reference: RevisionRef,
     },
+    ActivateTask {
+        name: String,
+        reference: TaskReference,
+        expected_generation: u64,
+    },
+    DeactivateTask {
+        reference: TaskBindingReference,
+    },
+    ActivateTaskKeyed {
+        key: String,
+        name: String,
+        reference: TaskReference,
+        expected_generation: u64,
+    },
+    DeactivateTaskKeyed {
+        key: String,
+        reference: TaskBindingReference,
+    },
+    ReconcileActivation {
+        reference: ActivationRef,
+    },
     CancelOperation {
         id: OperationId,
     },
@@ -551,6 +600,7 @@ pub enum CommandResult {
     Revision(RevisionRef),
     Removed,
     Accepted(OperationId),
+    Activation(ActivationSnapshot),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparation(PreparationSnapshot),
     Cancellation(Cancellation),
@@ -576,6 +626,7 @@ pub enum TaskOperationState {
     Queued,
     Running,
     Succeeded(TaskSnapshot),
+    BindingSucceeded(TaskBindingSnapshot),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     RegionSucceeded(RegionSnapshot),
     Failed(ErrorInfo),
@@ -635,7 +686,11 @@ impl AdapterClient {
                 .transpose()
                 .map_err(|error| self.error(error, None))?;
             let durable_commands = if recipe_store.is_some() {
-                let commands = vec![DurableCommand::SaveTaskRecipe];
+                let commands = vec![
+                    DurableCommand::SaveTaskRecipe,
+                    DurableCommand::ActivateTask,
+                    DurableCommand::DeactivateTask,
+                ];
                 #[cfg(all(feature = "cache", target_os = "linux"))]
                 let commands = {
                     let mut commands = commands;
@@ -698,6 +753,7 @@ impl AdapterClient {
                     };
                     kinds
                 },
+                task_activation: true,
                 program_inspection: {
                     #[cfg(all(feature = "cache", target_os = "linux"))]
                     {
@@ -1003,6 +1059,31 @@ impl AdapterClient {
                 .map(QueryResult::Validation)
                 .map_err(|error| self.error(error, None)),
             Query::Operation { id } => self.operation(id).map(QueryResult::Operation),
+            Query::TaskBinding { name } => self
+                .client
+                .task_binding(&name)
+                .map(QueryResult::TaskBinding)
+                .map_err(|error| self.error(error, None)),
+            Query::TaskBindings => self
+                .client
+                .task_bindings()
+                .map(QueryResult::TaskBindings)
+                .map_err(|error| self.error(error, None)),
+            Query::Activation { reference } => self
+                .client
+                .activation(reference)
+                .map(QueryResult::Activation)
+                .map_err(|error| self.error(error, None)),
+            Query::ActivationCommand { key } => self
+                .client
+                .activation_command_in(&self.command_scope, &key)
+                .map(QueryResult::Activation)
+                .map_err(|error| self.error(error, None)),
+            Query::Activations => self
+                .client
+                .activations()
+                .map(QueryResult::Activations)
+                .map_err(|error| self.error(error, None)),
             Query::Tasks => self
                 .client
                 .tasks()
@@ -1018,14 +1099,20 @@ impl AdapterClient {
     }
     pub fn command(&self, command: Command) -> Result<CommandResult> {
         match &command {
+            Command::ActivateTask { .. }
+            | Command::DeactivateTask { .. }
+            | Command::ActivateTaskKeyed { .. }
+            | Command::DeactivateTaskKeyed { .. }
+            | Command::ReconcileActivation { .. } => self.require(self.grants.activate)?,
+            Command::CancelOperation { .. } => {
+                self.require(self.grants.prepare || self.grants.activate)?
+            }
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
             Command::PrepareMapping { .. }
             | Command::PrepareMappingKeyed { .. }
             | Command::ReconcilePreparation { .. }
             | Command::ForgetRegion { .. } => self.require(self.grants.prepare)?,
-            Command::PrepareTask { .. }
-            | Command::CancelOperation { .. }
-            | Command::ForgetTask { .. } => {
+            Command::PrepareTask { .. } | Command::ForgetTask { .. } => {
                 self.require(self.grants.prepare)?;
             }
             _ => self.require(self.grants.author)?,
@@ -1187,8 +1274,51 @@ impl AdapterClient {
                     )),
                 };
             }
+            Command::ActivateTask {
+                name,
+                reference,
+                expected_generation,
+            } => {
+                return self.accept_task_operation(self.client.activate_task(
+                    name,
+                    reference,
+                    expected_generation,
+                ));
+            }
+            Command::DeactivateTask { reference } => {
+                return self.accept_task_operation(self.client.deactivate_task(reference));
+            }
+            Command::ActivateTaskKeyed {
+                key,
+                name,
+                reference,
+                expected_generation,
+            } => self
+                .client
+                .activate_task_keyed_in(
+                    &self.command_scope,
+                    &key,
+                    &name,
+                    reference,
+                    expected_generation,
+                )
+                .map(CommandResult::Activation),
+            Command::DeactivateTaskKeyed { key, reference } => self
+                .client
+                .deactivate_task_keyed_in(&self.command_scope, &key, reference)
+                .map(CommandResult::Activation),
+            Command::ReconcileActivation { reference } => self
+                .client
+                .reconcile_activation(reference)
+                .map(CommandResult::Activation),
             Command::CancelOperation { id } => {
-                self.require_preparation_operation(id)?;
+                let snapshot = self.require_task_operation(id)?;
+                self.require(match snapshot.kind {
+                    OperationKind::ActivateTask | OperationKind::DeactivateTask => {
+                        self.grants.activate
+                    }
+                    _ => self.grants.prepare,
+                })?;
                 return self
                     .client
                     .operations()
@@ -1204,6 +1334,26 @@ impl AdapterClient {
         };
         result.map_err(|error| self.error(error, None))
     }
+    fn accept_task_operation<T>(
+        &self,
+        operation: crate::service::Operation<T>,
+    ) -> Result<CommandResult> {
+        if let Some(id) = operation.id() {
+            return Ok(CommandResult::Accepted(id));
+        }
+        match operation.wait() {
+            Err(error) => Err(self.error(error, None)),
+            Ok(_) => Err(self.error(
+                ServiceError::new(
+                    500,
+                    "missing_operation_identity",
+                    "task operation has no accepted identity",
+                )
+                .into(),
+                None,
+            )),
+        }
+    }
     fn require(&self, allowed: bool) -> Result<()> {
         if allowed {
             return Ok(());
@@ -1218,10 +1368,7 @@ impl AdapterClient {
             None,
         ))
     }
-    fn require_preparation_operation(
-        &self,
-        id: OperationId,
-    ) -> Result<crate::service::OperationSnapshot> {
+    fn require_task_operation(&self, id: OperationId) -> Result<crate::service::OperationSnapshot> {
         let snapshot = self
             .client
             .operations()
@@ -1229,13 +1376,16 @@ impl AdapterClient {
             .map_err(|error| self.error(error, Some(id)))?;
         if !matches!(
             snapshot.kind,
-            OperationKind::PrepareTask | OperationKind::PrepareMapping
+            OperationKind::PrepareTask
+                | OperationKind::PrepareMapping
+                | OperationKind::ActivateTask
+                | OperationKind::DeactivateTask
         ) {
             return Err(self.error(
                 ServiceError::new(
                     403,
                     "operation_scope_denied",
-                    "this adapter only exposes authoring preparation operations",
+                    "this adapter only exposes task preparation and activation operations",
                 )
                 .into(),
                 Some(id),
@@ -1244,12 +1394,15 @@ impl AdapterClient {
         Ok(snapshot)
     }
     fn operation(&self, id: OperationId) -> Result<TaskOperation> {
-        let snapshot = self.require_preparation_operation(id)?;
+        let snapshot = self.require_task_operation(id)?;
         let state = match snapshot.state {
             OperationState::Queued => TaskOperationState::Queued,
             OperationState::Running => TaskOperationState::Running,
             OperationState::Completed(result) => match result.as_ref() {
                 Ok(RetainedValue::Task(task)) => TaskOperationState::Succeeded(task.clone()),
+                Ok(RetainedValue::TaskBinding(binding)) => {
+                    TaskOperationState::BindingSucceeded(binding.clone())
+                }
                 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
                 Ok(RetainedValue::Region(region)) => {
                     TaskOperationState::RegionSucceeded(region.clone())
@@ -1259,7 +1412,7 @@ impl AdapterClient {
                         ServiceError::new(
                             500,
                             "invalid_task_result",
-                            "preparation retained an incompatible result",
+                            "task operation retained an incompatible result",
                         )
                         .into(),
                         Some(id),

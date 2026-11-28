@@ -195,6 +195,7 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
             observe: true,
             author: true,
             prepare: true,
+            activate: false,
             private_details: false,
         });
         let reader = client.restricted(Grants {
@@ -279,6 +280,9 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
             match response {
                 QueryResult::Operation(operation) => match operation.state {
                     TaskOperationState::Succeeded(snapshot) => break snapshot,
+                    TaskOperationState::BindingSucceeded(_) => {
+                        return Err(unexpected("task preparation returned a binding"));
+                    }
                     #[cfg(all(feature = "cache", target_os = "linux"))]
                     TaskOperationState::RegionSucceeded(_) => {
                         return Err(unexpected("task preparation returned a region"));

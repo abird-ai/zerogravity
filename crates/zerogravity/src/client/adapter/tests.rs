@@ -58,6 +58,153 @@ fn definition(service_id: u64) -> TaskDefinition {
 }
 
 #[test]
+fn activation_commands_require_separate_grant_and_keep_strict_wire_contracts() {
+    let service = Service::embedded_blocking().unwrap();
+    let client = service.client();
+    let task = TaskReference {
+        service_id: client.shared.id,
+        preparation_id: 1,
+        revision: RevisionRef {
+            service_id: client.shared.id,
+            id: 1,
+        },
+    };
+    let binding = TaskBindingReference {
+        service_id: client.shared.id,
+        name: "assistant".into(),
+        generation: 0,
+    };
+    let preparer = client.restricted(Grants {
+        observe: true,
+        author: true,
+        prepare: true,
+        ..Default::default()
+    });
+    let commands = [
+        Command::ActivateTask {
+            name: "assistant".into(),
+            reference: task,
+            expected_generation: 0,
+        },
+        Command::DeactivateTask {
+            reference: binding.clone(),
+        },
+        Command::ActivateTaskKeyed {
+            key: "publish".into(),
+            name: "assistant".into(),
+            reference: task,
+            expected_generation: 0,
+        },
+        Command::DeactivateTaskKeyed {
+            key: "retire".into(),
+            reference: binding,
+        },
+        Command::ReconcileActivation {
+            reference: ActivationRef {
+                store_id: [1; 16],
+                id: 1,
+            },
+        },
+    ];
+    for command in commands {
+        let encoded = serde_json::to_value(&command).unwrap();
+        let decoded: Command = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+        let mut injected = encoded;
+        injected["grant"] = true.into();
+        assert!(serde_json::from_value::<Command>(injected).is_err());
+        assert_eq!(
+            preparer.command(command).unwrap_err().code.as_ref(),
+            "permission_denied"
+        );
+    }
+    assert!(client.task_bindings().unwrap().is_empty());
+    let QueryResult::TaskBinding(absent) = preparer
+        .query(Query::TaskBinding {
+            name: "assistant".into(),
+        })
+        .unwrap()
+    else {
+        panic!("task binding")
+    };
+    assert_eq!(absent.reference.generation, 0);
+    assert_eq!(absent.task, None);
+    let encoded = serde_json::to_value(&absent).unwrap();
+    assert_eq!(
+        serde_json::from_value::<TaskBindingSnapshot>(encoded).unwrap(),
+        absent
+    );
+    let QueryResult::Capabilities(capabilities) = preparer.query(Query::Capabilities).unwrap()
+    else {
+        panic!("capabilities")
+    };
+    assert!(capabilities.task_activation);
+    assert!(!capabilities.grants.activate);
+    service.shutdown_blocking().unwrap();
+}
+
+#[test]
+fn cancellation_uses_the_original_operation_publication_or_preparation_grant() {
+    use std::sync::{atomic::Ordering, mpsc};
+    let service = Service::embedded_blocking().unwrap();
+    let client = service.client();
+    let (started, ready) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let operation = client.shared.submit_recorded(
+        OperationKind::ActivateTask,
+        move |_, cancel| -> crate::service::Result<TaskBindingSnapshot> {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+            assert!(cancel.load(Ordering::Acquire));
+            Err(ServiceError::new(499, "cancelled", "task activation was cancelled").into())
+        },
+        |binding| RetainedValue::TaskBinding(binding.clone()),
+    );
+    let id = operation.id().unwrap();
+    ready.recv().unwrap();
+    let preparer = client.restricted(Grants {
+        prepare: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        preparer
+            .command(Command::CancelOperation { id })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    assert!(!client.operations().get(id).unwrap().cancellation_requested);
+    let publisher = client.restricted(Grants {
+        activate: true,
+        ..Default::default()
+    });
+    assert!(matches!(
+        publisher.command(Command::CancelOperation { id }).unwrap(),
+        CommandResult::Cancellation(Cancellation::Requested)
+    ));
+    release.send(()).unwrap();
+    assert_eq!(operation.wait().unwrap_err().into_service().status, 499);
+
+    let operation = client.shared.submit_recorded(
+        OperationKind::PrepareTask,
+        |_, _| Ok(()),
+        |_| RetainedValue::Done,
+    );
+    let id = operation.id().unwrap();
+    operation.wait().unwrap();
+    assert_eq!(
+        publisher
+            .command(Command::CancelOperation { id })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    service.shutdown_blocking().unwrap();
+}
+
+#[test]
 fn owned_wire_types_preserve_original_graph_patch_and_reject_unknown_semantics() {
     let request = Command::CreateDraft {
         definition: definition(7),
@@ -517,7 +664,11 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         panic!("capabilities")
     };
     assert_eq!(capabilities.recipe_store.unwrap().entries, 2);
-    let durable_commands = vec![DurableCommand::SaveTaskRecipe];
+    let durable_commands = vec![
+        DurableCommand::SaveTaskRecipe,
+        DurableCommand::ActivateTask,
+        DurableCommand::DeactivateTask,
+    ];
     #[cfg(all(feature = "cache", target_os = "linux"))]
     let durable_commands = {
         let mut commands = durable_commands;

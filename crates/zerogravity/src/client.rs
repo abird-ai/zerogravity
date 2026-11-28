@@ -66,8 +66,12 @@ pub use programs::{MappingDrafts, ModelDrafts};
 pub(crate) mod execution;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 pub use execution::{RegionHandle, RegionReference, RegionSnapshot};
+mod activations;
 mod tasks;
-pub use tasks::{Drafts, TaskHandle, TaskReference, TaskSnapshot, TaskStageSnapshot};
+pub use tasks::{
+    Drafts, TaskBindingReference, TaskBindingSnapshot, TaskHandle, TaskReference, TaskSnapshot,
+    TaskStageSnapshot,
+};
 mod settings;
 pub use settings::{ConfigurationSnapshot, ConfigurationTarget, SettingChange, Settings};
 mod discovery;

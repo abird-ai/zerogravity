@@ -13,6 +13,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+pub(crate) mod activations;
+pub use activations::{
+    ActivationFailure, ActivationIntent, ActivationRef, ActivationSnapshot, ActivationState,
+    ActivationStatus,
+};
 pub(crate) mod collector;
 mod operations;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
@@ -344,7 +349,6 @@ impl Shared {
     ) -> Operation<T> {
         self.submit_reserved_with(None, kind, work, project).0
     }
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     pub(crate) fn reserve_recorded(
         self: &Arc<Self>,
         kind: OperationKind,
@@ -457,37 +461,38 @@ impl Shared {
                             "management operation panicked".into(),
                         )))
                     });
-                    let result = match result {
-                        Ok((value, retained)) => {
-                            if let (Some(id), Some(retained)) = (id, retained) {
-                                shared.operations.finish(id, Ok(retained));
-                            }
-                            Ok(value)
-                        }
-                        Err(error) => {
-                            if let Some(id) = id {
-                                let native = Arc::new(error);
-                                let observed = match native.as_ref() {
-                                    ControlError::Service(error) => {
-                                        ControlError::Service(error.clone())
-                                    }
-                                    _ => ControlError::Shared(Arc::clone(&native)),
-                                };
-                                shared.operations.finish(id, Err(native));
-                                Err(observed)
-                            } else {
-                                Err(error)
-                            }
-                        }
-                    };
-                    {
+                    let result = {
                         let mut admission = shared
                             .admission
                             .lock()
                             .unwrap_or_else(|error| error.into_inner());
                         admission.busy = false;
                         admission.active_cancel = None;
-                    }
+                        // A visible terminal must permit the caller's next management operation.
+                        match result {
+                            Ok((value, retained)) => {
+                                if let (Some(id), Some(retained)) = (id, retained) {
+                                    shared.operations.finish(id, Ok(retained));
+                                }
+                                Ok(value)
+                            }
+                            Err(error) => {
+                                if let Some(id) = id {
+                                    let native = Arc::new(error);
+                                    let observed = match native.as_ref() {
+                                        ControlError::Service(error) => {
+                                            ControlError::Service(error.clone())
+                                        }
+                                        _ => ControlError::Shared(Arc::clone(&native)),
+                                    };
+                                    shared.operations.finish(id, Err(native));
+                                    Err(observed)
+                                } else {
+                                    Err(error)
+                                }
+                            }
+                        }
+                    };
                     if let (Some(id), Some(kind)) = (id, kind) {
                         use crate::operational::{Component, Entry, Level};
                         let (level, details, outcome) = match &result {
@@ -567,7 +572,6 @@ pub(crate) struct ReservedOperation {
     cancel: Arc<AtomicBool>,
     armed: bool,
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 impl ReservedOperation {
     pub(crate) fn id(&self) -> OperationId {
         self.id

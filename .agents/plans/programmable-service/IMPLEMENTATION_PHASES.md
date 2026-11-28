@@ -1,14 +1,14 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1/F2 accepted; F3 live CPU registration and admitted composition accepted on the compatible host-text scope; guarded activation and the common foundation exit remain open
+Status: PS-F1/F2/F3 common foundation accepted on qualified native scope; ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
 
 ## 1. Delivery decision
 
-UX-11D acceptance is complete and provider-first discovery landed at fda84c16. Reuse that supported implementation and coordinate overlapping source ownership with the current runtime/lifecycle owner, then complete the shared foundations below. Broader provider expansion stays independent. After the foundation exit, ROCm parity, CUDA parity, MCP/native attachment and capability development can proceed independently through the same SDK and execution contracts.
+UX-11D acceptance is complete and provider-first discovery landed at fda84c16. The bounded PS-F1/F2/F3 common foundation is accepted on its qualified native scope; the owning TODO records exact coverage and reused evidence. Ready ROCm parity, CUDA parity, MCP/native attachment and capability lanes can now proceed independently through the same SDK and execution contracts. Coordinate overlapping source ownership and preserve existing runtime/lifecycle authority. Broader provider expansion stays independent.
 
 This supersedes the earlier serial sequence in the [service design](README.md) and the former requirement to finish ROCm parity before beginning the CUDA campaign. It does not change numerical acceptance, source authorization, device holds or physical lifetime rules. Accepted backend results and useful dormant primitives remain valid within their original scopes.
 
@@ -253,8 +253,8 @@ Define the checkpoint envelope and exact compatibility fields around existing qu
 This exit is bounded to the advertised native scope above. Existing recognized
 semantic/source/artifact/provider boundaries are documented in the API contract;
 they do not imply arbitrary kernel loading or a plugin ABI. The owning TODO
-retains conditional follow-ons under their actual consumers. The common foundation
-release still requires F3's live ownership and integration exit.
+retains conditional follow-ons under their actual consumers. F3's qualified live
+ownership and integration exit below completes the bounded common foundation.
 
 ### PS-F3 — Safe live ownership and foundation integration
 
@@ -268,8 +268,15 @@ Admitted serial tasks retain all original stage readers through retirement;
 future stage compute remains independently admitted. Shutdown revokes deferred
 admission, waits active work and preserves retained backing. Actual CPU lifecycle,
 physical CUDA shared-reader retirement and the final assembled repository gate
-pass. Guarded prepared-task activation, durable publication/reconciliation and
-the common F3 integration exit remain open.
+pass. Guarded complete serial-task publication now shares that registry and exact
+admission boundary. Keyed activation persists intent/dispatch permission in the
+existing command store and reconciles original publication receipts, without
+restoring live references on reopen. Focused durability/admission/grant tests,
+the extended actual cached CPU lifecycle and the complete assembled gate pass.
+The common foundation is accepted on native CPU host-text/serial-task scope,
+reusing accepted authenticated CPU-region, fresh-binding recovery and committed
+CPU checkpoint compatibility/restore evidence. This does not qualify GPU live
+addition, live policy transitions, general task continuation or MCP transport.
 
 **API:** [Prepared references and guarded activation](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control). Publish actual generations and retirement/coexistence outcomes; complete candidates, diagnostic regions and persistent recipes remain distinct.
 
@@ -279,7 +286,7 @@ Implement generation-guarded route/pipeline activation for a supported existing 
 
 Keep public alias retirement separate from physical owner retirement. New requests see the intended registration/revision; admitted tasks and sessions retain their exact owners. Old captures, readers, buffers and queued commands live through actual completion or quarantine.
 
-Account old/new coexistence before activation. A preparation/capacity failure leaves current service usable. Where coexistence is impossible, expose a declared drain/reprepare operation instead of pretending the change is immediate. Apply the same generation/owner rules to supported resource-policy changes; lower-cap drain preserves spendable admitted guarantees/progress credit. Ordinary original capacity refusal suffices for this exit; elastic growth and offload do not gate it.
+Account old/new coexistence before activation. A preparation/capacity failure leaves current service usable. Where coexistence is impossible, expose explicit drain/reprepare instead of pretending the change is immediate. Original capacity refusal suffices for this exit; elastic growth and offload do not gate it. Apply generation/owner rules when a supported live resource-policy consumer is added; lower-cap drain must preserve spendable admitted guarantees/progress credit. Current resource limits are immutable, so an empty live-policy framework is not a foundation prerequisite.
 
 Persist activation intent and distinguish it from observed publication. Reconcile duplicate commands and crashes around publication/receipt without inventing a global transaction covering disk, routes and GPU state. Future-admission rollback does not rewind emitted output or advanced sessions.
 

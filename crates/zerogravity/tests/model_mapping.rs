@@ -91,6 +91,7 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
         observe: true,
         author: true,
         prepare: true,
+        activate: false,
         private_details: false,
     });
 

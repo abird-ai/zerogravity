@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2 accepted. PS-F3 live CPU registration and admitted composition are accepted on the compatible host-text scope; guarded activation, durable publication and the common foundation exit remain open. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -564,7 +564,7 @@ Sampler/history, prefix-cache credentials and full task continuation remain abse
 This accepts PS-F2's supported native scope. The common foundation release still
 requires PS-F3 safe live ownership and the complete admitted-composition workflow.
 
-### Live CPU registration and admitted composition — this implementation commit
+### `1c15e03c` — Live CPU registration and admitted composition
 
 - [x] Add compatible host-text registrations through the original router, worker,
   host budget and source loader. Prepare models and route metadata outside the
@@ -602,6 +602,41 @@ Guarded prepared-task activation, durable activation publication/reconciliation
 and the remaining F3 integration exit stay open. This unit introduces no second
 scheduler, registry, resource authority or activation journal.
 
+### Guarded task activation and common foundation exit — this implementation commit
+
+- [x] Publish/retire exact prepared serial-task bindings with optimistic generations
+  in the original bounded registry. Retain tombstones; protect active preparations
+  from forgetting; serialize bound request admission with publication. Admitted
+  original compositions continue through later switches and model retirement.
+- [x] Persist exact activation intent and Started dispatch permission in the same
+  atomic command store. Reconcile the original pending publication receipt after
+  a lost durable terminal, including after a later binding generation. Reopen
+  preserves historical facts without recreating live native owners.
+- [x] Share command-key/count/byte bounds and terminal headroom with recipes and
+  CPU preparations; read versions 1–3 and migrate to version 4 on mutation.
+- [x] Expose native and restricted adapter activation/deactivation, keyed commands,
+  history and reconciliation. Enforce a separate activation grant and kind-correct
+  cancellation; keep publication metadata outside token execution.
+- [x] Pass 116 focused native tests, zero failures and six explicit skips, including
+  admission/publication ordering, failed-publication preservation, original receipt
+  recovery, concurrent key replay, migration, history and grant separation.
+- [x] Pass the extended actual cached Qwen 0.8B CPU SDK lifecycle (126.47 s):
+  portable recipe, live A/B, admitted A→B, guarded switch through the adapter,
+  stale/foreign/refused mutations, exact outputs/usage, original owner retirement
+  and historical store reopen. No new model download.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (519.91 s): 2,814 Rust test executions, zero failures and 122 explicit skips
+  across 335 suites. Release CLI, actual TUI/Web, operational logs, installer and
+  script checks pass. Full output and joined cleanup results were inspected.
+
+Reuse unchanged accepted F2 source-program/CPU-region inspection and pressure
+refusal, fresh-binding recovery and committed CPU checkpoint compatibility/restore.
+Reuse the unchanged physical CUDA shared-reader/selective-retirement check from
+`1c15e03c`; this unit changes no backend execution path. The assembled checks
+above accept the bounded common PS-F1/F2/F3 exit. Ready backend, adapter and
+capability lanes can proceed independently. Generalized continuation, submitted
+GPU recovery and live policy transitions remain with their actual consumers.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -611,11 +646,11 @@ scheduler, registry, resource authority or activation journal.
   proposals are separate from the applied README and diagram.
 
 Start with current AGENTS.md, this checklist, service design
-§§2–4 and 12–14, the [API contract](API_AND_PROTOCOLS.md), and PS-F2 below. The provider design and acceptance remain in [model acquisition](../model-acquisition/TODO.md) and
+§§2–4 and 12–14, the [API contract](API_AND_PROTOCOLS.md), and the selected parallel lane below. The provider design and acceptance remain in [model acquisition](../model-acquisition/TODO.md) and
 [CLI source discovery](../cli-ux/NEXT_ITERATION_CLI_UX_AND_MODEL_LIFECYCLE.md).
 Source-provider definitions and shared orchestration live in the SDK facade
 and Service. Retain execution-provider contracts in their original layer;
-reuse these owners for F2 rather than adding another registry or UI-private SDK.
+extend these existing owners rather than adding another registry or UI-private SDK.
 
 PS-F1 and PS-F2 are accepted on their supported native scope, including
 prepared-region host advisories and committed CPU checkpoint compatibility.
@@ -623,16 +658,13 @@ Durable recipe recovery uses fresh authenticated owners; keyed CPU preparation
 retains outcomes and safe unstarted reconciliation. GPU epoch recovery remains
 unadvertised and does not gate CPU/no-submission recovery.
 
-Live CPU registration and complete admitted-composition retention are accepted
-on the compatible host-text scope. Next complete F3's guarded activation of a
-supported prepared task and durable publication/reconciliation. Reuse exact
-registration identities and the existing command store; admitted work retains
-its original composition while new work follows the published generation or
-an exact refusal. Include stale generation, publication failures/retries, original
-retirement and the existing checkpoint compatibility consumer in that workflow.
-Live policy transitions join their actual F3 consumer. Generalized continuation,
-profiling and GPU recovery remain with the follow-on owners below; backend parity
-stays in its independent plans.
+Live CPU registration, complete admitted-composition retention, guarded serial-task
+activation and durable publication/reconciliation are accepted with the actual
+source lifecycle and final assembled gate. The bounded common foundation exit is
+complete. Ready ROCm, CUDA, SDK-hosted MCP/native attachment and capability lanes
+now proceed independently through their existing owners. Live policy transitions
+require their actual supported consumer; generalized continuation, profiling and
+GPU recovery remain with the follow-on owners below.
 
 ### PS-F2 — Programmable contracts, records and observation
 
@@ -704,10 +736,10 @@ actual consumer and preserve unknown/unavailable results until then.
 | Open work | Existing owning phase |
 | --- | --- |
 | Transport/principal identity, endpoint authentication and cross-build metadata | PS-M1/M2, API §6; native restricted grants already apply. |
-| New durable effects and activation publication reconciliation | PS-F3 for activation; each later capability for its own effect. Existing keyed CPU preparation remains unchanged. |
+| Additional durable effects | Each capability owns its actual effect. Task activation publication/reconciliation and keyed CPU preparation are implemented in the shared command store. |
 | Physical-domain epochs and submitted GPU recovery | First real backend/device-dispatch consumer; PS-X adds child admission/supervision. Unknown work stays fenced until original trusted retirement proof. |
 | Execution/profile provenance, trace budgets and separately authorized raw capture | PS-E1; bounded native management observation is already available. |
-| Live policy generations, drain and old obligations | PS-F3 with an actual supported policy consumer; no empty policy framework. |
+| Live policy generations, lower-cap drain and old obligations | First supported memory/policy consumer, including PS-E2; preserve spendable admitted guarantees/progress credit. Current resource limits are immutable; no empty policy framework or foundation gate. |
 | Elastic demand, dynamic allocation, paging and tier maintenance | Existing memory/serving/backend plans; unknown demand is unavailable, not zero. |
 | Worker IPC, artifact ABI and isolation | PS-X with the first resource-consuming child; parent-issued authority and actual retirement remain required. |
 
@@ -720,24 +752,24 @@ Contract: [references and activation](API_AND_PROTOCOLS.md#4-programmable-author
   source owner and existing sessions.
 - [x] Atomically publish exact new registrations only after preparation;
   failed unpublished work retires through original owners.
-- [ ] Add generation-guarded route/pipeline activation for an existing qualified
-  prepared revision and exact public alias retirement.
+- [x] Add generation-guarded serial-task binding activation for an existing
+  qualified preparation and exact binding retirement.
 - [x] Retain all original owners for an admitted serial composition/session,
   including later-stage models; admit compute workspace at actual stage boundaries.
 - [x] Account old/new coexistence for supported host-text additions, fail
   preparation without damaging active service, and expose explicit drain/reprepare
   when coexistence/configuration cannot fit.
-- [ ] Preserve capture/cache/buffer/queued-command lifetimes through actual
-  completion/quarantine and original per-session StateRoot publication.
-- [ ] Apply generation/lifetime rules to supported resource-policy changes;
-  lower-cap drain preserves spendable admitted guarantees/progress credit.
-- [ ] Persist activation intent separately from observed generation; reconcile
+- [x] Preserve original admitted model/source/buffer/queued-work lifetimes and
+  StateRoot publication on accepted consumers. Existing physical capture/cache/
+  quarantine boundaries remain authoritative; new backend behavior stays conditional.
+- [x] Persist activation intent separately from observed generation; reconcile
   crashes/retries without duplicate publication or invented device completion.
-- [ ] Qualify supported existing checkpoint compatibility as a concrete consumer;
-  leave general migration/full task resume in PS-S.
-- [ ] Complete load A → run A → load B → direct/serial task → serve workflow,
-  region inspection, retained-stage change, conflicts/refusals and rerun.
-- [ ] Accept the assembled foundation on its verified scope, then unblock the
+- [x] Reuse accepted committed CPU checkpoint compatibility/restore and original
+  StateRoot/charge retirement. General migration/full task resume stays in PS-S.
+- [x] Complete load A → run A → load B → direct/serial task → serve, guarded
+  retained-stage change, conflicts/refusals and rerun. Reuse accepted source-bound
+  CPU region inspection, actual pressure refusal and fresh-binding recovery.
+- [x] Accept the assembled foundation on its verified scope and unblock ready
   parallel lanes immediately; no full MCP or performance parity gate.
 
 ### Parallel backend lanes — existing owners
@@ -899,12 +931,14 @@ Performance checks target real hot paths/workloads, not every accessor.
   embedded SDK and migrated native clients.
 - [x] F2: bounded drafts, semantic/source/state rejects, adapter grant denial,
   command conflicts/durability, expiry and observer gaps.
-- [ ] F3: sequential loading, complete admitted task pinning, live activation,
-  coexistence refusal and original reader/capture/physical retirement.
-- [ ] F3: crash windows around accepted commands/activation receipts and exact
-  dirty-domain fencing; eligible recorded rerun with fresh bindings.
-- [ ] Foundation final assembled repository gate and required affected physical
-  checks; retain failed/interrupted/unavailable scopes explicitly.
+- [x] F3: sequential loading, complete admitted serial-task pinning, guarded
+  activation, coexistence refusal and original retirement on accepted native scope.
+- [x] F3: accepted-command/publication crash windows, original receipt recovery,
+  historical restart facts and eligible recorded rerun with fresh bindings.
+  Submitted GPU recovery/dirty-domain fencing stays with its real backend consumer.
+- [x] Foundation final assembled repository gate and applicable actual-source
+  checks; reuse unchanged accepted physical evidence and retain unqualified scopes
+  explicitly. New backend features still require their own actual consumers.
 - [ ] M: embedded/attached/MCP parity for supported native operations, bootstrap
   races, auth/version refusal, disconnect and process-owner exit.
 - [ ] C: real authored-model reference/state acceptance, task edge/backpressure/

@@ -1,6 +1,6 @@
 # Plans
 
-**Current delivery order:** UX-11D accepted → [programmable-stack foundations PS-F1/F2/F3](programmable-service/IMPLEMENTATION_PHASES.md) → parallel ROCm, CUDA, MCP/native attachment and capability lanes. Vulkan and optional compiled providers retain later priority. The [full implementation plan](FULL_IMPLEMENTATION_PLAN.md) supersedes older serial ordering; owning TODOs and source/quality/lifetime constraints remain authoritative.
+**Current delivery order:** UX-11D accepted → [programmable-stack foundations PS-F1/F2/F3 accepted on qualified native scope](programmable-service/IMPLEMENTATION_PHASES.md) → ready parallel ROCm, CUDA, MCP/native attachment and capability lanes. Vulkan and optional compiled providers retain later priority. The [full implementation plan](FULL_IMPLEMENTATION_PLAN.md) supersedes older serial ordering; owning TODOs and source/quality/lifetime constraints remain authoritative.
 
 This folder is the agent planning entry point. Start here, then work from
 `TODO.md`. Git is the authoritative history (author, time, diff, provenance sha);
@@ -18,7 +18,7 @@ The latest [comprehensive takeover through OA-7D](../docs/FULL_COMPREHENSIVE_HAN
 work and the recovered OA-7E work. The
 [OA-7E takeover prompt](../docs/NEXT_AGENT_2026-11-27_OA7E.md) is historical;
 OA-7E landed at signed 1585b579, actual learned SDK and assembled gate passed.
-User-priority [UX-11 A/B/C/D presentation, diagnostics and source-aware launch](cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md#28-nov--ux-11-follow-up-user-priority-before-rocm-continuation) accepted at 683ac065: actual native Nix package, physical L5 launch and joined retirement, complete assembled gate 2620/0/112 (327 Rust suites). The normal dependency acquisition policy is in AGENTS.md. Programmable-stack plans are published; PS-F1 is ready for its separately assigned agent, not started by the UX-11D owner. Preserve existing backend evidence and follow the ordered foundation exit before the parallel lanes.
+User-priority [UX-11 A/B/C/D presentation, diagnostics and source-aware launch](cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md#28-nov--ux-11-follow-up-user-priority-before-rocm-continuation) accepted at 683ac065: actual native Nix package, physical L5 launch and joined retirement, complete assembled gate 2620/0/112 (327 Rust suites). The normal dependency acquisition policy is in AGENTS.md. The bounded programmable-stack PS-F1/F2/F3 common foundation is now accepted; [its owning checklist](programmable-service/TODO.md) records exact native scope and reused evidence. Preserve existing backend evidence and proceed with ready independent backend, adapter and capability lanes.
 Prior unit: [Phase 3 ROCm readiness](FULL_IMPLEMENTATION_PLAN.md#3-rocm--amd-parity) on X2 after bounded Phase 2 acceptance and [OA-10 closeout](serving-and-speculation/NEXT_ITERATION_OPENAI_COMPATIBLE_SERVING.md#oa-10--compatibility-closeout).
 P3A ordinary cold cohort/exact device envelope and comparator usage
 completeness implemented at 50f6e276; X2 exact commit sync and locked

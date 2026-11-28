@@ -3,10 +3,15 @@
 use super::{MappingRecipe, ModelRecipe};
 use super::{RevisionRef, TaskRecipe, capacity, refusal};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-use crate::service::{
-    OperationId, PreparationRef, PreparationState, preparations::PreparationRecord,
+use crate::service::{PreparationRef, PreparationState, preparations::PreparationRecord};
+use crate::{
+    atomic_file,
+    control::ControlError,
+    service::{
+        ActivationFailure, ActivationIntent, ActivationRef, ActivationState, OperationId, Result,
+        activations::ActivationRecord,
+    },
 };
-use crate::{atomic_file, control::ControlError, service::Result};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
@@ -83,7 +88,24 @@ struct State {
     store_id: StoreId,
     entries: Vec<Entry>,
     preparations: Vec<PreparationEntry>,
+    activations: Vec<ActivationEntry>,
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivationEntry {
+    scope: String,
+    key: String,
+    record: ActivationRecord,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateV3 {
+    version: u32,
+    store_id: StoreId,
+    entries: Vec<Entry>,
+    preparations: Vec<PreparationEntry>,
+}
+const ACTIVATION_RESERVE: usize = 4096;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StateV2 {
@@ -107,7 +129,10 @@ enum PreparationEntry {}
 const PREPARATION_RESERVE: usize = 4096;
 impl State {
     fn count(&self) -> usize {
-        self.entries.len().saturating_add(self.preparations.len())
+        self.entries
+            .len()
+            .saturating_add(self.preparations.len())
+            .saturating_add(self.activations.len())
     }
     fn preparation_key(&self, scope: &str, key: &str) -> bool {
         #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
@@ -122,7 +147,26 @@ impl State {
             false
         }
     }
+    fn activation_key(&self, scope: &str, key: &str) -> bool {
+        self.activations
+            .iter()
+            .any(|entry| entry.scope == scope && entry.key == key)
+    }
     fn reserved_bytes(&self) -> usize {
+        let activations = self
+            .activations
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.record.state,
+                    ActivationState::Accepted | ActivationState::Started
+                )
+            })
+            .count()
+            .saturating_mul(ACTIVATION_RESERVE);
+        activations.saturating_add(self.preparation_reserved_bytes())
+    }
+    fn preparation_reserved_bytes(&self) -> usize {
         #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
         {
             self.preparations
@@ -263,10 +307,11 @@ impl RecipeStore {
                     ));
                 }
                 let state = State {
-                    version: 3,
+                    version: 4,
                     store_id,
                     entries: Vec::new(),
                     preparations: Vec::new(),
+                    activations: Vec::new(),
                 };
                 let bytes = encode_state(&state, limits.max_bytes)?;
                 atomic_file::publish(&path, false, &bytes, &lock).map_err(publication)?;
@@ -338,7 +383,7 @@ impl RecipeStore {
                 id: entry.id,
             });
         }
-        if observed.state.preparation_key(scope, key) {
+        if observed.state.preparation_key(scope, key) || observed.state.activation_key(scope, key) {
             return Err(command_conflict());
         }
         if observed.state.count() >= self.limits.max_count {
@@ -466,6 +511,235 @@ impl RecipeStore {
         Ok(observed)
     }
 }
+impl RecipeStore {
+    pub(crate) fn accept_activation<N>(
+        &self,
+        scope: &str,
+        key: &str,
+        intent: ActivationIntent,
+        resolve: impl FnOnce() -> Result<(OperationId, N)>,
+    ) -> Result<(ActivationRecord, Option<N>)> {
+        check_key(scope, key)?;
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let mut observed = self.observe()?;
+        if let Some(entry) = observed
+            .state
+            .activations
+            .iter()
+            .find(|entry| entry.scope == scope && entry.key == key)
+        {
+            if entry.record.intent != intent {
+                return Err(command_conflict());
+            }
+            activation_sync(&observed.file, &lock)?;
+            return Ok((entry.record.clone(), None));
+        }
+        if observed.state.preparation_key(scope, key)
+            || observed
+                .state
+                .entries
+                .iter()
+                .any(|entry| entry.scope == scope && entry.key == key)
+        {
+            return Err(command_conflict());
+        }
+        if observed.state.count() >= self.limits.max_count {
+            return Err(capacity());
+        }
+        intent.validate()?;
+        let id = u64::try_from(observed.state.activations.len())
+            .ok()
+            .and_then(|id| id.checked_add(1))
+            .ok_or_else(|| {
+                refusal(
+                    500,
+                    "activation_id_exhausted",
+                    "activation sequence exhausted",
+                )
+            })?;
+        let (operation, native) = resolve()?;
+        let record = ActivationRecord {
+            reference: ActivationRef {
+                store_id: self.store_id,
+                id,
+            },
+            operation,
+            intent,
+            state: ActivationState::Accepted,
+        };
+        record.validate()?;
+        observed.state.activations.push(ActivationEntry {
+            scope: scope.into(),
+            key: key.into(),
+            record: record.clone(),
+        });
+        let bytes = encode_state(&observed.state, self.limits.max_bytes)?;
+        atomic_file::publish(&self.path, true, &bytes, &lock).map_err(activation_publication)?;
+        Ok((record, Some(native)))
+    }
+    pub(crate) fn activation_get(&self, reference: ActivationRef) -> Result<ActivationRecord> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        let index = self.activation_index(&observed.state, reference)?;
+        activation_sync(&observed.file, &lock)?;
+        Ok(observed.state.activations[index].record.clone())
+    }
+    pub(crate) fn activation_lookup(&self, scope: &str, key: &str) -> Result<ActivationRecord> {
+        check_key(scope, key)?;
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        let entry = observed
+            .state
+            .activations
+            .iter()
+            .find(|entry| entry.scope == scope && entry.key == key)
+            .ok_or_else(activation_missing)?;
+        activation_sync(&observed.file, &lock)?;
+        Ok(entry.record.clone())
+    }
+    pub(crate) fn activations(&self) -> Result<Vec<ActivationRecord>> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let observed = self.observe()?;
+        activation_sync(&observed.file, &lock)?;
+        Ok(observed
+            .state
+            .activations
+            .into_iter()
+            .map(|entry| entry.record)
+            .collect())
+    }
+    /// The synced Started CAS is the sole permission to mutate the live binding.
+    pub(crate) fn start_activation(
+        &self,
+        reference: ActivationRef,
+        operation: OperationId,
+    ) -> Result<bool> {
+        let record = self.update_activation(reference, |record| {
+            if record.operation != operation {
+                return Err(activation_conflict());
+            }
+            match record.state {
+                ActivationState::Accepted => {
+                    record.state = ActivationState::Started;
+                    Ok(true)
+                }
+                ActivationState::Interrupted => Ok(false),
+                _ => Err(activation_conflict()),
+            }
+        })?;
+        Ok(matches!(record.state, ActivationState::Started))
+    }
+    pub(crate) fn finish_activation(
+        &self,
+        reference: ActivationRef,
+        operation: OperationId,
+        state: ActivationState,
+    ) -> Result<ActivationRecord> {
+        if !matches!(
+            state,
+            ActivationState::Published(_) | ActivationState::Failed(_)
+        ) {
+            return Err(activation_conflict());
+        }
+        encode(&state, ACTIVATION_RESERVE)?;
+        self.update_activation(reference, |record| {
+            if record.operation != operation {
+                return Err(activation_conflict());
+            }
+            if record.state == state {
+                return Ok(false);
+            }
+            if !(matches!(record.state, ActivationState::Started)
+                || matches!(record.state, ActivationState::Accepted)
+                    && matches!(
+                        state,
+                        ActivationState::Failed(
+                            ActivationFailure::ManagementUnavailable
+                                | ActivationFailure::PublicationFailed
+                        )
+                    ))
+            {
+                return Err(activation_conflict());
+            }
+            record.state = state;
+            Ok(true)
+        })
+    }
+    /// Only an intent that has never received dispatch permission can be interrupted.
+    pub(crate) fn interrupt_activation(
+        &self,
+        reference: ActivationRef,
+    ) -> Result<ActivationRecord> {
+        self.update_activation(reference, |record| {
+            if matches!(record.state, ActivationState::Accepted) {
+                record.state = ActivationState::Interrupted;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+    fn activation_index(&self, state: &State, reference: ActivationRef) -> Result<usize> {
+        if reference.store_id != self.store_id {
+            return Err(refusal(
+                409,
+                "wrong_recipe_store",
+                "activation belongs to another durable store",
+            ));
+        }
+        state
+            .activations
+            .iter()
+            .position(|entry| entry.record.reference == reference)
+            .ok_or_else(activation_missing)
+    }
+    fn update_activation(
+        &self,
+        reference: ActivationRef,
+        update: impl FnOnce(&mut ActivationRecord) -> Result<bool>,
+    ) -> Result<ActivationRecord> {
+        let lock = atomic_file::lock_parent(self.parent())?;
+        let mut observed = self.observe()?;
+        let index = self.activation_index(&observed.state, reference)?;
+        if !update(&mut observed.state.activations[index].record)? {
+            activation_sync(&observed.file, &lock)?;
+        } else {
+            observed.state.activations[index].record.validate()?;
+            let bytes = encode_state(&observed.state, self.limits.max_bytes)?;
+            atomic_file::publish(&self.path, true, &bytes, &lock)
+                .map_err(activation_publication)?;
+        }
+        Ok(observed.state.activations[index].record.clone())
+    }
+}
+fn activation_conflict() -> ControlError {
+    refusal(
+        409,
+        "activation_state_conflict",
+        "activation attempt or journal state conflicts",
+    )
+}
+fn activation_missing() -> ControlError {
+    refusal(404, "activation_not_found", "durable activation is unknown")
+}
+fn activation_publication(error: atomic_file::PublicationError) -> ControlError {
+    match error {
+        atomic_file::PublicationError::Before(error) => error.into(),
+        atomic_file::PublicationError::Unknown(error) => activation_unknown(error),
+    }
+}
+fn activation_sync(file: &File, parent: &File) -> Result<()> {
+    file.sync_all()
+        .map_err(|error| activation_unknown(crate::Error::Io(error)))?;
+    atomic_file::sync_parent(parent).map_err(activation_unknown)
+}
+fn activation_unknown(error: crate::Error) -> ControlError {
+    let mut failure =
+        crate::runtime::text::ServiceError::from_core(503, "activation_publication_unknown", error);
+    failure.message =
+        "activation publication durability is unknown; reconcile the original command key".into();
+    failure.into()
+}
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 impl RecipeStore {
     pub(crate) fn accept_preparation<N>(
@@ -490,11 +764,12 @@ impl RecipeStore {
             preparation_sync(&observed.file, &lock)?;
             return Ok((entry.record.clone(), None));
         }
-        if observed
-            .state
-            .entries
-            .iter()
-            .any(|entry| entry.scope == scope && entry.key == key)
+        if observed.state.activation_key(scope, key)
+            || observed
+                .state
+                .entries
+                .iter()
+                .any(|entry| entry.scope == scope && entry.key == key)
         {
             return Err(command_conflict());
         }
@@ -740,7 +1015,7 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
                 return Err(corrupt());
             }
             State {
-                version: 3,
+                version: 4,
                 store_id: legacy.store_id,
                 entries: legacy
                     .entries
@@ -754,6 +1029,7 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
                     })
                     .collect(),
                 preparations: Vec::new(),
+                activations: Vec::new(),
             }
         }
         2 => {
@@ -762,16 +1038,30 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
                 return Err(corrupt());
             }
             State {
-                version: 3,
+                version: 4,
                 store_id: legacy.store_id,
                 entries: legacy.entries,
                 preparations: Vec::new(),
+                activations: Vec::new(),
             }
         }
-        3 => serde_json::from_slice(&bytes).map_err(|_| corrupt())?,
+        3 => {
+            let legacy: StateV3 = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+            if legacy.version != 3 {
+                return Err(corrupt());
+            }
+            State {
+                version: 4,
+                store_id: legacy.store_id,
+                entries: legacy.entries,
+                preparations: legacy.preparations,
+                activations: Vec::new(),
+            }
+        }
+        4 => serde_json::from_slice(&bytes).map_err(|_| corrupt())?,
         _ => return Err(corrupt()),
     };
-    if state.version != 3 || state.store_id == [0; 16] || state.count() > limits.max_count {
+    if state.version != 4 || state.store_id == [0; 16] || state.count() > limits.max_count {
         return Err(corrupt());
     }
     let mut keys = BTreeSet::new();
@@ -795,6 +1085,20 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
             || !keys.insert((&entry.scope, &entry.key))
             || entry.record.validate().is_err()
             || encode(&entry.record.state, PREPARATION_RESERVE).is_err()
+        {
+            return Err(corrupt());
+        }
+    }
+    for (index, entry) in state.activations.iter().enumerate() {
+        if entry.record.reference
+            != (ActivationRef {
+                store_id: state.store_id,
+                id: index as u64 + 1,
+            })
+            || check_key(&entry.scope, &entry.key).is_err()
+            || !keys.insert((&entry.scope, &entry.key))
+            || entry.record.validate().is_err()
+            || encode(&entry.record.state, ACTIVATION_RESERVE).is_err()
         {
             return Err(corrupt());
         }

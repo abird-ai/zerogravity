@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1/F2 accepted; F3 live CPU registration and admitted composition accepted on the compatible host-text scope; guarded activation and later capabilities remain target contracts
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text, serial-task, authenticated CPU-region and committed-checkpoint scope; backend, transport and capability lanes are independent
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,7 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. PS-F2 authoring, restricted adapters, resource/control observation and bounded durability are accepted on the supported native scope described below. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Compatible host-text additions and complete admitted composition now use the original runtime, as described below. Guarded activation and durable publication remain F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. PS-F2 authoring, restricted adapters, resource/control observation and bounded durability are accepted on the supported native scope described below. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Compatible host-text additions and complete admitted composition now use the original runtime, as described below. Guarded serial-task activation and durable publication now reuse those owners; their accepted scope is recorded below. The [live TODO](TODO.md) owns qualification and completion.
 
 ### Current serial-task authoring surface
 
@@ -51,20 +51,21 @@ original native plan/resource charges remain in their existing owners.
 
 `zg.restricted(client::adapter::Grants)` creates an owned adapter-facing view.
 Version-1 `Query`/`Command` enums and typed results use the same native methods,
-with observation, authoring, preparation and private-detail grants fixed by the
+with observation, authoring, preparation, activation and private-detail grants fixed by the
 trusted embedder. Full recipe inspection needs private-detail access; safe
 preparation facts and errors do not. These grants are service-wide, not tenant
 identity isolation. The view exposes no native Client/runtime or execution handle.
 An ordinary preparation command returns an accepted OperationId; dropping its wait
 does not cancel preparation. Explicit keyed CPU preparation returns durable attempt
-facts, as described below. Operation query/cancel is limited to task and supported
-mapping preparations.
+facts, as described below. Operation queries cover task preparation, supported mapping preparation and
+binding activation/deactivation. Cancellation requires the matching preparation
+or activation grant.
 
 Capabilities report actual limits and keep the general command surface
 `Ephemeral` with `command_deduplication: false`. Drafts, revisions, live preparations
 and ordinary managed outcomes remain process-local; callers discard those references
-across host restarts. Explicit recipe saves and keyed CPU preparation advertise their
-own durable capabilities; their retained records do not recreate live references.
+across host restarts. Explicit recipe saves, keyed CPU preparation and keyed task activation/deactivation
+advertise their own durable capabilities; retained records do not recreate live references.
 Full MCP transport, adapter inference, broader program/resource commands and
 durable physical command/epoch reconciliation remain later work.
 
@@ -606,9 +607,90 @@ through a future-stage obligation; its model view continues holding real backing
 until terminal refusal/drop. Prepared recipes/plans remain metadata and do not
 indefinitely pin every model.
 
-Guarded prepared-task activation, durable activation intent/publication and live
-policy transitions remain separate F3 work. No wire/native activation capability
-or GPU live-add support is advertised by this scope.
+### Current guarded task activation
+
+The native Service publishes existing complete serial-task preparations for
+future requests. It does not activate a diagnostic region or infer qualification
+for a new model, mapping, numerical contract or device implementation.
+
+```rust
+let current = zg.task_binding("assistant")?;
+let active = zg
+    .activate_task("assistant", task.reference(), current.reference.generation)
+    .wait()?;
+let selected = zg.bound_task(active.reference.clone())?;
+let running = selected.run(prompt).submit_blocking()?;
+
+let next = zg
+    .activate_task("assistant", candidate.reference(), active.reference.generation)
+    .wait()?;
+let answer = running.wait()?; // retains the admitted original composition
+
+```
+
+TaskBindingReference contains Service identity, name and generation.
+TaskBindingSnapshot adds the exact optional TaskReference. An unpublished name
+observes generation zero without allocating a record. Deactivation through the
+exact binding reference increments its generation and retains a tombstone, so
+reuse cannot reset an old precondition. task_bindings() includes tombstones.
+Names are bounded to 256 bytes without controls or surrounding whitespace.
+
+Bindings, preparations and pending publication receipts share the original
+prepared-task count and known metadata-byte limits. An active binding protects
+its preparation from forget_task; replacement/deactivation releases that
+protection. Model retirement remains independent: a published reference is not a
+promise that its models or compute will remain available.
+
+bound_task selects an exact generation. The run builder rechecks it while holding
+the original registry lock through whole-composition admission; a stale builder
+cannot race a switch into new work. The lock ends at submission, before token
+execution. Direct exact TaskHandle views remain available independently of a
+name. Every actual run still rechecks original models and resource admission.
+
+The adapter exposes TaskBinding/TaskBindings queries, ActivateTask/DeactivateTask
+commands and BindingSucceeded operation results. A separate activate grant is
+required before publication, retirement, keyed replay or reconciliation.
+Preparation grants do not imply publication permission. Cancellation checks the
+original operation kind; observe alone permits safe binding/history queries.
+
+### Current durable task publication
+
+activate_task_keyed(key, name, task, expected_generation) and
+deactivate_task_keyed(key, binding), with corresponding _in namespace variants,
+reuse the configured recipe/command store and original managed operation.
+activation(), activation_command(), activations() and reconcile_activation()
+return bounded owned ActivationSnapshot facts. The restricted adapter exposes
+the same native operations and advertises their durable command capabilities.
+
+The existing atomic store is version 4; versions 1–3 remain readable and migrate
+on mutation. Recipes, CPU preparations and task activations share scoped key
+conflicts, count/byte limits and reserved terminal headroom. Exact intent replay
+happens before live reference resolution. A different intent under the same key
+refuses; a deliberate new attempt uses a new key and current generation.
+
+Accepted intent is durable before dispatch; synchronized Started is the sole
+permission to mutate the live binding. Publication and a bounded pending receipt
+are atomic in the original task registry. Published records the actual resulting
+generation. Its pending receipt is released only after the durable result is
+synchronized. Reconciliation can recover that original result even after a later
+generation, without publishing again or rolling back new work.
+
+ActivationSnapshot separates historical state from current_operation and
+current_binding. Published can precede completion of the management operation's
+final bookkeeping; use its original operation terminal before the next managed
+mutation. Observing a terminal operation now also establishes that its management
+slot has been released.
+
+On reopen, historical publication remains historical: it recreates no task,
+binding, source owner or execution permit. Unstarted intent may be atomically
+interrupted; Started without an original live receipt remains CompletionUnknown.
+A different Service epoch is not evidence that another owner died. Portable
+recipes still require explicit fresh model binding/preparation before a new
+activation. This is future-request publication, not task continuation or GPU
+recovery.
+
+Live resource-policy transitions and new backend live-add capabilities remain
+conditional work for their actual consumers.
 
 ### Native frontend and operational integration
 
@@ -728,7 +810,7 @@ The current text ModelHandle RunResult carries original output, finish reason, u
 
 ## 4. Programmable authoring and live control
 
-These authoring, live-control and resource convenience surfaces are target contracts; the initial F1 slice does not implement them.
+Current supported native operations are documented above. The generalized conveniences and later capabilities below remain target contracts where they exceed that scope.
 
 ### 4.1 One lifecycle, three typed domains
 

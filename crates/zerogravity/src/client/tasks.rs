@@ -75,11 +75,29 @@ pub struct TaskSnapshot {
     pub stages: Vec<TaskStageSnapshot>,
 }
 
+/// Exact future-request binding generation in one Service.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBindingReference {
+    pub service_id: u64,
+    pub name: String,
+    pub generation: u64,
+}
+/// Generation zero is an unpublished name. Deactivation retains a tombstone;
+/// no binding snapshot grants model or compute admission.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskBindingSnapshot {
+    pub reference: TaskBindingReference,
+    pub task: Option<TaskReference>,
+}
+
 /// Original prepared serial plan; registration lifetime remains engine-owned.
 #[derive(Clone)]
 pub struct TaskHandle {
     pub(crate) client: Client,
     pub(crate) data: Arc<PreparedTask>,
+    binding: Option<TaskBindingReference>,
 }
 impl TaskHandle {
     pub fn reference(&self) -> TaskReference {
@@ -92,16 +110,144 @@ impl TaskHandle {
     pub fn run(&self, input: impl Into<String>) -> RunBuilder {
         RunBuilder::task(self.clone(), input.into())
     }
+    /// Present only for a view selected through an exact live binding.
+    pub fn binding_reference(&self) -> Option<&TaskBindingReference> {
+        self.binding.as_ref()
+    }
     pub(crate) fn require_current(&self) -> Result<()> {
         self.client.shared.require_open()?;
+        if let Some(reference) = &self.binding {
+            self.client
+                .shared
+                .tasks
+                .with_binding(reference, self.reference(), || Ok(()))?;
+        }
         for stage in &self.data.snapshot.stages {
             self.client.model(stage.model.clone())?;
         }
         Ok(())
     }
+    pub(crate) fn submit(
+        &self,
+        input: &str,
+        controls: crate::run::TextControls,
+    ) -> std::result::Result<Box<dyn crate::run::OutputStream>, ServiceError> {
+        self.require_current()
+            .map_err(crate::control::ControlError::into_service)?;
+        let submit = || {
+            self.client
+                .shared
+                .runtime
+                .submit_task(crate::run::TextTask {
+                    target: crate::run::TaskTarget::Pipeline(&self.data.plan),
+                    input,
+                    controls,
+                })
+                .map_err(crate::control::ControlError::Service)
+        };
+        // Serialize binding selection with original whole-composition admission.
+        // Runtime never calls back into this Service registry while submitting.
+        match &self.binding {
+            Some(reference) => {
+                self.client
+                    .shared
+                    .tasks
+                    .with_binding(reference, self.reference(), submit)
+            }
+            None => submit(),
+        }
+        .map_err(crate::control::ControlError::into_service)
+    }
 }
 
 impl Client {
+    /// Bounded live bindings, including deactivated generations.
+    pub fn task_bindings(&self) -> Result<Vec<TaskBindingSnapshot>> {
+        self.shared.require_open()?;
+        Ok(self.shared.tasks.bindings())
+    }
+    /// Observe a name without creating it. An absent name has generation zero.
+    pub fn task_binding(&self, name: &str) -> Result<TaskBindingSnapshot> {
+        self.shared.require_open()?;
+        self.shared.tasks.snapshot(self.shared.id, name)
+    }
+    /// Select an exact generation. Its run builder rechecks at original admission.
+    pub fn bound_task(&self, reference: TaskBindingReference) -> Result<TaskHandle> {
+        self.shared.require_open()?;
+        self.require_binding_service(&reference)?;
+        let data = self.shared.tasks.bound(&reference)?;
+        let task = TaskHandle {
+            client: self.clone(),
+            data,
+            binding: Some(reference),
+        };
+        task.require_current()?;
+        Ok(task)
+    }
+    /// Publish an existing retained preparation for future requests only.
+    /// Prepared plans retain metadata; original per-request admission pins models.
+    pub fn activate_task(
+        &self,
+        name: impl Into<String>,
+        task: TaskReference,
+        expected_generation: u64,
+    ) -> Operation<TaskBindingSnapshot> {
+        let name = name.into();
+        let client = self.clone();
+        self.shared.submit_recorded(
+            OperationKind::ActivateTask,
+            move |_, cancel| {
+                if cancel.load(Ordering::Acquire) {
+                    return Err(ServiceError::new(
+                        499,
+                        "cancelled",
+                        "task activation was cancelled",
+                    )
+                    .into());
+                }
+                client.task(task)?;
+                client
+                    .shared
+                    .tasks
+                    .activate(&name, task, expected_generation, None)
+            },
+            |snapshot| RetainedValue::TaskBinding(snapshot.clone()),
+        )
+    }
+    /// Retire future binding admission; admitted requests retain their composition.
+    pub fn deactivate_task(
+        &self,
+        reference: TaskBindingReference,
+    ) -> Operation<TaskBindingSnapshot> {
+        let client = self.clone();
+        self.shared.submit_recorded(
+            OperationKind::DeactivateTask,
+            move |_, cancel| {
+                client.require_binding_service(&reference)?;
+                if cancel.load(Ordering::Acquire) {
+                    return Err(ServiceError::new(
+                        499,
+                        "cancelled",
+                        "task deactivation was cancelled",
+                    )
+                    .into());
+                }
+                client.shared.tasks.deactivate(reference, None)
+            },
+            |snapshot| RetainedValue::TaskBinding(snapshot.clone()),
+        )
+    }
+    pub(crate) fn require_binding_service(&self, reference: &TaskBindingReference) -> Result<()> {
+        if reference.service_id != self.shared.id {
+            return Err(ServiceError::new(
+                409,
+                "wrong_service",
+                "task binding belongs to another Service",
+            )
+            .into());
+        }
+        Ok(())
+    }
     pub fn drafts(&self) -> Drafts<'_> {
         Drafts { client: self }
     }
@@ -123,6 +269,7 @@ impl Client {
         let task = TaskHandle {
             client: self.clone(),
             data,
+            binding: None,
         };
         task.require_current()?;
         Ok(task)
@@ -237,7 +384,11 @@ impl Client {
                     plan: prepared,
                     snapshot,
                 })?;
-                Ok(TaskHandle { client, data })
+                Ok(TaskHandle {
+                    client,
+                    data,
+                    binding: None,
+                })
             },
             |task| RetainedValue::Task(task.data.snapshot.clone()),
         )

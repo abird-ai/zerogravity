@@ -131,9 +131,6 @@ impl RunBuilder {
             .shared
             .require_open()
             .map_err(ControlError::into_service)?;
-        if let RunTarget::Task(task) = &target {
-            task.require_current().map_err(ControlError::into_service)?;
-        }
         if self.max_result_bytes == 0 {
             return Err(ServiceError::new(
                 400,
@@ -171,11 +168,7 @@ impl RunBuilder {
                     })?
                     .model
                     .clone();
-                let original = client.shared.runtime.submit_task(crate::run::TextTask {
-                    target: crate::run::TaskTarget::Pipeline(&task.data.plan),
-                    input: &self.input,
-                    controls,
-                })?;
+                let original = task.submit(&self.input, controls)?;
                 (original, model, Some(task.reference()))
             }
         };

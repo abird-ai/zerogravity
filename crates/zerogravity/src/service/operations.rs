@@ -30,6 +30,8 @@ impl OperationId {
 #[serde(rename_all = "snake_case")]
 pub enum OperationKind {
     PrepareTask,
+    ActivateTask,
+    DeactivateTask,
     PrepareMapping,
     Load,
     LoadCheck,
@@ -52,6 +54,7 @@ pub enum OperationKind {
 pub enum RetainedValue {
     Done,
     Task(crate::client::TaskSnapshot),
+    TaskBinding(crate::client::TaskBindingSnapshot),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Region(crate::client::RegionSnapshot),
     Serving(crate::control::ServeBinding),
@@ -80,6 +83,7 @@ impl RetainedValue {
     fn accounted_bytes(&self) -> usize {
         let payload = match self {
             Self::Done | Self::Serving(_) => 0,
+            Self::TaskBinding(binding) => binding.reference.name.capacity(),
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
             Self::Region(_) => 0,
             Self::Task(task) => task

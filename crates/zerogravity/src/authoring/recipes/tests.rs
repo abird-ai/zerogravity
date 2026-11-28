@@ -245,7 +245,7 @@ fn legacy_task_records_replay_without_rewrite_and_migrate_only_on_successful_app
     assert_eq!(store.save("owner", "legacy", recipe()).unwrap(), first);
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
-    assert_eq!(migrated["version"], 3);
+    assert_eq!(migrated["version"], 4);
     assert_eq!(migrated["preparations"], serde_json::json!([]));
     assert_eq!(migrated["entries"][0]["recipe"]["kind"], "task");
     assert!(migrated["entries"][0].get("submitted").is_none());
@@ -503,7 +503,7 @@ fn version_two_reads_without_rewrite_and_rejects_future_fields() {
     store.save("owner", "new", recipe()).unwrap();
     let migrated: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
-    assert_eq!(migrated["version"], 3);
+    assert_eq!(migrated["version"], 4);
     assert_eq!(migrated["preparations"], serde_json::json!([]));
 }
 
@@ -747,9 +747,257 @@ fn unsupported_build_accepts_only_empty_preparation_journals() {
     let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
     let mut state: serde_json::Value =
         serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
-    assert_eq!(state["version"], 3);
+    assert_eq!(state["version"], 4);
     assert_eq!(state["preparations"], serde_json::json!([]));
     state["preparations"] = serde_json::json!([{}]);
     fs::write(temp.file(), serde_json::to_vec(&state).unwrap()).unwrap();
     assert_eq!(code(store.info()), "invalid_recipe_store");
+}
+
+fn activation_operation(service: u64, sequence: u64) -> OperationId {
+    serde_json::from_value(serde_json::json!({"service": service, "sequence": sequence})).unwrap()
+}
+fn activation_intent(service: u64, generation: u64) -> ActivationIntent {
+    ActivationIntent::Activate {
+        name: "review".into(),
+        task: crate::client::TaskReference {
+            service_id: service,
+            preparation_id: 1,
+            revision: RevisionRef {
+                service_id: service,
+                id: 1,
+            },
+        },
+        expected_generation: generation,
+    }
+}
+fn activation_published(intent: &ActivationIntent) -> ActivationState {
+    let ActivationIntent::Activate {
+        name,
+        task,
+        expected_generation,
+    } = intent
+    else {
+        panic!("activate fixture")
+    };
+    ActivationState::Published(crate::client::TaskBindingSnapshot {
+        reference: crate::client::TaskBindingReference {
+            service_id: task.service_id,
+            name: name.clone(),
+            generation: expected_generation + 1,
+        },
+        task: Some(*task),
+    })
+}
+#[test]
+fn activation_replay_precedes_resolution_and_shares_command_keys_and_capacity() {
+    let temp = Temp::new();
+    let limits = RecipeStoreLimits {
+        max_count: 2,
+        ..Default::default()
+    };
+    let a = Arc::new(RecipeStore::open(temp.file(), limits).unwrap());
+    let b = Arc::new(RecipeStore::open(temp.file(), limits).unwrap());
+    let resolves = Arc::new(AtomicU64::new(0));
+    let intent = activation_intent(121, 0);
+    let mut joins = Vec::new();
+    for store in [Arc::clone(&a), Arc::clone(&b)] {
+        let resolves = Arc::clone(&resolves);
+        let intent = intent.clone();
+        joins.push(std::thread::spawn(move || {
+            store
+                .accept_activation("owner", "activate", intent, || {
+                    resolves.fetch_add(1, Ordering::Relaxed);
+                    Ok((activation_operation(121, 1), ()))
+                })
+                .unwrap()
+        }));
+    }
+    let first = joins.remove(0).join().unwrap();
+    let second = joins.remove(0).join().unwrap();
+    assert_eq!(first.0, second.0);
+    assert_eq!(resolves.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        usize::from(first.1.is_some()) + usize::from(second.1.is_some()),
+        1
+    );
+    assert_eq!(
+        code(a.save("owner", "activate", recipe())),
+        "command_conflict"
+    );
+    assert_eq!(
+        code(
+            a.accept_activation::<()>("owner", "activate", activation_intent(121, 1), || panic!(
+                "changed intent resolved"
+            ))
+        ),
+        "command_conflict"
+    );
+    a.save("owner", "recipe", recipe()).unwrap();
+    assert_eq!(
+        code(
+            a.accept_activation::<()>("owner", "recipe", intent.clone(), || panic!(
+                "recipe resolved"
+            ))
+        ),
+        "command_conflict"
+    );
+    assert_eq!(
+        code(
+            a.accept_activation::<()>("owner", "full", intent.clone(), || panic!("full resolved"))
+        ),
+        "authoring_capacity"
+    );
+    let reopened = RecipeStore::open(temp.file(), limits).unwrap();
+    assert_eq!(
+        reopened
+            .accept_activation::<()>("owner", "activate", intent, || panic!("restart resolved"))
+            .unwrap(),
+        (first.0.clone(), None)
+    );
+    assert_eq!(
+        reopened.activation_lookup("owner", "activate").unwrap(),
+        first.0
+    );
+}
+#[test]
+fn activation_dispatch_fence_publication_and_historical_receipts_are_immutable() {
+    let temp = Temp::new();
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    let intent = activation_intent(131, 0);
+    let op = activation_operation(131, 1);
+    let (record, _) = store
+        .accept_activation("owner", "activate", intent.clone(), || Ok((op, ())))
+        .unwrap();
+    assert!(store.start_activation(record.reference, op).unwrap());
+    assert_eq!(
+        code(store.start_activation(record.reference, op)),
+        "activation_state_conflict"
+    );
+    assert!(matches!(
+        store.interrupt_activation(record.reference).unwrap().state,
+        ActivationState::Started
+    ));
+    let terminal = store
+        .finish_activation(record.reference, op, activation_published(&intent))
+        .unwrap();
+    assert_eq!(
+        store
+            .finish_activation(record.reference, op, terminal.state.clone())
+            .unwrap(),
+        terminal
+    );
+    assert_eq!(
+        code(store.finish_activation(
+            record.reference,
+            op,
+            ActivationState::Failed(ActivationFailure::Panicked)
+        )),
+        "activation_state_conflict"
+    );
+    assert_eq!(
+        code(store.finish_activation(
+            record.reference,
+            activation_operation(132, 1),
+            terminal.state.clone()
+        )),
+        "activation_state_conflict"
+    );
+    let (pending, _) = store
+        .accept_activation("owner", "pending", activation_intent(131, 1), || {
+            Ok((activation_operation(131, 2), ()))
+        })
+        .unwrap();
+    assert!(matches!(
+        store.interrupt_activation(pending.reference).unwrap().state,
+        ActivationState::Interrupted
+    ));
+    assert!(
+        !store
+            .start_activation(pending.reference, pending.operation)
+            .unwrap()
+    );
+    let reopened = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    assert_eq!(reopened.activation_get(record.reference).unwrap(), terminal);
+    let mut corrupt: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    corrupt["activations"][0]["record"]["state"]["value"]["reference"]["generation"] = 99.into();
+    fs::write(temp.file(), serde_json::to_vec(&corrupt).unwrap()).unwrap();
+    assert_eq!(code(store.activations()), "invalid_recipe_store");
+}
+#[test]
+fn activation_preserves_terminal_headroom_and_migrates_version_three_on_mutation() {
+    let temp = Temp::new();
+    let store_id = [9; 16];
+    let legacy =
+        serde_json::json!({"version":3,"store_id":store_id,"entries":[],"preparations":[]});
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(temp.file(), &bytes).unwrap();
+    let limits = RecipeStoreLimits {
+        max_bytes: 6000,
+        ..Default::default()
+    };
+    let store = RecipeStore::open(temp.file(), limits).unwrap();
+    assert!(store.activations().unwrap().is_empty());
+    assert_eq!(fs::read(temp.file()).unwrap(), bytes);
+    let intent = activation_intent(141, 0);
+    let op = activation_operation(141, 1);
+    let (record, _) = store
+        .accept_activation("owner", "activate", intent.clone(), || Ok((op, ())))
+        .unwrap();
+    for index in 0..64 {
+        if let Err(error) = store.save("owner", &format!("recipe-{index}"), recipe()) {
+            assert_eq!(error.into_service().code, "authoring_capacity");
+            break;
+        }
+    }
+    assert!(
+        fs::metadata(temp.file()).unwrap().len() as usize + ACTIVATION_RESERVE <= limits.max_bytes
+    );
+    assert!(store.start_activation(record.reference, op).unwrap());
+    store
+        .finish_activation(record.reference, op, activation_published(&intent))
+        .unwrap();
+    store.save("owner", "after-terminal", recipe()).unwrap();
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    assert_eq!(migrated["version"], 4);
+    assert_eq!(migrated["activations"].as_array().unwrap().len(), 1);
+}
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn activation_and_preparation_refuse_each_others_command_keys() {
+    let temp = Temp::new();
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    let intent = activation_intent(151, 0);
+    store
+        .accept_activation("owner", "activate", intent.clone(), || {
+            Ok((activation_operation(151, 1), ()))
+        })
+        .unwrap();
+    let submitted = RevisionRef {
+        service_id: 151,
+        id: 1,
+    };
+    assert_eq!(
+        code(
+            store.accept_preparation::<()>("owner", "activate", submitted, || panic!(
+                "activation key resolved"
+            ))
+        ),
+        "command_conflict"
+    );
+    store
+        .accept_preparation("owner", "prepare", submitted, || {
+            Ok((operation(151, 2), mapping_recipe(), ()))
+        })
+        .unwrap();
+    assert_eq!(
+        code(
+            store.accept_activation::<()>("owner", "prepare", intent, || panic!(
+                "preparation key resolved"
+            ))
+        ),
+        "command_conflict"
+    );
 }
