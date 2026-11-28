@@ -43,6 +43,8 @@ pub use resources::{
 mod recipes;
 pub use recipes::Recipes;
 #[cfg(all(feature = "cache", target_os = "linux"))]
+pub mod inspection;
+#[cfg(all(feature = "cache", target_os = "linux"))]
 mod programs;
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub use programs::{MappingDrafts, ModelDrafts};

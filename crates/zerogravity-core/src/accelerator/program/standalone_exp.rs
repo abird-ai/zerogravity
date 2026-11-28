@@ -3,6 +3,7 @@
 mod negative;
 pub use negative::MKL_EXHA_EXP2_64_F64;
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StandaloneExpProfile {
     /// Existing unqualified diagnostic boundary; preserve its exact behavior.

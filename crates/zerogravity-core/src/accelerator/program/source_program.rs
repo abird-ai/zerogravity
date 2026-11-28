@@ -459,12 +459,14 @@ impl<'a> BoundTextCall<'a> {
 }
 
 pub use crate::numerics::NumericalContract;
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceRetainedOrigin {
     Normalized { epsilon_bits: u32 },
     Gated,
 }
 /// Input teacher-major Q/K/V; output all Q rows, then K rows, then unchanged V rows.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceGroupedQkGeometry {
     pub heads: usize,
@@ -472,17 +474,20 @@ pub struct SourceGroupedQkGeometry {
     pub epsilon: f32,
     pub scale: f32,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceGamma {
     Direct,
     OnePlus,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceRmsGeometry {
     pub width: usize,
     pub epsilon: f32,
     pub gamma: SourceGamma,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SourceConvGeometry {
     pub qkv_channels: usize,
@@ -491,6 +496,7 @@ pub struct SourceConvGeometry {
     pub kernel: usize,
 }
 /// L2 Q/K normalization, recurrent FP32 accumulation, source SiLU output gate.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GdnContract {
     // Prior arithmetic name: Vllm031CudaSm86L2SiluBf16V1.
@@ -511,6 +517,7 @@ impl GdnContract {
         }
     }
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceGdnGeometry {
     pub key_heads: usize,
@@ -520,6 +527,7 @@ pub struct SourceGdnGeometry {
     pub epsilon: f32,
     pub contract: GdnContract,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SourceQkRotaryGeometry {
     pub attention: AttentionGeometry,
@@ -527,10 +535,12 @@ pub struct SourceQkRotaryGeometry {
     pub theta: f32,
     pub epsilon: f32,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceAttentionMask {
     Causal,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SourceOperatorKind {
     /// Metadata import only; actual retained backing is authenticated by its owner.
@@ -589,6 +599,7 @@ pub enum SourceOperatorKind {
         slot: StateSlot,
     },
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceStateAccess {
     None,
@@ -618,7 +629,7 @@ pub struct SourceOperatorTemplate {
     row_selection: SourceRowSelection,
     semantics: Arc<SourceOperatorSemantics>,
 }
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceRowSelection {

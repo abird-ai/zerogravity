@@ -71,6 +71,7 @@ pub use bulk_f32::{
 
 static NEXT_PLAN_BUILDER: AtomicU64 = AtomicU64::new(1);
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TensorView {
     pub offset: usize,
@@ -120,6 +121,7 @@ impl TensorView {
 }
 
 /// Raw matrix header order; packed output rows are never transposed.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MatrixAxes {
     /// GGUF: [input width, output rows].
@@ -224,16 +226,16 @@ pub struct SourceVector<'a> {
     pub name: &'a str,
     pub values: &'a [f32],
 }
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ConvDomain(pub usize);
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecurrentDomain(pub usize);
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct KvDomain(pub usize);
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StateSlot {
@@ -248,6 +250,7 @@ pub struct ForwardInputs<I> {
     pub position: I,
     pub valid_tokens: I,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AttentionGeometry {
     pub width: usize,
@@ -584,9 +587,10 @@ pub enum ParameterSlot {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParameterRef(pub ParameterSlot);
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValueId(pub u32);
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueShape {
     Vector(usize),
@@ -628,12 +632,13 @@ pub struct StaticVector {
     pub name: String,
     pub values: Arc<[f32]>,
 }
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateVersion {
     pub slot: StateSlot,
     pub ordinal: u32,
 }
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateEffect {
     pub read: StateVersion,

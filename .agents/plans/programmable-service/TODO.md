@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, actual CPU closed-region preparation, restricted adapters, durable keyed task recipes, resource inspection and control observations implemented. Durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
+Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original program/boundary inspection, actual CPU closed-region preparation, restricted adapters, durable keyed task recipes, resource inspection and control observations implemented. Durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -353,7 +353,7 @@ complete activity stream or globally atomic Runtime snapshot. Cursors are
 process-local and must be discarded after host restart. Live policy mutation,
 estimation, cache maintenance and raw capture remain unadvertised.
 
-### Native model/mapping authoring and CPU region execution — this implementation commit
+### `ca667494` — Native model/mapping authoring and CPU region execution
 
 - [x] Extend the existing bounded authoring registry with distinct native model
   imports, immutable model/mapping revisions and retained partial preparations.
@@ -391,6 +391,40 @@ Broader model mathematics, chained/fused kernels, remote tensor/artifact executi
 durable model/mapping records and live route activation remain later work.
 This provider is partial diagnostic execution, never a complete inference route.
 
+### Original program and region inspection — this implementation commit
+
+- [x] Expose shared native/adapter pages from exact immutable original recordings:
+  ordered nodes/values, operator geometry, numerical contracts, parameter metadata
+  and explicit state/invocation/observation facts. Reuse core mathematical types;
+  preserve source authority and learned payload boundaries.
+- [x] Derive logical region ports through canonical ClosedRegion, with exact
+  escaping values, state versions and producer observations. Inspect retained
+  mappings after deletion of their original model authoring records.
+- [x] Bound complete-node and flattened-port pages to 64 entries / 256 KiB;
+  preflight variable metadata before cloning, shorten between complete nodes,
+  and refuse an oversized single node. Registry snapshots retain the original
+  Arc; inspection and final owner destruction stay outside its mutex.
+- [x] Require existing observe/detail grants before adapter resolution. Publish
+  actual limits and immutable revision identity; reject foreign/wrong-kind/
+  expired references and unrecognized request fields.
+- [x] Pass 30 focused SDK client tests, including six original-program/region
+  projections and two adapter grant/schema regressions.
+- [x] Qualify adapter-driven discovery → boundary inspection → retained mapping
+  → original cached CPU execution and complete retirement (201.94 s). Every
+  paged node preserves original topology/operator/numerical facts; native and
+  adapter views agree. Original one/four-row prefill, decode, foreign-plan/shape
+  refusal, pressure/retry, recovery and full host retirement pass.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,748 Rust test
+  executions, zero failures, 120 explicit skips across 333 suites. Strict Clippy,
+  minimal/feature boundaries, release CLI, TUI/Web, logs, installer and script
+  checks pass; all semantic/cleanup output inspected. No new model download,
+  GPU launch or performance claim.
+
+Response bounds do not cap original ClosedRegion validation work. Non-template
+operations expose topology and explicitly unavailable detailed metadata. No new
+model math, physical provider support, raw capture, MCP transport or durability
+is claimed; remaining F2 recovery and F3 ownership stay open.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -406,8 +440,9 @@ Source-provider definitions and shared orchestration live in the SDK facade
 and Service. Retain execution-provider contracts in their original layer;
 reuse these owners for F2 rather than adding another registry or UI-private SDK.
 
-PS-F1 is accepted. Continue PS-F2 from the serial-task unit above into model/mapping
-contracts, durable records and observation, then PS-F3 safe live ownership.
+PS-F1 is accepted. Task/model/mapping authoring and original inspection are in
+place. Complete PS-F2 durable physical commands and source recipes, remaining
+resource/observation/recovery contracts, then PS-F3 safe live ownership.
 Backend parity remains in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
@@ -431,9 +466,9 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   typed errors through restricted Client; borrowed native interfaces remain valid.
 - [x] Establish service-wide adapter grants and native mutation/private-detail
   enforcement without introducing a general identity-management framework.
-- [ ] Expose bounded original node/port/operator inspection through SDK and
-  adapters so agents can discover a region from an imported recording. Current
-  ProgramView/MappingView are summaries; learned tensor values remain separate.
+- [x] Expose bounded original node/port/operator inspection through SDK and
+  adapters so agents can discover a region from an imported recording. Shared
+  detailed pages preserve original semantics; learned tensor values remain separate.
 - [ ] Extend owned contracts and grants to the remaining F2 capability/resource
   operations and actual transport identity scopes.
 - [x] Atomically save/replay scoped portable-task recipe commands with bounded
@@ -532,7 +567,9 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   exact service epoch/identity and bounded subscriptions. Keep decoded event
   schemas independent of the receiving build's execution features: move pure
   DownloadStatus metadata out of the acquisition gate before connecting unlike
-  builds, while native publication remains capability-bound.
+  builds, while native publication remains capability-bound. Apply the same
+  separation to model/region inspection DTOs currently gated by cache/Linux;
+  unsupported native execution stays capability-bound.
 - [ ] M2: add foreground headless service and serialized attach-or-embed;
   auth/version/busy/live-owner errors cannot trigger a second Runtime.
 - [ ] M2: preserve explicit embedded/connect modes, service-relative paths and

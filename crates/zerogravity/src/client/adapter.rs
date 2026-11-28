@@ -1,6 +1,12 @@
 //! Version 1 authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
 //! Only SaveTaskRecipe has durable scoped-key replay; other commands are ephemeral.
+#[cfg(all(feature = "cache", target_os = "linux"))]
+use super::inspection::{
+    MAX_PROGRAM_METADATA_BYTES, MAX_PROGRAM_NAME_BYTES, MAX_PROGRAM_OPERANDS, MAX_PROGRAM_PAGE,
+    MAX_PROGRAM_PARAMETER_RANK, MAX_PROGRAM_PORTS, ProgramPage, ProgramQuery,
+    ProgramRegionInspection,
+};
 use super::observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationPage,
 };
@@ -68,6 +74,24 @@ pub struct Capabilities {
     pub observations: ObservationCapabilities,
     pub definition_domains: Vec<DefinitionDomain>,
     pub preparation_kinds: Vec<PreparationKind>,
+    pub program_inspection: Option<ProgramInspectionCapabilities>,
+}
+
+/// Safe metadata from an immutable imported recording, independent of preparation support.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramInspectionCapabilities {
+    pub immutable_model_revisions: bool,
+    pub private_details_required: bool,
+    /// Applies to node pages and flattened logical region boundary pages.
+    pub max_page: usize,
+    /// Serialized inspection payload bytes, excluding the query-result envelope.
+    pub max_metadata_bytes: usize,
+    /// Per ordered input or output list; the total byte bound also applies.
+    pub max_node_ports: usize,
+    /// Per matrix or parameter list; the total byte bound also applies.
+    pub max_node_operands: usize,
+    pub max_name_bytes: usize,
+    pub max_parameter_rank: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +216,22 @@ pub enum Query {
         reference: RevisionRef,
     },
     #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelNodes {
+        reference: RevisionRef,
+        query: ProgramQuery,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRegion {
+        reference: RevisionRef,
+        nodes: std::ops::Range<usize>,
+        query: ProgramQuery,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRegion {
+        reference: RevisionRef,
+        query: ProgramQuery,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelValidation {
         reference: DraftRef,
     },
@@ -266,6 +306,10 @@ pub enum QueryResult {
         reference: RevisionRef,
         description: ProgramView,
     },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ProgramNodes(ProgramPage),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ProgramRegion(ProgramRegionInspection),
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelValidation {
         reference: DraftRef,
@@ -529,6 +573,25 @@ impl AdapterClient {
                     };
                     kinds
                 },
+                program_inspection: {
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    {
+                        Some(ProgramInspectionCapabilities {
+                            immutable_model_revisions: true,
+                            private_details_required: true,
+                            max_page: MAX_PROGRAM_PAGE,
+                            max_metadata_bytes: MAX_PROGRAM_METADATA_BYTES,
+                            max_node_ports: MAX_PROGRAM_PORTS,
+                            max_node_operands: MAX_PROGRAM_OPERANDS,
+                            max_name_bytes: MAX_PROGRAM_NAME_BYTES,
+                            max_parameter_rank: MAX_PROGRAM_PARAMETER_RANK,
+                        })
+                    }
+                    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+                    {
+                        None
+                    }
+                },
                 observations: ObservationCapabilities {
                     stream: ObservationStream::ControlInvalidations,
                     retained_events: OBSERVATION_CAPACITY,
@@ -537,6 +600,13 @@ impl AdapterClient {
             }));
         }
         self.require(self.grants.observe)?;
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        if matches!(
+            query,
+            Query::ModelNodes { .. } | Query::ModelRegion { .. } | Query::MappingRegion { .. }
+        ) {
+            self.require(self.grants.private_details)?;
+        }
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
             #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -558,6 +628,31 @@ impl AdapterClient {
                     reference,
                     description: description.into(),
                 })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelNodes { reference, query } => self
+                .client
+                .model_drafts()
+                .inspect(reference, query)
+                .map(QueryResult::ProgramNodes)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelRegion {
+                reference,
+                nodes,
+                query,
+            } => self
+                .client
+                .model_drafts()
+                .inspect_region(reference, nodes, query)
+                .map(QueryResult::ProgramRegion)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::MappingRegion { reference, query } => self
+                .client
+                .mapping_drafts()
+                .inspect(reference, query)
+                .map(QueryResult::ProgramRegion)
                 .map_err(|error| self.error(error, None)),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Query::ModelValidation { reference } => self

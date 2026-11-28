@@ -7,7 +7,7 @@ use crate::{
 /// Invocation row count and phase are always explicit in BoundTextCall.
 /// These additional dependencies identify actual logical token/position
 /// inputs, not a mandatory host upload or a new physical buffer.
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InvocationPorts {
     pub token_ids: bool,
@@ -16,7 +16,7 @@ pub struct InvocationPorts {
 }
 
 impl InvocationPorts {
-    pub(super) fn for_operator(kind: SourceOperatorKind) -> Result<Self> {
+    pub fn for_operator(kind: SourceOperatorKind) -> Result<Self> {
         use SourceOperatorKind::*;
         Ok(match kind {
             EmbeddingRows => Self {

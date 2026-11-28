@@ -1,9 +1,13 @@
 //! Native model imports and typed mapping recipes over the shared authoring registry.
-use super::Client;
+use super::{
+    Client,
+    inspection::{self, ProgramPage, ProgramQuery, ProgramRegionInspection},
+};
 use crate::{
     authoring::{DraftRef, MappingDefinition, MappingDescription, MappingEdit, RevisionRef},
     service::Result,
 };
+use std::ops::Range;
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 use zerogravity_core::{model::ModelProgram, provider::ProgramDescription};
 
@@ -42,6 +46,27 @@ impl ModelDrafts<'_> {
     pub fn revision(&self, reference: RevisionRef) -> Result<ProgramDescription> {
         self.client.shared.require_open()?;
         self.client.shared.authoring.model_revision(reference)
+    }
+    /// Read a bounded page of original semantic nodes from this exact revision.
+    pub fn inspect(&self, reference: RevisionRef, query: ProgramQuery) -> Result<ProgramPage> {
+        self.client.shared.require_open()?;
+        query.validate()?;
+        let program = self.client.shared.authoring.snapshot_model(reference)?;
+        inspection::inspect_program(reference, program.program(), query)
+    }
+    /// Derive the original closed boundary, then return a bounded port page.
+    /// Validation scans the original plan; this performs no parameter I/O or preparation.
+    pub fn inspect_region(
+        &self,
+        reference: RevisionRef,
+        nodes: Range<usize>,
+        query: ProgramQuery,
+    ) -> Result<ProgramRegionInspection> {
+        self.client.shared.require_open()?;
+        query.validate()?;
+        let program = self.client.shared.authoring.snapshot_model(reference)?;
+        let region = program.closed_region(nodes)?;
+        inspection::inspect_region(reference, reference, region.region(), query)
     }
     pub fn replace(
         &self,
@@ -93,6 +118,18 @@ impl MappingDrafts<'_> {
     pub fn revision(&self, reference: RevisionRef) -> Result<MappingDescription> {
         self.client.shared.require_open()?;
         self.client.shared.authoring.mapping_revision(reference)
+    }
+    /// Inspect the exact retained boundary, including after its model record is removed.
+    pub fn inspect(
+        &self,
+        reference: RevisionRef,
+        query: ProgramQuery,
+    ) -> Result<ProgramRegionInspection> {
+        self.client.shared.require_open()?;
+        query.validate()?;
+        let (definition, program) = self.client.shared.authoring.snapshot_mapping(reference)?;
+        let region = program.closed_region(definition.nodes)?;
+        inspection::inspect_region(reference, definition.model, region.region(), query)
     }
     pub fn edit(&self, reference: DraftRef, edits: Vec<MappingEdit>) -> Result<DraftRef> {
         self.client.shared.require_open()?;

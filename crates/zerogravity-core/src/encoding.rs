@@ -1,6 +1,7 @@
 //! Stored bytes, not activation arithmetic or execution eligibility.
 use crate::{Error, Result};
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScalarDType {
     F32,
@@ -8,6 +9,7 @@ pub enum ScalarDType {
     Bf16,
 }
 
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum QuantScheme {
     Q4_0,
@@ -18,6 +20,7 @@ pub enum QuantScheme {
 }
 
 // Declaration order preserves source encoding ordering in inventories.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StoredTensorEncoding {
     Scalar(ScalarDType),

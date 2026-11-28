@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 task/model/mapping authoring, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 accepted; F2 task/model/mapping authoring and inspection, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -146,6 +146,57 @@ execution. Native source identity is not deserialized into a capability:
 adapter ProgramView contains scoped references and scalar geometry only.
 Model/mapping records are ephemeral; durable source/artifact recipes and
 raw artifact execution remain separate work.
+
+### Original program and boundary inspection
+
+`client::inspection` owns shared read-only result types for native callers and
+adapters. Pages refer to exact immutable revisions and original node/value/state
+indices; they cannot construct a program, source owner or execution permit.
+
+```rust
+use zerogravity::client::inspection::ProgramQuery;
+
+let page = zg.model_drafts().inspect(model, ProgramQuery::default())?;
+// Select original node indices from page.nodes; continue with page.next_after.
+let boundary = zg.model_drafts().inspect_region(
+    model, selected_nodes, ProgramQuery::default(),
+)?;
+let retained = zg.mapping_drafts().inspect(mapping, ProgramQuery::default())?;
+```
+
+Node pages preserve ordered input/output values, shapes, precision and state
+versions/effects. Original source templates expose their existing operator kind,
+geometry, exact numerical contract, ordered matrix/parameter metadata and
+invocation dependencies. Other operation kinds expose topology and explicitly
+unavailable detailed metadata. Metadata names are original logical keys;
+inspection reads no learned values, prompt/token payloads, files or device data.
+Source issuer capabilities are never serialized or reconstructed.
+
+Region inspection reuses canonical ClosedRegion derivation, including its
+output-policy and state/effect checks. Port pages use one stable order: inputs,
+outputs, state inputs, state outputs, then producer observations. Counts, node
+range, numerical profile, invocation dependencies and maximum rows accompany
+all pages. A mapping page identifies both its exact mapping revision and the
+original model revision; it remains available after model-record deletion.
+Producer observations describe logical sites, not enabled capture or retained
+values. Preparation still independently establishes provider eligibility.
+
+`ProgramQuery { after, limit }` accepts 1..=64 entries. `after` is the previous
+original node or flattened-port index and must be reused with the same revision,
+range and query kind. Node pages may end early at the metadata budget; an
+oversized single node refuses without truncating its semantics. Returned
+metadata is bounded to 256 KiB before the adapter envelope, with explicit
+per-node port/operand/name/rank bounds advertised by capabilities. This is a
+response bound: canonical region validation still scans/allocates metadata
+proportional to its original plan. No prepared executable or inspection cache
+is created. Registry locking only snapshots the original Arc owner; projection
+and final owner release occur outside the lock.
+
+Owned `Query::ModelNodes`, `ModelRegion` and `MappingRegion` call these same SDK
+methods. They require existing `observe` and `private_details` grants before
+resolution or limit checks, matching full task-recipe inspection. Scalar
+model/mapping summaries retain their observation-only grant. These in-process
+contracts prepare the MCP layer; transport implementation remains PS-M.
 
 ### Current resource and observation surfaces
 

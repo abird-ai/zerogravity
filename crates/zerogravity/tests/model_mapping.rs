@@ -21,7 +21,10 @@ use zerogravity::{
     Service,
     accelerator::program::{InvocationPhase, PlanOperation, SourceOperatorKind},
     authoring::{MappingDefinition, MappingEdit},
-    client::adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
+    client::{
+        adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
+        inspection::{ProgramOperation, ProgramQuery, RegionPortView},
+    },
     provider::{ObservationSupport, RegionExecutionProvider},
     qwen35::source::binding::OriginalWindowModelSource,
     resource_arbiter::{AllocationClass, AllocationRequest, ResourceOwner},
@@ -41,7 +44,7 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     let original = OriginalWindowModelSource::from_owner(loaded.model.owner().clone())?;
     let seal = original.bind_cpu_forward_source()?;
     let plan = seal.build_plan(512)?;
-    let first = plan
+    let original_first = plan
         .plan()
         .nodes()
         .iter()
@@ -67,8 +70,137 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
         private_details: false,
     });
 
+    let inspector = client.restricted(Grants {
+        observe: true,
+        private_details: true,
+        ..Default::default()
+    });
     let draft = client.model_drafts().import(plan.model_program()?)?;
     let model = client.model_drafts().freeze(draft)?;
+
+    // Discover the actual region through owned adapter pages, without a source reader.
+    let mut after = None;
+    let mut nodes = Vec::new();
+    loop {
+        let query = ProgramQuery { after, limit: 17 };
+        let response = inspector.query(Query::ModelNodes {
+            reference: model,
+            query: query.clone(),
+        })?;
+        let encoded = serde_json::to_vec(&response)?;
+        let QueryResult::ProgramNodes(page) = serde_json::from_slice(&encoded)? else {
+            panic!("program node page")
+        };
+        assert_eq!(page, client.model_drafts().inspect(model, query)?);
+        assert_eq!(page.revision, model);
+        assert_eq!(page.node_count, plan.plan().nodes().len());
+        assert_eq!(page.numerical_profile, plan.plan().numerical_profile());
+        assert!(page.nodes.len() <= 17);
+        after = page.next_after;
+        nodes.extend(page.nodes);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(nodes.len(), plan.plan().nodes().len());
+    for (index, node) in nodes.iter().enumerate() {
+        let original = &plan.plan().nodes()[index];
+        assert_eq!(node.index, index);
+        assert_eq!(node.name, original.name);
+        assert_eq!(
+            node.inputs
+                .iter()
+                .map(|port| port.value)
+                .collect::<Vec<_>>(),
+            original.inputs
+        );
+        assert_eq!(
+            node.outputs
+                .iter()
+                .map(|port| port.value)
+                .collect::<Vec<_>>(),
+            original.outputs
+        );
+        assert_eq!(node.state_effect, original.state);
+        let (
+            ProgramOperation::SourceTemplate {
+                operator,
+                numerical_contract,
+                ..
+            },
+            PlanOperation::SourceOperatorTemplate { descriptor, .. },
+        ) = (&node.operation, &original.operation)
+        else {
+            panic!("original source template metadata")
+        };
+        assert_eq!(*operator, descriptor.kind());
+        assert_eq!(*numerical_contract, descriptor.numerical_contract());
+    }
+    let first = nodes
+        .iter()
+        .find_map(|node| {
+            matches!(
+                node.operation,
+                ProgramOperation::SourceTemplate {
+                    operator: SourceOperatorKind::Rms(_),
+                    ..
+                }
+            )
+            .then_some(node.index)
+        })
+        .expect("discovered original RMS");
+    assert_eq!(first, original_first);
+    assert!(
+        readonly
+            .query(Query::ModelNodes {
+                reference: model,
+                query: ProgramQuery::default(),
+            })
+            .is_err()
+    );
+
+    let mut after = None;
+    let mut ports = Vec::new();
+    loop {
+        let query = ProgramQuery { after, limit: 1 };
+        let QueryResult::ProgramRegion(boundary) = inspector.query(Query::ModelRegion {
+            reference: model,
+            nodes: first..first + 1,
+            query: query.clone(),
+        })?
+        else {
+            panic!("model region boundary")
+        };
+        assert_eq!(
+            boundary,
+            client
+                .model_drafts()
+                .inspect_region(model, first..first + 1, query)?
+        );
+        assert_eq!(boundary.revision, model);
+        assert_eq!(boundary.model, model);
+        assert_eq!(
+            (
+                boundary.input_count,
+                boundary.output_count,
+                boundary.observation_count
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            (boundary.state_input_count, boundary.state_output_count),
+            (0, 0)
+        );
+        assert!(!boundary.invocation_ports.token_ids && !boundary.invocation_ports.positions);
+        after = boundary.next_after;
+        ports.extend(boundary.ports);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert!(
+        matches!(ports.as_slice(), [RegionPortView::Input(_), RegionPortView::Output(_), RegionPortView::Observation { node, .. }] if *node == first)
+    );
     assert!(other.client().model_drafts().revision(model).is_err());
     assert!(client.drafts().revision(model).is_err());
     let model_copy = client.model_drafts().derive(model)?;
@@ -141,6 +273,29 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     client.model_drafts().remove(draft)?;
     client.model_drafts().remove_revision(model)?;
     assert!(client.model_drafts().revision(model).is_err());
+    assert!(
+        client
+            .model_drafts()
+            .inspect(model, ProgramQuery::default())
+            .is_err()
+    );
+    let QueryResult::ProgramRegion(retained_boundary) = inspector.query(Query::MappingRegion {
+        reference: mapping,
+        query: ProgramQuery::default(),
+    })?
+    else {
+        panic!("retained mapping boundary")
+    };
+    assert_eq!(retained_boundary.revision, mapping);
+    assert_eq!(retained_boundary.model, model);
+    assert_eq!(retained_boundary.nodes, definition.nodes);
+    assert_eq!(retained_boundary.ports, ports);
+    assert_eq!(
+        retained_boundary,
+        client
+            .mapping_drafts()
+            .inspect(mapping, ProgramQuery::default())?
+    );
 
     // Mapping retains the exact semantic/source owner after model record removal.
     let region = client.prepare_mapping(mapping).wait()?;
@@ -300,7 +455,7 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     loaded.close()?;
     assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, 0);
     println!(
-        "MODEL_MAPPING_CPU_PASS original_source=true exact_rows=1,4 decode=true adapter=true pressure_retry=true retired=true"
+        "MODEL_MAPPING_CPU_PASS original_source=true node_discovery=true boundary_pages=true exact_rows=1,4 decode=true adapter=true pressure_retry=true retired=true"
     );
     Ok(())
 }

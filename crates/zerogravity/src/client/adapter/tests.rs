@@ -227,6 +227,10 @@ fn grants_deny_before_mutation_and_private_inspection_is_separate() {
     assert!(!capabilities.command_deduplication);
     assert!(capabilities.recipe_store.is_none());
     assert!(capabilities.durable_commands.is_empty());
+    assert_eq!(
+        capabilities.program_inspection.is_some(),
+        cfg!(all(feature = "cache", target_os = "linux"))
+    );
     service.shutdown_blocking().unwrap();
 }
 
@@ -842,6 +846,19 @@ fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks()
             .definition_domains
             .contains(&DefinitionDomain::Mapping)
     );
+    assert_eq!(
+        capabilities.program_inspection,
+        Some(ProgramInspectionCapabilities {
+            immutable_model_revisions: true,
+            private_details_required: true,
+            max_page: MAX_PROGRAM_PAGE,
+            max_metadata_bytes: MAX_PROGRAM_METADATA_BYTES,
+            max_node_ports: MAX_PROGRAM_PORTS,
+            max_node_operands: MAX_PROGRAM_OPERANDS,
+            max_name_bytes: MAX_PROGRAM_NAME_BYTES,
+            max_parameter_rank: MAX_PROGRAM_PARAMETER_RANK,
+        })
+    );
     #[cfg(feature = "cpu")]
     {
         let region = RegionReference {
@@ -921,5 +938,167 @@ fn model_description_wire_view_has_no_source_constructor_or_parameter_payload() 
     let fields = encoded["value"]["description"].as_object().unwrap();
     for private in ["source", "path", "parameters", "weights", "program"] {
         assert!(!fields.contains_key(private));
+    }
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn program_inspection_checks_grants_before_resolution_and_preserves_exact_refusals() {
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let task = client
+        .drafts()
+        .create(definition(client.shared.id))
+        .unwrap();
+    let revision = client.drafts().freeze(task).unwrap();
+    let denied = client.restricted(Grants::default());
+    let detail_denied = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    let observe_denied = client.restricted(Grants {
+        private_details: true,
+        ..Default::default()
+    });
+    let inspector = client.restricted(Grants {
+        observe: true,
+        private_details: true,
+        ..Default::default()
+    });
+    let queries = |reference, query: ProgramQuery| {
+        [
+            Query::ModelNodes {
+                reference,
+                query: query.clone(),
+            },
+            Query::ModelRegion {
+                reference,
+                nodes: 0..1,
+                query: query.clone(),
+            },
+            Query::MappingRegion { reference, query },
+        ]
+    };
+    let foreign = RevisionRef {
+        service_id: client.shared.id.wrapping_add(1),
+        ..revision
+    };
+    let unknown = RevisionRef {
+        id: u64::MAX,
+        ..revision
+    };
+    for reference in [revision, foreign, unknown] {
+        for limit in [0, MAX_PROGRAM_PAGE + 1, usize::MAX] {
+            for query in queries(reference, ProgramQuery { after: None, limit }) {
+                for adapter in [&denied, &detail_denied, &observe_denied] {
+                    let error = adapter.query(query.clone()).unwrap_err();
+                    assert_eq!(
+                        (error.status, error.code.as_ref()),
+                        (403, "permission_denied")
+                    );
+                    assert_eq!(
+                        error.private_detail.is_some(),
+                        adapter.grants().private_details
+                    );
+                }
+            }
+        }
+    }
+    for (reference, status, code) in [
+        (revision, 409, "authoring_kind_mismatch"),
+        (
+            RevisionRef {
+                id: task.id,
+                ..revision
+            },
+            409,
+            "authoring_kind_mismatch",
+        ),
+        (foreign, 409, "foreign_authoring_reference"),
+        (unknown, 404, "authoring_not_found"),
+    ] {
+        for query in queries(
+            reference,
+            ProgramQuery {
+                after: None,
+                limit: 1,
+            },
+        ) {
+            let encoded = serde_json::to_value(&query).unwrap();
+            let decoded = serde_json::from_value::<Query>(encoded.clone()).unwrap();
+            assert_eq!(encoded, serde_json::to_value(&decoded).unwrap());
+            let error = inspector.query(decoded).unwrap_err();
+            assert_eq!((error.status, error.code.as_ref()), (status, code));
+            assert!(error.operation.is_none());
+            assert!(error.private_detail.is_some());
+            assert_eq!(
+                error,
+                serde_json::from_value::<ErrorInfo>(serde_json::to_value(&error).unwrap()).unwrap()
+            );
+        }
+    }
+    client.drafts().remove_revision(revision).unwrap();
+    for query in queries(
+        revision,
+        ProgramQuery {
+            after: None,
+            limit: 1,
+        },
+    ) {
+        let error = inspector.query(query).unwrap_err();
+        assert_eq!(
+            (error.status, error.code.as_ref()),
+            (410, "authoring_expired")
+        );
+    }
+    assert!(client.drafts().get(task).is_ok());
+    assert!(client.model_drafts().list().unwrap().is_empty());
+    assert!(client.mapping_drafts().list().unwrap().is_empty());
+    service.shutdown_blocking().unwrap();
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn program_inspection_wire_queries_reject_constructor_fields_and_draft_versions() {
+    let reference = RevisionRef {
+        service_id: 7,
+        id: 11,
+    };
+    for query in [
+        Query::ModelNodes {
+            reference,
+            query: ProgramQuery {
+                after: Some(3),
+                limit: 2,
+            },
+        },
+        Query::ModelRegion {
+            reference,
+            nodes: 2..5,
+            query: ProgramQuery {
+                after: Some(0),
+                limit: 1,
+            },
+        },
+        Query::MappingRegion {
+            reference,
+            query: ProgramQuery {
+                after: None,
+                limit: MAX_PROGRAM_PAGE,
+            },
+        },
+    ] {
+        let encoded = serde_json::to_value(&query).unwrap();
+        for field in ["source", "program", "parameters", "execute", "grants"] {
+            let mut forged = encoded.clone();
+            forged[field] = serde_json::json!({});
+            assert!(serde_json::from_value::<Query>(forged).is_err());
+        }
+        let mut forged = encoded.clone();
+        forged["reference"]["version"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<Query>(forged).is_err());
+        let mut forged = encoded;
+        forged["query"]["execute"] = serde_json::json!(true);
+        assert!(serde_json::from_value::<Query>(forged).is_err());
     }
 }

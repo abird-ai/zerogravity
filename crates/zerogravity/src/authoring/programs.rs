@@ -83,6 +83,21 @@ impl Registry {
             model_revision(&records, reference)?.program(),
         ))
     }
+    /// Retain the exact recording briefly; inspection runs outside the registry lock.
+    pub(crate) fn snapshot_model(&self, reference: RevisionRef) -> Result<Arc<ImportedModel>> {
+        self.scope(reference.service_id)?;
+        let records = self.lock();
+        Ok(Arc::clone(model_revision(&records, reference)?))
+    }
+    pub(crate) fn snapshot_mapping(
+        &self,
+        reference: RevisionRef,
+    ) -> Result<(MappingDefinition, Arc<ImportedModel>)> {
+        self.scope(reference.service_id)?;
+        let records = self.lock();
+        let mapping = mapping_revision(&records, reference)?;
+        Ok((mapping.definition.clone(), Arc::clone(&mapping.program)))
+    }
     pub(crate) fn replace_model(
         &self,
         reference: DraftRef,

@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; PS-F2 task/model/mapping authoring, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2 contracts/recovery precede PS-F3
+Status: PS-F1 accepted; PS-F2 task/model/mapping authoring and inspection, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2 contracts/recovery precede PS-F3
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -184,7 +184,11 @@ same bounded registry. Distinct mapping drafts freeze exact model revisions,
 closed regions and SelectedMode. Managed preparation reuses engine verification
 and a real CPU RMS provider; bounded region lookup/list/forget supports adapter
 recovery. Original source admission covers per-execution host buffers, with
-output charge retained through the native result. Arbitrary mathematics,
+output charge retained through the native result. Bounded native/adapter node
+and closed-boundary inspection derives from those same immutable recordings,
+with exact topology/numerical/state facts and retained mapping inspection after
+model-record deletion. Named definition details use the existing detail grant.
+Arbitrary mathematics,
 multi-kernel transforms, wire tensor execution and full-route activation remain
 later capabilities. Durable physical commands/domain recovery, broader
 observation/resource controls and remaining exit conditions below stay open.
