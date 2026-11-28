@@ -31,14 +31,22 @@ pub(crate) struct Ring {
 }
 
 impl Ring {
-    #[cfg(any(feature = "tui", feature = "web"))]
+    #[cfg(any(feature = "tui", feature = "web", feature = "serve"))]
     pub fn with_log(log: zerogravity::operational::Log) -> Self {
         Self {
             log,
             attached: true,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "acquisition",
+                target_os = "linux"
+            ))]
             download: None,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "acquisition",
+                target_os = "linux"
+            ))]
             download_sample: None,
         }
     }

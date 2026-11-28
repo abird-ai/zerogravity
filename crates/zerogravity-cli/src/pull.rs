@@ -495,11 +495,12 @@ fn execute_plan(
     admission: &zerogravity::cache::TransferAdmission,
     cancel: &Arc<AtomicBool>,
 ) -> Result<acquisition::PullReceipt> {
-    let runtime = zerogravity::Runtime::builder().build()?;
-    let control = runtime.control();
-    let operation = control.begin_resolved_download(cancel.clone())?;
-    monitor::drive(control, operation, None, |operation| {
-        operation.execute_plan(store, plan, transport, admission, None, &mut |_| {})
+    crate::command_host::with_default_service(|client| {
+        let control = client.runtime().control();
+        let operation = control.begin_resolved_download(cancel.clone())?;
+        monitor::drive(control, operation, None, |operation| {
+            operation.execute_plan(store, plan, transport, admission, None, &mut |_| {})
+        })
     })
 }
 
@@ -532,50 +533,52 @@ pub(super) fn acquire_for_run(
     {
         return Err(Error::State("acquisition canceled".into()));
     }
-    let runtime = zerogravity::Runtime::builder().build()?;
-    let request = recipe.request();
-    let mut bounds = PullLimits::default();
-    bounds.cache.max_snapshot_bytes = recipe.bytes();
-    let hub = runtime
-        .artifacts()
-        .hub(HubSelection::Files(&request), bounds, None, None)?;
-    let terminal = monitor::TerminalInput::prepare()?;
-    let client = HttpsClient::from_env(
-        "https://huggingface.co",
-        "huggingface",
-        Some("HF_TOKEN"),
-        HttpOptions::default(),
-    )?;
-    let admission = admission(MEMORY_DEFAULT)?;
-    let (cancel, _signals) = match cancellation {
-        Some(cancel) => (cancel, None),
-        None => {
-            let cancel = Arc::new(AtomicBool::new(false));
-            let signals = signals::CancellationSignals::register(cancel.clone())?;
-            (cancel, Some(signals))
+    crate::command_host::with_default_service(|service| {
+        let runtime = service.runtime();
+        let request = recipe.request();
+        let mut bounds = PullLimits::default();
+        bounds.cache.max_snapshot_bytes = recipe.bytes();
+        let hub = runtime
+            .artifacts()
+            .hub(HubSelection::Files(&request), bounds, None, None)?;
+        let terminal = monitor::TerminalInput::prepare()?;
+        let client = HttpsClient::from_env(
+            "https://huggingface.co",
+            "huggingface",
+            Some("HF_TOKEN"),
+            HttpOptions::default(),
+        )?;
+        let admission = admission(MEMORY_DEFAULT)?;
+        let (cancel, _signals) = match cancellation {
+            Some(cancel) => (cancel, None),
+            None => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let signals = signals::CancellationSignals::register(cancel.clone())?;
+                (cancel, Some(signals))
+            }
+        };
+        let terminal = monitor::TerminalInput::enter(terminal)?;
+        let control = runtime.control();
+        let operation = control
+            .begin_download(cancel.clone())?
+            .expect_snapshot(recipe.snapshot())?;
+        let receipt = monitor::drive(control, operation, terminal, |operation| {
+            transfer_recipe(operation, &hub, &client, &admission, recipe, root, disk)
+        })?;
+        match receipt.outcome() {
+            CommitOutcome::Durable(snapshot) if snapshot.digest() == recipe.snapshot() => {
+                crate::output::emit!(Status, "Verified durable snapshot {}", snapshot.digest());
+                report_publication(snapshot);
+                Ok(())
+            }
+            CommitOutcome::DurabilityUnknown { .. } => Err(Error::State(
+                "cache publication durability unknown; inspect before retrying".into(),
+            )),
+            _ => Err(Error::State(
+                "acquisition did not publish the required exact snapshot".into(),
+            )),
         }
-    };
-    let terminal = monitor::TerminalInput::enter(terminal)?;
-    let control = runtime.control();
-    let operation = control
-        .begin_download(cancel.clone())?
-        .expect_snapshot(recipe.snapshot())?;
-    let receipt = monitor::drive(control, operation, terminal, |operation| {
-        transfer_recipe(operation, &hub, &client, &admission, recipe, root, disk)
-    })?;
-    match receipt.outcome() {
-        CommitOutcome::Durable(snapshot) if snapshot.digest() == recipe.snapshot() => {
-            crate::output::emit!(Status, "Verified durable snapshot {}", snapshot.digest());
-            report_publication(snapshot);
-            Ok(())
-        }
-        CommitOutcome::DurabilityUnknown { .. } => Err(Error::State(
-            "cache publication durability unknown; inspect before retrying".into(),
-        )),
-        _ => Err(Error::State(
-            "acquisition did not publish the required exact snapshot".into(),
-        )),
-    }
+    })
 }
 
 #[cfg(all(
@@ -680,125 +683,126 @@ fn run_fetch(
     } else {
         monitor::TerminalInput::prepare()?
     };
-    let runtime = zerogravity::Runtime::builder().build()?;
-    let hub = runtime.artifacts().hub(
-        request,
-        limits(options)?,
-        options.reference.clone(),
-        native.cloned(),
-    )?;
-    let reference = hub.reference();
-    // Offline is terminal before client, credentials, signals or admission.
-    if options.offline {
-        let mut cache = CacheOptions::new(options.root.clone(), options.disk);
-        cache.limits = limits(options)?.cache;
-        let store = if native.is_some() || !matches!(request, HubSelection::Files(_)) {
-            CacheStore::open_existing(cache)?
-        } else {
-            CacheStore::open(cache)?
+    crate::command_host::with_default_service(|service| {
+        let runtime = service.runtime();
+        let hub = runtime.artifacts().hub(
+            request,
+            limits(options)?,
+            options.reference.clone(),
+            native.cloned(),
+        )?;
+        let reference = hub.reference();
+        // Offline is terminal before client, credentials, signals or admission.
+        if options.offline {
+            let mut cache = CacheOptions::new(options.root.clone(), options.disk);
+            cache.limits = limits(options)?.cache;
+            let store = if native.is_some() || !matches!(request, HubSelection::Files(_)) {
+                CacheStore::open_existing(cache)?
+            } else {
+                CacheStore::open(cache)?
+            };
+            let lease = hub.cached(&store, &AtomicBool::new(false))?;
+            match request {
+                HubSelection::Filters(filters) if filters.is_bundle() => crate::output::emit!(
+                    Status,
+                    "Exact pinned opaque Auxiliary-only bundle verified; no filtered copy, model closure, remote uniqueness or execution qualification."
+                ),
+                HubSelection::Filters(_) => crate::output::emit!(
+                    Status,
+                    "Full-path filters validated against the exact closed cached snapshot; no filtered copy or remote uniqueness/native execution claim."
+                ),
+                HubSelection::Quant(_) => crate::output::emit!(
+                    Status,
+                    "Explicit quant over verified cache subset only; not remote uniqueness, native Xet execution, current freshness/access or inference qualification."
+                ),
+                HubSelection::Files(_) if native.is_some() => crate::output::emit!(
+                    Status,
+                    "Offline verified HF data only; cached bytes do not attest native Xet protocol execution, remote freshness or current authorization."
+                ),
+                HubSelection::Files(_) => {}
+            }
+            return describe(&lease);
+        }
+        let client = hub_client(request.provider(), options.timeout)?;
+        let admission = admission(options.memory)?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _signals = signals::CancellationSignals::register(cancel.clone())?;
+        let report_plan = |plan: &acquisition::ResolvedPullPlan| {
+            crate::output::emit!(
+                Verbose,
+                "Resolved {}: {} selected file(s)",
+                plan.source().provider(),
+                plan.files().len()
+            );
+            crate::output::emit!(Diagnostic, "Pinned revision: {}", plan.source().revision());
+            if let HubSelection::Quant(request) = request {
+                crate::output::emit!(
+                    Status,
+                    "Requested GGUF filename tag: {}; not tensor encoding eligibility.",
+                    request.quant()
+                );
+            }
+            if let HubSelection::Filters(r) = request {
+                crate::output::emit!(
+                    Status,
+                    "{}: bounded Unicode full-path selection; no model fallback, auto-assembly, runtime or codec eligibility.",
+                    if r.is_bundle() {
+                        "Opaque Auxiliary-only source bundle"
+                    } else {
+                        "Closed model filters"
+                    }
+                );
+            }
         };
-        let lease = hub.cached(&store, &AtomicBool::new(false))?;
-        match request {
-            HubSelection::Filters(filters) if filters.is_bundle() => crate::output::emit!(
-                Status,
-                "Exact pinned opaque Auxiliary-only bundle verified; no filtered copy, model closure, remote uniqueness or execution qualification."
-            ),
-            HubSelection::Filters(_) => crate::output::emit!(
-                Status,
-                "Full-path filters validated against the exact closed cached snapshot; no filtered copy or remote uniqueness/native execution claim."
-            ),
-            HubSelection::Quant(_) => crate::output::emit!(
-                Status,
-                "Explicit quant over verified cache subset only; not remote uniqueness, native Xet execution, current freshness/access or inference qualification."
-            ),
-            HubSelection::Files(_) if native.is_some() => crate::output::emit!(
-                Status,
-                "Offline verified HF data only; cached bytes do not attest native Xet protocol execution, remote freshness or current authorization."
-            ),
-            HubSelection::Files(_) => {}
-        }
-        return describe(&lease);
-    }
-    let client = hub_client(request.provider(), options.timeout)?;
-    let admission = admission(options.memory)?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _signals = signals::CancellationSignals::register(cancel.clone())?;
-    let report_plan = |plan: &acquisition::ResolvedPullPlan| {
-        crate::output::emit!(
-            Verbose,
-            "Resolved {}: {} selected file(s)",
-            plan.source().provider(),
-            plan.files().len()
-        );
-        crate::output::emit!(Diagnostic, "Pinned revision: {}", plan.source().revision());
-        if let HubSelection::Quant(request) = request {
-            crate::output::emit!(
-                Status,
-                "Requested GGUF filename tag: {}; not tensor encoding eligibility.",
-                request.quant()
-            );
-        }
-        if let HubSelection::Filters(r) = request {
-            crate::output::emit!(
-                Status,
-                "{}: bounded Unicode full-path selection; no model fallback, auto-assembly, runtime or codec eligibility.",
-                if r.is_bundle() {
-                    "Opaque Auxiliary-only source bundle"
-                } else {
-                    "Closed model filters"
-                }
-            );
-        }
-    };
-    if options.dry_run {
-        let prepared = hub.resolve(&client, &admission, &cancel, PullMode::Inspect)?;
-        let plan = prepared.plan();
-        report_plan(plan);
-        if native.is_some() {
+        if options.dry_run {
+            let prepared = hub.resolve(&client, &admission, &cancel, PullMode::Inspect)?;
+            let plan = prepared.plan();
+            report_plan(plan);
+            if native.is_some() {
+                println!(
+                    "Explicit native Xet: Hub metadata/discovery only; no CAS grants or signed range payloads. No silent compatibility fallback."
+                );
+            }
             println!(
-                "Explicit native Xet: Hub metadata/discovery only; no CAS grants or signed range payloads. No silent compatibility fallback."
+                "Provider: {}\nRepository: {}\nPinned revision: {}\nSelected bytes: {}",
+                plan.source().provider(),
+                plan.source().repository(),
+                plan.source().revision(),
+                selected_bytes(plan.total_bytes(), plan.maximum_bytes())
             );
-        }
-        println!(
-            "Provider: {}\nRepository: {}\nPinned revision: {}\nSelected bytes: {}",
-            plan.source().provider(),
-            plan.source().repository(),
-            plan.source().revision(),
-            selected_bytes(plan.total_bytes(), plan.maximum_bytes())
-        );
-        for file in plan.files() {
+            for file in plan.files() {
+                println!(
+                    "{} {} {:?}",
+                    file.path(),
+                    selected_bytes(file.bytes(), file.maximum_bytes()),
+                    file.digest_provenance()
+                );
+            }
             println!(
-                "{} {} {:?}",
-                file.path(),
-                selected_bytes(file.bytes(), file.maximum_bytes()),
-                file.digest_provenance()
+                "DRY RUN: metadata only; no model-weight transfer/cache publication or inference qualification."
             );
+            return Ok(());
         }
-        println!(
-            "DRY RUN: metadata only; no model-weight transfer/cache publication or inference qualification."
-        );
-        return Ok(());
-    }
-    let terminal = monitor::TerminalInput::enter(terminal)?;
-    let control = runtime.control();
-    let operation = control.begin_download(cancel.clone())?;
-    let receipt = monitor::drive(control, operation, terminal, |operation| {
-        transfer_hub(
-            operation,
-            &hub,
-            &client,
-            &admission,
-            || open(options),
-            |plan| {
-                report_plan(plan);
-                Ok(())
-            },
-        )
-    })?;
-    if presentation.download_jsonl() {
-        monitor::jsonl_receipt(&receipt, reference)?;
-    }
-    match receipt.outcome() {
+        let terminal = monitor::TerminalInput::enter(terminal)?;
+        let control = runtime.control();
+        let operation = control.begin_download(cancel.clone())?;
+        let receipt = monitor::drive(control, operation, terminal, |operation| {
+            transfer_hub(
+                operation,
+                &hub,
+                &client,
+                &admission,
+                || open(options),
+                |plan| {
+                    report_plan(plan);
+                    Ok(())
+                },
+            )
+        })?;
+        if presentation.download_jsonl() {
+            monitor::jsonl_receipt(&receipt, reference)?;
+        }
+        match receipt.outcome() {
         CommitOutcome::Durable(snapshot) => {
             if !presentation.download_jsonl() {
                 println!(
@@ -820,6 +824,7 @@ fn run_fetch(
                 .into(),
         )),
     }
+    })
 }
 
 pub(super) fn help() {

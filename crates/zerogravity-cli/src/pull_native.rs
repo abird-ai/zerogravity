@@ -1,7 +1,5 @@
 //! Explicit interactive-client acquisition intent. No terminal or secondary runtime.
 use super::*;
-#[cfg(any(test, feature = "model-qwen35"))]
-use zerogravity::Runtime;
 use zerogravity::{cache::provenance::ProviderLocator, run_policy::SourceSelector};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,27 +146,6 @@ impl Intent {
         request.offline = offline;
         Ok(request)
     }
-
-    #[cfg(any(test, feature = "model-qwen35"))]
-    pub(crate) fn execute(
-        &self,
-        runtime: &Runtime,
-        cancel: &Arc<AtomicBool>,
-        offline: bool,
-    ) -> Result<String> {
-        let request = self.request(offline)?;
-        let acquired = request.execute(runtime, cancel)?;
-        let warning = match acquired.receipt().outcome() {
-            CommitOutcome::Durable(snapshot) if snapshot.by_name_warning().is_some() => {
-                " · by-name projection needs refresh"
-            }
-            _ => "",
-        };
-        Ok(format!(
-            "Durable snapshot: {}{warning}",
-            acquired.snapshot()
-        ))
-    }
 }
 
 #[cfg(test)]
@@ -191,9 +168,12 @@ mod tests {
         ] {
             assert!(Intent::parse(source, selection).is_err(), "{source}");
         }
-        let runtime = Runtime::builder().build().unwrap();
+        let runtime = zerogravity::Runtime::builder().build().unwrap();
         assert!(matches!(
-            files.execute(&runtime, &Arc::new(AtomicBool::new(false)), true),
+            files
+                .request(true)
+                .unwrap()
+                .execute(&runtime, &Arc::new(AtomicBool::new(false))),
             Err(Error::Unsupported(_))
         ));
         assert!(runtime.control().download().is_none());

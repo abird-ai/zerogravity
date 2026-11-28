@@ -55,6 +55,45 @@ impl Shutdown {
         Ok(())
     }
 
+    /// Keep process signals responsive while the native management owner works.
+    pub(super) fn wait_operation<T>(
+        &self,
+        operation: zerogravity::service::Operation<T>,
+        events: &mut zerogravity::control::ControlEvents<'_>,
+        logs: &mut crate::output::operational::ring::Ring,
+    ) -> zerogravity::service::Result<T> {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Wake, Waker},
+            time::Duration,
+        };
+        struct WaitingThread(std::thread::Thread);
+        impl Wake for WaitingThread {
+            fn wake(self: Arc<Self>) {
+                self.0.unpark();
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.unpark();
+            }
+        }
+        let waker = Waker::from(Arc::new(WaitingThread(std::thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let mut operation = std::pin::pin!(operation);
+        let mut cancelled = false;
+        loop {
+            if self.is_requested() && !cancelled {
+                operation.as_ref().get_ref().cancel();
+                cancelled = true;
+            }
+            logs.drain(events);
+            if let Poll::Ready(result) = operation.as_mut().poll(&mut context) {
+                return result;
+            }
+            // Completion wakes immediately; the bounded timeout observes signals.
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+    }
+
     pub(super) fn wait_control(
         &self,
         control: zerogravity::control::ControlPlane<'_>,

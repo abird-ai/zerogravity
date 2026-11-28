@@ -1,5 +1,5 @@
 //! Opt-in local OpenAI-compatible HTTP serving.
-//! Facade loading + shared engine/transport; CLI owns configuration and signals.
+//! Native Service owns loading/listeners; CLI owns configuration and signals.
 
 #[cfg(test)]
 use engine::Router;
@@ -418,8 +418,8 @@ fn legacy(options: YamlConfig, shutdown: &mut shutdown::Shutdown) -> Result<(), 
         listener,
         max_active,
         options.max_pending_requests,
-        |control| {
-            control.load(zerogravity::models::ModelLoadRequest::ServingText {
+        |client| {
+            client.load_routes(zerogravity::models::ModelLoadRequest::ServingText {
                 declared: options.models.into_iter().map(|m| (m.id, m.path)).collect(),
                 profile,
             })
@@ -434,36 +434,53 @@ fn launch(
     listener: Listener,
     max_active: usize,
     max_pending: Option<usize>,
-    load: impl FnOnce(zerogravity::control::ControlPlane<'_>) -> Result<(), ServiceError>,
+    load: impl FnOnce(
+        &zerogravity::Client,
+    ) -> zerogravity::service::Operation<Vec<zerogravity::client::ModelHandle>>,
 ) -> Result<(), ServiceError> {
     if shutdown.is_requested() {
         return Ok(());
     }
-    let runtime = zerogravity::Runtime::builder()
-        .limits(zerogravity::runtime::SchedulerLimits {
-            max_active,
-            max_queued: max_pending,
-            ..Default::default()
-        })
-        .build()
-        .map_err(|error| ServiceError::from_core(400, "invalid_config", error))?;
+    let service = zerogravity::Service::builder()
+        .runtime_builder(zerogravity::Runtime::builder().limits(
+            zerogravity::runtime::SchedulerLimits {
+                max_active,
+                max_queued: max_pending,
+                ..Default::default()
+            },
+        ))
+        .operational(crate::output::operational::service_log())
+        .build_blocking()
+        .map_err(|error| ServiceError::from_core(400, "invalid_config", error.into_core()))?;
+    let client = service.client();
+    let runtime = client.runtime();
     let control = runtime.control();
     let mut events = control.subscribe();
-    let mut logs = crate::output::operational::ring::Ring::default();
+    let mut logs = crate::output::operational::ring::Ring::with_log(client.operational());
     let result = (|| {
         crate::output::emit!(Status, "zerogravity: loading selected model routes");
-        let loaded = load(control);
+        let loaded = shutdown.wait_operation(load(&client), &mut events, &mut logs);
         logs.drain(&mut events);
-        loaded?;
-        shutdown.admit(&runtime)?;
+        if let Err(error) = loaded {
+            let error = error.into_service();
+            if shutdown.is_requested() && error.code == "cancelled" {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        shutdown.admit(runtime)?;
         if shutdown.is_requested() {
             return Ok(());
         }
         // Get actual original model/worker facts before announcing listener readiness.
         let snapshot = control.snapshot().map_err(ServiceError::inference)?;
-        let binding = control
-            .start_serving(listener.options())
-            .map_err(|error| ServiceError::from_core(500, "bind_failed", error))?;
+        let binding = shutdown
+            .wait_operation(
+                client.start_serving(listener.options()),
+                &mut events,
+                &mut logs,
+            )
+            .map_err(|error| ServiceError::from_core(500, "bind_failed", error.into_core()))?;
         // A monitoring/presentation error must still stop the exact listener.
         let waited = {
             if !shutdown.is_requested() {
@@ -510,17 +527,21 @@ fn launch(
                     );
                 }
             }
-            shutdown.wait_control(control, &runtime, binding, &mut events, &mut logs)
+            shutdown.wait_control(control, runtime, binding, &mut events, &mut logs)
         };
-        let stopped = control
-            .stop_serving(binding.generation)
-            .map_err(|error| ServiceError::from_core(500, "http_error", error));
+        let stopped = shutdown
+            .wait_operation(
+                client.stop_serving(binding.generation),
+                &mut events,
+                &mut logs,
+            )
+            .map_err(|error| ServiceError::from_core(500, "http_error", error.into_core()));
         logs.drain(&mut events);
         combine(waited, stopped, "listener retirement")
     })();
-    let joined = runtime
-        .shutdown()
-        .map_err(|error| ServiceError::from_core(500, "shutdown_failed", error));
+    let joined = service
+        .shutdown_blocking()
+        .map_err(|error| ServiceError::from_core(500, "shutdown_failed", error.into_core()));
     logs.drain(&mut events);
     let result = combine(result, joined, "source retirement");
     if result.is_ok() {

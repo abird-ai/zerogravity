@@ -152,8 +152,17 @@ impl RunBuilder {
     pub async fn stream(mut self) -> std::result::Result<RunStream, ServiceError> {
         self.submit(true)
     }
-    pub fn wait(mut self) -> std::result::Result<RunResult, ServiceError> {
-        self.submit(false)?.wait()
+    /// Blocking submission of the same original streaming receipt.
+    pub fn stream_blocking(mut self) -> std::result::Result<RunStream, ServiceError> {
+        self.submit(true)
+    }
+    /// Submit without incremental text delivery, retaining the original receipt
+    /// for bounded waits and cancellation before its terminal result.
+    pub fn submit_blocking(mut self) -> std::result::Result<RunStream, ServiceError> {
+        self.submit(false)
+    }
+    pub fn wait(self) -> std::result::Result<RunResult, ServiceError> {
+        self.submit_blocking()?.wait()
     }
 }
 impl Future for RunBuilder {
@@ -275,6 +284,31 @@ impl RunStream {
         cx.waker().wake_by_ref();
         Poll::Pending
     }
+    /// Blocking view of the original receipt. Pending means timeout; None is
+    /// returned only after its terminal event has already been consumed.
+    pub fn poll_next_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Poll<Option<std::result::Result<RunEvent, ServiceError>>> {
+        if self.terminal.is_some() {
+            return Poll::Ready(None);
+        }
+        match self
+            .original
+            .as_mut()
+            .expect("active receipt")
+            .poll_next(timeout)
+        {
+            Ok(OutputPoll::Pending) => Poll::Pending,
+            Ok(OutputPoll::Event(event)) => Poll::Ready(Some(self.accept(event))),
+            Ok(OutputPoll::Finished) => Poll::Ready(Some(Err(self.missing_terminal()))),
+            Err(error) => {
+                self.terminal = Some(Err(error.clone()));
+                self.original.take();
+                Poll::Ready(Some(Err(error)))
+            }
+        }
+    }
     pub async fn try_next(&mut self) -> std::result::Result<Option<RunEvent>, ServiceError> {
         poll_fn(|cx| self.poll_event(cx)).await.transpose()
     }
@@ -286,17 +320,12 @@ impl RunStream {
             if let Some(result) = &self.terminal {
                 return result.clone();
             }
-            match self
-                .original
-                .as_mut()
-                .expect("active receipt")
-                .poll_next(std::time::Duration::from_secs(30))?
-            {
-                OutputPoll::Pending => {}
-                OutputPoll::Event(event) => {
-                    self.accept(event)?;
+            match self.poll_next_timeout(std::time::Duration::from_secs(30)) {
+                Poll::Pending => {}
+                Poll::Ready(Some(event)) => {
+                    event?;
                 }
-                OutputPoll::Finished => return Err(self.missing_terminal()),
+                Poll::Ready(None) => return Err(self.missing_terminal()),
             }
         }
     }
@@ -479,7 +508,17 @@ mod tests {
     fn native_results_preserve_long_utf8_usage_and_length_finish() {
         let text = "λ🦀".repeat(32768);
         assert!(text.len() > 64 * 1024);
-        let result = receipt(text.clone(), text.len()).wait().unwrap();
+        let mut stream = receipt(text.clone(), text.len());
+        let Poll::Ready(Some(Ok(RunEvent::Done(result)))) =
+            stream.poll_next_timeout(std::time::Duration::ZERO)
+        else {
+            panic!("original terminal result expected");
+        };
+        assert!(matches!(
+            stream.poll_next_timeout(std::time::Duration::ZERO),
+            Poll::Ready(None)
+        ));
+        assert_eq!(stream.wait().unwrap().text(), text);
         assert_eq!(result.text(), text);
         assert_eq!(result.request_id, Some(41));
         assert_eq!(result.finish_reason, "length");
@@ -499,6 +538,10 @@ mod tests {
     fn incomplete_receipt_cannot_become_a_successful_result() {
         let mut stream = receipt(String::new(), 10);
         stream.original = Some(Box::new(Terminal(None)));
+        assert!(matches!(
+            stream.poll_next_timeout(std::time::Duration::ZERO),
+            Poll::Ready(Some(Err(error))) if error.code == "worker_disconnected"
+        ));
         assert_eq!(stream.wait().unwrap_err().code, "worker_disconnected");
     }
 }

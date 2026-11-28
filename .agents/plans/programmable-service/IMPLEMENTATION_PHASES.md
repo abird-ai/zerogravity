@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit open
+Status: PS-F1 native Service, CLI serving/source-GPU/configuration and TUI/Web integration implemented; direct CPU run adoption and full F1 exit open
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -89,17 +89,27 @@ uses Service. No listener/UI/global process hooks are implicit in embedding.
 
 Bounded queryable management outcomes after observer drop, shared RunHandle/start
 collectors and Client discovery/settings orchestration landed at `58940138`.
-The following unit moves TUI/Web Actions, profile operations, fit/pull previews,
-cache maintenance and operational sinks onto native Service/Client. Presentation
-workers complete without UI polling, forward exact native cancellation and drain
+TUI/Web Actions, profile operations, fit/pull previews, cache maintenance and
+operational sinks use native Service/Client at `4e3f10a1`. Presentation workers
+complete without UI polling, forward exact native cancellation and drain
 foreground terminal results. Process bootstrap selects logs before Service creation.
 
-Ordinary CLI `run`/`serve` still use their existing execution/process lifecycle;
-command-level configuration/pull orchestration also needs reconciliation. Preserve
-their output, prompt/acquisition policy, signal handling and original retirement
-when migrating. Complete this bounded remaining integration and the working exit
-below before declaring F1 accepted. The [live TODO](TODO.md) records actual checks;
-durable F2/live F3 support and new GPU qualification remain separate.
+Ordinary serving and source-bound GPU run now use native load/listener/run
+operations in joined Service scopes. Configuration/profile/discovery/catalog pull
+and cache inspect/verify share typed Client operations. General provider transfer
+monitors and owned cache-reclamation outcomes retain their original lower APIs
+inside the same command owner. Blocking receipt polling preserves ordinary
+nonstreaming output semantics and observes process cancellation without another
+runtime or token channel.
+
+The remaining direct CPU run must adopt its original `run::cpu::Plan` /
+`PreparedCpu` into the CPU model/catalog, preserving source descriptors, sidecars,
+requested prefill chunks and process admission. Use the existing admitted
+envelope for session state instead of charging prepared and resident ownership
+twice. Keep teacher/audit diagnostic behavior explicit. Complete that bounded
+integration and the working exit below before declaring F1 accepted. The
+[live TODO](TODO.md) records actual checks; durable F2/live F3 support and backend
+parity remain separate.
 
 #### Incoming source boundary
 

@@ -3,6 +3,7 @@
 
 use std::env;
 mod args;
+mod command_host;
 mod commands;
 mod completion;
 mod config_cli;

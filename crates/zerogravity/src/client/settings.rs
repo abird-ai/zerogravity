@@ -152,9 +152,16 @@ impl ConfigurationSnapshot {
 
 #[derive(Clone, Debug)]
 pub enum SettingChange {
-    Set { path: String, yaml: String },
-    Unset { path: String },
+    Set {
+        path: String,
+        yaml: String,
+    },
+    Unset {
+        path: String,
+    },
     Replace(Vec<u8>),
+    /// Initialize a missing observed document; never overwrite an existing file.
+    Create(Vec<u8>),
 }
 #[derive(Clone)]
 pub struct Settings {
@@ -275,6 +282,12 @@ impl Settings {
                         configuration::Change::Unset { path: &path },
                     )?,
                     SettingChange::Replace(bytes) => bytes,
+                    SettingChange::Create(bytes) => {
+                        if snapshot.exists() {
+                            return Err(Error::State("configuration already exists".into()).into());
+                        }
+                        bytes
+                    }
                 };
                 let file = snapshot.file.replace_observed(&bytes)?;
                 Ok(ConfigurationSnapshot::from_file(target, file))
@@ -361,6 +374,52 @@ mod tests {
         let current = settings.read().wait().unwrap();
         assert_eq!(current.bytes(), saved.bytes());
         assert!(settings.validate(current).wait().is_ok());
+        service.shutdown_blocking().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn supervised_initialization_refuses_existing_and_stale_documents() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "zg-service-init-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let service = crate::Service::embedded_blocking().unwrap();
+        let target = ConfigurationTarget::new(root.join("portable.yaml"), true).unwrap();
+        let settings = service.client().settings(target);
+        let missing = settings.read().wait().unwrap();
+        assert!(
+            settings
+                .update(
+                    missing.clone(),
+                    SettingChange::Create(b"schema: wrong\n".to_vec()),
+                )
+                .wait()
+                .is_err()
+        );
+        assert!(!root.exists());
+        let created = settings
+            .update(
+                missing.clone(),
+                SettingChange::Create(configuration::INITIAL.as_bytes().to_vec()),
+            )
+            .wait()
+            .unwrap();
+        assert_eq!(created.bytes(), configuration::INITIAL.as_bytes());
+        let replacement = format!("{}ui:\n  theme: dark\n", configuration::INITIAL).into_bytes();
+        // Both a current existing observation and a stale missing observation
+        // must refuse; neither can overwrite the exact published document.
+        for observed in [created.clone(), missing] {
+            assert!(
+                settings
+                    .update(observed, SettingChange::Create(replacement.clone()))
+                    .wait()
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(created.path()).unwrap(), created.bytes());
+        }
         service.shutdown_blocking().unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }

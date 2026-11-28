@@ -101,13 +101,41 @@ The initial F1 slice implements the existing atomic model/route-set preparation.
 
 ### Native frontend and operational integration
 
+- `load_plan(loading::Plan)` supervises the original atomic route-set load and returns exact ModelHandle views. It shares the same preparation/registration authority as `load_routes`; it is not a live add-registration API.
 - `load_prepared_routes[_observed]` and `check_prepared_routes[_observed]` reuse the original cold planner. A check observes source/device policy and budgets; it reserves nothing, and actual load revalidates admission.
 - `preview_pull(PullRequest)` retains owned closure paths/revision/size metadata from original inspect resolution. Offline results explicitly remain unresolved, except exact compiled recipe facts. Preview never transfers payload or retains signed URLs/leases.
-- `settings(target)` includes read/validate/update and create/copy/remove/activate profile operations. Original exact-byte optimistic publication, profile protections and relative source identities remain authoritative. Active UI selection stays in the adapter.
+- `settings(target)` includes read/validate/update and create/copy/remove/activate profile operations. Original exact-byte optimistic publication, profile protections and relative source identities remain authoritative. Active UI selection stays in the adapter. `SettingChange::Create(bytes)` initializes only a missing observed document through that same publication path; current existing or stale missing observations cannot overwrite a file.
 - Cache inspection/verification/alias/reclamation return the original owned metadata/outcome through shared `Arc` views. `start_serving`/`stop_serving` retain the original configured route-set and generation rules; `serve(&model)` scopes execution, models and health to its exact exposed registration.
 - `Service::builder().operational(log)` accepts an explicit `operational::Log`; `Client::operational()` observes it. Default history is memory-only and bounded. Optional `Sink`/`Writer` destinations have no implicit global/environment/file hooks. Native control events and management terminals publish without UI polling; joined shutdown flushes sinks and reports failures. Sink I/O errors/panics are contained, remaining sinks still run, and private native causes stay outside safe terminal projections.
 
+Ordinary CLI serving, source-bound GPU run, configuration/profiles and discovery
+use these same native operations. The executable alone selects process signals,
+prompts and logging. General provider transfers and cache reclamation retain
+their original lower typed APIs within a joined Service scope. Direct CPU run
+still requires native adoption of its original prepared source/admission and
+prefill policy; no second envelope or silent diagnostic fallback is implied.
+
+Original synchronous model preparation remains atomic. A cancellation request
+does not interrupt device/source preparation at an arbitrary point; adapters
+observe it before later request admission/readiness and join original cleanup.
+
 These are native operations and observations, not transport DTOs, durable F2 commands or general authorization grants.
+
+### Remaining F1 CPU adoption — planned
+
+Reuse `Client::load_routes(ModelLoadRequest::CpuPlanned(run::cpu::Plan))` and
+its existing `Operation<Vec<ModelHandle>>` result. Prepare inside the original
+catalog's cold load slot; the private CPU adapter retains the complete
+`PreparedCpu` owner, held descriptors and admitted envelope. No second loading
+API or generic registry is needed.
+
+Use the original process-admission domain and one exclusive prepaid session;
+retain real state/scratch observations and charge new router/tokenizer/receipt
+infrastructure through existing owners. Preserve default/explicit prefill quanta
+through the original model-to-executor contract. Session destruction precedes
+credit reuse; shutdown retains the source until its readers retire. Reject
+teacher/audit intents before this ordinary preparation and keep their explicit
+diagnostic driver. This bridge remains unimplemented and unqualified.
 
 ### Native management observations
 
@@ -161,6 +189,7 @@ The current RunStream implements the runtime-neutral futures_core::Stream trait 
 
 - `run(...).await` drains the receipt and returns its original terminal result.
 - `.stream()` yields committed events with original backpressure. `stream.result()` drains any remaining events and returns/caches the terminal result; it never submits again. Do not synthesize success from EOF.
+- Blocking callers use `.wait()` for the completed nonstreaming result, `.submit_blocking()` for its cancellable original receipt, or `.stream_blocking()` when incremental text is wanted. `RunStream::poll_next_timeout(Duration)` returns `Poll::Pending` on timeout, original events/results when available, and EOF only after terminal consumption. A disconnected worker without a terminal is an error. Timed polling and async consumption share the same receipt and cached terminal result; cancellation never requires enabling token streaming.
 - `.start().await` gives a non-cloneable RunHandle with `cancel(&self)`, `result(&mut self).await` and `wait(self)`, plus a collector on the shared driver. Capacity is reserved before inference submission. The collector consumes the original receiver even before result() is called; waiting only on a terminal cell while an unread token queue is full would deadlock. RunHandle retains foreground cancellation independently: dropping this public request owner requests cancellation while the collector drains terminal completion. The collector does not make the request service-owned.
 - Extend original receipt completion/wakeup for all terminal paths, including cancellation and worker loss. Completion notification must remain available independently of token-queue fullness or a dropped presentation. It is not another token transport or physical authority.
 - A cancellation reply means requested. Actual execution outcome comes from the original worker/receipt. Its supervisor may report interrupted or completion-unknown after worker loss; neither that report nor cancellation establishes physical retirement. Submitted resources remain owned until original retirement/quarantine. The original OutputStream cancellation path now requests cancellation while keeping its receipt drainable; wrappers must preserve that terminal outcome.

@@ -156,7 +156,6 @@ pub(crate) fn start(mode: Mode) {
     }
 }
 /// Give each Service its own history with the explicitly selected process sink.
-#[cfg(any(feature = "tui", feature = "web", feature = "serve"))]
 pub(crate) fn service_log() -> Log {
     LOG.get()
         .map_or_else(Log::default, |process| Log::with_sink(process.sink.clone()))

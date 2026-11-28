@@ -96,6 +96,23 @@ impl Client {
             |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
         )
     }
+    /// Load an already resolved plan through the original atomic catalog owner.
+    pub fn load_plan(&self, plan: crate::loading::Plan) -> Operation<Vec<ModelHandle>> {
+        let client = self.clone();
+        self.shared.submit_recorded(
+            OperationKind::Load,
+            move |runtime, cancel| {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    return Err(
+                        ServiceError::new(499, "cancelled", "model loading was cancelled").into(),
+                    );
+                }
+                plan.load(runtime.control())?;
+                handles(&client)
+            },
+            |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
+        )
+    }
     /// Prepare and atomically load the original declared route set.
     pub fn load_prepared_routes(
         &self,

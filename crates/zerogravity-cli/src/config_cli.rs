@@ -1,4 +1,4 @@
-//! Cold configuration/profile presentation over the shared document editor.
+//! Configuration/profile presentation over native supervised settings.
 use crate::args::{Format, Topic};
 use std::{
     io::{self, BufRead, Read, Write},
@@ -6,8 +6,9 @@ use std::{
     process::Command,
 };
 use zerogravity::{
-    Error, Result,
-    configuration::{self as cfg, Change, ConfigFile, INITIAL},
+    Client, Error, Result,
+    client::{ConfigurationSnapshot, ConfigurationTarget, SettingChange},
+    configuration::{self as cfg, INITIAL},
     run::config::{DocumentSelection, select_document},
 };
 
@@ -34,12 +35,42 @@ pub(super) fn selected_path(document: Option<(&str, &str)>) -> Result<PathBuf> {
     };
     path(selection)
 }
-fn selected(document: Option<(&str, &str)>) -> Result<ConfigFile> {
-    ConfigFile::open(selected_path(document)?)
+fn target(document: Option<(&str, &str)>, create: bool) -> Result<ConfigurationTarget> {
+    let path = selected_path(document)?;
+    if create {
+        return ConfigurationTarget::new(path, true);
+    }
+    match document {
+        None | Some(("--profile", "default")) => {
+            ConfigurationTarget::profile_in(path.parent().expect("configuration parent"), "default")
+        }
+        Some(("--profile", name)) => ConfigurationTarget::profile_in(
+            path.parent()
+                .and_then(Path::parent)
+                .expect("profile namespace"),
+            name,
+        ),
+        _ => ConfigurationTarget::new(path, false),
+    }
 }
-
-fn named(name: &str) -> Result<ConfigFile> {
-    ConfigFile::open(path(DocumentSelection::Profile(name))?)
+fn wait<T>(operation: zerogravity::service::Operation<T>) -> Result<T> {
+    operation
+        .wait()
+        .map_err(zerogravity::control::ControlError::into_core)
+}
+fn selected(
+    client: &Client,
+    document: Option<(&str, &str)>,
+    create: bool,
+) -> Result<ConfigurationSnapshot> {
+    wait(client.settings(target(document, create)?).read())
+}
+fn named_target(name: &str) -> Result<ConfigurationTarget> {
+    let default = selected_path(None)?;
+    ConfigurationTarget::profile_in(default.parent().expect("configuration parent"), name)
+}
+fn named(client: &Client, name: &str) -> Result<ConfigurationSnapshot> {
+    wait(client.settings(named_target(name)?).read())
 }
 
 pub(super) fn help(topic: Topic, _: Option<&str>) {
@@ -86,7 +117,7 @@ pub(super) fn read_selected_document(
     )
 }
 
-fn preferences(file: &ConfigFile) {
+fn preferences(file: &ConfigurationSnapshot) {
     if let Ok(doc) = zerogravity::pipelines::parse_document(file.bytes()) {
         crate::output::install_document(doc.ui.unwrap_or_default());
     }
@@ -97,34 +128,40 @@ pub(super) fn config(
     document: Option<(&'static str, String)>,
     format: Format,
 ) -> Result<()> {
-    let selection = document
-        .as_ref()
-        .map(|(flag, value)| (*flag, value.as_str()));
-    if args.is_empty() {
-        if let Ok(file) = selected(selection) {
-            preferences(&file);
+    crate::command_host::with_default_service(|client| {
+        let selection = document
+            .as_ref()
+            .map(|(flag, value)| (*flag, value.as_str()));
+        if args.is_empty() {
+            if let Ok(file) = selected(client, selection, false) {
+                preferences(&file);
+            }
+            if format != Format::Json && crate::output::reporter().run_interaction()? {
+                return manager(
+                    "Config",
+                    "show · get KEY · set KEY YAML · unset KEY · explain · edit · validate · init · exit",
+                    |args| config_action(client, args, selection, Format::Text),
+                );
+            }
+            return config_action(client, &["show".into()], selection, format);
         }
-        if format != Format::Json && crate::output::reporter().run_interaction()? {
-            return manager(
-                "Config",
-                "show · get KEY · set KEY YAML · unset KEY · explain · edit · validate · init · exit",
-                |args| config_action(args, selection, Format::Text),
-            );
-        }
-        return config_action(&["show".into()], selection, format);
-    }
-    config_action(args, selection, format)
+        config_action(client, args, selection, format)
+    })
 }
 
-fn config_action(args: &[String], selection: Option<(&str, &str)>, format: Format) -> Result<()> {
+fn config_action(
+    client: &Client,
+    args: &[String],
+    selection: Option<(&str, &str)>,
+    format: Format,
+) -> Result<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     if let ["validate", file] = words.as_slice() {
         if selection.is_some() {
             return Err(bad("validate FILE conflicts with --config/--profile"));
         }
-        let doc = selected(Some(("--config", file)))?;
-        doc.require_existing()?;
-        return validate(&doc, format);
+        let doc = selected(client, Some(("--config", file)), false)?;
+        return validate(client, &doc, format);
     }
     if words == ["path"] {
         let path = selected_path(selection)?;
@@ -135,15 +172,9 @@ fn config_action(args: &[String], selection: Option<(&str, &str)>, format: Forma
             Ok(())
         };
     }
-    let file = selected(selection)?;
+    // Only init permits creating a missing explicit named/portable document.
+    let file = selected(client, selection, words == ["init"])?;
     preferences(&file);
-    let implicit = selection.is_none();
-    let default_selected = implicit || matches!(selection, Some(("--profile", "default")));
-    // An explicitly selected missing named/portable document is not default.
-    // Only config init explicitly creates arbitrary documents.
-    if !default_selected && !matches!(words.as_slice(), ["init"]) {
-        file.require_existing()?;
-    }
     match words.as_slice() {
         ["show"] => show(&file, format),
         ["get", key] => {
@@ -156,99 +187,99 @@ fn config_action(args: &[String], selection: Option<(&str, &str)>, format: Forma
             }
         }
         ["explain"] => explain(&file, format),
-        ["validate"] => validate(&file, format),
+        ["validate"] => validate(client, &file, format),
         ["set", key, value] => {
             text_only(format)?;
-            file.change(Change::Set {
-                path: key,
-                yaml: value,
-            })?;
+            wait(client.settings(file.target().clone()).update(
+                file.clone(),
+                SettingChange::Set {
+                    path: (*key).into(),
+                    yaml: (*value).into(),
+                },
+            ))?;
             saved(&file);
             Ok(())
         }
         ["unset", key] => {
             text_only(format)?;
-            file.change(Change::Unset { path: key })?;
+            wait(client.settings(file.target().clone()).update(
+                file.clone(),
+                SettingChange::Unset {
+                    path: (*key).into(),
+                },
+            ))?;
             saved(&file);
             Ok(())
         }
         ["init"] => {
             text_only(format)?;
-            file.create(INITIAL.as_bytes())?;
+            wait(client.settings(file.target().clone()).update(
+                file.clone(),
+                SettingChange::Create(INITIAL.as_bytes().to_vec()),
+            ))?;
             saved(&file);
             Ok(())
         }
         ["edit"] => {
             text_only(format)?;
-            edit(&file)
+            edit(client, &file)
         }
         _ => Err(bad("invalid config command; see config --help")),
     }
 }
 
 pub(super) fn profile(args: &[String], format: Format, yes: bool) -> Result<()> {
-    if let Ok(file) = selected(None) {
-        preferences(&file);
-    }
-    if args.is_empty() {
-        if format != Format::Json && crate::output::reporter().run_interaction()? {
-            list(format)?;
-            return manager(
-                "Profiles",
-                "list · show NAME · create NAME · copy FROM TO · edit NAME · remove NAME · exit",
-                |args| profile_action(args, Format::Text, false),
-            );
+    crate::command_host::with_default_service(|client| {
+        if let Ok(file) = selected(client, None, false) {
+            preferences(&file);
         }
-        return list(format);
-    }
-    profile_action(args, format, yes)
+        if args.is_empty() {
+            if format != Format::Json && crate::output::reporter().run_interaction()? {
+                list(format)?;
+                return manager(
+                    "Profiles",
+                    "list · show NAME · create NAME · copy FROM TO · edit NAME · remove NAME · exit",
+                    |args| profile_action(client, args, Format::Text, false),
+                );
+            }
+            return list(format);
+        }
+        profile_action(client, args, format, yes)
+    })
 }
 
-fn profile_action(args: &[String], format: Format, yes: bool) -> Result<()> {
+fn profile_action(client: &Client, args: &[String], format: Format, yes: bool) -> Result<()> {
     let words = args.iter().map(String::as_str).collect::<Vec<_>>();
     match words.as_slice() {
         ["list"] => list(format),
         ["show", name] => {
-            let file = named(name)?;
-            if *name != "default" {
-                file.require_existing()?;
-            }
+            let file = named(client, name)?;
             show(&file, format)
         }
         ["create", name] => {
             text_only(format)?;
-            let file = new_profile(name)?;
-            file.create(INITIAL.as_bytes())?;
+            let file = wait(client.settings(new_profile(name)?).create_profile())?;
             saved(&file);
             Ok(())
         }
         ["copy", from, to] => {
             text_only(format)?;
-            let original = named(from)?;
-            if *from != "default" {
-                original.require_existing()?;
-            }
-            let file = new_profile(to)?;
-            let bytes = cfg::copy_document(original.path(), file.path(), original.bytes())?;
-            file.create(&bytes)?;
+            let original = named(client, from)?;
+            let file = wait(client.settings(new_profile(to)?).copy_profile(original))?;
             saved(&file);
             Ok(())
         }
         ["edit", name] => {
             text_only(format)?;
-            let file = named(name)?;
-            if *name != "default" {
-                file.require_existing()?;
-            }
-            edit(&file)
+            let file = named(client, name)?;
+            edit(client, &file)
         }
         ["remove", name] => {
             text_only(format)?;
             if *name == "default" {
                 return Err(bad("default is config.yaml; edit or unset its settings"));
             }
-            let file = named(name)?;
-            file.require_existing()?;
+            let file = named(client, name)?;
             if !yes {
                 if !crate::output::reporter().run_interaction()? {
                     return Err(bad(
@@ -261,7 +292,12 @@ fn profile_action(args: &[String], format: Format, yes: bool) -> Result<()> {
                     return Err(bad("profile removal declined"));
                 }
             }
-            file.remove()?;
+            // CLI profile commands do not select a named active document.
+            wait(
+                client
+                    .settings(file.target().clone())
+                    .remove_profile(file.clone(), named_target("default")?),
+            )?;
             crate::output::emit!(Status, "Removed profile {name}");
             Ok(())
         }
@@ -269,11 +305,11 @@ fn profile_action(args: &[String], format: Format, yes: bool) -> Result<()> {
     }
 }
 
-fn new_profile(name: &str) -> Result<ConfigFile> {
+fn new_profile(name: &str) -> Result<ConfigurationTarget> {
     if name == "default" {
         return Err(bad("default is config.yaml; use config init"));
     }
-    named(name)
+    named_target(name)
 }
 
 fn list(format: Format) -> Result<()> {
@@ -308,10 +344,10 @@ fn list(format: Format) -> Result<()> {
         Ok(())
     }
 }
-fn show(file: &ConfigFile, format: Format) -> Result<()> {
+fn show(file: &ConfigurationSnapshot, format: Format) -> Result<()> {
     if format == Format::Json {
         let document = cfg::document_value(file.path(), file.bytes())?;
-        let effective = cfg::explain(file.path(), file.bytes())?;
+        let effective = file.effective()?;
         return crate::output::json(&serde_json::json!({
             "path": file.path(), "exists": file.exists(), "document": document, "effective": effective
         }));
@@ -327,8 +363,8 @@ fn show(file: &ConfigFile, format: Format) -> Result<()> {
     io::stdout().lock().write_all(file.bytes())?;
     Ok(())
 }
-fn explain(file: &ConfigFile, format: Format) -> Result<()> {
-    let values = cfg::explain(file.path(), file.bytes())?;
+fn explain(file: &ConfigurationSnapshot, format: Format) -> Result<()> {
+    let values = file.effective()?;
     if format == Format::Json {
         return crate::output::json(&values);
     }
@@ -339,8 +375,12 @@ fn explain(file: &ConfigFile, format: Format) -> Result<()> {
     }
     Ok(())
 }
-fn validate(file: &ConfigFile, format: Format) -> Result<()> {
-    cfg::validate(file.path(), file.bytes())?;
+fn validate(client: &Client, file: &ConfigurationSnapshot, format: Format) -> Result<()> {
+    wait(
+        client
+            .settings(file.target().clone())
+            .validate(file.clone()),
+    )?;
     if format == Format::Json {
         crate::output::json(
             &serde_json::json!({"valid":true,"path":file.path(),"exists":file.exists(),"execution_qualified":false}),
@@ -363,26 +403,71 @@ fn text_only(format: Format) -> Result<()> {
         Ok(())
     }
 }
-fn saved(file: &ConfigFile) {
+fn saved(file: &ConfigurationSnapshot) {
     crate::output::emit!(Status, "Saved {}", file.path().display());
 }
-fn edit(file: &ConfigFile) -> Result<()> {
+fn edit(client: &Client, file: &ConfigurationSnapshot) -> Result<()> {
     let editor = std::env::var_os("VISUAL")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("EDITOR").filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "vi".into());
-    file.edit(|draft| {
-        let status = Command::new(editor).arg(draft).status()?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Error::State(
-                "editor exited unsuccessfully; configuration unchanged".into(),
-            ))
-        }
-    })?;
+    let draft = EditorDraft::new(file.bytes())?;
+    let status = Command::new(editor).arg(&draft.0).status()?;
+    if !status.success() {
+        return Err(Error::State(
+            "editor exited unsuccessfully; configuration unchanged".into(),
+        ));
+    }
+    // Only the process-local draft is read directly; native publication retains
+    // the exact pre-editor document observation and validates before replacing.
+    let candidate = zerogravity::configuration::ConfigFile::open(draft.0.clone())?;
+    if !candidate.exists() {
+        return Err(bad("editor removed configuration draft"));
+    }
+    wait(client.settings(file.target().clone()).update(
+        file.clone(),
+        SettingChange::Replace(candidate.bytes().to_vec()),
+    ))?;
     saved(file);
     Ok(())
+}
+
+struct EditorDraft(PathBuf);
+impl EditorDraft {
+    fn new(bytes: &[u8]) -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..64 {
+            let path = std::env::temp_dir().join(format!(
+                ".zg-config-{}-{}.yaml",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    let draft = Self(path);
+                    file.write_all(bytes)?;
+                    file.sync_all()?;
+                    return Ok(draft);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(Error::State("configuration staging name exhausted".into()))
+    }
+}
+impl Drop for EditorDraft {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 fn line() -> Result<Option<String>> {

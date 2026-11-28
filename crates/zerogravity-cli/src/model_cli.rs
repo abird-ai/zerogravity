@@ -1,6 +1,12 @@
 //! Normal model commands; the original SDK/cache owners retain all authority.
 use crate::args::{Format, ModelRead};
-use zerogravity::{Error, Result, run_policy::SourceSelector};
+use zerogravity::{Client, Error, Result, run_policy::SourceSelector};
+
+fn wait<T>(operation: zerogravity::service::Operation<T>) -> Result<T> {
+    operation
+        .wait()
+        .map_err(zerogravity::control::ControlError::into_core)
+}
 
 pub(super) fn search(args: &[String]) -> Result<()> {
     let query = match args {
@@ -40,17 +46,32 @@ pub(super) fn discovery(
     offline: bool,
     format: Format,
 ) -> Result<()> {
-    use std::sync::atomic::AtomicBool;
-    use zerogravity::discovery::{self as d, Kind, Source};
+    crate::command_host::with_default_service(|client| {
+        discovery_with_client(client, operation, args, selection, offline, format)
+    })
+}
+
+fn discovery_with_client(
+    client: &Client,
+    operation: &str,
+    args: &[String],
+    selection: Option<(&str, &str)>,
+    offline: bool,
+    format: Format,
+) -> Result<()> {
+    use zerogravity::{
+        client::{ConfigurationTarget, SourceQuery},
+        discovery::{Kind, Source},
+    };
     let bad =
         || Error::Malformed("invalid discovery command; see model sources/browse --help".into());
-    let file =
-        zerogravity::configuration::ConfigFile::open(crate::config_cli::selected_path(selection)?)?;
-    if selection.is_some() {
-        file.require_existing()?;
-    }
-    let doc = zerogravity::pipelines::parse_document(file.bytes())?;
-    let mut sources = d::sources(&doc);
+    let target = ConfigurationTarget::new(
+        crate::config_cli::selected_path(selection)?,
+        selection.is_none(),
+    )?;
+    let native = client.sources(target);
+    let observed = wait(native.list())?;
+    let mut sources = observed.entries().to_vec();
     if operation == "sources" {
         match args {
             [] => {}
@@ -81,7 +102,7 @@ pub(super) fn discovery(
                 } else {
                     sources.push(source);
                 }
-                d::replace(&file, &sources)?;
+                wait(native.replace(observed.clone(), sources.clone()))?;
             }
             [op, name] if matches!(op.as_str(), "remove" | "enable" | "disable") => {
                 let i = sources
@@ -93,7 +114,7 @@ pub(super) fn discovery(
                 } else {
                     sources[i].enabled = op == "enable";
                 }
-                d::replace(&file, &sources)?;
+                wait(native.replace(observed.clone(), sources.clone()))?;
             }
             _ => return Err(bad()),
         }
@@ -135,14 +156,13 @@ pub(super) fn discovery(
             return Err(bad());
         }
     }
-    let cancel = AtomicBool::new(false);
     let Some(source) = sources.iter().find(|s| &s.name == name && s.enabled) else {
         if operation != "browse" || !query.is_empty() || page != 0 || cursor.is_some() {
             return Err(bad());
         }
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         {
-            let repository = d::files(name, offline, &cancel)?;
+            let repository = wait(native.repository(name.clone(), offline))?;
             if format == Format::Json {
                 return crate::output::json(&repository);
             }
@@ -162,29 +182,32 @@ pub(super) fn discovery(
             "remote repository discovery requires acquisition".into(),
         ));
     };
-    let result = if source.kind == Kind::Local {
-        d::local(source, query, page, &cancel)?
-    } else if offline {
-        d::Page {
-            entries: d::curated(source)
-                .into_iter()
-                .filter(|e| e.name.to_lowercase().contains(&query.to_lowercase()))
-                .collect(),
-            more: false,
-            next_cursor: None,
-        }
-    } else {
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
-        {
-            d::browse(source, query, page, cursor, false, &cancel)?
-        }
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
-        {
-            return Err(Error::Unsupported(
-                "remote discovery requires acquisition; use --offline for curated metadata".into(),
-            ));
-        }
-    };
+    #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+    if source.kind != Kind::Local && !offline {
+        return Err(Error::Unsupported(
+            "remote discovery requires acquisition; use --offline for curated metadata".into(),
+        ));
+    }
+    let curated = offline && source.kind != Kind::Local;
+    let mut result = wait(native.browse(SourceQuery {
+        source: name.clone(),
+        query: if curated { String::new() } else { query.into() },
+        page,
+        // Legacy local/curated views ignore remote cursors.
+        cursor: if curated || source.kind == Kind::Local {
+            None
+        } else {
+            cursor.map(str::to_owned)
+        },
+        online: !offline,
+        offline,
+    }))?
+    .result;
+    if curated {
+        result
+            .entries
+            .retain(|entry| entry.name.to_lowercase().contains(&query.to_lowercase()));
+    }
     if format == Format::Json {
         return crate::output::json(&result);
     }
@@ -265,14 +288,25 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
             .is_none_or(|revision| revision == recipe.revision())
     {
         let intent = crate::pull::native::Intent::parse(target.slug, "")?;
-        let runtime = zerogravity::Runtime::builder().build()?;
-        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let _signals = crate::signals::CancellationSignals::register(cancel.clone())?;
-        crate::output::emit!(Status, "{}", intent.confirmation()?);
-        let result = intent.execute(&runtime, &cancel, false);
-        let retired = runtime.shutdown();
-        println!("{}", result?);
-        return retired;
+        return crate::command_host::with_default_service(|client| {
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _signals = crate::signals::CancellationSignals::register(cancel.clone())?;
+            crate::output::emit!(Status, "{}", intent.confirmation()?);
+            let acquired = crate::command_host::wait_operation(
+                client.pull(intent.request(false)?).start(),
+                &cancel,
+            )?;
+            let warning = match acquired.receipt().outcome() {
+                zerogravity::cache::CommitOutcome::Durable(snapshot)
+                    if snapshot.by_name_warning().is_some() =>
+                {
+                    " · by-name projection needs refresh"
+                }
+                _ => "",
+            };
+            println!("Durable snapshot: {}{warning}", acquired.snapshot());
+            Ok(())
+        });
     }
     if args.len() == 1 {
         return Err(Error::Malformed("Select repository files or quantization: model browse REPOSITORY_URL, then model pull SOURCE --file PATH or --quant TAG".into()));
@@ -369,80 +403,95 @@ pub(super) fn read(operation: ModelRead, args: &[String], format: Format, yes: b
 #[cfg(all(feature = "cache", target_os = "linux"))]
 fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
     use std::sync::atomic::AtomicBool;
-    use zerogravity::{Runtime, cache::ReclaimMode};
+    use zerogravity::cache::ReclaimMode;
     let root = zerogravity::cache::paths::resolve_root(
         query.cache.as_deref(),
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )?;
-    let runtime = Runtime::builder().build()?;
-    let control = runtime.control();
-    if operation == ModelRead::List {
-        if query.partial {
-            let partials = control.cached_partials(&root)?;
+    crate::command_host::with_default_service(|client| {
+        let control = client.runtime().control();
+        if operation == ModelRead::List {
+            if query.partial {
+                let partials = control.cached_partials(&root)?;
+                if format == Format::Json {
+                    return crate::output::json(&partials);
+                }
+                println!(
+                    "Checkpoint records (may include active attempts; resume must revalidate):"
+                );
+                for partial in partials {
+                    println!("{}  {}/{} bytes", partial.key, partial.bytes, partial.total);
+                }
+                return Ok(());
+            }
+            let snapshots = control.cached_models(&root)?;
             if format == Format::Json {
-                return crate::output::json(&partials);
+                return crate::output::json(&snapshots);
             }
-            println!("Checkpoint records (may include active attempts; resume must revalidate):");
-            for partial in partials {
-                println!("{}  {}/{} bytes", partial.key, partial.bytes, partial.total);
+            if snapshots.is_empty() {
+                println!("No acquired snapshots.");
+                return Ok(());
+            }
+            println!("Cached snapshot metadata (payloads and execution not verified):");
+            for snapshot in snapshots {
+                println!(
+                    "{}  {}:{}@{}  {} bytes",
+                    snapshot.snapshot,
+                    snapshot.provider,
+                    snapshot.repository,
+                    snapshot.revision,
+                    snapshot.bytes,
+                );
             }
             return Ok(());
         }
-        let snapshots = control.cached_models(&root)?;
-        if format == Format::Json {
-            return crate::output::json(&snapshots);
-        }
-        if snapshots.is_empty() {
-            println!("No acquired snapshots.");
-            return Ok(());
-        }
-        println!("Cached snapshot metadata (payloads and execution not verified):");
-        for snapshot in snapshots {
-            println!(
-                "{}  {}:{}@{}  {} bytes",
-                snapshot.snapshot,
-                snapshot.provider,
-                snapshot.repository,
-                snapshot.revision,
-                snapshot.bytes,
-            );
-        }
-        return Ok(());
-    }
-    let selector = query.selector.as_ref().expect("validated selector");
-    let pin = query.snapshot.as_deref();
-    let cancel = AtomicBool::new(false);
-    match operation {
-        ModelRead::Inspect | ModelRead::Verify => {
-            let detail = if operation == ModelRead::Inspect {
-                control.inspect_cached(&root, selector, pin)?
-            } else {
-                control.verify_cached(&root, selector, pin, &cancel)?
-            };
-            describe(
-                &detail.snapshot,
-                &detail.manifest,
-                detail.payload_verified,
-                format,
-            )
-        }
-        ModelRead::Remove => {
-            let selected = control.inspect_cached(&root, selector, pin)?;
-            let outcome = control.reclaim_cached(
-                &root,
-                &selected.snapshot,
-                if query.dry_run {
-                    ReclaimMode::DryRun
+        let selector = query.selector.as_ref().expect("validated selector");
+        let pin = query.snapshot.as_deref();
+        let cancel = AtomicBool::new(false);
+        match operation {
+            ModelRead::Inspect | ModelRead::Verify => {
+                let detail = if operation == ModelRead::Inspect {
+                    wait(client.inspect_cached(
+                        root.clone(),
+                        selector.clone(),
+                        pin.map(str::to_owned),
+                    ))?
                 } else {
-                    ReclaimMode::Apply
-                },
-                &cancel,
-            )?;
-            crate::cache_manage::describe_reclaim(outcome)
+                    wait(client.verify_cached(
+                        root.clone(),
+                        selector.clone(),
+                        pin.map(str::to_owned),
+                    ))?
+                };
+                describe(
+                    &detail.snapshot,
+                    &detail.manifest,
+                    detail.payload_verified,
+                    format,
+                )
+            }
+            ModelRead::Remove => {
+                let selected = wait(client.inspect_cached(
+                    root.clone(),
+                    selector.clone(),
+                    pin.map(str::to_owned),
+                ))?;
+                let outcome = control.reclaim_cached(
+                    &root,
+                    &selected.snapshot,
+                    if query.dry_run {
+                        ReclaimMode::DryRun
+                    } else {
+                        ReclaimMode::Apply
+                    },
+                    &cancel,
+                )?;
+                crate::cache_manage::describe_reclaim(outcome)
+            }
+            ModelRead::List => unreachable!(),
         }
-        ModelRead::List => unreachable!(),
-    }
+    })
 }
 
 #[cfg(all(feature = "cache", target_os = "linux"))]

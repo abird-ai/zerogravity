@@ -345,7 +345,7 @@ pub(super) fn run(
         listener,
         plan.limits.max_active,
         plan.limits.max_queued,
-        |control| plan.load(control),
+        |client| client.load_plan(plan),
     )
 }
 

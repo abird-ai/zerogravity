@@ -2,7 +2,6 @@
 use super::*;
 use zerogravity::cache::{CacheMetadata, CacheOptions};
 use zerogravity::models::QwenServingProfile;
-use zerogravity::runtime::text::{ResponseEvent, SemanticRequest, TextInput};
 
 pub(crate) use zerogravity::loading::qwen_source::{
     SelectedBackend, SourceLoadOptions, load_request, require_source_backend,
@@ -116,8 +115,10 @@ pub(super) fn run(
         );
     }
 
-    let runtime = zerogravity::Runtime::builder().build()?;
-    let result = (|| -> Result<()> {
+    crate::command_host::with_default_service(|client| {
+        let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(feature = "acquisition")]
+        let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
         let profile = QwenServingProfile {
             active: 1,
             context: request.task.context,
@@ -138,25 +139,29 @@ pub(super) fn run(
                 device_mib: None,
             },
         )?;
-        runtime
-            .control()
-            .load(load)
-            .map_err(|error| error.into_core())?;
-        let device = runtime.models().snapshot().ok().and_then(|models| {
-            let owner = models
-                .iter()
-                .find(|owner| owner.aliases.contains(&resolved.alias))?;
-            let memory = owner.capabilities.as_ref()?.details.memory.as_ref()?;
-            match memory {
-                zerogravity::models::ModelMemory::Resident(memory) => {
-                    Some(memory.device.device.clone())
-                }
-                zerogravity::models::ModelMemory::ResidentText { admission, .. } => {
-                    Some(admission.device.device.clone())
-                }
-                _ => None,
-            }
-        });
+        let models = crate::command_host::wait_operation(client.load_routes(load), &cancellation)?;
+        let model = models
+            .into_iter()
+            .find(|model| model.reference().alias == resolved.alias)
+            .ok_or_else(|| Error::State("loaded model registration absent".into()))?;
+        if cancellation.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::State(
+                "run cancelled before request admission".into(),
+            ));
+        }
+        let device =
+            model
+                .inspect()
+                .ok()
+                .and_then(|owner| match owner.capabilities?.details.memory? {
+                    zerogravity::models::ModelMemory::Resident(memory) => {
+                        Some(memory.device.device)
+                    }
+                    zerogravity::models::ModelMemory::ResidentText { admission, .. } => {
+                        Some(admission.device.device)
+                    }
+                    _ => None,
+                });
         let backend_name = match backend {
             SelectedBackend::Cuda => "CUDA",
             SelectedBackend::Hip => "ROCm",
@@ -176,30 +181,20 @@ pub(super) fn run(
                 request.task.context
             );
         }
-        let invoke = |prompt| {
-            let receipt = runtime
-                .request_semantic(SemanticRequest {
-                    model: resolved.alias.clone(),
-                    input: TextInput::from_text(prompt, !request.task.raw),
-                    max_tokens: request.task.max_tokens,
-                    stream: false,
-                    token_metrics: None,
-                })
-                .map_err(|error| error.into_core())?;
-            receive(receipt)
-        };
+        let invoke = |prompt| super::execute::invoke(&model, prompt, &request.task, &cancellation);
         if interactive {
-            super::input::session(&resolved.target, invoke)
+            #[cfg(feature = "acquisition")]
+            {
+                super::input::session_cancellable(&resolved.target, invoke, &cancellation)
+            }
+            #[cfg(not(feature = "acquisition"))]
+            {
+                super::input::session(&resolved.target, invoke)
+            }
         } else {
             invoke(prompt(request.task.prompt.clone())?)
         }
-    })();
-    let shutdown = runtime.shutdown();
-    match (result, shutdown) {
-        (Err(error), _) => Err(error),
-        (Ok(()), Err(error)) => Err(error),
-        (Ok(()), Ok(())) => Ok(()),
-    }
+    })
 }
 
 fn target(model: &zerogravity::pipeline::ModelInstance) -> Option<String> {
@@ -271,25 +266,4 @@ fn prompt(value: Option<String>) -> Result<String> {
         return Err(Error::Limit("prompt stdin exceeds 1 MiB".into()));
     }
     Ok(text)
-}
-
-fn receive(receipt: zerogravity::runtime::text::RequestEvents) -> Result<()> {
-    while let Ok(event) = receipt.events.recv() {
-        match event {
-            ResponseEvent::Done {
-                output,
-                completion_tokens,
-                ..
-            } => {
-                println!("{output}");
-                crate::output::emit!(Status, "zerogravity: {completion_tokens} generated tokens");
-                return Ok(());
-            }
-            ResponseEvent::Error(error) => return Err(error.into_core()),
-            ResponseEvent::Text(_) | ResponseEvent::TokenText { .. } => {}
-        }
-    }
-    Err(Error::State(
-        "model worker disconnected before terminal response".into(),
-    ))
 }

@@ -148,7 +148,7 @@ pub fn preflight_acquisition(
         return Err(Error::Unsupported("automatic original-source acquisition requires ordinary role-bound source execution without diagnostic overrides".into()));
     }
     if backend == SelectedBackend::Hip {
-        let _budget = hip_budget(request, inventory, None)?;
+        hip_budget(request, inventory, None)?;
     }
     Ok(())
 }

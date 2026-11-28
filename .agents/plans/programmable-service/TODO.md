@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit remain open.
+Status: PS-F1 native Service, CLI serving/source-GPU/configuration and TUI/Web integration implemented; direct CPU run adoption and full F1 exit remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -110,7 +110,7 @@ no new GPU inference qualification, durable F2 or live F3 support is claimed.
 
 Full F1 acceptance, F2 durability and F3 live registration remain open.
 
-### Native TUI/Web operations and Service logs — this implementation commit
+### `4e3f10a1` — Native TUI/Web operations and Service logs
 
 - [x] Route interactive load, pull/preview, fit, unload, listener, settings/profile,
   discovery and cache actions through typed native Client operations.
@@ -131,17 +131,50 @@ Full F1 acceptance, F2 durability and F3 live registration remain open.
 - [x] Pass the actual cached Qwen await/stream/start/HTTP comparison and joined
   shutdown, including exact model health isolation (65.69 s; no new download).
 
-Ordinary CLI process orchestration remains the bounded F1 integration work below.
+- [x] Complete the isolated repository gate, including the canonical remainder
+  after its Web-only import fix: 2,692 Rust test executions, zero failures,
+  114 explicit skips; release CLI, authentic TUI/Web, installer and script checks
+  pass. The resumed portion completed and its full output was inspected.
+
+### Ordinary CLI Service integration — this implementation commit
+
+- [x] Give ordinary commands an executable-local Service scope with explicit
+  process logging and joined cleanup on success, error and unwind. Preserve
+  original typed primary failures and report separate cleanup failures.
+- [x] Route ordinary serving through native plan/load/start/stop operations;
+  retain configured scheduler limits, exact routes, readiness and signal handling.
+- [x] Route source-bound GPU run through an exact native ModelHandle and its
+  original cancellable receipt. Preserve nonstreaming decoder behavior, native
+  output/usage and terminal cancellation; interactive input also observes signals
+  while idle or holding a partial line.
+- [x] Share blocking receipt submission/streaming and timed polling with the same
+  native terminal consumer. No extra token channel, worker or per-call runtime.
+- [x] Route configuration/profile/discovery/catalog pull and cache inspect/verify
+  commands through typed Client operations. Initialize missing configuration
+  through exact optimistic publication; refuse stale/existing documents.
+- [x] Keep general provider acquisition and cache reclamation on their original
+  typed lower control operations inside the joined command Service scope.
+  Preserve monitor/transfer outcomes and owned native error causes; these paths
+  do not claim retained management-operation parity.
+- [x] Pass focused native/frontend checks, default and CPU-product strict Clippy,
+  and the actual cached CPU SDK run/stream/start/HTTP lifecycle with joined
+  shutdown (68.09 s; no new download).
+- [x] Pass strict CUDA-only CLI compilation and the partial-input cancellation
+  scenario. Correct its pre-existing unit-valued HIP preflight binding; retain
+  the actual backend preflight and its unsupported-build refusal.
+- [x] Pass the original cached Qwen 0.8B CUDA CLI lifecycle on RTX 3060 Laptop:
+  context 512, two independent raw requests return the same original text
+  (` Paris.`) and two-token usage; idle SIGINT reports cancellation and joins
+  shutdown. No new source download, numerical parity or speedup claim.
+  The initial 150 s debug startup attempt timed out and joined normally;
+  its 300 s retry passed in 186.12 s. Original kernel preparation remains
+  synchronous; this does not qualify mid-load interruption.
+- [x] Pass the complete isolated `scripts/check.sh` gate on the assembled batch:
+  2,694 Rust test executions, zero failures, 114 explicit skips across 329
+  suites; release CLI, authentic TUI/Web, operational logs, installer and script
+  checks pass. Full output and original cleanup outcomes were inspected.
 
 ## Uncommitted
-
-### Current integration qualification
-
-- [ ] Complete the remaining isolated repository gate for the native frontend/log
-  integration. Focused native/frontend and real cached-model checks above pass;
-  the assembled run passed 1,305 Rust test executions before a Web-only unused
-  import. That feature fix is verified; remaining canonical script checks are
-  running from that boundary. Do not infer a completed full gate from this checkpoint.
 
 ### Documentation and prerequisite
 
@@ -157,8 +190,8 @@ Source-provider definitions already live in the SDK facade. Reuse them and
 move their orchestration into Service; retain execution-provider contracts
 in their original layer. No separate provider registry or UI-private SDK.
 
-The native and interactive implementation is recorded above. PS-F1 remains open
-for ordinary CLI process orchestration and its assembled exit; PS-F2/F3 and
+The native and frontend implementation is recorded above. PS-F1 remains open
+for original direct CPU plan adoption and its assembled exit; PS-F2/F3 and
 backend parity are unchanged.
 
 ### PS-F1 — Reusable Service and simple SDK
@@ -171,13 +204,21 @@ rules throughout the implementation; each checkbox is part of the coherent unit.
 The native units above are verified.
 
 Native retained outcomes, RunHandle collectors, discovery/settings/profile flows,
-TUI/Web Actions and explicit operational sinks are implemented. Remaining F1 work
-is ordinary command lifecycle integration: `run_cli/qwen_source.rs` and
-`serve/mod.rs` still build/control/shutdown Runtime directly; the CPU run path
-uses its original direct source executor. Reconcile command-level config/pull
-orchestration with the same Service operations while preserving process-only
-signals, prompts, presentation and original resource retirement. Cold read-only
-Runtime observations and advanced borrowed APIs remain valid.
+TUI/Web Actions, ordinary serving/source-GPU run and command Service scopes are
+implemented. The remaining ordinary CPU run uses its original direct source
+executor. Add `ModelLoadRequest::CpuPlanned(run::cpu::Plan)` through existing
+`Client::load_routes`; adopt `PreparedCpu` inside the original CPU model adapter
+and catalog, retaining held source descriptors, sidecars and the existing
+admitted envelope. Preserve the requested/default prefill chunk instead of the
+resident adapter's current fixed chunk. Reuse the process admission for session
+state: preparing the source and then charging a second resident/session envelope
+would double-account the same memory. Keep teacher/audit diagnostics explicit
+until their actual native consumer exists.
+
+General provider transfers and cache reclamation intentionally retain their
+advanced original control calls inside the joined Service scope; no duplicate
+executor or error-cloning layer is needed solely for command formatting.
+Cold read-only Runtime observations and advanced borrowed APIs remain valid.
 The unchecked items below gate full F1 acceptance.
 
 - [ ] Extract host plus shared configuration, accepted source discovery,

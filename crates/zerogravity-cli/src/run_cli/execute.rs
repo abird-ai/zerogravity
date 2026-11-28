@@ -184,3 +184,58 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
     };
     crate::infer_prepared(&prepared.source_label, prepared.source, options)
 }
+
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "cache",
+    feature = "text",
+    target_os = "linux",
+    any(feature = "cuda", feature = "hip")
+))]
+pub(super) fn invoke(
+    model: &zerogravity::ModelHandle,
+    prompt: String,
+    task: &Task,
+    cancellation: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
+    use std::sync::atomic::Ordering;
+    use std::task::Poll;
+    if cancellation.load(Ordering::Acquire) {
+        return Err(Error::State(
+            "run cancelled before request admission".into(),
+        ));
+    }
+    let mut stream = model
+        .run(prompt)
+        .max_tokens(task.max_tokens)
+        .chat(!task.raw)
+        .max_result_bytes(usize::MAX)
+        .submit_blocking()
+        .map_err(|error| error.into_core())?;
+    let mut cancelling = false;
+    loop {
+        if !cancelling && cancellation.load(Ordering::Acquire) {
+            stream.cancel()?;
+            cancelling = true;
+        }
+        match stream.poll_next_timeout(std::time::Duration::from_millis(50)) {
+            Poll::Pending => {}
+            Poll::Ready(Some(Ok(zerogravity::client::RunEvent::Output(_)))) => {}
+            Poll::Ready(Some(Ok(zerogravity::client::RunEvent::Done(result)))) => {
+                println!("{}", result.text());
+                crate::output::emit!(
+                    Status,
+                    "zerogravity: {} generated tokens",
+                    result.usage().completion_tokens
+                );
+                return Ok(());
+            }
+            Poll::Ready(Some(Err(error))) => return Err(error.into_core()),
+            Poll::Ready(None) => {
+                return Err(Error::State(
+                    "model worker disconnected before terminal response".into(),
+                ));
+            }
+        }
+    }
+}
