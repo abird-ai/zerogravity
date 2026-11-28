@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 serial-task/adapters and durable portable recipes implemented; remaining F2/F3 surfaces remain target contracts
+Status: PS-F1 accepted; F2 task/adapters, durable recipes, resource inspection and owned control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -70,6 +70,52 @@ Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
 initial-stage submission. This does not claim aggregate pipeline accounting.
 Current preparation/run checks reject stale registrations; retaining every
 future stage model owner through live retirement remains F3.
+
+### Current resource and observation surfaces
+
+`Client::resources().inspect(ResourceQuery)` returns current Service scheduler
+limits/queue/counters and a bounded page from the original process resource
+ledger. `ResourceQuery::MAX_PAGE` is 64; `after` selects the following domain
+rows. The ledger reports page continuation, omitted rows, original per-class
+bytes, reservation/fence counts and the same-lock host constraint. Owner/model
+labels are excluded. Host backing and scheduler host scopes overlap the ledger;
+they are not additional pools or OS free-memory samples. Each page is a fresh
+sample; paging does not freeze the inventory across concurrent changes.
+
+The response records explicit accounting scopes, optional Unix-millisecond
+sample start and monotonic nanoseconds spent collecting components. Scheduler
+and ledger are sampled separately. Missing scheduler facts remain absent.
+`ResourceCounters` reuses the original native counters: attempted/completed count
+work steps, not requests; provider counters retain their actual coverage rather
+than implying complete hardware measurements. Existing Runtime limits are
+immutable configuration, not a fabricated live policy generation.
+
+`Client::observations()` exposes owned cursors over the original 64-event control
+ring. Register before inspection, then consume invalidations:
+
+```rust
+let cursor = zg.observations().start()?;
+let resources = zg.resources().inspect(ResourceQuery::default())?;
+let page = zg.observations().page(cursor, 64)?;
+// Resnapshot affected views when page.missed != 0; continue with page.next.
+```
+
+Pages preserve original event sequence/time and safe typed facts. Management
+completion includes its OperationId and kind after the terminal result has been
+retained. Outcomes remain queryable independently of notification loss. An event
+may already be reflected in an observation; this is not an atomic snapshot or a
+complete history of direct SDK/HTTP/device activity. Refresh resource samples
+independently: the ring does not announce every allocation or counter change.
+Foreign/future cursors,
+invalid limits and sequence exhaustion refuse explicitly. Cursors are scoped
+to the current Service and process lifetime; discard them after host restart.
+
+Restricted adapters expose ResourceInspection, ObservationStart and Observations
+under the current observe grant. Owned results retain serialization and decoding
+support; diagnostics/causes, prompts, response text and resource-owner labels
+are not projected. Capabilities advertise resource Inspect and bounded control
+invalidations only. General estimates, live policy updates, cache maintenance,
+raw capture and complete execution subscriptions remain separate work.
 
 ### Current durable recipe surface
 

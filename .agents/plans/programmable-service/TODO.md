@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 serial-task authoring/adapters and durable keyed portable recipes implemented; model/mapping contracts, durable physical commands and observation remain open. PS-F3 remains open.
+Status: PS-F1 accepted. PS-F2 serial-task authoring/adapters, durable keyed recipes, bounded resource inspection and owned control observations implemented; model/mapping, durable physical commands and remaining observation/resource contracts stay open. PS-F3 remains open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -284,7 +284,7 @@ authoring, closed-region qualification or new MCP transport is claimed.
 Prepared plans currently preserve original registration checks, not all future
 stage model owners; full admitted-composition pinning and activation remain F3.
 
-### Durable task recipes and command replay — this implementation commit
+### `7ffc2718` — Durable task recipes and command replay
 
 - [x] Add portable TaskRecipe over the original Config and selected pipeline.
   Required model slots remain the original model IDs; saved data contains no
@@ -318,6 +318,40 @@ Durable physical dispatch, interrupted/unknown execution and domain epoch
 reconciliation remain open. A reopened recipe never proves model/device
 retirement. The store uses explicit synchronous cold filesystem I/O and an
 existing caller-selected parent directory; embedding remains ephemeral by default.
+
+### Native resource inspection and control observations — this implementation commit
+
+- [x] Add bounded resource inspection directly over the original Runtime-owned
+  arbiter. Page selected domain summaries under its lock; omit owner labels and
+  avoid catalog/all-owner cloning. Preserve original classes, fences, reservation
+  counts and the coherent shared host constraint without additive byte totals.
+- [x] Reuse all original fixed-size scheduler counters and actual queue/limit
+  observations. Distinguish Service scheduler and process ledger scopes, absent
+  scheduler facts, Unix sampling time and monotonic collection duration.
+  Work-step counters do not become request counts or hardware telemetry.
+- [x] Add owned Service-scoped cursors and bounded pages over the existing
+  64-entry control ring. Start before owner inspection; report exact eviction
+  gaps, ordered continuation and explicit foreign/future/exhausted refusals.
+- [x] Publish typed management completion only after retaining its terminal
+  outcome, outside the admission lock. Preserve original operational details
+  without duplicate log entries; notification loss cannot erase an outcome.
+- [x] Add owned SDK/adapter queries, safe typed event/failure facts and capability
+  limits. Current observation grants precede dispatch; raw diagnostics, inputs,
+  output text and resource-owner labels are absent from public projections.
+- [x] Pass focused original-ledger, cursor/grant/privacy checks and strict
+  CPU/service Clippy. The cached Qwen 0.8B task lifecycle matches the previous
+  output/usage/streaming baseline while observing preparation completion and
+  original scheduler counters through the adapter (66.81 s; no download).
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,722 Rust test
+  executions, zero failures, 118 explicit skips across 331 suites. Portable
+  release CLI, actual TUI/Web flows, operational logs, installer and script
+  checks pass; complete semantic/cleanup output inspected. No new GPU launch
+  or physical performance qualification.
+
+This is cold sampled inspection plus retained control invalidations, not a
+complete activity stream or globally atomic Runtime snapshot. Cursors are
+process-local and must be discarded after host restart. Live policy mutation,
+estimation, cache maintenance and raw capture remain unadvertised.
 
 ## Uncommitted
 
@@ -353,6 +387,12 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   general GPU providers override whole-model preparation only. Reuse original
   source-template/provider owners for an actual region consumer; descriptors
   alone cannot close this condition. Unsupported edits must refuse precisely.
+  Concrete next CPU consumer: OriginalWindowModelSource::bind_cpu_forward_source
+  → ForwardSourceSeal::build_plan → QwenForwardPlan::model_program retains the
+  authenticated VerifiedTensorSource and original ForwardPlan. Its first InputRms
+  closed region can reuse the production zero_centered_rms primitive with exact
+  OnePlus gamma, epsilon, BF16 profile and admitted workspace. Final ResidualRms
+  has two escaping outputs and is not equivalent to that one-input region.
 - [ ] Preserve canonical ModelProgram/ForwardPlan, complete ports/shapes/source/
   parameter/numerical/state/effect/observation contracts and original binding.
 - [x] Expose owned serial-task operation/result schemas, capabilities and safe
@@ -373,14 +413,18 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   and the remaining model/mapping domains.
 - [ ] Reconcile service/domain epochs, interrupted and completion-unknown work;
   affected admission remains fenced until original trusted retirement proof.
-- [ ] Keep queryable terminal results separate from bounded notification delivery;
-  define expiry, loss/gaps, clocks, units, correlation and field provenance.
-- [ ] Establish basic compact counters, optional observation budgets and separate
-  raw-input/tensor/output capture choices.
-- [ ] Establish the [resource facade](API_AND_PROTOCOLS.md#45-resource-policy-and-cache-control)
-  using current native inspection/controls; distinguish saved defaults, desired/
-  applied policy, advisory demand and actual original admission. Unsupported
-  elasticity/tiering remains explicit; no allocator implementation in F2.
+- [x] Keep retained management terminals separate from bounded control delivery;
+  expose exact gaps, per-Service cursors, original timestamps and operation IDs.
+- [ ] Extend observation provenance/coverage and budgets to execution/profile
+  scopes; keep raw-input/tensor/output capture independently authorized.
+- [x] Expose original compact scheduler counters and bounded typed resource facts
+  through Client and restricted adapters, without hot-path instrumentation.
+- [x] Establish read-only [resource inspection](API_AND_PROTOCOLS.md#45-resource-policy-and-cache-control)
+  over original limits/queue/counters and process-wide accounting, with bounded
+  ledger pages and explicit sampled consistency.
+- [ ] Extend resource policy/control and advisory demand where original consumers
+  support them. Distinguish saved defaults, desired/applied policy and actual
+  admission; elasticity/tiering remain explicit and no allocator belongs in F2.
 - [ ] Establish checkpoint envelope/compatibility contracts using existing codecs;
   distinguish records/rerun from resumable task state.
 - [ ] Establish recognized primitive/artifact/provider extension boundaries;
@@ -450,7 +494,10 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [ ] M1: negotiate supported core/extension features; ordinary polling works
   without optional Tasks/Events support.
 - [ ] M2: implement authenticated versioned native endpoint/Client transport,
-  exact service epoch/identity and bounded subscriptions.
+  exact service epoch/identity and bounded subscriptions. Keep decoded event
+  schemas independent of the receiving build's execution features: move pure
+  DownloadStatus metadata out of the acquisition gate before connecting unlike
+  builds, while native publication remains capability-bound.
 - [ ] M2: add foreground headless service and serialized attach-or-embed;
   auth/version/busy/live-owner errors cannot trigger a second Runtime.
 - [ ] M2: preserve explicit embedded/connect modes, service-relative paths and

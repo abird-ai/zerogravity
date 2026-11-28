@@ -14,7 +14,11 @@ pub use cache::{CachedModelDetail, CachedModelSummary};
 pub use downloads::{
     DownloadCommand, DownloadOperation, DownloadPhase, DownloadStatus, DownloadSummary,
 };
-pub use events::{ControlEvent, ControlEventKind, ControlEvents, ControlPoll, ReclaimStatus};
+pub(crate) use events::ControlEventPage;
+pub use events::{
+    ControlEvent, ControlEventKind, ControlEvents, ControlPoll, MAX_OBSERVATION_PAGE,
+    OBSERVATION_CAPACITY, ObservationCursor, ReclaimStatus,
+};
 #[cfg(feature = "serve")]
 pub use serving::ServeOptions;
 
@@ -310,7 +314,23 @@ impl<'a> ControlPlane<'a> {
         self.state.events.subscribe()
     }
 
-    fn emit(&self, kind: ControlEventKind) {
+    pub(crate) fn observation_start(
+        &self,
+        service_id: u64,
+    ) -> crate::service::Result<ObservationCursor> {
+        self.state.events.start(service_id)
+    }
+
+    pub(crate) fn observation_page(
+        &self,
+        service_id: u64,
+        cursor: ObservationCursor,
+        limit: usize,
+    ) -> crate::service::Result<ControlEventPage> {
+        self.state.events.page(service_id, cursor, limit)
+    }
+
+    pub(crate) fn emit(&self, kind: ControlEventKind) {
         self.state.events.publish(kind);
     }
 

@@ -406,6 +406,8 @@ impl Log {
         let outcome = |ok| if ok { Level::Info } else { Level::Error };
         let result = |ok| if ok { "succeeded" } else { "failed" };
         let (level, component, correlation, message) = match event.kind {
+            // The management owner already records its detailed terminal entry.
+            E::OperationFinished { .. } => return,
             E::ModelLoadFinished { success } => (
                 outcome(success),
                 Component::Models,

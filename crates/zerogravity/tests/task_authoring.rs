@@ -11,7 +11,7 @@ use zerogravity::{
     Service,
     authoring::{RecipeRef, TaskBinding, TaskEdit, TaskRecipe},
     client::{
-        ModelReference, RunResult, TaskSnapshot, UsageScope,
+        ModelReference, ObservationKind, ResourceQuery, RunResult, TaskSnapshot, UsageScope,
         adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
     },
     models::ModelLoadRequest,
@@ -42,6 +42,8 @@ struct Evidence {
     forgotten: String,
     retained: bool,
     retired: String,
+    observed_preparation: bool,
+    counters_advanced: bool,
 }
 
 struct RecipeDirectory(std::path::PathBuf);
@@ -254,6 +256,13 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
         else {
             return Err(unexpected("freeze did not return a revision"));
         };
+        let QueryResult::ObservationStart(cursor) = adapter.query(Query::ObservationStart)? else {
+            return Err(unexpected("observation start did not return a cursor"));
+        };
+        let before = client.resources().inspect(ResourceQuery::default())?;
+        let before = before
+            .scheduler
+            .ok_or_else(|| unexpected("loaded scheduler is absent"))?;
         let CommandResult::Accepted(id) = adapter.command(Command::PrepareTask {
             reference: revision,
         })?
@@ -308,6 +317,39 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
             }
         }
         let streamed = stream.wait()?;
+        let QueryResult::Observations(page) = adapter.query(Query::Observations {
+            cursor,
+            limit: zerogravity::client::MAX_OBSERVATION_PAGE,
+        })?
+        else {
+            return Err(unexpected("observation query returned another payload"));
+        };
+        let observed_preparation = page.missed == 0
+            && page.events.iter().any(|event| {
+                matches!(&event.kind, ObservationKind::OperationFinished {
+                id: observed, kind: zerogravity::service::OperationKind::PrepareTask, success: true,
+            } if *observed == id)
+            });
+        let QueryResult::ResourceInspection(after) = adapter.query(Query::ResourceInspection {
+            query: ResourceQuery::default(),
+        })?
+        else {
+            return Err(unexpected("resource query returned another payload"));
+        };
+        let after = after
+            .scheduler
+            .ok_or_else(|| unexpected("loaded scheduler disappeared"))?;
+        let native = client
+            .runtime()
+            .scheduler_snapshot()?
+            .ok_or_else(|| unexpected("original scheduler disappeared"))?;
+        if after.counters != native.counters || after.queue.pending != native.queue.pending {
+            return Err(unexpected(
+                "resource projection differs from original idle scheduler",
+            ));
+        }
+        let counters_advanced = after.counters.completed > before.counters.completed
+            && after.counters.output_tokens > before.counters.output_tokens;
         adapter.command(Command::ForgetTask {
             reference: snapshot.reference,
         })?;
@@ -336,6 +378,8 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
             forgotten,
             retained,
             retired,
+            observed_preparation,
+            counters_advanced,
         })
     })();
     // Join cleanup before propagating any operation failure or checking evidence.
@@ -375,5 +419,7 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
     assert_eq!(evidence.forgotten, "prepared_task_unavailable");
     assert!(evidence.retained);
     assert_eq!(evidence.retired, "stale_registration");
+    assert!(evidence.observed_preparation);
+    assert!(evidence.counters_advanced);
     assert!(client.inspect().unwrap().runtime.status.closed);
 }

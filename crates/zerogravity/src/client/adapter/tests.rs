@@ -466,3 +466,264 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
     );
     reopened.shutdown_blocking().unwrap();
 }
+
+#[test]
+fn observation_queries_enforce_grants_cursor_scope_bounds_and_retained_gaps() {
+    use crate::client::observations::ObservationKind;
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let denied = client.restricted(Grants::default());
+    let cursor = ObservationCursor {
+        service_id: client.shared.id,
+        next_sequence: 0,
+    };
+    for query in [
+        Query::ObservationStart,
+        Query::Observations { cursor, limit: 1 },
+        Query::ResourceInspection {
+            query: ResourceQuery::default(),
+        },
+    ] {
+        assert_eq!(
+            denied.query(query).unwrap_err().code.as_ref(),
+            "permission_denied"
+        );
+    }
+    let observer = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    let QueryResult::ObservationStart(start) = observer.query(Query::ObservationStart).unwrap()
+    else {
+        panic!("observation cursor")
+    };
+    assert!(
+        observer
+            .query(Query::Observations {
+                cursor: ObservationCursor {
+                    service_id: start.service_id + 1,
+                    ..start
+                },
+                limit: 1
+            })
+            .is_err()
+    );
+    assert!(
+        observer
+            .query(Query::Observations {
+                cursor: ObservationCursor {
+                    next_sequence: start.next_sequence + 1,
+                    ..start
+                },
+                limit: 1
+            })
+            .is_err()
+    );
+    for limit in [0, MAX_OBSERVATION_PAGE + 1] {
+        assert!(
+            observer
+                .query(Query::Observations {
+                    cursor: start,
+                    limit
+                })
+                .is_err()
+        );
+    }
+    // Start before inspecting current owners; a later completion remains replayable.
+    observer
+        .query(Query::ResourceInspection {
+            query: ResourceQuery::default(),
+        })
+        .unwrap();
+    let operation = client.shared.submit_recorded(
+        OperationKind::Browse,
+        |_, _| Ok(()),
+        |()| RetainedValue::Done,
+    );
+    let id = operation.id().unwrap();
+    operation.wait().unwrap();
+    let page = observer
+        .query(Query::Observations {
+            cursor: start,
+            limit: 1,
+        })
+        .unwrap();
+    let encoded = serde_json::to_vec(&page).unwrap();
+    let QueryResult::Observations(page) = serde_json::from_slice::<QueryResult>(&encoded).unwrap()
+    else {
+        panic!("observation page")
+    };
+    assert_eq!(page.missed, 0);
+    assert!(
+        matches!(&page.events[0].kind, ObservationKind::OperationFinished {
+        id: finished, kind: OperationKind::Browse, success: true,
+    } if *finished == id)
+    );
+    assert_eq!(client.operational().snapshot().entries().len(), 1);
+    let failed = client.shared.submit_recorded(
+        OperationKind::Browse,
+        |_, _| -> crate::service::Result<()> {
+            Err(ServiceError::new(409, "private_fixture", "PRIVATE_CAUSE/source.gguf").into())
+        },
+        |()| RetainedValue::Done,
+    );
+    failed.wait().unwrap_err();
+    let failure_page = observer
+        .query(Query::Observations {
+            cursor: page.next,
+            limit: 1,
+        })
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&failure_page)
+            .unwrap()
+            .contains("PRIVATE_CAUSE")
+    );
+    let QueryResult::Observations(failure_page) = failure_page else {
+        panic!("observation page")
+    };
+    assert!(matches!(
+        &failure_page.events[0].kind,
+        ObservationKind::OperationFinished { success: false, .. }
+    ));
+    for _ in 0..OBSERVATION_CAPACITY + 1 {
+        client
+            .shared
+            .runtime
+            .control()
+            .emit(crate::control::ControlEventKind::RequestAccepted {
+                registration_id: 17,
+            });
+    }
+    let QueryResult::Observations(lagged) = observer
+        .query(Query::Observations {
+            cursor: start,
+            limit: 5,
+        })
+        .unwrap()
+    else {
+        panic!("observation page")
+    };
+    assert_eq!(lagged.events.len(), 5);
+    assert!(lagged.missed > 0);
+    assert!(lagged.more);
+    assert!(lagged.next.next_sequence > start.next_sequence);
+    let OperationState::Completed(retained) = client.operations().get(id).unwrap().state else {
+        panic!("original terminal result remains retained")
+    };
+    assert!(matches!(retained.as_ref(), Ok(RetainedValue::Done)));
+    service.shutdown_blocking().unwrap();
+}
+
+#[test]
+fn resource_inspection_projects_original_limits_ledger_and_safe_metadata() {
+    use crate::resource_arbiter::{
+        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceOwner,
+    };
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let observer = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    let arbiter = client.shared.runtime.engine.resources();
+    let key = PhysicalDeviceKey::new(
+        "adapter-inspection",
+        &format!("service-{}", client.shared.id),
+    )
+    .unwrap();
+    arbiter.register(key.clone(), 4096).unwrap();
+    let lease = arbiter
+        .admit(
+            &key,
+            ResourceOwner::new("PRIVATE_OWNER/source.gguf", "PRIVATE_SESSION").unwrap(),
+            &[AllocationRequest {
+                kind: AllocationClass::Scratch,
+                bytes: 32,
+            }],
+        )
+        .unwrap();
+    client.operational().append(crate::operational::Entry::new(
+        crate::operational::Level::Error,
+        crate::operational::Component::Control,
+        "PRIVATE_CORRELATION".into(),
+        "PRIVATE_DIAGNOSTIC/source.gguf",
+    ));
+    let result = observer
+        .query(Query::ResourceInspection {
+            query: ResourceQuery::default(),
+        })
+        .unwrap();
+    let encoded = serde_json::to_vec(&result).unwrap();
+    let wire = String::from_utf8(encoded.clone()).unwrap();
+    for private in [
+        "PRIVATE_OWNER",
+        "PRIVATE_SESSION",
+        "PRIVATE_CORRELATION",
+        "PRIVATE_DIAGNOSTIC",
+    ] {
+        assert!(!wire.contains(private));
+    }
+    let QueryResult::ResourceInspection(sample) =
+        serde_json::from_slice::<QueryResult>(&encoded).unwrap()
+    else {
+        panic!("resources")
+    };
+    assert_eq!(sample.service_id, client.shared.id);
+    assert_eq!(
+        serde_json::to_value(&sample.configured_limits).unwrap(),
+        serde_json::to_value(client.shared.runtime.engine.limits()).unwrap()
+    );
+    assert_eq!(
+        sample.scheduler.is_some(),
+        client
+            .shared
+            .runtime
+            .scheduler_snapshot()
+            .unwrap()
+            .is_some()
+    );
+    assert!(sample.ledger.entries.len() <= ResourceQuery::default().limit);
+    let row = sample
+        .ledger
+        .entries
+        .iter()
+        .find(|row| row.key == key)
+        .expect("fixture budget in first page");
+    let original = arbiter.snapshot(&key).unwrap();
+    assert_eq!(row.limit_bytes, original.limit);
+    assert_eq!(row.reserved_bytes, original.reserved);
+    assert_eq!(row.remaining_bytes, original.remaining);
+    assert_eq!(row.reservations, original.reservations);
+    assert_eq!(row.fenced, original.fenced);
+    assert_eq!(row.per_class, original.per_class);
+    for limit in [0, ResourceQuery::MAX_PAGE + 1] {
+        assert!(
+            observer
+                .query(Query::ResourceInspection {
+                    query: ResourceQuery { after: None, limit }
+                })
+                .is_err()
+        );
+    }
+    let QueryResult::Capabilities(capabilities) = observer.query(Query::Capabilities).unwrap()
+    else {
+        panic!("capabilities")
+    };
+    assert_eq!(
+        capabilities.resource_operations,
+        [ResourceOperation::Inspect]
+    );
+    assert_eq!(capabilities.resource_max_page, ResourceQuery::MAX_PAGE);
+    assert_eq!(
+        capabilities.observations.stream,
+        ObservationStream::ControlInvalidations
+    );
+    assert_eq!(
+        capabilities.observations.retained_events,
+        OBSERVATION_CAPACITY
+    );
+    assert_eq!(capabilities.observations.max_page, MAX_OBSERVATION_PAGE);
+    drop(lease);
+    service.shutdown_blocking().unwrap();
+}

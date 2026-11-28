@@ -330,6 +330,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let mut id = None;
+        let mut disconnected_event = None;
         let refused = if admission.closed {
             Some(closed())
         } else if admission.busy {
@@ -425,6 +426,13 @@ impl Shared {
                         );
                         entry.details = details;
                         shared.operational.append(entry);
+                        runtime.control().emit(
+                            crate::control::ControlEventKind::OperationFinished {
+                                id,
+                                kind,
+                                success: result.is_ok(),
+                            },
+                        );
                     }
                     output.publish(result);
                 }),
@@ -437,11 +445,22 @@ impl Shared {
                 if let Some(id) = id {
                     let native = Arc::new(error);
                     self.operations.finish(id, Err(Arc::clone(&native)));
+                    disconnected_event = kind.map(|kind| (id, kind));
                     completion.publish(Err(ControlError::Shared(native)));
                 } else {
                     completion.publish(Err(error));
                 }
             }
+        }
+        drop(admission);
+        if let Some((id, kind)) = disconnected_event {
+            self.runtime
+                .control()
+                .emit(crate::control::ControlEventKind::OperationFinished {
+                    id,
+                    kind,
+                    success: false,
+                });
         }
         Operation {
             completion,

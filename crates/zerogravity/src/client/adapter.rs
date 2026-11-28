@@ -1,7 +1,10 @@
 //! Version 1 task-authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
 //! Only SaveTaskRecipe has durable scoped-key replay; other commands are ephemeral.
-use super::{Client, OperationId, TaskReference, TaskSnapshot};
+use super::observations::{
+    MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationPage,
+};
+use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReference, TaskSnapshot};
 use crate::{
     authoring::{
         DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, TaskDefinition, TaskEdit, TaskRecipe,
@@ -56,6 +59,28 @@ pub struct Capabilities {
     pub prepared_max_bytes: usize,
     pub recipe_store: Option<RecipeStoreInfo>,
     pub durable_commands: Vec<DurableCommand>,
+    pub resource_operations: Vec<ResourceOperation>,
+    pub resource_max_page: usize,
+    pub observations: ObservationCapabilities,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceOperation {
+    Inspect,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationStream {
+    ControlInvalidations,
+}
+/// Bounded invalidations only; raw capture, execution traces and a complete
+/// activity history are outside this observation contract.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservationCapabilities {
+    pub stream: ObservationStream,
+    pub retained_events: usize,
+    pub max_page: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,21 +92,48 @@ pub enum DurableCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    ResourceInspection {
+        query: ResourceQuery,
+    },
+    ObservationStart,
+    Observations {
+        cursor: ObservationCursor,
+        limit: usize,
+    },
     Capabilities,
-    Draft { reference: DraftRef },
-    Revision { reference: RevisionRef },
-    ValidateDraft { reference: DraftRef },
-    ValidateRevision { reference: RevisionRef },
-    Operation { id: OperationId },
-    Task { reference: TaskReference },
+    Draft {
+        reference: DraftRef,
+    },
+    Revision {
+        reference: RevisionRef,
+    },
+    ValidateDraft {
+        reference: DraftRef,
+    },
+    ValidateRevision {
+        reference: RevisionRef,
+    },
+    Operation {
+        id: OperationId,
+    },
+    Task {
+        reference: TaskReference,
+    },
     Tasks,
     SavedRecipes,
-    SavedRecipe { reference: RecipeRef },
-    SavedCommand { key: String },
+    SavedRecipe {
+        reference: RecipeRef,
+    },
+    SavedCommand {
+        key: String,
+    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum QueryResult {
+    ResourceInspection(Box<ResourceObservation>),
+    ObservationStart(ObservationCursor),
+    Observations(ObservationPage),
     Capabilities(Capabilities),
     Draft(TaskDefinition),
     Revision(TaskDefinition),
@@ -237,11 +289,37 @@ impl AdapterClient {
                 prepared_max_bytes: prepared.max_bytes,
                 recipe_store,
                 durable_commands,
+                resource_operations: vec![ResourceOperation::Inspect],
+                resource_max_page: ResourceQuery::MAX_PAGE,
+                observations: ObservationCapabilities {
+                    stream: ObservationStream::ControlInvalidations,
+                    retained_events: OBSERVATION_CAPACITY,
+                    max_page: MAX_OBSERVATION_PAGE,
+                },
             }));
         }
         self.require(self.grants.observe)?;
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            Query::ResourceInspection { query } => self
+                .client
+                .resources()
+                .inspect(query)
+                .map(|observation| QueryResult::ResourceInspection(Box::new(observation)))
+                .map_err(|error| self.error(error, None)),
+            Query::ObservationStart => self
+                .client
+                .observations()
+                .start()
+                .map(QueryResult::ObservationStart)
+                .map_err(|error| self.error(error, None)),
+            Query::Observations { cursor, limit } => self
+                .client
+                .observations()
+                .page(cursor, limit)
+                .map(QueryResult::Observations)
+                .map_err(|error| self.error(error, None)),
+
             Query::SavedRecipes => self
                 .client
                 .recipes()

@@ -29,6 +29,17 @@ mod run;
 pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
 pub mod adapter;
+mod observations;
+pub use observations::{
+    MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationEvent,
+    ObservationFailure, ObservationKind, ObservationPage, Observations,
+};
+mod resources;
+pub use resources::{
+    ResourceAccountingScope, ResourceConsistency, ResourceCounters, ResourceLimits,
+    ResourceObservation, ResourceQuery, ResourceQueue, ResourceSampleWindow, Resources,
+    SchedulerHostBudget, SchedulerObservation,
+};
 mod recipes;
 pub use recipes::Recipes;
 mod tasks;

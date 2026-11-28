@@ -21,7 +21,7 @@ mod host_workspace;
 mod partition;
 pub use host_workspace::HostWorkspace;
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PhysicalDeviceKey {
     /// Explicit backend/service namespace; must correspond to one physical
@@ -42,7 +42,7 @@ impl PhysicalDeviceKey {
     }
 }
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum AllocationClass {
@@ -532,7 +532,126 @@ pub struct ResourceSnapshot {
     pub budget: DeviceBudgetSnapshot,
 }
 
+pub const MAX_RESOURCE_SUMMARY_PAGE: usize = 64;
+
+/// Bounded read-only ledger facts without owner/model labels.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceSummary {
+    pub key: PhysicalDeviceKey,
+    pub limit_bytes: u64,
+    pub reserved_bytes: u64,
+    pub remaining_bytes: u64,
+    pub reservations: usize,
+    pub fenced: bool,
+    pub per_class: BTreeMap<AllocationClass, u64>,
+}
+/// Rows and host backing come from one original arbiter lock. The host backing
+/// constrains host rows; it is not an additional pool to add to their bytes.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResourceSummaryPage {
+    pub entries: Vec<ResourceSummary>,
+    pub next: Option<PhysicalDeviceKey>,
+    pub more: bool,
+    pub total_domains: usize,
+    /// All domains outside this page, including domains before the cursor.
+    pub omitted_domains: usize,
+    pub fenced_domains: usize,
+    pub total_reservations: usize,
+    pub host_backing: HostBackingSnapshot,
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::*;
+
+    #[test]
+    fn bounded_summary_pages_preserve_classes_and_original_host_parent() {
+        let arbiter = ResourceArbiter::new();
+        let a = PhysicalDeviceKey::new("host", "summary-a").unwrap();
+        let b = PhysicalDeviceKey::new("host", "summary-b").unwrap();
+        arbiter.register(a.clone(), 1 << 20).unwrap();
+        arbiter.register(b.clone(), 1 << 20).unwrap();
+        let owner = ResourceOwner::new("private-model-label", "private-session-label").unwrap();
+        let first = arbiter
+            .admit(
+                &a,
+                owner.clone(),
+                &[
+                    AllocationRequest {
+                        kind: AllocationClass::ImmutableWeights,
+                        bytes: 17,
+                    },
+                    AllocationRequest {
+                        kind: AllocationClass::Scratch,
+                        bytes: 19,
+                    },
+                ],
+            )
+            .unwrap();
+        let second = arbiter
+            .admit(
+                &b,
+                owner,
+                &[AllocationRequest {
+                    kind: AllocationClass::KvCache,
+                    bytes: 23,
+                }],
+            )
+            .unwrap();
+        let page = arbiter.summary_page(None, 1).unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(page.entries[0].key, a);
+        assert_eq!(
+            page.entries[0].per_class[&AllocationClass::ImmutableWeights],
+            17
+        );
+        assert_eq!(page.entries[0].per_class[&AllocationClass::Scratch], 19);
+        assert_eq!(page.total_domains, 2);
+        assert_eq!(page.omitted_domains, 1);
+        assert_eq!(page.total_reservations, 2);
+        assert!(page.more);
+        assert_eq!(page.next, Some(a));
+        let next = arbiter.summary_page(page.next.as_ref(), 1).unwrap();
+        assert_eq!(next.entries.len(), 1);
+        assert_eq!(next.entries[0].key, b);
+        assert_eq!(next.entries[0].per_class[&AllocationClass::KvCache], 23);
+        assert!(!next.more);
+        assert!(next.next.is_none());
+        assert_eq!(page.host_backing, next.host_backing);
+        assert_eq!(
+            page.host_backing.reserved,
+            page.entries[0].reserved_bytes + next.entries[0].reserved_bytes
+        );
+        assert!(arbiter.summary_page(None, 0).is_err());
+        assert!(arbiter.summary_page(None, 65).is_err());
+        drop((first, second));
+        let retired = arbiter.summary_page(None, 64).unwrap();
+        assert_eq!(retired.host_backing.reserved, 0);
+        assert_eq!(retired.total_reservations, 0);
+        assert!(retired.entries.iter().all(|row| row.reserved_bytes == 0));
+    }
+}
+
 impl DeviceBudget {
+    fn summary(&self, key: &PhysicalDeviceKey) -> ResourceSummary {
+        let mut per_class = BTreeMap::new();
+        for reservation in self.reservations.values() {
+            for part in &reservation.allocations {
+                *per_class.entry(part.kind).or_default() += part.bytes;
+            }
+        }
+        ResourceSummary {
+            key: key.clone(),
+            limit_bytes: self.limit,
+            reserved_bytes: self.committed,
+            remaining_bytes: self.limit - self.committed,
+            reservations: self.reservations.len(),
+            fenced: self.fenced,
+            per_class,
+        }
+    }
     fn snapshot(&self) -> DeviceBudgetSnapshot {
         let mut per_class: BTreeMap<AllocationClass, u64> = BTreeMap::new();
         let mut active_models = BTreeSet::new();
@@ -810,6 +929,52 @@ impl ResourceArbiter {
     /// not currently in a model catalog. Not OS/device memory telemetry.
     pub fn snapshots(&self) -> Result<Vec<ResourceSnapshot>> {
         self.snapshots_with_host().map(|(resources, _)| resources)
+    }
+
+    /// At most 64 domain rows, without cloning owner labels or unrelated budgets.
+    pub fn summary_page(
+        &self,
+        after: Option<&PhysicalDeviceKey>,
+        limit: usize,
+    ) -> Result<ResourceSummaryPage> {
+        if limit == 0 || limit > MAX_RESOURCE_SUMMARY_PAGE {
+            return Err(Error::Limit(
+                "resource summary page limit must be 1..=64".into(),
+            ));
+        }
+        let state = self
+            .shared
+            .lock()
+            .map_err(|_| Error::State("resource arbiter mutex poisoned".into()))?;
+        let mut selected = state.budgets.range::<PhysicalDeviceKey, _>((
+            after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded),
+            std::ops::Bound::Unbounded,
+        ));
+        let entries: Vec<_> = selected
+            .by_ref()
+            .take(limit)
+            .map(|(key, budget)| budget.summary(key))
+            .collect();
+        let more = selected.next().is_some();
+        let next = more.then(|| entries.last().expect("nonempty resource page").key.clone());
+        let total_reservations = state.budgets.values().try_fold(0usize, |sum, budget| {
+            sum.checked_add(budget.reservations.len())
+                .ok_or_else(|| Error::Limit("resource reservation count overflow".into()))
+        })?;
+        Ok(ResourceSummaryPage {
+            omitted_domains: state.budgets.len() - entries.len(),
+            entries,
+            next,
+            more,
+            total_domains: state.budgets.len(),
+            fenced_domains: state
+                .budgets
+                .values()
+                .filter(|budget| budget.fenced)
+                .count(),
+            total_reservations,
+            host_backing: state.host_backing(),
+        })
     }
 
     /// Coherent scoped rows and their original shared host backing constraint.

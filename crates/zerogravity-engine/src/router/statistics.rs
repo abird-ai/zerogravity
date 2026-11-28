@@ -40,7 +40,10 @@ pub struct WorkStats {
     pub(crate) parked: AtomicUsize,
 }
 
-#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+/// Original worker observations, reset when the scheduler is replaced.
+/// attempted/completed count native work steps, not complete requests. Dispatch
+/// and model-token counters retain provider-reported coverage, not hardware telemetry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Counters {
     pub attempted: u64,
     pub completed: u64,
