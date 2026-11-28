@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 native Service, CLI serving/source-GPU/configuration and TUI/Web integration implemented; direct CPU run adoption and full F1 exit remain open.
+Status: PS-F1 accepted, including original CPU plan adoption and the assembled lifecycle/frontend gate. Next PS-F2 programmable contracts, records and observation; PS-F3 remains open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -136,7 +136,7 @@ Full F1 acceptance, F2 durability and F3 live registration remain open.
   114 explicit skips; release CLI, authentic TUI/Web, installer and script checks
   pass. The resumed portion completed and its full output was inspected.
 
-### Ordinary CLI Service integration — this implementation commit
+### `a020a03d` — Ordinary CLI Service integration
 
 - [x] Give ordinary commands an executable-local Service scope with explicit
   process logging and joined cleanup on success, error and unwind. Preserve
@@ -174,27 +174,32 @@ Full F1 acceptance, F2 durability and F3 live registration remain open.
   suites; release CLI, authentic TUI/Web, operational logs, installer and script
   checks pass. Full output and original cleanup outcomes were inspected.
 
-## Uncommitted
+### CPU plan adoption and PS-F1 exit — this implementation commit
 
-### Documentation and prerequisite
+- [x] Add `ModelLoadRequest::CpuPlanned(run::cpu::Plan)` through the existing
+  native cold catalog operation and exact model-reference recovery. Keep Plan
+  a small owning handle; its cold allocation adds no execution-loop work.
+- [x] Retain original prepared GGUF/config/tokenizer owners and one exclusive
+  source/session envelope in `host/system-ram`; preserve default 128 and explicit
+  prefill chunks. Keep actual state/scratch observations and retire feedback and
+  session state before exclusive credit becomes reusable.
+- [x] Charge new router, wrapper and receipt storage through existing owners;
+  retain permanent tokenizer/Rayon ownership and accepted custom sidecars.
+  Include new owners in the original advisory headroom fit before publication.
+- [x] Route ordinary CPU CLI run through the native ModelHandle and joined
+  Service scope; preserve explicit teacher/audit diagnostics, original output
+  and prompt/completion usage, and cancellable idle/partial input.
+- [x] Pass focused scheduler/input checks and strict CPU/service Clippy;
+  existing valid-model CLI source/cache/refusal flows pass through the bridge.
+  The cached Qwen 0.8B SDK run/stream/HTTP lifecycle returns identical text,
+  usage and finish reason on one registration, then joins shutdown (50.22 s;
+  no new download). Reuse accepted unchanged discovery/acquisition/backend checks.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,695 Rust test
+  executions, zero failures, 116 explicit skips across 329 suites; release CLI,
+  actual TUI/Web, operational logging, installer and script checks pass.
+  Full semantic and cleanup results were inspected; PS-F1 is accepted.
 
-- [ ] Retain API-preview labels until the examples' actual public SDK and
-  execution capabilities are qualified; remaining package/Web/About metadata
-  proposals are separate from the applied README and diagram.
-
-Start with current AGENTS.md, this checklist, service design
-§§2–4 and 12–14, the [API contract](API_AND_PROTOCOLS.md), and the linked PS-F1
-entry. The provider design and acceptance remain in [model acquisition](../model-acquisition/TODO.md) and
-[CLI source discovery](../cli-ux/NEXT_ITERATION_CLI_UX_AND_MODEL_LIFECYCLE.md).
-Source-provider definitions already live in the SDK facade. Reuse them and
-move their orchestration into Service; retain execution-provider contracts
-in their original layer. No separate provider registry or UI-private SDK.
-
-The native and frontend implementation is recorded above. PS-F1 remains open
-for original direct CPU plan adoption and its assembled exit; PS-F2/F3 and
-backend parity are unchanged.
-
-### PS-F1 — Reusable Service and simple SDK
+#### PS-F1 acceptance
 
 Contract: [public SDK](API_AND_PROTOCOLS.md#3-public-sdk). Apply the shared
 [Rust reuse/performance](API_AND_PROTOCOLS.md#2-rust-design-and-library-reuse)
@@ -204,24 +209,21 @@ rules throughout the implementation; each checkbox is part of the coherent unit.
 The native units above are verified.
 
 Native retained outcomes, RunHandle collectors, discovery/settings/profile flows,
-TUI/Web Actions, ordinary serving/source-GPU run and command Service scopes are
-implemented. The remaining ordinary CPU run uses its original direct source
-executor. Add `ModelLoadRequest::CpuPlanned(run::cpu::Plan)` through existing
-`Client::load_routes`; adopt `PreparedCpu` inside the original CPU model adapter
-and catalog, retaining held source descriptors, sidecars and the existing
-admitted envelope. Preserve the requested/default prefill chunk instead of the
-resident adapter's current fixed chunk. Reuse the process admission for session
-state: preparing the source and then charging a second resident/session envelope
-would double-account the same memory. Keep teacher/audit diagnostics explicit
-until their actual native consumer exists.
+TUI/Web Actions, ordinary serving and CPU/source-GPU run share Service behavior.
+`CpuPlanned` adopts the original prepared source and one exclusive session
+reservation; explicit teacher/audit diagnostics retain their original driver.
+The new source bridge reuses the original catalog, scheduler and receipts.
+Accepted acquisition/discovery publication plus existing valid-model cache reuse
+and the real SDK/HTTP lifecycle provide assembled coverage; no new model download
+or per-adapter acceptance ceremony is required.
 
 General provider transfers and cache reclamation intentionally retain their
 advanced original control calls inside the joined Service scope; no duplicate
 executor or error-cloning layer is needed solely for command formatting.
 Cold read-only Runtime observations and advanced borrowed APIs remain valid.
-The unchecked items below gate full F1 acceptance.
+The F1 acceptance conditions below are complete.
 
-- [ ] Extract host plus shared configuration, accepted source discovery,
+- [x] Extract host plus shared configuration, accepted source discovery,
   source selection, explicit acquisition and resident preparation together;
   reuse existing discovery/configuration/cache authorities and keep UI glue local.
 - [x] Give Service independent management supervision/reaping, operational
@@ -235,13 +237,31 @@ The unchecked items below gate full F1 acceptance.
   receipt across run/stream/start modes, without bounded UI copies as results.
 - [x] Provide wakeable async waits and a shared blocking driver without token
   scheduling duplication, UI polling dependence or per-call async runtimes.
-- [ ] Migrate CLI/TUI/Web to the same service behavior; embedding installs no
+- [x] Migrate CLI/TUI/Web to the same service behavior; embedding installs no
   process-global logging, signals, socket or UI as an implicit side effect.
 - [x] Complete the real embedded SDK → run/stream → shared serving → shutdown
   exit. Sequential live registration remains required in PS-F3.
 
 Model-scoped listener `/health` now returns only the selected original registration
 and alias; global scheduler/catalog diagnostics remain outside that exposed scope.
+
+## Uncommitted
+
+### Documentation and prerequisite
+
+- [ ] Retain API-preview labels until the examples' actual public SDK and
+  execution capabilities are qualified; remaining package/Web/About metadata
+  proposals are separate from the applied README and diagram.
+
+Start with current AGENTS.md, this checklist, service design
+§§2–4 and 12–14, the [API contract](API_AND_PROTOCOLS.md), and PS-F2 below. The provider design and acceptance remain in [model acquisition](../model-acquisition/TODO.md) and
+[CLI source discovery](../cli-ux/NEXT_ITERATION_CLI_UX_AND_MODEL_LIFECYCLE.md).
+Source-provider definitions and shared orchestration live in the SDK facade
+and Service. Retain execution-provider contracts in their original layer;
+reuse these owners for F2 rather than adding another registry or UI-private SDK.
+
+PS-F1 is accepted. Start PS-F2 contracts, durable records and observation,
+then PS-F3 safe live ownership. Backend parity remains in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
 

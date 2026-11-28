@@ -91,6 +91,17 @@ pub trait LogitModel: PreparedModel {
     fn max_session_bytes(&self) -> u64;
     fn session_scratch_bytes(&self) -> u64;
     fn new_session(self: Arc<Self>) -> Result<Box<dyn TextSession>>;
+    /// Reuse an original prepared session envelope in this exact host domain.
+    /// A returned session retains its source and admission through destruction.
+    fn new_preadmitted_session(
+        self: Arc<Self>,
+        _admission: &zerogravity_core::resource_arbiter::TransferAdmission,
+    ) -> Result<Option<Box<dyn TextSession>>> {
+        Ok(None)
+    }
+    fn prefill(&self) -> execution::Prefill {
+        execution::Prefill::Chunks(32)
+    }
 }
 
 /// A source-bound, stateless sequence encoder. A call returns only after

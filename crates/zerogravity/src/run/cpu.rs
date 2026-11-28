@@ -7,6 +7,9 @@ use crate::{
 use std::collections::BTreeMap;
 
 pub struct Plan {
+    inner: Box<PlanData>,
+}
+struct PlanData {
     request: Request,
     selected: Selection,
     decision: Option<(String, u64, u64)>,
@@ -107,24 +110,39 @@ impl Plan {
             explanation["reservation"] = serde_json::json!("none");
         }
         Ok(Self {
-            request,
-            selected,
-            decision,
-            explanation,
-            exclusions,
+            inner: Box::new(PlanData {
+                request,
+                selected,
+                decision,
+                explanation,
+                exclusions,
+            }),
         })
     }
     pub fn decision(&self) -> &serde_json::Value {
-        &self.explanation
+        &self.inner.explanation
     }
     pub fn dry_run(&self) -> bool {
-        self.request.diagnostics.dry_run
+        self.inner.request.diagnostics.dry_run
     }
     pub fn explain(&self) -> bool {
-        self.request.diagnostics.explain
+        self.inner.request.diagnostics.explain
+    }
+    /// Exact alias carried into the original cold catalog registration.
+    pub fn model_alias(&self) -> &str {
+        match &self.inner.request.entrypoint {
+            Entrypoint::Model(id) => id,
+            _ => unreachable!("CPU plan validates a direct model entrypoint"),
+        }
+    }
+    pub fn task(&self) -> &Task {
+        &self.inner.request.task
+    }
+    pub fn diagnostics(&self) -> &Diagnostics {
+        &self.inner.request.diagnostics
     }
     pub fn require_proposal(&self) -> Result<()> {
-        if self.decision.is_some() {
+        if self.inner.decision.is_some() {
             Ok(())
         } else {
             Err(Error::Unsupported(
@@ -133,26 +151,31 @@ impl Plan {
         }
     }
     pub fn prepare(self) -> Result<Prepared> {
-        if self.request.diagnostics.dry_run {
+        let PlanData {
+            request,
+            selected,
+            decision,
+            exclusions,
+            ..
+        } = *self.inner;
+        if request.diagnostics.dry_run {
             return Err(Error::State(
                 "inspection plan cannot prepare execution".into(),
             ));
         }
-        let (_, ceiling, available) = self.decision.ok_or_else(|| {
+        let (_, ceiling, available) = decision.ok_or_else(|| {
             Error::Unsupported(format!(
                 "no eligible local device: {}",
-                self.exclusions.join("; ")
+                exclusions.join("; ")
             ))
         })?;
-        let source_label = self.selected.source_label().to_owned();
-        let source = self
-            .selected
-            .prepare_on_host(self.request.headroom, ceiling, available)?;
+        let source_label = selected.source_label().to_owned();
+        let source = selected.prepare_on_host(request.headroom, ceiling, available)?;
         Ok(Prepared {
             source,
             source_label,
-            task: self.request.task,
-            diagnostics: self.request.diagnostics,
+            task: request.task,
+            diagnostics: request.diagnostics,
         })
     }
 }

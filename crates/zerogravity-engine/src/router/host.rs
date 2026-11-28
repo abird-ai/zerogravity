@@ -13,13 +13,18 @@ use zerogravity_core::resource_arbiter::{AllocationClass, GlobalResourceLease};
 
 pub struct HostLogits;
 pub struct State {
-    session: Box<dyn TextSession>,
     logits: Vec<f32>,
     selected: Option<u32>,
+    // Retain the original envelope until feedback storage has retired.
+    session: Box<dyn TextSession>,
 }
-pub struct Lease {
-    _state: GlobalResourceLease,
-    _projection: pending::ServingCharge,
+pub enum Lease {
+    Charged {
+        _state: GlobalResourceLease,
+        _projection: pending::ServingCharge,
+    },
+    // The session itself retains the original prepared envelope.
+    Preadmitted,
 }
 impl Executor for HostLogits {
     type Model = Arc<dyn LogitModel>;
@@ -33,6 +38,21 @@ impl Executor for HostLogits {
         _: &Arc<AtomicBool>,
         host: &HostPool,
     ) -> Result<(State, Lease), ServiceError> {
+        let admission = host.transfer_admission(alias, "cpu-request-state")?;
+        if let Some(session) = model
+            .clone()
+            .new_preadmitted_session(&admission)
+            .map_err(ServiceError::inference)?
+        {
+            return Ok((
+                State {
+                    logits: Vec::new(),
+                    selected: None,
+                    session,
+                },
+                Lease::Preadmitted,
+            ));
+        }
         let state_charge = host.admit(
             alias,
             "cpu-request-state",
@@ -51,11 +71,11 @@ impl Executor for HostLogits {
             .map_err(ServiceError::inference)?;
         Ok((
             State {
-                session,
                 logits: Vec::new(),
                 selected: None,
+                session,
             },
-            Lease {
+            Lease::Charged {
                 _state: state_charge,
                 _projection: projection,
             },
@@ -69,8 +89,8 @@ impl Executor for HostLogits {
         });
         Ok(details)
     }
-    fn prefill(_: &Self::Model) -> Prefill {
-        Prefill::Chunks(32)
+    fn prefill(model: &Self::Model) -> Prefill {
+        model.prefill()
     }
     fn group(_: &Self::Model) -> usize {
         0

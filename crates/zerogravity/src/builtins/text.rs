@@ -112,6 +112,8 @@ impl<T: Send + Sync> TextTokenizer for TokenizerOwner<T> {
 #[cfg(all(feature = "cpu", feature = "cache"))]
 mod cpu;
 #[cfg(all(feature = "cpu", feature = "cache"))]
+pub(crate) use cpu::load_planned_router;
+#[cfg(all(feature = "cpu", feature = "cache"))]
 pub use cpu::load_router;
 #[cfg(all(feature = "cpu", feature = "cache"))]
 pub(crate) use cpu::load_router_declared;

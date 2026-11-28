@@ -2,6 +2,8 @@ use super::*;
 
 pub(super) fn native_aliases(request: &ModelLoadRequest) -> Vec<String> {
     match request {
+        #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+        ModelLoadRequest::CpuPlanned(plan) => vec![plan.model_alias().to_owned()],
         ModelLoadRequest::CpuText { declared, .. } => {
             declared.iter().map(|(alias, _)| alias.clone()).collect()
         }

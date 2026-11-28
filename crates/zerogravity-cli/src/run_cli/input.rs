@@ -1,14 +1,16 @@
 //! Process input only. No source, model or backend ownership.
 use super::*;
-#[cfg(any(
-    all(feature = "cpu", feature = "model-qwen35", feature = "text"),
-    all(
-        feature = "model-qwen35",
-        feature = "cache",
-        not(feature = "acquisition"),
-        feature = "text",
-        target_os = "linux",
-        any(feature = "cuda", feature = "hip")
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "text",
+    not(all(feature = "acquisition", target_os = "linux")),
+    any(
+        feature = "cpu",
+        all(
+            feature = "cache",
+            target_os = "linux",
+            any(feature = "cuda", feature = "hip")
+        )
     )
 ))]
 use std::io::BufRead;
@@ -34,6 +36,27 @@ fn read_prompt(reader: impl Read) -> Result<String> {
         return Err(Error::Limit("prompt exceeds 1 MiB".into()));
     }
     Ok(text)
+}
+
+#[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+pub(super) fn prompt(
+    value: Option<String>,
+    _cancellation: &std::sync::atomic::AtomicBool,
+) -> Result<String> {
+    match value {
+        Some(prompt) => Ok(prompt),
+        None => {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            {
+                read_process_input_from(&io::stdin(), _cancellation, false)
+                    .map(|text| text.unwrap_or_default())
+            }
+            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            {
+                read_prompt(io::stdin().lock())
+            }
+        }
+    }
 }
 
 pub(super) fn prompt_file(path: &Path) -> Result<String> {
@@ -90,15 +113,17 @@ pub(crate) fn confirm_download() -> Result<bool> {
     Ok(line.is_some_and(|line| matches!(line.trim(), "y" | "Y" | "yes" | "YES")))
 }
 
-#[cfg(any(
-    all(feature = "cpu", feature = "model-qwen35", feature = "text"),
-    all(
-        feature = "model-qwen35",
-        feature = "cache",
-        not(feature = "acquisition"),
-        feature = "text",
-        target_os = "linux",
-        any(feature = "cuda", feature = "hip")
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "text",
+    not(all(feature = "acquisition", target_os = "linux")),
+    any(
+        feature = "cpu",
+        all(
+            feature = "cache",
+            target_os = "linux",
+            any(feature = "cuda", feature = "hip")
+        )
     )
 ))]
 fn read_line(reader: &mut impl BufRead) -> Result<Option<String>> {
@@ -121,15 +146,17 @@ fn read_line(reader: &mut impl BufRead) -> Result<Option<String>> {
 
 /// A small repeated one-shot session, not conversation history. Each
 /// request creates fresh model state on the same already prepared owner.
-#[cfg(any(
-    all(feature = "cpu", feature = "model-qwen35", feature = "text"),
-    all(
-        feature = "model-qwen35",
-        feature = "cache",
-        not(feature = "acquisition"),
-        feature = "text",
-        target_os = "linux",
-        any(feature = "cuda", feature = "hip")
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "text",
+    not(all(feature = "acquisition", target_os = "linux")),
+    any(
+        feature = "cpu",
+        all(
+            feature = "cache",
+            target_os = "linux",
+            any(feature = "cuda", feature = "hip")
+        )
     )
 ))]
 pub(super) fn session(model: &str, generate: impl FnMut(String) -> Result<()>) -> Result<()> {
@@ -142,7 +169,7 @@ pub(super) fn session(model: &str, generate: impl FnMut(String) -> Result<()>) -
     feature = "model-qwen35",
     feature = "text",
     target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 pub(super) fn session_cancellable(
     model: &str,
@@ -164,7 +191,7 @@ pub(super) fn session_cancellable(
     feature = "model-qwen35",
     feature = "text",
     target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 fn read_process_line(cancellation: &std::sync::atomic::AtomicBool) -> Result<Option<String>> {
     read_process_line_from(&io::stdin(), cancellation)
@@ -175,11 +202,26 @@ fn read_process_line(cancellation: &std::sync::atomic::AtomicBool) -> Result<Opt
     feature = "model-qwen35",
     feature = "text",
     target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 fn read_process_line_from(
     input: &impl std::os::fd::AsFd,
     cancellation: &std::sync::atomic::AtomicBool,
+) -> Result<Option<String>> {
+    read_process_input_from(input, cancellation, true)
+}
+
+#[cfg(all(
+    feature = "acquisition",
+    feature = "model-qwen35",
+    feature = "text",
+    target_os = "linux",
+    any(feature = "cpu", feature = "cuda", feature = "hip")
+))]
+fn read_process_input_from(
+    input: &impl std::os::fd::AsFd,
+    cancellation: &std::sync::atomic::AtomicBool,
+    stop_at_newline: bool,
 ) -> Result<Option<String>> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use std::sync::atomic::Ordering;
@@ -187,8 +229,10 @@ fn read_process_line_from(
         tv_sec: 0,
         tv_nsec: 50_000_000,
     };
+    let limit = (MAX_PROMPT + if stop_at_newline { 2 } else { 1 }) as usize;
     let mut bytes = Vec::new();
-    while bytes.len() < (MAX_PROMPT + 2) as usize {
+    let mut buffer = [0; 4096];
+    while bytes.len() < limit {
         if cancellation.load(Ordering::Acquire) {
             return Err(Error::State(
                 "run cancelled while waiting for prompt".into(),
@@ -200,13 +244,17 @@ fn read_process_line_from(
             Err(error) => return Err(io::Error::from(error).into()),
             Ok(_) => {}
         }
-        let mut byte = [0];
-        match rustix::io::read(input, &mut byte) {
+        let count = if stop_at_newline {
+            1
+        } else {
+            (limit - bytes.len()).min(buffer.len())
+        };
+        match rustix::io::read(input, &mut buffer[..count]) {
             Ok(0) if bytes.is_empty() => return Ok(None),
             Ok(0) => break,
-            Ok(_) => {
-                bytes.push(byte[0]);
-                if byte[0] == b'\n' {
+            Ok(count) => {
+                bytes.extend_from_slice(&buffer[..count]);
+                if stop_at_newline && buffer[0] == b'\n' {
                     break;
                 }
             }
@@ -216,7 +264,7 @@ fn read_process_line_from(
     }
     let mut line = String::from_utf8(bytes)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if line.ends_with('\n') {
+    if stop_at_newline && line.ends_with('\n') {
         line.pop();
         if line.ends_with('\r') {
             line.pop();
@@ -279,7 +327,7 @@ fn session_loop(
     feature = "model-qwen35",
     feature = "text",
     target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cpu", feature = "cuda", feature = "hip")
 ))]
 mod tests {
     use super::*;
@@ -292,6 +340,42 @@ mod tests {
         },
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn full_prompt_preserves_newlines_and_cancels_an_open_partial_pipe() {
+        let (input, mut writer) = UnixStream::pair().unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        writer.write_all("λ🦀\r\nsecond\n".as_bytes()).unwrap();
+        writer.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            read_process_input_from(&input, &cancel, false)
+                .unwrap()
+                .as_deref(),
+            Some("λ🦀\r\nsecond\n")
+        );
+
+        let (input, mut writer) = UnixStream::pair().unwrap();
+        writer.write_all(b"partial\nwithout eof").unwrap();
+        let observed = input.try_clone().unwrap();
+        let worker_cancel = Arc::clone(&cancel);
+        let (finished, result) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            finished
+                .send(read_process_input_from(&input, &worker_cancel, false))
+                .unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rustix::io::ioctl_fionread(&observed).unwrap() != 0 {
+            assert!(Instant::now() < deadline, "partial prompt was not consumed");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // A complete line still waits for EOF; cancellation releases the reader.
+        cancel.store(true, Ordering::Release);
+        assert!(
+            matches!(result.recv_timeout(Duration::from_secs(2)).unwrap(), Err(Error::State(message)) if message.contains("cancelled"))
+        );
+        worker.join().unwrap();
+    }
 
     #[test]
     fn interactive_input_preserves_utf8_lines_and_cancels_an_open_partial_line() {

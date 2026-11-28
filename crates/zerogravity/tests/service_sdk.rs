@@ -251,3 +251,120 @@ fn embedded_local_path_load_run_and_joined_shutdown() {
         assert!(client.inspect().unwrap().runtime.status.closed);
     });
 }
+
+#[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+#[test]
+#[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
+fn embedded_cpu_planned_run_stream_http_and_joined_shutdown() {
+    use zerogravity::{
+        Service,
+        models::ModelLoadRequest,
+        run::{
+            config::{RunOverrides, resolve},
+            cpu::Plan,
+        },
+        run_policy::{Backend, Origin},
+    };
+    #[cfg(feature = "serve")]
+    fn completion(address: std::net::SocketAddr, body: &str) -> (u16, serde_json::Value) {
+        use std::io::{Read, Write};
+        let mut connection = std::net::TcpStream::connect(address).unwrap();
+        connection
+            .set_read_timeout(Some(std::time::Duration::from_secs(90)))
+            .unwrap();
+        write!(connection, "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut response = String::new();
+        connection.read_to_string(&mut response).unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        (
+            head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+            serde_json::from_str(body).unwrap(),
+        )
+    }
+    block_on(async {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let source = root.join("../../target/models/qwen35-0.8b/model.gguf");
+        let input = "Continue: 1, 2, 3,";
+        let mut overrides = RunOverrides {
+            model: Some(source.to_string_lossy().into_owned()),
+            backend: Some(Backend::Cpu),
+            task: zerogravity::pipelines::TaskDoc {
+                prompt: Some(input.into()),
+                context: Some(64),
+                max_tokens: Some(2),
+                raw: Some(true),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let default = resolve(None, overrides.clone(), root, Origin::Caller).unwrap();
+        assert_eq!(default.task.prefill_chunk, 128);
+        overrides.task.prefill_chunk = Some(7);
+        let request = resolve(None, overrides, root, Origin::Caller).unwrap();
+        let plan = Plan::new(request, zerogravity::devices::discover().unwrap()).unwrap();
+        plan.require_proposal().unwrap();
+        assert_eq!(plan.task().prefill_chunk, 7);
+        assert_eq!(plan.decision()["prefill_chunk"], 7);
+        let alias = plan.model_alias().to_owned();
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let result: zerogravity::service::Result<_> = async {
+            let loading = client.load_routes(ModelLoadRequest::CpuPlanned(plan));
+            let load_id = loading.id().expect("accepted native load operation");
+            let mut models = loading.await?;
+            assert_eq!(models.len(), 1);
+            let model = models.remove(0);
+            let observed = model.inspect()?;
+            let answer = model.run(input).chat(false).max_tokens(2).await?;
+            let mut stream = model.run(input).chat(false).max_tokens(2).stream().await?;
+            let mut delivered = String::new();
+            while let Some(event) = stream.try_next().await? {
+                if let Some(delta) = event.text_delta() { delivered.push_str(delta); }
+            }
+            let streamed = stream.result().await?;
+            #[cfg(not(feature = "serve"))]
+            let http = None::<(std::net::SocketAddr, (u16, serde_json::Value))>;
+            #[cfg(feature = "serve")]
+            let http = Some({
+                let listener = client.serve(&model).await?;
+                let address = listener.local_addr();
+                let body = serde_json::json!({"model": alias, "prompt": input, "max_tokens": 2, "stream": false}).to_string();
+                (address, completion(address, &body))
+            });
+            Ok((load_id, model.reference().clone(), observed, answer, streamed, delivered, http))
+        }.await;
+        let cleanup = service.shutdown().await;
+        let (_load_id, reference, observed, answer, streamed, delivered, _http) = result.unwrap();
+        cleanup.unwrap();
+        assert_eq!(reference.alias, alias);
+        assert_eq!(reference.registration_id, observed.registration_id);
+        assert_eq!(answer.model.registration_id, reference.registration_id);
+        assert!(answer.request_id.is_some());
+        assert!(answer.usage().prompt_tokens > 7);
+        assert!(answer.usage().completion_tokens <= 2);
+        assert_eq!(streamed.text(), answer.text());
+        assert_eq!(streamed.usage(), answer.usage());
+        assert_eq!(streamed.finish_reason, answer.finish_reason);
+        assert_eq!(delivered, answer.text());
+        assert!(client.inspect().unwrap().runtime.status.closed);
+        #[cfg(feature = "serve")]
+        {
+            let (address, (status, response)) = _http.unwrap();
+            assert_eq!(status, 200, "{response}");
+            assert_eq!(response["choices"][0]["text"], answer.text());
+            assert_eq!(
+                response["choices"][0]["finish_reason"],
+                answer.finish_reason
+            );
+            assert_eq!(
+                response["usage"]["prompt_tokens"],
+                answer.usage().prompt_tokens
+            );
+            assert_eq!(
+                response["usage"]["completion_tokens"],
+                answer.usage().completion_tokens
+            );
+            assert!(std::net::TcpStream::connect(address).is_err());
+        }
+    });
+}

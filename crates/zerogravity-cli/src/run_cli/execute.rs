@@ -129,7 +129,68 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         .as_str()
         .unwrap_or("model")
         .to_owned();
-    let mut prepared = plan.prepare()?;
+    if plan.task().teacher_ids.is_some()
+        || plan.diagnostics().audit_logits_jsonl.is_some()
+        || plan.diagnostics().audit_layers_jsonl.is_some()
+        || std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_some()
+    {
+        if interactive {
+            return Err(Error::Unsupported(
+                "CPU diagnostics require one explicit prompt".into(),
+            ));
+        }
+        return gguf_diagnostic(plan, &target);
+    }
+    let alias = plan.model_alias().to_owned();
+    let source_label = plan.decision()["source"]
+        .as_str()
+        .unwrap_or("CPU source")
+        .to_owned();
+    let mut task = plan.task().clone();
+    let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
+    crate::command_host::with_default_service(|client| {
+        let models = crate::command_host::wait_operation(
+            client.load_routes(zerogravity::models::ModelLoadRequest::CpuPlanned(plan)),
+            &cancellation,
+        )?;
+        let model = models
+            .into_iter()
+            .find(|model| model.reference().alias == alias)
+            .ok_or_else(|| Error::State("loaded CPU registration absent".into()))?;
+        if cancellation.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Error::State(
+                "run cancelled before request admission".into(),
+            ));
+        }
+        crate::output::emit!(
+            Status,
+            "{} · CPU · cpu:0 · context {}",
+            target,
+            task.context
+        );
+        crate::output::emit!(Verbose, "Selected CPU source: {source_label}");
+        if interactive {
+            let generate = |prompt| invoke(&model, prompt, &task, &cancellation);
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            {
+                super::input::session_cancellable(&target, generate, &cancellation)
+            }
+            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            {
+                super::input::session(&target, generate)
+            }
+        } else {
+            let prompt = super::input::prompt(task.prompt.take(), &cancellation)?;
+            invoke(&model, prompt, &task, &cancellation)
+        }
+    })
+}
+
+#[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+fn gguf_diagnostic(plan: zerogravity::run::cpu::Plan, target: &str) -> Result<()> {
+    let prepared = plan.prepare()?;
     crate::output::emit!(
         Status,
         "{} · CPU · cpu:0 · context {}",
@@ -137,35 +198,6 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         prepared.task.context
     );
     crate::output::emit!(Verbose, "Selected CPU source: {}", prepared.source_label);
-    if interactive {
-        use zerogravity::diagnostics::cpu_text::{self, Diagnostics, TextOptions};
-        let task = &prepared.task;
-        return super::input::session(&target, |prompt| {
-            cpu_text::generate_repeated(
-                &mut prepared.source,
-                TextOptions {
-                    prompt,
-                    context: task.context,
-                    max_tokens: task.max_tokens,
-                    raw: task.raw,
-                    prefill_chunk: task.prefill_chunk,
-                    teacher_ids: None,
-                },
-                Diagnostics::default(),
-                |_| Ok(()),
-                |output| {
-                    println!("{}", output.text());
-                    crate::output::emit!(
-                        Status,
-                        "zerogravity: {} generated tokens, {} total consumed (CPU)",
-                        output.generated().len(),
-                        output.consumed()
-                    );
-                    Ok(())
-                },
-            )
-        });
-    }
     let options = crate::InferenceOptions {
         prompt: prepared.task.prompt,
         max_tokens: prepared.task.max_tokens,
@@ -187,10 +219,15 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
 
 #[cfg(all(
     feature = "model-qwen35",
-    feature = "cache",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cuda", feature = "hip")
+    any(
+        feature = "cpu",
+        all(
+            feature = "cache",
+            target_os = "linux",
+            any(feature = "cuda", feature = "hip")
+        )
+    )
 ))]
 pub(super) fn invoke(
     model: &zerogravity::ModelHandle,
@@ -212,6 +249,10 @@ pub(super) fn invoke(
         .max_result_bytes(usize::MAX)
         .submit_blocking()
         .map_err(|error| error.into_core())?;
+    crate::output::emit!(
+        Progress,
+        "zerogravity: request admitted; prefill and generation"
+    );
     let mut cancelling = false;
     loop {
         if !cancelling && cancellation.load(Ordering::Acquire) {
@@ -225,8 +266,9 @@ pub(super) fn invoke(
                 println!("{}", result.text());
                 crate::output::emit!(
                     Status,
-                    "zerogravity: {} generated tokens",
-                    result.usage().completion_tokens
+                    "zerogravity: {} generated tokens, {} prompt tokens",
+                    result.usage().completion_tokens,
+                    result.usage().prompt_tokens
                 );
                 return Ok(());
             }

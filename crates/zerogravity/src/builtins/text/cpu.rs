@@ -13,7 +13,10 @@ use zerogravity_engine::router::{Router, ServiceError, pending::ServingHost, val
 mod budget;
 #[path = "load.rs"]
 mod load;
+#[path = "planned.rs"]
+mod planned;
 use budget::session_budget;
+pub(crate) use planned::load_planned_router;
 
 struct Model {
     weights: Arc<AdmittedGguf>,

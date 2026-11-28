@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 native Service, CLI serving/source-GPU/configuration and TUI/Web integration implemented; direct CPU run adoption and full F1 exit open
+Status: PS-F1 accepted; next PS-F2 contracts, records and observation, then PS-F3 live ownership
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -102,13 +102,25 @@ inside the same command owner. Blocking receipt polling preserves ordinary
 nonstreaming output semantics and observes process cancellation without another
 runtime or token channel.
 
-The remaining direct CPU run must adopt its original `run::cpu::Plan` /
-`PreparedCpu` into the CPU model/catalog, preserving source descriptors, sidecars,
-requested prefill chunks and process admission. Use the existing admitted
-envelope for session state instead of charging prepared and resident ownership
-twice. Keep teacher/audit diagnostic behavior explicit. Complete that bounded
-integration and the working exit below before declaring F1 accepted. The
-[live TODO](TODO.md) records actual checks; durable F2/live F3 support and backend
+Ordinary CPU run now submits
+`Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`. The CPU adapter retains
+the original `run::cpu::Plan` selection's GGUF descriptor, exact sidecars and
+`PreparedCpu` envelope in `host/system-ram`. One exclusive session reuses that
+prepaid state and temporary storage through actual destruction. New source, model
+and tokenizer wrappers, the boxed session, router and receipts have their own
+original-domain charges; process-lifetime tokenizer and Rayon storage retain their existing
+owners. The default prefill chunk is 128 and explicit chunks remain unchanged.
+Bounded custom sidecars use the original tokenizer and its full prompt scratch
+bound. A final cold observation may tighten the original availability/headroom
+proposal before publication; this remains advisory, with no OS RAM guarantee.
+
+The executable owns signals and input, drains native cancellation receipts and
+joins Service cleanup on success, error and unwind. Embedding installs no implicit
+process-global logging, signals, sockets or UI. CPU teacher/audit requests retain
+the explicit diagnostic driver; ordinary planned loading refuses those controls
+before materialization. PS-F1 is accepted on the real cached CPU lifecycle,
+assembled source/cache coverage and complete repository gate; the
+[live TODO](TODO.md) records their scope. Durable F2/live F3 support and backend
 parity remain separate.
 
 #### Incoming source boundary
@@ -146,10 +158,10 @@ Cancellation requested, observed terminal cancellation and physical retirement r
 | Embedded model lifecycle | `crates/zerogravity/tests/fabric_sdk.rs` exact control-client lifecycle; CLI `tests/run_unified.rs` serving harness | One already authorized real source: public Service load → run/stream → actual HTTP inference on the same registration → joined shutdown. Compare text, usage and finish; `/v1/models` alone does not qualify serving. |
 | No-UI operation completion | Shared action-slot/cancellation tests and original download outcomes | Drop observer subscriptions to Service-owned management work and make no polling/query calls while gated work completes. Service joins and records its typed outcome; a subsequent operation starts without poll-triggered reaping. Preserve cancellation-on-drop where it is the existing request-scoped inference stream contract. Exercise shutdown/cancel races in this scope. |
 | Async and blocking behavior | Engine `event_channel.rs` wakeups; dispatch/backpressure/lifecycle tests | On a single-thread executor, pending receipt waits yield, unrelated work advances, publication wakes the pending consumer without lost wakeups, and cancellation/disconnect wake correctly. Blocking and async consumers preserve the same result semantics. |
-| Source discovery and exact reuse | Incoming provider acceptance; `fabric_artifacts.rs`, artifact acquisition fixtures and `cache_prepare.rs` | One controlled valid model fixture through discovery → explicit pull → exact cached load. Reuse has no new transfer; missing/ambiguous/offline/stale choices refuse appropriately. Existing LICENSE-byte pulls qualify acquisition mechanics, not model loading. |
+| Source discovery and exact reuse | Incoming provider acceptance; `fabric_artifacts.rs`, artifact acquisition fixtures, `cache_prepare.rs` and CLI `run_unified.rs` | Combine accepted discovery/explicit transfer/publication evidence with valid-model cached loading through the same selectors and role-bound source owners. Reuse has no new transfer; missing/ambiguous/offline/stale choices refuse appropriately. LICENSE-byte pulls prove acquisition mechanics; valid cached sources must also reach actual inference. Unchanged acquisition requires no fresh model download or duplicate combined fixture. |
 | Presentation-neutral embedding | Minimal SDK feature check, CLI output/privacy/logging and PTY/Web tests | Service/Client compile without TUI/Web; embedding has no unsolicited I/O/global hooks. Long UTF-8 results retain complete native output/usage while UI copies stay bounded. Run affected frontend/logging regression after migration. |
 
-Fold typed errors, exact cancellation identities, stale registrations/configuration and source-removal preservation into these scopes. Reuse unchanged provider/backend evidence; changed physical lifetimes retain their required real-source canary. Run the assembled `scripts/check.sh` gate once the F1 unit is complete, under current AGENTS.md acquisition/isolation rules. Preparation itself needs no build, GPU run or fresh historical acceptance cycle.
+Fold typed errors, exact cancellation identities, stale registrations/configuration and source-removal preservation into these scopes. Assemble existing source/discovery/acquisition/cache evidence with the real SDK same-registration inference lifecycle; a separate scenario per boundary is unnecessary. Reuse unchanged provider/backend evidence; changed physical lifetimes retain their required real-source canary. Run the assembled `scripts/check.sh` gate once the F1 unit is complete, under current AGENTS.md acquisition/isolation rules. Preparation itself needs no build, GPU run or fresh historical acceptance cycle.
 
 The cold atomic route-set transaction is the F1 consumer. Sequential live registration and activation remain F3; durable operations remain F2. Full MCP, daemon/remote attachment, new model families and backend parity do not gate this F1 exit.
 

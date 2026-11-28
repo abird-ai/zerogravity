@@ -37,10 +37,15 @@ pub(crate) fn with_service<T>(
 /// Observe process cancellation while draining the exact native terminal result.
 #[cfg(all(
     feature = "model-qwen35",
-    target_os = "linux",
     any(
-        feature = "acquisition",
-        all(feature = "text", any(feature = "cuda", feature = "hip"))
+        all(feature = "cpu", feature = "text"),
+        all(
+            target_os = "linux",
+            any(
+                feature = "acquisition",
+                all(feature = "text", any(feature = "cuda", feature = "hip"))
+            )
+        )
     )
 ))]
 pub(crate) fn wait_operation<T>(

@@ -67,6 +67,8 @@ struct MockModel {
     next: AtomicUsize,
     log: Mutex<Vec<(usize, &'static str, usize)>>,
     gate: Option<Arc<Gate>>,
+    preadmitted: Option<GlobalResourceLease>,
+    prefill: usize,
     _source_charge: GlobalResourceLease,
 }
 impl MockModel {
@@ -76,9 +78,20 @@ impl MockModel {
             next: AtomicUsize::new(0),
             log: Mutex::new(Vec::new()),
             gate,
+            preadmitted: None,
+            prefill: 32,
             _source_charge: host
                 .admit("mock", "source", AllocationClass::ImmutableWeights, 64)
                 .unwrap(),
+        })
+    }
+    fn session(self: Arc<Self>) -> Box<dyn TextSession> {
+        let id = self.next.fetch_add(1, Ordering::AcqRel);
+        self.log.lock().unwrap().push((id, "new", 0));
+        Box::new(MockSession {
+            id,
+            position: 0,
+            model: self,
         })
     }
 }
@@ -148,13 +161,24 @@ impl LogitModel for MockModel {
         1024
     }
     fn new_session(self: Arc<Self>) -> crate::Result<Box<dyn TextSession>> {
-        let id = self.next.fetch_add(1, Ordering::AcqRel);
-        self.log.lock().unwrap().push((id, "new", 0));
-        Ok(Box::new(MockSession {
-            id,
-            position: 0,
-            model: self,
-        }))
+        assert!(
+            self.preadmitted.is_none(),
+            "prepared session used legacy admission"
+        );
+        Ok(self.session())
+    }
+    fn new_preadmitted_session(
+        self: Arc<Self>,
+        admission: &zerogravity_core::resource_arbiter::TransferAdmission,
+    ) -> crate::Result<Option<Box<dyn TextSession>>> {
+        let Some(envelope) = &self.preadmitted else {
+            return Ok(None);
+        };
+        envelope.bytes_in_domain(&admission.arbiter, &admission.resource)?;
+        Ok(Some(self.session()))
+    }
+    fn prefill(&self) -> crate::model_instance::execution::Prefill {
+        crate::model_instance::execution::Prefill::Chunks(self.prefill)
     }
 }
 fn router(host: &HostPool, model: &Arc<MockModel>) -> Router {
@@ -245,6 +269,62 @@ fn scheduler_bounds_prefill_quanta_and_round_robins_independent_sessions() {
     }
     drop(log);
     drop((first, second, router, model));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
+fn preadmitted_sessions_preserve_prefill_and_the_original_host_envelope() {
+    use crate::{model_instance::execution::Executor, router::host::HostLogits};
+
+    let host = HostPool::isolated(256).unwrap();
+    let mut model = MockModel::new(&host, None);
+    let prepared = Arc::get_mut(&mut model).unwrap();
+    prepared.preadmitted = Some(
+        host.admit("mock", "prepared", AllocationClass::RecurrentState, 5120)
+            .unwrap(),
+    );
+    prepared.prefill = 7;
+    let original = host.snapshot().unwrap().1;
+    let mut router = router(&host, &model);
+    let receipt = router.request(request(&"a".repeat(17))).unwrap();
+    assert_eq!(done(&receipt), "AB");
+    router.shutdown().unwrap();
+    assert_eq!(
+        model
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| matches!(r.1, "chunk" | "last"))
+            .map(|r| r.2)
+            .collect::<Vec<_>>(),
+        [7, 7, 3]
+    );
+    drop((receipt, router));
+    assert_eq!(host.snapshot().unwrap().1, original);
+    assert_eq!(host.serving_bytes(), 0);
+
+    // Leave too little capacity for the unchanged legacy state requirement.
+    let remaining = host.snapshot().unwrap().2;
+    let pressure = host
+        .admit(
+            "peer",
+            "pressure",
+            AllocationClass::Scratch,
+            remaining - 2048,
+        )
+        .unwrap();
+    let before = host.snapshot().unwrap();
+    assert!(before.2 < model.max_session_bytes());
+    let erased: Arc<dyn LogitModel> = model.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let foreign = HostPool::isolated(256).unwrap();
+    assert!(HostLogits::open(&erased, "model", &cancelled, &foreign).is_err());
+    let (state, lease) = HostLogits::open(&erased, "model", &cancelled, &host).unwrap();
+    assert_eq!(host.snapshot().unwrap(), before);
+    drop((model, erased, lease, pressure));
+    assert_eq!(host.snapshot().unwrap().1, original);
+    drop(state);
     assert_eq!(host.snapshot().unwrap().1, 0);
 }
 

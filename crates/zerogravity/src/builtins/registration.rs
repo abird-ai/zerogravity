@@ -10,6 +10,11 @@ pub(crate) fn load_text(
     limits: SchedulerLimits,
 ) -> Result<Router, ServiceError> {
     match request {
+        #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+        ModelLoadRequest::CpuPlanned(plan) => {
+            validate_limits(1, 1, Some(1), limits)?;
+            super::text::load_planned_router(plan)
+        }
         #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
         ModelLoadRequest::QwenCuda {
             aliases,

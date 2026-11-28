@@ -187,6 +187,9 @@ pub enum TextLoadPolicy {
 /// One complete cold route set. Aliases share the original source.
 /// A configured runtime refuses a new load until its last owner is retired.
 pub enum ModelLoadRequest {
+    /// Adopt the original direct CPU plan in the catalog's cold load slot.
+    #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+    CpuPlanned(crate::run::cpu::Plan),
     /// Canonical original source with smart startup configuration Enabled.
     #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
     QwenCuda {

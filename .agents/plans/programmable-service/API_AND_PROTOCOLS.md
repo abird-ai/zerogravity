@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: Target contracts; native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit pending
+Status: PS-F1 accepted; F2/F3 remain target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,7 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration still use their existing process lifecycle; that migration and assembled acceptance gate full F1. Capability/program accessors, owned adapter commands/grants and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Capability/program accessors, owned adapter commands/grants and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |
@@ -97,7 +97,7 @@ The following table describes the target SDK. The implementation boundary above 
 
 Keep exact registration allowlisting in the original serving owner: `serve(&model)` cannot silently expose other loaded registrations. It shares weights/scheduler/registration with native runs. Preserve the advanced scoped ServerHandle's existing Drop contract; the new service-owned listener view stops only through an explicit stop or owner shutdown.
 
-The initial F1 slice implements the existing atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
+F1 implements the existing atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
 
 ### Native frontend and operational integration
 
@@ -108,12 +108,10 @@ The initial F1 slice implements the existing atomic model/route-set preparation.
 - Cache inspection/verification/alias/reclamation return the original owned metadata/outcome through shared `Arc` views. `start_serving`/`stop_serving` retain the original configured route-set and generation rules; `serve(&model)` scopes execution, models and health to its exact exposed registration.
 - `Service::builder().operational(log)` accepts an explicit `operational::Log`; `Client::operational()` observes it. Default history is memory-only and bounded. Optional `Sink`/`Writer` destinations have no implicit global/environment/file hooks. Native control events and management terminals publish without UI polling; joined shutdown flushes sinks and reports failures. Sink I/O errors/panics are contained, remaining sinks still run, and private native causes stay outside safe terminal projections.
 
-Ordinary CLI serving, source-bound GPU run, configuration/profiles and discovery
+Ordinary CLI serving, CPU/source-GPU run, configuration/profiles and discovery
 use these same native operations. The executable alone selects process signals,
 prompts and logging. General provider transfers and cache reclamation retain
-their original lower typed APIs within a joined Service scope. Direct CPU run
-still requires native adoption of its original prepared source/admission and
-prefill policy; no second envelope or silent diagnostic fallback is implied.
+their original lower typed APIs within a joined Service scope.
 
 Original synchronous model preparation remains atomic. A cancellation request
 does not interrupt device/source preparation at an arbitrary point; adapters
@@ -121,21 +119,28 @@ observe it before later request admission/readiness and join original cleanup.
 
 These are native operations and observations, not transport DTOs, durable F2 commands or general authorization grants.
 
-### Remaining F1 CPU adoption — planned
+### Native CPU plan adoption
 
-Reuse `Client::load_routes(ModelLoadRequest::CpuPlanned(run::cpu::Plan))` and
-its existing `Operation<Vec<ModelHandle>>` result. Prepare inside the original
-catalog's cold load slot; the private CPU adapter retains the complete
-`PreparedCpu` owner, held descriptors and admitted envelope. No second loading
-API or generic registry is needed.
+`Client::load_routes(ModelLoadRequest::CpuPlanned(plan))` accepts a
+`run::cpu::Plan` and returns the existing `Operation<Vec<ModelHandle>>`.
+Preparation uses the original catalog's cold load slot; the private adapter
+retains the complete `PreparedCpu`, selected GGUF descriptor, exact sidecars
+and admitted envelope in `host/system-ram`.
 
-Use the original process-admission domain and one exclusive prepaid session;
-retain real state/scratch observations and charge new router/tokenizer/receipt
-infrastructure through existing owners. Preserve default/explicit prefill quanta
-through the original model-to-executor contract. Session destruction precedes
-credit reuse; shutdown retains the source until its readers retire. Reject
-teacher/audit intents before this ordinary preparation and keep their explicit
-diagnostic driver. This bridge remains unimplemented and unqualified.
+One exclusive session reuses the original prepaid state and temporary storage.
+Feedback and session destruction precede credit reuse; source and tokenizer
+readers retain their original owner. New source/model/tokenizer wrappers, the
+boxed session, router and receipts have separate charges through existing
+owners. Process-lifetime tokenizer and Rayon storage retain permanent credit
+in their original admission domain; a new Service cannot rebind that storage.
+Actual state/scratch observations remain available without a second envelope.
+
+The default prefill chunk is 128; explicit chunks pass through the original
+model-to-executor contract. Bounded custom sidecars retain the original
+full prompt scratch bound. Fresh availability may tighten the saved cold-fit
+and headroom proposal before publication; this remains advisory, without an
+OS RAM guarantee. Teacher IDs and audit sinks stay on the explicit CPU
+diagnostic driver; ordinary planned loading refuses them before materialization.
 
 ### Native management observations
 
@@ -586,6 +591,6 @@ Extend the existing phase scenarios: F1 embedded acquire/load/run/stream/serve/s
 
 M1 proves the same supported operations over MCP with a direct Client; M2 proves native attachment/bootstrap. Their combined scenario establishes adapter equivalence when both exist. Use library protocol tests where applicable, and add focused interoperability checks for our projections, supported version/features and lifetimes. No Cartesian matrix of every method × transport × backend × failure.
 
-Reuse existing fixtures, approved models and accepted unchanged-path evidence. Run targeted diagnostics to resolve concrete failures and the assembled repository gate at the coherent implementation boundary required by AGENTS.md. Do not requalify a backend for documentation, a pure projection or an unchanged path. Actual numerical/state/source/physical changes keep their affected real checks.
+Reuse existing fixtures, approved models and accepted unchanged-path evidence. F1 combines accepted discovery/acquisition/publication checks, valid cached-model selector and reuse coverage, and real SDK run/stream/HTTP inference on the same registration through joined shutdown. These scopes can share assembled evidence; unchanged acquisition needs no fresh model download or duplicate combined fixture. Run targeted diagnostics to resolve concrete failures and the assembled repository gate at the coherent implementation boundary required by AGENTS.md. Do not requalify a backend for documentation, a pure projection or an unchanged path. Actual numerical/state/source/physical changes keep their affected real checks.
 
 Benchmarks answer a concrete performance question on the actual hot path/workload. Prefer existing harnesses and full-workload measurements; retain correctness and complete outcomes. No performance threshold per accessor, speculative benchmark farm, per-helper acceptance cycle, mandatory evidence archive, historical source freeze or extra version pins.

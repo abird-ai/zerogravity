@@ -110,6 +110,50 @@ pub struct PreparedCpu {
     pub(crate) prepared: super::PreparedQwen,
     pub(crate) envelope: crate::resource_arbiter::GlobalResourceLease,
     pub(crate) context: usize,
+    pub(crate) cache_snapshot: Option<String>,
+    cold_fit: Option<(crate::run_policy::Headroom, u64)>,
+    pub(crate) service_charge: Option<crate::resource_arbiter::GlobalResourceLease>,
+}
+impl PreparedCpu {
+    pub(crate) fn process_admission(&self) -> Result<crate::resource_arbiter::TransferAdmission> {
+        use crate::resource_arbiter::{
+            PhysicalDeviceKey, ResourceArbiter, ResourceOwner, TransferAdmission,
+        };
+        let admission = TransferAdmission {
+            arbiter: ResourceArbiter::process_shared(),
+            resource: PhysicalDeviceKey::new("host", "system-ram")?,
+            owner: ResourceOwner::new("fabric-run", "direct-cpu")?,
+        };
+        self.envelope
+            .bytes_in_domain(&admission.arbiter, &admission.resource)?;
+        Ok(admission)
+    }
+    /// Include newly admitted router owners before publishing the cold route.
+    /// Fresh availability may tighten the original post-headroom fit only.
+    pub(crate) fn require_cold_fit(&self) -> Result<()> {
+        let (headroom, original_cap) = self
+            .cold_fit
+            .as_ref()
+            .ok_or_else(|| Error::State("CPU service requires original host cold fit".into()))?;
+        let admission = self.process_admission()?;
+        let observed = admission.arbiter.observe_host_backing()?;
+        let (ceiling, available) = observed.ceiling.zip(observed.available).ok_or_else(|| {
+            Error::State("fresh HOST capacity/current availability unavailable".into())
+        })?;
+        let cap = (*original_cap)
+            .min(ceiling)
+            .min(available.saturating_sub(headroom.bytes(ceiling, true)?));
+        let reserved = admission.arbiter.host_backing()?.reserved;
+        if reserved > cap {
+            return Err(Error::resource(
+                "host memory",
+                "CPU service cold fit after headroom",
+                reserved,
+                cap,
+            ));
+        }
+        Ok(())
+    }
 }
 impl Selection {
     /// Read-only routing metadata, not a source issuer or execution permission.
@@ -170,11 +214,22 @@ impl Selection {
             ));
         }
 
-        self.prepare(&TransferAdmission {
+        let admission = TransferAdmission {
             arbiter,
             resource: key,
             owner: ResourceOwner::new("fabric-run", "direct-cpu")?,
-        })
+        };
+        // ByteLevel statics outlive every source; retain their original owner.
+        crate::tokenize_admission::approve_arbiter(&admission, "direct-cpu-tokenizer")?;
+        let mut prepared = self.prepare(&admission)?;
+        prepared.cold_fit = Some((
+            headroom,
+            backing
+                .reserved
+                .checked_add(usable)
+                .ok_or_else(|| Error::Limit("CPU cold fit overflow".into()))?,
+        ));
+        Ok(prepared)
     }
     pub fn geometry(&self) -> &ModelGeometry {
         &self.geometry
@@ -209,6 +264,11 @@ impl Selection {
                     .ok_or_else(|| Error::State("raw tickets exceed planning envelope".into()))?,
             }],
         )?;
+        let cache_snapshot = match &self.resolved {
+            Resolved::Local { .. } => None,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Resolved::Cached { source, .. } => Some(source.digest().to_owned()),
+        };
         let prepared = match self.resolved {
             Resolved::Local {
                 weights,
@@ -247,6 +307,9 @@ impl Selection {
             prepared,
             envelope,
             context: self.context,
+            cache_snapshot,
+            cold_fit: None,
+            service_charge: None,
         })
     }
 }
