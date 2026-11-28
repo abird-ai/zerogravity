@@ -151,6 +151,7 @@ impl ServiceBuilder {
                             work(&worker_shared.runtime, &cancel);
                         }
                         Command::Shutdown(completion) => {
+                            worker_shared.authoring.clear();
                             worker_shared.tasks.clear();
                             completion.publish(shutdown_owned(
                                 &worker_shared.runtime,
@@ -161,6 +162,7 @@ impl ServiceBuilder {
                         }
                     }
                 }
+                worker_shared.authoring.clear();
                 worker_shared.tasks.clear();
                 let _ = shutdown_owned(
                     &worker_shared.runtime,

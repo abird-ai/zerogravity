@@ -1,10 +1,14 @@
-//! Version 1 task-authoring boundary for authenticated adapters.
+//! Version 1 authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
 //! Only SaveTaskRecipe has durable scoped-key replay; other commands are ephemeral.
 use super::observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationPage,
 };
 use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReference, TaskSnapshot};
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+use super::{RegionReference, RegionSnapshot};
+#[cfg(all(feature = "cache", target_os = "linux"))]
+use crate::authoring::{MappingDefinition, MappingDescription, MappingEdit};
 use crate::{
     authoring::{
         DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, TaskDefinition, TaskEdit, TaskRecipe,
@@ -62,6 +66,93 @@ pub struct Capabilities {
     pub resource_operations: Vec<ResourceOperation>,
     pub resource_max_page: usize,
     pub observations: ObservationCapabilities,
+    pub definition_domains: Vec<DefinitionDomain>,
+    pub preparation_kinds: Vec<PreparationKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DefinitionDomain {
+    SerialTask,
+    /// Enrollment/replacement requires a trusted native source owner.
+    ImportedModel,
+    Mapping,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreparationKind {
+    SerialTask,
+    /// Partial diagnostic preparation; bound-call execution stays native.
+    MappingRegion,
+}
+
+/// Scalar facts about an original recording, never a source/program constructor.
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramView {
+    pub source_bound: bool,
+    pub node_count: usize,
+    pub value_count: usize,
+    pub state_node_count: usize,
+    pub state_domain_count: usize,
+    pub context_capacity: usize,
+    pub logits: Option<u32>,
+    pub frontier_delta: usize,
+    pub source_template: Option<SourceGeometryView>,
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceGeometryView {
+    pub vocabulary: usize,
+    pub context_capacity: usize,
+    pub max_rows: usize,
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+impl From<crate::provider::ProgramDescription> for ProgramView {
+    fn from(description: crate::provider::ProgramDescription) -> Self {
+        Self {
+            source_bound: description.source.is_bound(),
+            node_count: description.node_count,
+            value_count: description.value_count,
+            state_node_count: description.state_node_count,
+            state_domain_count: description.state_domain_count,
+            context_capacity: description.context_capacity,
+            logits: description.logits.map(|value| value.0),
+            frontier_delta: description.frontier_delta,
+            source_template: description
+                .source_template
+                .map(|geometry| SourceGeometryView {
+                    vocabulary: geometry.vocabulary(),
+                    context_capacity: geometry.context_capacity(),
+                    max_rows: geometry.max_rows(),
+                }),
+        }
+    }
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MappingView {
+    pub definition: MappingDefinition,
+    pub program: ProgramView,
+    pub input_count: usize,
+    pub output_count: usize,
+    pub state_input_count: usize,
+    pub state_output_count: usize,
+    pub observation_count: usize,
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+impl From<MappingDescription> for MappingView {
+    fn from(description: MappingDescription) -> Self {
+        Self {
+            definition: description.definition,
+            program: description.program.into(),
+            input_count: description.input_count,
+            output_count: description.output_count,
+            state_input_count: description.state_input_count,
+            state_output_count: description.state_output_count,
+            observation_count: description.observation_count,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +183,40 @@ pub enum DurableCommand {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Query {
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRevision {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelValidation {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRevisions,
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRevision {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingValidation {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRevisions,
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Region {
+        reference: RegionReference,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Regions,
     ResourceInspection {
         query: ResourceQuery,
     },
@@ -131,6 +256,44 @@ pub enum Query {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum QueryResult {
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelDraft {
+        reference: DraftRef,
+        description: ProgramView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRevision {
+        reference: RevisionRef,
+        description: ProgramView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelValidation {
+        reference: DraftRef,
+        description: ProgramView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRevisions(Vec<RevisionRef>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingDraft {
+        reference: DraftRef,
+        description: MappingView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRevision {
+        reference: RevisionRef,
+        description: MappingView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingValidation {
+        reference: DraftRef,
+        description: MappingView,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRevisions(Vec<RevisionRef>),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Region(RegionSnapshot),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    Regions(Vec<RegionSnapshot>),
     ResourceInspection(Box<ResourceObservation>),
     ObservationStart(ObservationCursor),
     Observations(ObservationPage),
@@ -151,6 +314,55 @@ pub enum QueryResult {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    CreateMappingDraft {
+        definition: MappingDefinition,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    EditMappingDraft {
+        reference: DraftRef,
+        edits: Vec<MappingEdit>,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    FreezeModelDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    DeriveModelDraft {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    RemoveModelDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    RemoveModelRevision {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    FreezeMappingDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    DeriveMappingDraft {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    RemoveMappingDraft {
+        reference: DraftRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    RemoveMappingRevision {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    PrepareMapping {
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    ForgetRegion {
+        reference: RegionReference,
+    },
     SaveTaskRecipe {
         key: String,
         recipe: TaskRecipe,
@@ -202,6 +414,7 @@ pub enum Cancellation {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+/// Retained preparation facts for serial tasks or partial model mappings.
 pub struct TaskOperation {
     pub id: OperationId,
     pub durability: Durability,
@@ -214,8 +427,12 @@ pub enum TaskOperationState {
     Queued,
     Running,
     Succeeded(TaskSnapshot),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    RegionSucceeded(RegionSnapshot),
     Failed(ErrorInfo),
-    Expired { succeeded: bool },
+    Expired {
+        succeeded: bool,
+    },
 }
 
 /// An owned safe projection. Native causes stay behind the trusted grant.
@@ -291,6 +508,27 @@ impl AdapterClient {
                 durable_commands,
                 resource_operations: vec![ResourceOperation::Inspect],
                 resource_max_page: ResourceQuery::MAX_PAGE,
+                definition_domains: {
+                    let domains = vec![DefinitionDomain::SerialTask];
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    let domains = {
+                        let mut domains = domains;
+                        domains
+                            .extend([DefinitionDomain::ImportedModel, DefinitionDomain::Mapping]);
+                        domains
+                    };
+                    domains
+                },
+                preparation_kinds: {
+                    let kinds = vec![PreparationKind::SerialTask];
+                    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                    let kinds = {
+                        let mut kinds = kinds;
+                        kinds.push(PreparationKind::MappingRegion);
+                        kinds
+                    };
+                    kinds
+                },
                 observations: ObservationCapabilities {
                     stream: ObservationStream::ControlInvalidations,
                     retained_events: OBSERVATION_CAPACITY,
@@ -301,6 +539,94 @@ impl AdapterClient {
         self.require(self.grants.observe)?;
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelDraft { reference } => self
+                .client
+                .model_drafts()
+                .get(reference)
+                .map(|description| QueryResult::ModelDraft {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelRevision { reference } => self
+                .client
+                .model_drafts()
+                .revision(reference)
+                .map(|description| QueryResult::ModelRevision {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelValidation { reference } => self
+                .client
+                .model_drafts()
+                .validate(reference)
+                .map(|description| QueryResult::ModelValidation {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::ModelRevisions => self
+                .client
+                .model_drafts()
+                .list()
+                .map(QueryResult::ModelRevisions)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::MappingDraft { reference } => self
+                .client
+                .mapping_drafts()
+                .get(reference)
+                .map(|description| QueryResult::MappingDraft {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::MappingRevision { reference } => self
+                .client
+                .mapping_drafts()
+                .revision(reference)
+                .map(|description| QueryResult::MappingRevision {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::MappingValidation { reference } => self
+                .client
+                .mapping_drafts()
+                .validate(reference)
+                .map(|description| QueryResult::MappingValidation {
+                    reference,
+                    description: description.into(),
+                })
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::MappingRevisions => self
+                .client
+                .mapping_drafts()
+                .list()
+                .map(QueryResult::MappingRevisions)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::Regions => self
+                .client
+                .regions()
+                .map(QueryResult::Regions)
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::Region { reference } => self
+                .client
+                .region(reference)
+                .and_then(|region| region.snapshot())
+                .map(QueryResult::Region)
+                .map_err(|error| self.error(error, None)),
+
             Query::ResourceInspection { query } => self
                 .client
                 .resources()
@@ -386,6 +712,10 @@ impl AdapterClient {
     }
     pub fn command(&self, command: Command) -> Result<CommandResult> {
         match &command {
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Command::PrepareMapping { .. } | Command::ForgetRegion { .. } => {
+                self.require(self.grants.prepare)?
+            }
             Command::PrepareTask { .. }
             | Command::CancelOperation { .. }
             | Command::ForgetTask { .. } => {
@@ -395,6 +725,91 @@ impl AdapterClient {
         }
         let drafts = self.client.drafts();
         let result = match command {
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::CreateMappingDraft { definition } => self
+                .client
+                .mapping_drafts()
+                .create(definition)
+                .map(CommandResult::Draft),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::EditMappingDraft { reference, edits } => self
+                .client
+                .mapping_drafts()
+                .edit(reference, edits)
+                .map(CommandResult::Draft),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::FreezeModelDraft { reference } => self
+                .client
+                .model_drafts()
+                .freeze(reference)
+                .map(CommandResult::Revision),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::DeriveModelDraft { reference } => self
+                .client
+                .model_drafts()
+                .derive(reference)
+                .map(CommandResult::Draft),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::RemoveModelDraft { reference } => self
+                .client
+                .model_drafts()
+                .remove(reference)
+                .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::RemoveModelRevision { reference } => self
+                .client
+                .model_drafts()
+                .remove_revision(reference)
+                .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::FreezeMappingDraft { reference } => self
+                .client
+                .mapping_drafts()
+                .freeze(reference)
+                .map(CommandResult::Revision),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::DeriveMappingDraft { reference } => self
+                .client
+                .mapping_drafts()
+                .derive(reference)
+                .map(CommandResult::Draft),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::RemoveMappingDraft { reference } => self
+                .client
+                .mapping_drafts()
+                .remove(reference)
+                .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::RemoveMappingRevision { reference } => self
+                .client
+                .mapping_drafts()
+                .remove_revision(reference)
+                .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Command::ForgetRegion { reference } => self
+                .client
+                .forget_region(reference)
+                .map(|()| CommandResult::Removed),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Command::PrepareMapping { reference } => {
+                let operation = self.client.prepare_mapping(reference);
+                if let Some(id) = operation.id() {
+                    return Ok(CommandResult::Accepted(id));
+                }
+                return match operation.wait() {
+                    Err(error) => Err(self.error(error, None)),
+                    Ok(_) => Err(self.error(
+                        ServiceError::new(
+                            500,
+                            "missing_operation_identity",
+                            "mapping preparation has no accepted identity",
+                        )
+                        .into(),
+                        None,
+                    )),
+                };
+            }
+
             Command::SaveTaskRecipe { key, recipe } => self
                 .client
                 .recipes_in(&self.command_scope)
@@ -444,7 +859,7 @@ impl AdapterClient {
                 };
             }
             Command::CancelOperation { id } => {
-                self.require_task_operation(id)?;
+                self.require_preparation_operation(id)?;
                 return self
                     .client
                     .operations()
@@ -474,18 +889,24 @@ impl AdapterClient {
             None,
         ))
     }
-    fn require_task_operation(&self, id: OperationId) -> Result<crate::service::OperationSnapshot> {
+    fn require_preparation_operation(
+        &self,
+        id: OperationId,
+    ) -> Result<crate::service::OperationSnapshot> {
         let snapshot = self
             .client
             .operations()
             .get(id)
             .map_err(|error| self.error(error, Some(id)))?;
-        if snapshot.kind != OperationKind::PrepareTask {
+        if !matches!(
+            snapshot.kind,
+            OperationKind::PrepareTask | OperationKind::PrepareMapping
+        ) {
             return Err(self.error(
                 ServiceError::new(
                     403,
                     "operation_scope_denied",
-                    "this adapter only exposes task preparation operations",
+                    "this adapter only exposes authoring preparation operations",
                 )
                 .into(),
                 Some(id),
@@ -494,18 +915,22 @@ impl AdapterClient {
         Ok(snapshot)
     }
     fn operation(&self, id: OperationId) -> Result<TaskOperation> {
-        let snapshot = self.require_task_operation(id)?;
+        let snapshot = self.require_preparation_operation(id)?;
         let state = match snapshot.state {
             OperationState::Queued => TaskOperationState::Queued,
             OperationState::Running => TaskOperationState::Running,
             OperationState::Completed(result) => match result.as_ref() {
                 Ok(RetainedValue::Task(task)) => TaskOperationState::Succeeded(task.clone()),
+                #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                Ok(RetainedValue::Region(region)) => {
+                    TaskOperationState::RegionSucceeded(region.clone())
+                }
                 Ok(_) => {
                     return Err(self.error(
                         ServiceError::new(
                             500,
                             "invalid_task_result",
-                            "task preparation retained an incompatible result",
+                            "preparation retained an incompatible result",
                         )
                         .into(),
                         Some(id),

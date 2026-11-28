@@ -42,6 +42,14 @@ pub use resources::{
 };
 mod recipes;
 pub use recipes::Recipes;
+#[cfg(all(feature = "cache", target_os = "linux"))]
+mod programs;
+#[cfg(all(feature = "cache", target_os = "linux"))]
+pub use programs::{MappingDrafts, ModelDrafts};
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub(crate) mod execution;
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub use execution::{RegionHandle, RegionReference, RegionSnapshot};
 mod tasks;
 pub use tasks::{Drafts, TaskHandle, TaskReference, TaskSnapshot, TaskStageSnapshot};
 mod settings;

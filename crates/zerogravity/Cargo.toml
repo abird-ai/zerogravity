@@ -14,8 +14,8 @@ default = ["cpu", "model-qwen35", "text"]
 serve = ["dep:zerogravity-serving"]
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
-cpu = ["dep:zerogravity-cpu", "zerogravity-model-qwen35?/cpu"]
-model-qwen35 = ["dep:zerogravity-model-qwen35", "text", "cache"]
+cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]
+model-qwen35 = ["dep:zerogravity-model-qwen35", "zerogravity-model-qwen35/source-binding", "text", "cache"]
 # Source contracts only; selecting this feature does not enable Gemma inference.
 model-gemma4 = ["dep:zerogravity-model-gemma4"]
 # Explicit unqualified source-bound encoder reference. Not part of all-models.

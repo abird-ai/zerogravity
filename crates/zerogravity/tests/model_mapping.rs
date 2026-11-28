@@ -1,0 +1,306 @@
+//! Cached authenticated model -> immutable mapping -> original CPU region.
+#![cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    feature = "model-qwen35",
+    target_os = "linux"
+))]
+
+#[allow(dead_code)]
+#[path = "support/qwen_source.rs"]
+mod source;
+#[allow(dead_code)]
+#[path = "support/qwen_source_import.rs"]
+mod source_import;
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use zerogravity::{
+    Service,
+    accelerator::program::{InvocationPhase, PlanOperation, SourceOperatorKind},
+    authoring::{MappingDefinition, MappingEdit},
+    client::adapter::{Command, CommandResult, Grants, Query, QueryResult, TaskOperationState},
+    provider::{ObservationSupport, RegionExecutionProvider},
+    qwen35::source::binding::OriginalWindowModelSource,
+    resource_arbiter::{AllocationClass, AllocationRequest, ResourceOwner},
+};
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+#[test]
+#[ignore = "requires the approved cached Qwen 0.8B original HF source; CPU only"]
+fn cached_model_mapping_region_lifecycle() -> TestResult {
+    let loaded = source::Loaded::open_with_chunk(
+        "08",
+        &source_import::canonical_root("08")?,
+        true,
+        1024 * 1024,
+    )?;
+    let host = loaded.host.clone();
+    let original = OriginalWindowModelSource::from_owner(loaded.model.owner().clone())?;
+    let seal = original.bind_cpu_forward_source()?;
+    let plan = seal.build_plan(512)?;
+    let first = plan
+        .plan()
+        .nodes()
+        .iter()
+        .position(|node| {
+            matches!(
+                &node.operation,
+                PlanOperation::SourceOperatorTemplate { descriptor, .. }
+                    if matches!(descriptor.kind(), SourceOperatorKind::Rms(_))
+            )
+        })
+        .expect("original input RMS");
+    let service = Service::embedded_blocking()?;
+    let client = service.client();
+    let other = Service::embedded_blocking()?;
+    let readonly = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    let adapter = client.restricted(Grants {
+        observe: true,
+        author: true,
+        prepare: true,
+        private_details: false,
+    });
+
+    let draft = client.model_drafts().import(plan.model_program()?)?;
+    let model = client.model_drafts().freeze(draft)?;
+    assert!(other.client().model_drafts().revision(model).is_err());
+    assert!(client.drafts().revision(model).is_err());
+    let model_copy = client.model_drafts().derive(model)?;
+    let replaced = client
+        .model_drafts()
+        .replace(model_copy, plan.model_program()?)?;
+    assert!(client.model_drafts().get(model_copy).is_err());
+    client.model_drafts().remove(replaced)?;
+
+    let definition = MappingDefinition {
+        model,
+        nodes: first..first + 1,
+        selected: zerogravity::cpu::region::CpuRmsProvider.selected(),
+    };
+    assert!(
+        readonly
+            .command(Command::CreateMappingDraft {
+                definition: definition.clone(),
+            })
+            .is_err()
+    );
+    let CommandResult::Draft(mapping_draft) = adapter.command(Command::CreateMappingDraft {
+        definition: definition.clone(),
+    })?
+    else {
+        panic!("mapping draft response")
+    };
+    let CommandResult::Revision(mapping) = adapter.command(Command::FreezeMappingDraft {
+        reference: mapping_draft,
+    })?
+    else {
+        panic!("mapping revision response")
+    };
+
+    // Atomic draft changes do not retarget the frozen mapping.
+    let unsupported = MappingDefinition {
+        nodes: 0..1,
+        ..definition.clone()
+    };
+    let edited = client.mapping_drafts().edit(
+        mapping_draft,
+        vec![MappingEdit::Replace(unsupported.clone())],
+    )?;
+    assert!(client.mapping_drafts().get(mapping_draft).is_err());
+    assert!(
+        client
+            .mapping_drafts()
+            .edit(
+                edited,
+                vec![
+                    MappingEdit::Replace(definition.clone()),
+                    MappingEdit::Replace(MappingDefinition {
+                        nodes: usize::MAX..usize::MAX,
+                        ..definition.clone()
+                    }),
+                ]
+            )
+            .is_err()
+    );
+    assert_eq!(
+        client.mapping_drafts().get(edited)?.definition.nodes,
+        unsupported.nodes
+    );
+    let unsupported_revision = client.mapping_drafts().freeze(edited)?;
+    assert!(client.prepare_mapping(unsupported_revision).wait().is_err());
+    client
+        .mapping_drafts()
+        .remove_revision(unsupported_revision)?;
+    client.mapping_drafts().remove(edited)?;
+    client.model_drafts().remove(draft)?;
+    client.model_drafts().remove_revision(model)?;
+    assert!(client.model_drafts().revision(model).is_err());
+
+    // Mapping retains the exact semantic/source owner after model record removal.
+    let region = client.prepare_mapping(mapping).wait()?;
+    let facts = region.snapshot()?;
+    assert_eq!(facts.model, model);
+    assert_eq!(facts.nodes, definition.nodes);
+    let description = region.inspect()?;
+    assert_eq!(description.program.unwrap().source, plan.plan().source());
+    let physical = description.region.unwrap();
+    assert_eq!(physical.inputs.len(), 1);
+    assert_eq!(physical.outputs.len(), 1);
+    assert!(physical.state_inputs.is_empty() && physical.state_outputs.is_empty());
+    assert_eq!(physical.observations, ObservationSupport::None);
+    assert!(other.client().region(region.reference()).is_err());
+
+    let token = OriginalWindowModelSource::fixed_prompt_ids()[0];
+    let baseline = loaded.model.execute(token, None)?;
+    let expected = baseline.normalized()?;
+    for (phase, base, rows) in [
+        (InvocationPhase::Prefill, 0, 1),
+        (InvocationPhase::Prefill, 0, 4),
+        (InvocationPhase::Decode, 4, 1),
+    ] {
+        let invocation = plan.bind_invocation(phase, base, Arc::from(vec![token; rows]), true)?;
+        let input = baseline.embedding()?.repeat(rows);
+        let before = host.arbiter.snapshot(&host.resource)?.reserved;
+        let output = region.execute(invocation.bound_invocation().call(phase)?, &input)?;
+        assert_eq!(output.rows(), rows);
+        assert_eq!(output.source_identity(), plan.plan().source());
+        assert_eq!(output.as_slice().len(), rows * expected.len());
+        for row in output.as_slice().chunks_exact(expected.len()) {
+            assert!(
+                row.iter()
+                    .zip(expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+        assert!(host.arbiter.snapshot(&host.resource)?.reserved > before);
+        drop(output);
+        assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, before);
+    }
+
+    let invocation = plan.bind_invocation(InvocationPhase::Prefill, 0, Arc::from([token]), true)?;
+    let call = invocation
+        .bound_invocation()
+        .call(InvocationPhase::Prefill)?;
+    let input = baseline.embedding()?;
+    assert!(region.execute(call, &input[..input.len() - 1]).is_err());
+    let another_plan = seal.build_plan(512)?;
+    let foreign =
+        another_plan.bind_invocation(InvocationPhase::Prefill, 0, Arc::from([token]), true)?;
+    assert!(
+        region
+            .execute(
+                foreign.bound_invocation().call(InvocationPhase::Prefill)?,
+                input
+            )
+            .is_err()
+    );
+
+    // Original physical admission refuses before execution allocation, then retries.
+    let before = host.arbiter.snapshot(&host.resource)?;
+    let blocker = host.arbiter.admit(
+        &host.resource,
+        ResourceOwner::new("region-test", "pressure")?,
+        &[AllocationRequest {
+            kind: AllocationClass::Scratch,
+            bytes: before.remaining,
+        }],
+    )?;
+    assert!(region.execute(call, input).is_err());
+    drop(blocker);
+    drop(region.execute(call, input)?);
+    assert_eq!(
+        host.arbiter.snapshot(&host.resource)?.reserved,
+        before.reserved
+    );
+
+    // Adapter waits may disappear; the same retained preparation remains recoverable.
+    let CommandResult::Accepted(id) =
+        adapter.command(Command::PrepareMapping { reference: mapping })?
+    else {
+        panic!("accepted mapping operation")
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let prepared = loop {
+        let response = adapter.query(Query::Operation { id })?;
+        let response: QueryResult = serde_json::from_slice(&serde_json::to_vec(&response)?)?;
+        match response {
+            QueryResult::Operation(operation) => match operation.state {
+                TaskOperationState::RegionSucceeded(snapshot) => break snapshot,
+                TaskOperationState::Failed(error) => return Err(error.into()),
+                TaskOperationState::Queued | TaskOperationState::Running => {}
+                _ => panic!("unexpected mapping terminal"),
+            },
+            _ => panic!("operation response"),
+        }
+        assert!(Instant::now() < deadline, "mapping preparation deadline");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        client
+            .regions()?
+            .iter()
+            .any(|entry| entry.reference == prepared.reference)
+    );
+    let QueryResult::Regions(entries) = adapter.query(Query::Regions)? else {
+        panic!("regions query")
+    };
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.reference == prepared.reference)
+    );
+    let recovered = client.region(prepared.reference)?;
+    assert_eq!(recovered.snapshot()?, prepared);
+    let QueryResult::Region(observed) = adapter.query(Query::Region {
+        reference: prepared.reference,
+    })?
+    else {
+        panic!("region query")
+    };
+    assert_eq!(observed, prepared);
+    assert!(matches!(
+        adapter.command(Command::ForgetRegion {
+            reference: prepared.reference
+        })?,
+        CommandResult::Removed,
+    ));
+    assert!(client.region(prepared.reference).is_err());
+    assert_eq!(recovered.execute(call, input)?.as_slice(), expected);
+    client.forget_region(region.reference())?;
+    client.mapping_drafts().remove_revision(mapping)?;
+
+    drop(recovered);
+    drop(region);
+    drop(foreign);
+    drop(another_plan);
+    drop(invocation);
+    drop(baseline);
+    // Shutdown clears service source/preparation retention even with a client alive.
+    let last = client.model_drafts().import(plan.model_program()?)?;
+    let last_model = client.model_drafts().freeze(last)?;
+    let last_mapping = client.mapping_drafts().create(MappingDefinition {
+        model: last_model,
+        ..definition
+    })?;
+    let last_mapping = client.mapping_drafts().freeze(last_mapping)?;
+    drop(client.prepare_mapping(last_mapping).wait()?);
+    service.shutdown_blocking()?;
+    assert!(client.model_drafts().get(last).is_err());
+    assert!(client.model_drafts().import(plan.model_program()?).is_err());
+    other.shutdown_blocking()?;
+    drop(plan);
+    drop(seal);
+    drop(original);
+    loaded.close()?;
+    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, 0);
+    println!(
+        "MODEL_MAPPING_CPU_PASS original_source=true exact_rows=1,4 decode=true adapter=true pressure_retry=true retired=true"
+    );
+    Ok(())
+}

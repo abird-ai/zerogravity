@@ -17,7 +17,7 @@ pub enum ShapeMissPolicy {
     Refuse,
     QualifiedDecomposition,
 }
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionMode {
@@ -33,7 +33,7 @@ pub enum ExecutionMode {
 
 /// Optional implementation identity only. These variants do not imply an
 /// installed SDK, supported model, available device or qualified executable.
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompiledProvider {
@@ -52,7 +52,7 @@ pub struct SelectionPolicy {
     pub state_bridge: StateBridge,
 }
 /// Selected physical mode description; not evidence, a state bridge or Ready.
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectedMode {
     pub provider: ProviderKind,

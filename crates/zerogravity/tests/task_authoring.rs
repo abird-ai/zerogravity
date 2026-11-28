@@ -279,6 +279,10 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
             match response {
                 QueryResult::Operation(operation) => match operation.state {
                     TaskOperationState::Succeeded(snapshot) => break snapshot,
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    TaskOperationState::RegionSucceeded(_) => {
+                        return Err(unexpected("task preparation returned a region"));
+                    }
                     TaskOperationState::Failed(error) => return Err(error.into()),
                     TaskOperationState::Expired { .. } => {
                         return Err(unexpected("preparation result expired"));

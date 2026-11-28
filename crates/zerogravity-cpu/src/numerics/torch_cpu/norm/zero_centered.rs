@@ -75,6 +75,10 @@ impl ZeroCenteredRms {
     pub fn output_bf16(&self) -> &[f32] {
         &self.output_bf16
     }
+    /// Transfer the completed original output without copying audit/scratch data.
+    pub fn into_output_bf16(self) -> Vec<f32> {
+        self.output_bf16
+    }
 }
 
 fn validate(

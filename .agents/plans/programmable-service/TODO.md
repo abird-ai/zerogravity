@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 serial-task authoring/adapters, durable keyed recipes, bounded resource inspection and owned control observations implemented; model/mapping, durable physical commands and remaining observation/resource contracts stay open. PS-F3 remains open.
+Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, actual CPU closed-region preparation, restricted adapters, durable keyed task recipes, resource inspection and control observations implemented. Durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -319,7 +319,7 @@ reconciliation remain open. A reopened recipe never proves model/device
 retirement. The store uses explicit synchronous cold filesystem I/O and an
 existing caller-selected parent directory; embedding remains ephemeral by default.
 
-### Native resource inspection and control observations — this implementation commit
+### `9fd574de` — Native resource inspection and control observations
 
 - [x] Add bounded resource inspection directly over the original Runtime-owned
   arbiter. Page selected domain summaries under its lock; omit owner labels and
@@ -353,6 +353,44 @@ complete activity stream or globally atomic Runtime snapshot. Cursors are
 process-local and must be discarded after host restart. Live policy mutation,
 estimation, cache maintenance and raw capture remain unadvertised.
 
+### Native model/mapping authoring and CPU region execution — this implementation commit
+
+- [x] Extend the existing bounded authoring registry with distinct native model
+  imports, immutable model/mapping revisions and retained partial preparations.
+  Preserve exact original source/plan owners, service/domain/version checks,
+  atomic edits, deterministic inventory and explicit deletion.
+- [x] Freeze mappings to an exact model revision, closed node range and original
+  SelectedMode. Retain that recording after model-record deletion; neither
+  draft changes nor lookup can rebind an existing preparation.
+- [x] Reuse engine prepare_region and an actual model-neutral CPU RMS provider.
+  Validate original issuer/plan, CPU BF16 profile, OnePlus gamma/epsilon, complete
+  ports and stateless scope. Execute the existing primitive over the original
+  BoundTextCall; admit host buffers before allocation and retain output charge.
+- [x] Supervise preparation on the original Service worker. Retain safe terminal
+  facts independently of prepared owners; expose region lookup/list/forget.
+  Close authoring on shutdown and release original owners outside its mutex,
+  including failed import/preparation insertion.
+- [x] Expose safe SDK/adapter lifecycle, grants and actual capabilities. Model
+  import remains a trusted typed native operation; wire requests cannot construct
+  source authority, arbitrary mathematics or raw tensor execution.
+- [x] Qualify original cached HF CPU region output against the existing numerical
+  path: exact one/four-row prefill and decode, foreign-plan/shape refusal,
+  pressure/retry, adapter operation recovery and complete retirement (195.74 s).
+  Focused native client/adapter checks (22) and strict CPU/service Clippy pass.
+- [x] Pass focused CPU provider regressions: exact primitive output, original
+  source/plan/call binding, state/profile/shape/capture refusal and output retirement.
+  Correct synthetic fixtures use the same static-template construction contract
+  as the accepted real Qwen plan; production validation remains unchanged.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,732 Rust test
+  executions, zero failures, 120 explicit skips across 333 suites; strict Clippy,
+  feature boundaries, release CLI, TUI/Web, logs, installer and script checks pass.
+  Complete semantic/cleanup output inspected. No new model download, GPU launch
+  or performance qualification.
+
+Broader model mathematics, chained/fused kernels, remote tensor/artifact execution,
+durable model/mapping records and live route activation remain later work.
+This provider is partial diagnostic execution, never a complete inference route.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -379,26 +417,23 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
 
 - [x] Establish serial-task drafts, scoped IDs, atomic bounded edits, validation,
   immutable freeze/derive and exact retained preparations over loaded models.
-- [ ] Extend the same boundary to distinct model/mapping drafts and their
+- [x] Extend the same boundary to distinct model/mapping drafts and their
   original semantic/provider contracts.
-- [ ] Exercise existing source/model definitions and one actual closed-region
-  preparation; serial task preparation is qualified above. Current CPU GGUF
-  recording is invocation-based and has no production region provider; current
-  general GPU providers override whole-model preparation only. Reuse original
-  source-template/provider owners for an actual region consumer; descriptors
-  alone cannot close this condition. Unsupported edits must refuse precisely.
-  Concrete next CPU consumer: OriginalWindowModelSource::bind_cpu_forward_source
-  → ForwardSourceSeal::build_plan → QwenForwardPlan::model_program retains the
-  authenticated VerifiedTensorSource and original ForwardPlan. Its first InputRms
-  closed region can reuse the production zero_centered_rms primitive with exact
-  OnePlus gamma, epsilon, BF16 profile and admitted workspace. Final ResidualRms
-  has two escaping outputs and is not equivalent to that one-input region.
-- [ ] Preserve canonical ModelProgram/ForwardPlan, complete ports/shapes/source/
+- [x] Qualify existing authenticated model definitions and actual CPU RMS
+  closed-region preparation/execution through SDK and restricted adapters.
+  Native source-template records retain VerifiedTensorSource and ForwardPlan;
+  GGUF invocation records and general GPU region preparation remain unsupported.
+- [x] Preserve canonical ModelProgram/ForwardPlan, complete ports/shapes/source/
   parameter/numerical/state/effect/observation contracts and original binding.
+  The CPU provider supports one stateless OnePlus RMS region with its exact
+  profile/gamma/epsilon; final ResidualRms and other operations refuse.
 - [x] Expose owned serial-task operation/result schemas, capabilities and safe
   typed errors through restricted Client; borrowed native interfaces remain valid.
 - [x] Establish service-wide adapter grants and native mutation/private-detail
   enforcement without introducing a general identity-management framework.
+- [ ] Expose bounded original node/port/operator inspection through SDK and
+  adapters so agents can discover a region from an imported recording. Current
+  ProgramView/MappingView are summaries; learned tensor values remain separate.
 - [ ] Extend owned contracts and grants to the remaining F2 capability/resource
   operations and actual transport identity scopes.
 - [x] Atomically save/replay scoped portable-task recipe commands with bounded

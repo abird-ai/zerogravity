@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; PS-F2 task/adapters, durable recipe replay, resource inspection and owned control observations implemented; remaining F2 contracts/recovery precede PS-F3 live ownership
+Status: PS-F1 accepted; PS-F2 task/model/mapping authoring, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2 contracts/recovery precede PS-F3
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -179,9 +179,15 @@ reopening requires explicit fresh model bindings before preparation. Only
 SaveTaskRecipe advertises durable deduplication. Resource inspection now reads
 bounded original ledger pages and native scheduler facts; owned control cursors
 reuse the existing ring, with gaps and retained management-completion correlation.
-Model/mapping authoring, actual closed-region qualification, durable physical
-commands/domain recovery, broader observation/resource controls and the remaining
-exit conditions below stay open.
+Native model imports now retain original ModelProgram/source owners in that
+same bounded registry. Distinct mapping drafts freeze exact model revisions,
+closed regions and SelectedMode. Managed preparation reuses engine verification
+and a real CPU RMS provider; bounded region lookup/list/forget supports adapter
+recovery. Original source admission covers per-execution host buffers, with
+output charge retained through the native result. Arbitrary mathematics,
+multi-kernel transforms, wire tensor execution and full-route activation remain
+later capabilities. Durable physical commands/domain recovery, broader
+observation/resource controls and remaining exit conditions below stay open.
 Prepared plans do not yet pin every later-stage model owner; that F3 requirement
 is unchanged.
 

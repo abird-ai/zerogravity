@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 task/adapters, durable recipes, resource inspection and owned control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 accepted; F2 task/model/mapping authoring, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -56,7 +56,8 @@ trusted embedder. Full recipe inspection needs private-detail access; safe
 preparation facts and errors do not. These grants are service-wide, not tenant
 identity isolation. The view exposes no native Client/runtime or execution handle.
 A preparation command returns an accepted OperationId; dropping its wait does
-not cancel preparation. Operation query/cancel is limited to task preparations.
+not cancel preparation. Operation query/cancel is limited to task and supported
+mapping preparations.
 
 Capabilities report actual limits and keep the general command surface
 `Ephemeral` with `command_deduplication: false`. Drafts, revisions, preparations
@@ -70,6 +71,81 @@ Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
 initial-stage submission. This does not claim aggregate pipeline accounting.
 Current preparation/run checks reject stale registrations; retaining every
 future stage model owner through live retirement remains F3.
+
+### Current model/mapping and partial execution surfaces
+
+`model_drafts().import(ModelProgram<VerifiedTensorSource>)` retains an original
+typed source/plan owner. Import is trusted native Rust only: it performs no
+source loading, graph reconstruction or mathematical certification. The family
+recorder and physical provider keep their original validation responsibilities.
+Model drafts support exact-version replacement, validation, freeze, derive and
+removal. Broader primitive/model edits are PS-C2 work.
+
+`MappingDefinition { model, nodes, selected }` records an exact model revision,
+closed node range and original SelectedMode. `mapping_drafts()` exposes create,
+bounded atomic replacement edits, validate/freeze/derive, revision inspection,
+list and removal. Frozen mappings retain their original program after removal
+of the model's authoring record. Unsupported preparation refuses; validation
+alone does not establish provider eligibility.
+
+Implemented native sequence, with an already authenticated family recording:
+
+```rust
+let models = zg.model_drafts();
+let draft = models.import(forward.model_program()?)?;
+let model = models.freeze(draft)?;
+
+let mappings = zg.mapping_drafts();
+let draft = mappings.create(MappingDefinition {
+    model,
+    nodes: input_rms_nodes, // inspected closed region in this exact recording
+    selected: SelectedMode {
+        provider: ProviderKind::Cpu,
+        mode: ExecutionMode::Native,
+    },
+})?;
+let mapping = mappings.freeze(draft)?;
+let region = zg.prepare_mapping(mapping).await?;
+let physical = region.inspect()?;
+let output = region.execute(bound_call, dense_bf16_as_f32)?;
+```
+
+`prepare_mapping` uses the existing supervised management operation and engine
+verification: source issuer, original Arc plan, exact region and selected
+provider must agree. The initial provider is one stateless RMS node with the
+CPU BF16 numerical contract, OnePlus BF16/F32 gamma and exact epsilon.
+Widths follow the existing primitive (256/1024/2048/5120); active rows follow
+the original plan and admitted bounds. Inputs/outputs are dense BF16 values
+widened to F32. Stateful, invocation-dependent, captured, residual or unsupported
+operators refuse. This is partial diagnostic execution, not a complete model
+or activatable route.
+
+`RegionHandle::execute` takes the original BoundTextCall and borrowed input.
+It reserves original source-owned output/scratch before numerical allocation,
+uses the existing RMS implementation, and transfers its original output vector.
+Scratch retires on completion; the returned CpuRmsOutput retains output charge.
+Direct region execution is synchronous and caller-owned. Service shutdown closes
+admission and releases its retention; already-started native calls and outputs
+retain their original owners through completion/drop.
+`host_buffer_bytes(rows)` reports active bounds; RegionSnapshot reports maximum
+host bounds separately from zero device-workspace requirements.
+
+`regions()`, `region(reference)` and `forget_region(reference)` list/recover/release
+the exact retained preparation, independently of operation-result retention.
+Existing native handles preserve their owner after forget; Service closure
+refuses subsequent execution. Model/mapping/preparation records share the
+authoring collection's count and known control-byte limits. Original source
+backing and opaque plan/executable allocations retain their own authority;
+this limit is not serialized weight size or allocator-exact RSS. Shutdown closes
+and clears that collection; owner destruction stays outside its mutex.
+
+Restricted adapters expose model/mapping lifecycle, bounded revision/region
+inventories, managed preparation and safe metadata under existing grants.
+They cannot import a program, replace its mathematics or submit raw tensor
+execution. Native source identity is not deserialized into a capability:
+adapter ProgramView contains scoped references and scalar geometry only.
+Model/mapping records are ephemeral; durable source/artifact recipes and
+raw artifact execution remain separate work.
 
 ### Current resource and observation surfaces
 

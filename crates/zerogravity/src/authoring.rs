@@ -1,4 +1,4 @@
-//! Serial-task authoring over the existing pipeline definition.
+//! Bounded task/model/mapping authoring over original definitions and owners.
 //! Validation grants no source access, registration, execution or resource permit.
 use crate::{
     client::ModelReference,
@@ -8,6 +8,10 @@ use crate::{
     runtime::text::ServiceError,
     service::Result,
 };
+#[cfg(all(feature = "cache", target_os = "linux"))]
+mod programs;
+#[cfg(all(feature = "cache", target_os = "linux"))]
+pub use programs::{MappingDefinition, MappingDescription, MappingEdit};
 mod recipes;
 pub(crate) use recipes::RecipeStore;
 pub use recipes::{RecipeRef, RecipeStoreInfo, RecipeStoreLimits, StoreId};
@@ -189,6 +193,7 @@ pub(crate) struct Registry {
     records: Mutex<Records>,
 }
 struct Records {
+    closed: bool,
     issued: u64,
     bytes: usize,
     entries: Vec<Entry>,
@@ -204,6 +209,22 @@ enum Value {
         definition: Arc<TaskDefinition>,
     },
     Revision(Arc<TaskDefinition>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelDraft {
+        version: u64,
+        program: Arc<programs::ImportedModel>,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ModelRevision(Arc<programs::ImportedModel>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingDraft {
+        version: u64,
+        mapping: Arc<programs::MappingRecord>,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    MappingRevision(Arc<programs::MappingRecord>),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    PreparedMapping(Arc<crate::client::execution::PreparedMapping>),
 }
 const RECORD_BYTES: usize = size_of::<Entry>() + 2 * size_of::<usize>();
 pub(crate) const MAX_EDITS: usize = 64;
@@ -224,6 +245,7 @@ impl Registry {
             service_id,
             limits,
             records: Mutex::new(Records {
+                closed: false,
                 issued: 0,
                 bytes: 0,
                 entries: Vec::new(),
@@ -358,6 +380,16 @@ impl Registry {
         records.bytes -= removed.bytes;
         Ok(())
     }
+    /// End Service retention without running original source destructors under the registry lock.
+    pub(crate) fn clear(&self) {
+        let entries = {
+            let mut records = self.lock();
+            records.closed = true;
+            records.bytes = 0;
+            std::mem::take(&mut records.entries)
+        };
+        drop(entries);
+    }
     fn lock(&self) -> MutexGuard<'_, Records> {
         self.records
             .lock()
@@ -379,6 +411,7 @@ impl Registry {
             .ok_or_else(capacity)
     }
     fn insert(&self, records: &mut Records, value: Value, bytes: usize) -> Result<u64> {
+        require_records_open(records)?;
         let total = records
             .bytes
             .checked_add(bytes)
@@ -401,6 +434,7 @@ impl Registry {
     }
 }
 fn draft(records: &Records, reference: DraftRef) -> Result<(usize, &Arc<TaskDefinition>)> {
+    require_records_open(records)?;
     let (index, entry) = records
         .entries
         .iter()
@@ -417,10 +451,11 @@ fn draft(records: &Records, reference: DraftRef) -> Result<(usize, &Arc<TaskDefi
             "stale_draft_version",
             "draft version differs from the exact supplied reference",
         )),
-        Value::Revision(_) => Err(wrong_kind()),
+        _ => Err(wrong_kind()),
     }
 }
 fn revision(records: &Records, reference: RevisionRef) -> Result<&Arc<TaskDefinition>> {
+    require_records_open(records)?;
     let entry = records
         .entries
         .iter()
@@ -428,7 +463,14 @@ fn revision(records: &Records, reference: RevisionRef) -> Result<&Arc<TaskDefini
         .ok_or_else(|| missing(records, reference.id))?;
     match &entry.value {
         Value::Revision(definition) => Ok(definition),
-        Value::Draft { .. } => Err(wrong_kind()),
+        _ => Err(wrong_kind()),
+    }
+}
+fn require_records_open(records: &Records) -> Result<()> {
+    if records.closed {
+        Err(crate::service::closed())
+    } else {
+        Ok(())
     }
 }
 fn missing(records: &Records, id: u64) -> ControlError {

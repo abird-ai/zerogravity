@@ -727,3 +727,199 @@ fn resource_inspection_projects_original_limits_ledger_and_safe_metadata() {
     drop(lease);
     service.shutdown_blocking().unwrap();
 }
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks() {
+    use crate::provider::{ExecutionMode, ProviderKind, SelectedMode};
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let task = client
+        .drafts()
+        .create(definition(client.shared.id))
+        .unwrap();
+    let task_revision = client.drafts().freeze(task).unwrap();
+    let mapping = MappingDefinition {
+        model: task_revision,
+        nodes: 0..1,
+        selected: SelectedMode {
+            provider: ProviderKind::Cpu,
+            mode: ExecutionMode::Portable,
+        },
+    };
+    let denied = client.restricted(Grants::default());
+    let commands = vec![
+        Command::CreateMappingDraft {
+            definition: mapping.clone(),
+        },
+        Command::EditMappingDraft {
+            reference: task,
+            edits: vec![MappingEdit::Replace(mapping.clone())],
+        },
+        Command::FreezeModelDraft { reference: task },
+        Command::DeriveModelDraft {
+            reference: task_revision,
+        },
+        Command::RemoveModelDraft { reference: task },
+        Command::RemoveModelRevision {
+            reference: task_revision,
+        },
+        Command::FreezeMappingDraft { reference: task },
+        Command::DeriveMappingDraft {
+            reference: task_revision,
+        },
+        Command::RemoveMappingDraft { reference: task },
+        Command::RemoveMappingRevision {
+            reference: task_revision,
+        },
+    ];
+    let author = client.restricted(Grants {
+        author: true,
+        observe: true,
+        ..Default::default()
+    });
+    for command in commands {
+        let encoded = serde_json::to_vec(&command).unwrap();
+        let decoded: Command = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(
+            denied.command(decoded).unwrap_err().code.as_ref(),
+            "permission_denied"
+        );
+        // A valid task reference never becomes a model or mapping through a wire tag.
+        assert!(author.command(command).is_err());
+        assert!(client.drafts().get(task).is_ok());
+        assert!(client.drafts().revision(task_revision).is_ok());
+    }
+    for query in [
+        Query::ModelDraft { reference: task },
+        Query::ModelValidation { reference: task },
+        Query::ModelRevision {
+            reference: task_revision,
+        },
+        Query::ModelRevisions,
+        Query::MappingDraft { reference: task },
+        Query::MappingValidation { reference: task },
+        Query::MappingRevision {
+            reference: task_revision,
+        },
+        Query::MappingRevisions,
+    ] {
+        assert_eq!(
+            denied.query(query).unwrap_err().code.as_ref(),
+            "permission_denied"
+        );
+    }
+    assert!(author.query(Query::ModelDraft { reference: task }).is_err());
+    assert!(
+        author
+            .query(Query::MappingRevision {
+                reference: task_revision
+            })
+            .is_err()
+    );
+    assert!(
+        matches!(author.query(Query::ModelRevisions).unwrap(), QueryResult::ModelRevisions(refs) if refs.is_empty())
+    );
+    assert!(
+        matches!(author.query(Query::MappingRevisions).unwrap(), QueryResult::MappingRevisions(refs) if refs.is_empty())
+    );
+    assert!(
+        serde_json::from_str::<Command>(
+            r#"{"kind":"import_model","source":"/private/model.gguf","program":{}}"#
+        )
+        .is_err()
+    );
+    let QueryResult::Capabilities(capabilities) = author.query(Query::Capabilities).unwrap() else {
+        panic!("capabilities")
+    };
+    assert!(
+        capabilities
+            .definition_domains
+            .contains(&DefinitionDomain::ImportedModel)
+    );
+    assert!(
+        capabilities
+            .definition_domains
+            .contains(&DefinitionDomain::Mapping)
+    );
+    #[cfg(feature = "cpu")]
+    {
+        let region = RegionReference {
+            service_id: client.shared.id,
+            preparation_id: 1,
+            revision: task_revision,
+        };
+        for command in [
+            Command::PrepareMapping {
+                reference: task_revision,
+            },
+            Command::ForgetRegion { reference: region },
+        ] {
+            assert_eq!(
+                author.command(command).unwrap_err().code.as_ref(),
+                "permission_denied"
+            );
+        }
+        assert_eq!(
+            denied
+                .query(Query::Region { reference: region })
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "permission_denied"
+        );
+        assert!(
+            capabilities
+                .preparation_kinds
+                .contains(&PreparationKind::MappingRegion)
+        );
+    }
+    service.shutdown_blocking().unwrap();
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn model_description_wire_view_has_no_source_constructor_or_parameter_payload() {
+    let source = crate::identity::SourceIdentity::for_new_allocation().unwrap();
+    let description = crate::provider::ProgramDescription {
+        source,
+        node_count: 3,
+        value_count: 4,
+        state_node_count: 1,
+        state_domain_count: 1,
+        context_capacity: 16,
+        logits: Some(crate::accelerator::program::ValueId(3)),
+        frontier_delta: 1,
+        source_template: None,
+    };
+    let view = ProgramView::from(description);
+    let result = QueryResult::ModelRevision {
+        reference: RevisionRef {
+            service_id: 7,
+            id: 2,
+        },
+        description: view,
+    };
+    let encoded = serde_json::to_value(&result).unwrap();
+    let QueryResult::ModelRevision {
+        reference,
+        description,
+    } = serde_json::from_value::<QueryResult>(encoded.clone()).unwrap()
+    else {
+        panic!("model revision")
+    };
+    assert_eq!(
+        reference,
+        RevisionRef {
+            service_id: 7,
+            id: 2
+        }
+    );
+    assert!(description.source_bound);
+    assert_eq!(description.node_count, 3);
+    assert_eq!(description.logits, Some(3));
+    let fields = encoded["value"]["description"].as_object().unwrap();
+    for private in ["source", "path", "parameters", "weights", "program"] {
+        assert!(!fields.contains_key(private));
+    }
+}

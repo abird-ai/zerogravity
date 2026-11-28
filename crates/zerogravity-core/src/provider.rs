@@ -25,7 +25,7 @@ pub use state::{BoundRegionState, ResidentStatePolicy, StateStorage};
 use std::{future::Future, sync::Arc};
 pub use text::{ExecutionDescription, ObservationSupport, PreparedTextProgram, TextCallSupport};
 
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderKind {
