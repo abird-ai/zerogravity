@@ -12,23 +12,32 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+pub(crate) mod collector;
+mod operations;
+pub use operations::{
+    CancelStatus, ExpiryReason, OperationId, OperationKind, OperationPage, OperationRetention,
+    OperationSnapshot, OperationState, RetainedResult, RetainedValue, TerminalState,
+};
+
 pub type Result<T> = std::result::Result<T, ControlError>;
 type Work = Box<dyn FnOnce(&Runtime, &Arc<AtomicBool>) + Send>;
 
 enum Command {
-    Work(Work),
+    Work(Work, Arc<AtomicBool>),
     Shutdown(Arc<Completion<()>>),
 }
 struct Admission {
     closed: bool,
     busy: bool,
+    active_cancel: Option<Arc<AtomicBool>>,
     sender: mpsc::Sender<Command>,
 }
 pub(crate) struct Shared {
     pub(crate) id: u64,
     pub(crate) runtime: Runtime,
     admission: Mutex<Admission>,
-    cancel: Arc<AtomicBool>,
+    pub(crate) collector: collector::Handle,
+    pub(crate) operations: operations::Registry,
 }
 /// One application owner; dropping a client view never closes this owner.
 /// Explicit shutdown joins cleanup and returns its outcome. Drop requests
@@ -39,6 +48,8 @@ pub struct Service {
 }
 pub struct ServiceBuilder {
     runtime: RuntimeBuilder,
+    retention: OperationRetention,
+    max_collected_runs: usize,
 }
 impl Default for ServiceBuilder {
     fn default() -> Self {
@@ -48,6 +59,8 @@ impl Default for ServiceBuilder {
                 max_queued: None,
                 ..Default::default()
             }),
+            retention: OperationRetention::default(),
+            max_collected_runs: 256,
         }
     }
 }
@@ -56,25 +69,38 @@ impl ServiceBuilder {
         self.runtime = runtime;
         self
     }
+    pub fn operation_retention(mut self, retention: OperationRetention) -> Self {
+        self.retention = retention;
+        self
+    }
+    pub fn max_collected_runs(mut self, limit: usize) -> Self {
+        self.max_collected_runs = limit;
+        self
+    }
     pub async fn build(self) -> Result<Service> {
         self.build_blocking()
     }
     pub fn build_blocking(self) -> Result<Service> {
+        let retention = self.retention.validate()?;
         let runtime = self.runtime.build()?;
         let (sender, receiver) = mpsc::channel();
         static NEXT_SERVICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_SERVICE
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| crate::Error::Limit("service identity exhausted".into()))?;
+        let mut collector = collector::Collector::start(self.max_collected_runs)?;
+        let collector_handle = collector.handle();
         let shared = Arc::new(Shared {
             id,
             runtime,
             admission: Mutex::new(Admission {
                 closed: false,
                 busy: false,
+                active_cancel: None,
                 sender,
             }),
-            cancel: Arc::new(AtomicBool::new(false)),
+            collector: collector_handle,
+            operations: operations::Registry::new(id, retention),
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -82,16 +108,17 @@ impl ServiceBuilder {
             .spawn(move || {
                 while let Ok(command) = receiver.recv() {
                     match command {
-                        Command::Work(work) => {
-                            work(&worker_shared.runtime, &worker_shared.cancel);
+                        Command::Work(work, cancel) => {
+                            work(&worker_shared.runtime, &cancel);
                         }
                         Command::Shutdown(completion) => {
-                            completion.publish(shutdown_owned(&worker_shared.runtime));
+                            completion
+                                .publish(shutdown_owned(&worker_shared.runtime, &mut collector));
                             return;
                         }
                     }
                 }
-                let _ = shutdown_owned(&worker_shared.runtime);
+                let _ = shutdown_owned(&worker_shared.runtime, &mut collector);
             })
             .map_err(crate::Error::Io)?;
         Ok(Service {
@@ -128,12 +155,19 @@ impl Service {
             return Err(closed());
         }
         admission.closed = true;
-        self.shared.cancel.store(true, Ordering::Release);
+        self.shared.collector.request_stop();
+        if let Some(cancel) = &admission.active_cancel {
+            cancel.store(true, Ordering::Release);
+        }
         admission
             .sender
             .send(Command::Shutdown(Arc::clone(&completion)))
             .map_err(|_| disconnected())?;
-        Ok(Operation { completion })
+        Ok(Operation {
+            completion,
+            id: None,
+            cancel: None,
+        })
     }
     pub async fn shutdown(mut self) -> Result<()> {
         let operation = self.begin_shutdown()?;
@@ -167,7 +201,8 @@ impl Drop for Service {
         }
     }
 }
-fn shutdown_owned(runtime: &Runtime) -> Result<()> {
+fn shutdown_owned(runtime: &Runtime, collector: &mut collector::Collector) -> Result<()> {
+    collector.request_stop();
     let mut failures = Vec::new();
     #[cfg(feature = "serve")]
     match runtime.control().serving() {
@@ -187,6 +222,9 @@ fn shutdown_owned(runtime: &Runtime) -> Result<()> {
     }
     if let Err(error) = runtime.shutdown() {
         failures.push(error);
+    }
+    if let Err(error) = collector.join() {
+        failures.push(error.into_core());
     }
     match failures.len() {
         0 => Ok(()),
@@ -209,12 +247,34 @@ impl Shared {
             Ok(())
         }
     }
+    #[cfg(test)]
     pub(crate) fn submit<T: Send + 'static>(
         self: &Arc<Self>,
         work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
     ) -> Operation<T> {
+        self.submit_with(None, work, |_| RetainedValue::Done)
+    }
+    pub(crate) fn submit_recorded<T: Send + 'static>(
+        self: &Arc<Self>,
+        kind: OperationKind,
+        work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
+        project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
+    ) -> Operation<T> {
+        self.submit_with(Some(kind), work, project)
+    }
+    fn submit_with<T: Send + 'static>(
+        self: &Arc<Self>,
+        kind: Option<OperationKind>,
+        work: impl FnOnce(&Runtime, &Arc<AtomicBool>) -> Result<T> + Send + 'static,
+        project: impl FnOnce(&T) -> RetainedValue + Send + 'static,
+    ) -> Operation<T> {
         let completion = Arc::new(Completion::default());
-        let mut admission = self.admission.lock().unwrap_or_else(|e| e.into_inner());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut id = None;
         let refused = if admission.closed {
             Some(closed())
         } else if admission.busy {
@@ -223,6 +283,14 @@ impl Shared {
                 "management_busy",
                 "another management operation is active",
             )))
+        } else if let Some(kind) = kind {
+            match self.operations.reserve(kind, Arc::clone(&cancel)) {
+                Ok(accepted) => {
+                    id = Some(accepted);
+                    None
+                }
+                Err(error) => Some(error),
+            }
         } else {
             None
         };
@@ -230,31 +298,77 @@ impl Shared {
             completion.publish(Err(error));
         } else {
             admission.busy = true;
-            self.cancel.store(false, Ordering::Release);
+            admission.active_cancel = Some(Arc::clone(&cancel));
             let output = Arc::clone(&completion);
             let shared = Arc::clone(self);
-            let command = Command::Work(Box::new(move |runtime, cancel| {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(runtime, cancel)
-                }))
-                .unwrap_or_else(|_| {
-                    Err(ControlError::Core(crate::Error::State(
-                        "management operation panicked".into(),
-                    )))
-                });
-                shared
-                    .admission
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .busy = false;
-                output.publish(result);
-            }));
+            let command = Command::Work(
+                Box::new(move |runtime, cancel| {
+                    if let Some(id) = id {
+                        shared.operations.started(id);
+                    }
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let value = work(runtime, cancel)?;
+                        let retained = kind.map(|_| project(&value));
+                        Ok((value, retained))
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(ControlError::Core(crate::Error::State(
+                            "management operation panicked".into(),
+                        )))
+                    });
+                    let result = match result {
+                        Ok((value, retained)) => {
+                            if let (Some(id), Some(retained)) = (id, retained) {
+                                shared.operations.finish(id, Ok(retained));
+                            }
+                            Ok(value)
+                        }
+                        Err(error) => {
+                            if let Some(id) = id {
+                                let native = Arc::new(error);
+                                let observed = match native.as_ref() {
+                                    ControlError::Service(error) => {
+                                        ControlError::Service(error.clone())
+                                    }
+                                    _ => ControlError::Shared(Arc::clone(&native)),
+                                };
+                                shared.operations.finish(id, Err(native));
+                                Err(observed)
+                            } else {
+                                Err(error)
+                            }
+                        }
+                    };
+                    {
+                        let mut admission = shared
+                            .admission
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        admission.busy = false;
+                        admission.active_cancel = None;
+                    }
+                    output.publish(result);
+                }),
+                Arc::clone(&cancel),
+            );
             if admission.sender.send(command).is_err() {
                 admission.busy = false;
-                completion.publish(Err(disconnected()));
+                admission.active_cancel = None;
+                let error = disconnected();
+                if let Some(id) = id {
+                    let native = Arc::new(error);
+                    self.operations.finish(id, Err(Arc::clone(&native)));
+                    completion.publish(Err(ControlError::Shared(native)));
+                } else {
+                    completion.publish(Err(error));
+                }
             }
         }
-        Operation { completion }
+        Operation {
+            completion,
+            id,
+            cancel: Some(cancel),
+        }
     }
 }
 pub(crate) fn closed() -> ControlError {
@@ -278,6 +392,7 @@ struct CompletionState<T> {
 struct Completion<T> {
     state: Mutex<CompletionState<T>>,
     ready: Condvar,
+    finished: AtomicBool,
 }
 impl<T> Default for Completion<T> {
     fn default() -> Self {
@@ -287,6 +402,7 @@ impl<T> Default for Completion<T> {
                 waker: None,
             }),
             ready: Condvar::new(),
+            finished: AtomicBool::new(false),
         }
     }
 }
@@ -297,6 +413,7 @@ impl<T> Completion<T> {
             state.result = Some(result);
             state.waker.take()
         };
+        self.finished.store(true, Ordering::Release);
         self.ready.notify_all();
         if let Some(waker) = waker {
             waker.wake();
@@ -304,12 +421,26 @@ impl<T> Completion<T> {
     }
 }
 /// A result observer for service-owned management work. Dropping it does not
-/// cancel work; this initial API does not retain a queryable result registry.
+/// cancel work. Recorded operations retain only their native fact projection.
 #[must_use]
 pub struct Operation<T> {
     completion: Arc<Completion<T>>,
+    id: Option<OperationId>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 impl<T> Operation<T> {
+    pub fn id(&self) -> Option<OperationId> {
+        self.id
+    }
+    pub fn cancel(&self) -> CancelStatus {
+        if self.completion.finished.load(Ordering::Acquire) {
+            return CancelStatus::AlreadyFinished;
+        }
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::Release);
+        }
+        CancelStatus::Requested
+    }
     pub fn wait(self) -> Result<T> {
         let mut state = self
             .completion
@@ -433,5 +564,58 @@ mod tests {
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
         service.shutdown_blocking().unwrap();
         operation.wait().unwrap();
+    }
+    #[test]
+    fn recorded_outcome_survives_dropped_observer_without_retaining_client_cycle() {
+        let service = Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let peer = client.clone();
+        let weak = Arc::downgrade(&client.shared);
+        let owned = client.clone();
+        let (release, released) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        let operation = client.shared.submit_recorded(
+            OperationKind::Settings,
+            move |_, _| {
+                released.recv().unwrap();
+                Ok((owned, SignalOnDrop(done)))
+            },
+            |_| RetainedValue::Done,
+        );
+        let id = operation.id().unwrap();
+        drop(operation);
+        release.send(()).unwrap();
+        completed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(peer.shared.operations.get(id).unwrap().state,
+            OperationState::Completed(result) if matches!(result.as_ref(), Ok(RetainedValue::Done))));
+        service.shutdown_blocking().unwrap();
+        drop((client, peer));
+        assert!(weak.upgrade().is_none());
+    }
+    #[test]
+    fn retained_core_error_and_observer_share_the_original_native_cause() {
+        let service = Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let operation = client.shared.submit_recorded(
+            OperationKind::Load,
+            |_, _| Err::<(), _>(crate::Error::InvalidInput("exact native cause".into()).into()),
+            |_| RetainedValue::Done,
+        );
+        let id = operation.id().unwrap();
+        let ControlError::Shared(observed) = operation.wait().unwrap_err() else {
+            panic!("shared original core error")
+        };
+        let OperationState::Completed(result) = client.shared.operations.get(id).unwrap().state
+        else {
+            panic!("retained terminal")
+        };
+        let Err(retained) = result.as_ref() else {
+            panic!("retained error")
+        };
+        assert!(Arc::ptr_eq(&observed, retained));
+        assert!(
+            matches!(retained.as_ref(), ControlError::Core(crate::Error::InvalidInput(message)) if message == "exact native cause")
+        );
+        service.shutdown_blocking().unwrap();
     }
 }

@@ -2,12 +2,11 @@
 use crate::{
     control::{ControlError, RegisteredModel},
     models::{ModelLoadRequest, ModelSnapshot},
-    run::{OutputPoll, OutputStream, ResponseEvent, TextControls},
     runtime::text::ServiceError,
-    service::{Operation, Result, Shared},
+    service::{Operation, OperationKind, Result, RetainedValue, Shared},
 };
 use std::{
-    future::{Future, poll_fn},
+    future::Future,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -24,6 +23,30 @@ mod pull;
 pub use pull::{PullBuilder, PullInput};
 mod native_load;
 use native_load::native_aliases;
+mod run;
+pub(crate) use run::RunCompletion;
+pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
+mod settings;
+pub use settings::{ConfigurationSnapshot, ConfigurationTarget, SettingChange, Settings};
+mod discovery;
+pub use crate::service::{CancelStatus, OperationId, OperationPage, OperationSnapshot};
+pub use discovery::{SourcePage, SourceQuery, SourceSnapshot, Sources};
+
+/// A borrowed view of this service's bounded management outcomes.
+pub struct Operations<'a> {
+    shared: &'a Shared,
+}
+impl Operations<'_> {
+    pub fn get(&self, id: OperationId) -> Result<OperationSnapshot> {
+        self.shared.operations.get(id)
+    }
+    pub fn list(&self, after: Option<OperationId>, limit: usize) -> Result<OperationPage> {
+        self.shared.operations.list(after, limit)
+    }
+    pub fn cancel(&self, id: OperationId) -> Result<CancelStatus> {
+        self.shared.operations.cancel(id)
+    }
+}
 
 #[derive(Clone)]
 pub struct Client {
@@ -32,6 +55,17 @@ pub struct Client {
 impl Client {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+    pub fn operations(&self) -> Operations<'_> {
+        Operations {
+            shared: &self.shared,
+        }
+    }
+    pub fn settings(&self, target: ConfigurationTarget) -> Settings {
+        Settings::new(self.clone(), target)
+    }
+    pub fn sources(&self, target: ConfigurationTarget) -> Sources {
+        Sources::new(self.clone(), target)
     }
     /// Cold builder. Existing local/cache bytes only; acquisition is explicit.
     pub fn load(&self, input: impl Into<LoadInput>) -> LoadBuilder {
@@ -44,10 +78,30 @@ impl Client {
     /// One atomic initial route-set load through the original catalog.
     pub fn load_routes(&self, request: ModelLoadRequest) -> Operation<Vec<ModelHandle>> {
         let client = self.clone();
-        self.shared.submit(move |runtime, _| {
-            runtime.control().load(request)?;
-            handles(&client)
-        })
+        self.shared.submit_recorded(
+            OperationKind::Load,
+            move |runtime, _| {
+                runtime.control().load(request)?;
+                handles(&client)
+            },
+            |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
+        )
+    }
+    /// Recover a live view from a retained exact registration reference.
+    pub fn model(&self, reference: ModelReference) -> Result<ModelHandle> {
+        if reference.service_id != self.shared.id {
+            return Err(ControlError::Service(ServiceError::new(
+                409,
+                "wrong_service",
+                "model belongs to another service",
+            )));
+        }
+        let model = ModelHandle {
+            client: self.clone(),
+            reference,
+        };
+        model.inspect()?;
+        Ok(model)
     }
     pub fn resolve(&self, alias: &str) -> Result<ModelHandle> {
         self.shared.require_open()?;
@@ -91,17 +145,21 @@ impl Client {
     }
     pub fn unload(&self, reference: ModelReference) -> Operation<()> {
         let service_id = self.shared.id;
-        self.shared.submit(move |runtime, _| {
-            if reference.service_id != service_id {
-                return Err(ControlError::Service(ServiceError::new(
-                    409,
-                    "wrong_service",
-                    "model belongs to another service",
-                )));
-            }
-            runtime.control().unload(reference.borrowed())?;
-            Ok(())
-        })
+        self.shared.submit_recorded(
+            OperationKind::Unload,
+            move |runtime, _| {
+                if reference.service_id != service_id {
+                    return Err(ControlError::Service(ServiceError::new(
+                        409,
+                        "wrong_service",
+                        "model belongs to another service",
+                    )));
+                }
+                runtime.control().unload(reference.borrowed())?;
+                Ok(())
+            },
+            |()| RetainedValue::Done,
+        )
     }
     #[cfg(feature = "serve")]
     pub fn serve(&self, model: &ModelHandle) -> ServeBuilder {
@@ -169,15 +227,7 @@ impl ModelHandle {
             })
     }
     pub fn run(&self, input: impl Into<String>) -> RunBuilder {
-        RunBuilder {
-            model: Some(self.clone()),
-            input: input.into(),
-            max_tokens: 256,
-            chat: true,
-            observe_tokens: false,
-            max_result_bytes: 16 * 1024 * 1024,
-            stream: None,
-        }
+        RunBuilder::new(self.clone(), input.into())
     }
 }
 pub enum LoadInput {
@@ -233,7 +283,7 @@ impl LoadBuilder {
     pub fn start(mut self) -> Operation<ModelHandle> {
         let input = self.input.take().expect("load builder consumed once");
         let client = self.client.clone();
-        self.client.shared.submit(move |runtime, cancel| {
+        self.client.shared.submit_recorded(OperationKind::Load, move |runtime, cancel| {
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             let input = match input {
                 LoadInput::Acquired(acquired) => {
@@ -288,7 +338,7 @@ impl LoadBuilder {
                 models.into_iter().next()
                     .ok_or_else(|| ControlError::Core(crate::Error::State("load published no model registration".into())))
             }
-        })
+        }, |model| RetainedValue::Models(vec![model.reference()]))
     }
     pub fn wait(self) -> Result<ModelHandle> {
         self.start().wait()
@@ -306,335 +356,5 @@ impl Future for LoadBuilder {
             self.pending = Some(builder.start());
         }
         Pin::new(self.pending.as_mut().expect("load operation")).poll(cx)
-    }
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UsageScope {
-    Model,
-    FinalStage,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Usage {
-    pub prompt_tokens: usize,
-    pub cached_prompt_tokens: usize,
-    pub completion_tokens: usize,
-    pub scope: UsageScope,
-}
-/// Caller-owned terminal data, bounded by the request's result byte budget.
-/// Retaining a result does not retain the execution receipt or model admission.
-#[derive(Clone, Debug)]
-pub struct RunResult {
-    output: Arc<String>,
-    pub request_id: Option<u64>,
-    pub model: ModelReference,
-    pub finish_reason: &'static str,
-    usage: Usage,
-}
-impl RunResult {
-    pub fn text(&self) -> &str {
-        &self.output
-    }
-    pub fn usage(&self) -> &Usage {
-        &self.usage
-    }
-}
-pub enum RunEvent {
-    Output(ResponseEvent),
-    Done(RunResult),
-}
-impl RunEvent {
-    pub fn text_delta(&self) -> Option<&str> {
-        match self {
-            Self::Output(ResponseEvent::Text(text) | ResponseEvent::TokenText { text, .. }) => {
-                Some(text)
-            }
-            _ => None,
-        }
-    }
-}
-#[must_use = "run builders are cold until awaited or streamed"]
-pub struct RunBuilder {
-    model: Option<ModelHandle>,
-    input: String,
-    max_tokens: usize,
-    chat: bool,
-    observe_tokens: bool,
-    max_result_bytes: usize,
-    stream: Option<RunStream>,
-}
-impl RunBuilder {
-    pub fn max_tokens(mut self, max_tokens: usize) -> Self {
-        self.max_tokens = max_tokens;
-        self
-    }
-    pub fn chat(mut self, chat: bool) -> Self {
-        self.chat = chat;
-        self
-    }
-    pub fn observe_tokens(mut self, observe: bool) -> Self {
-        self.observe_tokens = observe;
-        self
-    }
-    /// Complete native result budget; exceeding it returns an error without truncation.
-    pub fn max_result_bytes(mut self, bytes: usize) -> Self {
-        self.max_result_bytes = bytes;
-        self
-    }
-    fn submit(&mut self, streaming: bool) -> std::result::Result<RunStream, ServiceError> {
-        let model = self.model.take().expect("run builder consumed once");
-        model
-            .client
-            .shared
-            .require_open()
-            .map_err(|error| match error {
-                ControlError::Service(error) => error,
-                ControlError::Core(error) => ServiceError::from_core(500, "service_error", error),
-            })?;
-        if self.max_result_bytes == 0 {
-            return Err(ServiceError::new(
-                400,
-                "invalid_request",
-                "result budget must be positive",
-            ));
-        }
-        let max_output = self.max_tokens.try_into().map_err(|_| {
-            ServiceError::new(400, "invalid_request", "max_tokens must be positive")
-        })?;
-        let original = model.client.shared.runtime.control().invoke(
-            model.reference.borrowed(),
-            &self.input,
-            TextControls {
-                max_output,
-                chat: self.chat,
-                stream: streaming,
-                observe_tokens: self.observe_tokens,
-            },
-        )?;
-        let request_id = original.request_id();
-        Ok(RunStream {
-            original,
-            model: model.reference,
-            request_id,
-            max_result_bytes: self.max_result_bytes,
-            terminal: None,
-        })
-    }
-    pub async fn stream(mut self) -> std::result::Result<RunStream, ServiceError> {
-        self.submit(true)
-    }
-    pub fn wait(mut self) -> std::result::Result<RunResult, ServiceError> {
-        self.submit(false)?.wait()
-    }
-}
-impl Future for RunBuilder {
-    type Output = std::result::Result<RunResult, ServiceError>;
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.stream.is_none() {
-            match self.submit(false) {
-                Ok(stream) => self.stream = Some(stream),
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
-        self.stream.as_mut().expect("run stream").poll_result(cx)
-    }
-}
-pub struct RunStream {
-    original: Box<dyn OutputStream>,
-    model: ModelReference,
-    request_id: Option<u64>,
-    max_result_bytes: usize,
-    terminal: Option<std::result::Result<RunResult, ServiceError>>,
-}
-impl RunStream {
-    pub fn cancel(&mut self) -> crate::Result<()> {
-        self.original.cancel()
-    }
-    fn accept(&mut self, event: ResponseEvent) -> std::result::Result<RunEvent, ServiceError> {
-        match event {
-            ResponseEvent::Done {
-                output,
-                prompt_tokens,
-                cached_prompt_tokens,
-                completion_tokens,
-                finish_reason,
-            } => {
-                if output.len() > self.max_result_bytes {
-                    let error = ServiceError::new(
-                        413,
-                        "result_limit",
-                        "complete native output exceeds the selected result budget",
-                    );
-                    self.terminal = Some(Err(error.clone()));
-                    return Err(error);
-                }
-                let result = RunResult {
-                    output: Arc::new(output),
-                    request_id: self.request_id,
-                    model: self.model.clone(),
-                    finish_reason,
-                    usage: Usage {
-                        prompt_tokens,
-                        cached_prompt_tokens,
-                        completion_tokens,
-                        scope: UsageScope::Model,
-                    },
-                };
-                self.terminal = Some(Ok(result.clone()));
-                Ok(RunEvent::Done(result))
-            }
-            ResponseEvent::Error(error) => {
-                self.terminal = Some(Err(error.clone()));
-                Err(error)
-            }
-            event => Ok(RunEvent::Output(event)),
-        }
-    }
-    fn missing_terminal(&mut self) -> ServiceError {
-        let error = ServiceError::new(
-            500,
-            "worker_disconnected",
-            "output receipt ended without a terminal result",
-        );
-        self.terminal = Some(Err(error.clone()));
-        error
-    }
-    fn poll_event(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<RunEvent, ServiceError>>> {
-        if self.terminal.is_some() {
-            return Poll::Ready(None);
-        }
-        match self.original.poll_next_async(cx) {
-            Poll::Pending | Poll::Ready(Ok(OutputPoll::Pending)) => Poll::Pending,
-            Poll::Ready(Ok(OutputPoll::Event(event))) => Poll::Ready(Some(self.accept(event))),
-            Poll::Ready(Ok(OutputPoll::Finished)) => {
-                Poll::Ready(Some(Err(self.missing_terminal())))
-            }
-            Poll::Ready(Err(error)) => {
-                self.terminal = Some(Err(error.clone()));
-                Poll::Ready(Some(Err(error)))
-            }
-        }
-    }
-    fn poll_result(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<std::result::Result<RunResult, ServiceError>> {
-        for _ in 0..64 {
-            if let Some(result) = &self.terminal {
-                return Poll::Ready(result.clone());
-            }
-            match self.poll_event(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(_) => {}
-            }
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-    pub async fn try_next(&mut self) -> std::result::Result<Option<RunEvent>, ServiceError> {
-        poll_fn(|cx| self.poll_event(cx)).await.transpose()
-    }
-    pub async fn result(&mut self) -> std::result::Result<RunResult, ServiceError> {
-        poll_fn(|cx| self.poll_result(cx)).await
-    }
-    pub fn wait(mut self) -> std::result::Result<RunResult, ServiceError> {
-        loop {
-            if let Some(result) = &self.terminal {
-                return result.clone();
-            }
-            match self
-                .original
-                .poll_next(std::time::Duration::from_secs(30))?
-            {
-                OutputPoll::Pending => {}
-                OutputPoll::Event(event) => {
-                    self.accept(event)?;
-                }
-                OutputPoll::Finished => return Err(self.missing_terminal()),
-            }
-        }
-    }
-}
-impl futures_core::Stream for RunStream {
-    type Item = std::result::Result<RunEvent, ServiceError>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.poll_event(cx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    struct Terminal(Option<ResponseEvent>);
-    impl OutputStream for Terminal {
-        fn next(&mut self) -> crate::Result<Option<ResponseEvent>> {
-            Ok(self.0.take())
-        }
-        fn cancel(&mut self) -> crate::Result<()> {
-            Ok(())
-        }
-        fn poll_next(
-            &mut self,
-            _: std::time::Duration,
-        ) -> std::result::Result<OutputPoll, ServiceError> {
-            Ok(self
-                .0
-                .take()
-                .map(OutputPoll::Event)
-                .unwrap_or(OutputPoll::Finished))
-        }
-        fn poll_next_async(
-            &mut self,
-            _: &mut Context<'_>,
-        ) -> Poll<std::result::Result<OutputPoll, ServiceError>> {
-            Poll::Ready(self.poll_next(std::time::Duration::ZERO))
-        }
-    }
-    fn receipt(output: String, budget: usize) -> RunStream {
-        RunStream {
-            original: Box::new(Terminal(Some(ResponseEvent::Done {
-                output,
-                prompt_tokens: 3,
-                cached_prompt_tokens: 1,
-                completion_tokens: 7,
-                finish_reason: "length",
-            }))),
-            model: ModelReference {
-                alias: "test".into(),
-                registration_id: 5,
-                service_id: 1,
-            },
-            request_id: Some(41),
-            max_result_bytes: budget,
-            terminal: None,
-        }
-    }
-    #[test]
-    fn native_results_preserve_long_utf8_usage_and_length_finish() {
-        let text = "λ🦀".repeat(32768);
-        assert!(text.len() > 64 * 1024);
-        let result = receipt(text.clone(), text.len()).wait().unwrap();
-        assert_eq!(result.text(), text);
-        assert_eq!(result.request_id, Some(41));
-        assert_eq!(result.finish_reason, "length");
-        assert_eq!(
-            *result.usage(),
-            Usage {
-                prompt_tokens: 3,
-                cached_prompt_tokens: 1,
-                completion_tokens: 7,
-                scope: UsageScope::Model
-            }
-        );
-        let error = receipt(text, 64 * 1024).wait().unwrap_err();
-        assert_eq!(error.code, "result_limit");
-    }
-    #[test]
-    fn incomplete_receipt_cannot_become_a_successful_result() {
-        let mut stream = receipt(String::new(), 10);
-        stream.original = Box::new(Terminal(None));
-        assert_eq!(stream.wait().unwrap_err().code, "worker_disconnected");
     }
 }

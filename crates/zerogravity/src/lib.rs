@@ -18,7 +18,7 @@ pub mod configuration;
 pub mod control;
 pub mod loading;
 pub mod service;
-pub use client::{Client, ModelHandle, ModelReference, RunResult};
+pub use client::{Client, ModelHandle, ModelReference, RunHandle, RunResult};
 pub use service::{Service, ServiceBuilder};
 pub mod devices;
 pub mod diagnostics;

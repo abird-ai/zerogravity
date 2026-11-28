@@ -41,10 +41,10 @@ pub struct PullRequest {
     pub offline: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct AcquiredSource {
     snapshot: String,
-    receipt: acquisition::PullReceipt,
+    receipt: Arc<acquisition::PullReceipt>,
     cache: CacheOptions,
 }
 impl AcquiredSource {
@@ -60,8 +60,56 @@ impl AcquiredSource {
     pub fn receipt(&self) -> &acquisition::PullReceipt {
         &self.receipt
     }
-    pub fn into_receipt(self) -> acquisition::PullReceipt {
+    pub fn shared_receipt(&self) -> Arc<acquisition::PullReceipt> {
+        Arc::clone(&self.receipt)
+    }
+    /// Preserve the original receipt when this acquisition result is shared.
+    pub fn into_receipt(self) -> Arc<acquisition::PullReceipt> {
         self.receipt
+    }
+    /// Retained native metadata payload, independent of model weight bytes.
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        let manifest = self.receipt.manifest();
+        let source = manifest.source();
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(std::mem::size_of::<acquisition::PullReceipt>())
+            .saturating_add(self.snapshot.len())
+            .saturating_add(
+                self.cache
+                    .root
+                    .as_ref()
+                    .map_or(0, |root| root.as_os_str().len()),
+            )
+            .saturating_add(source.provider().len())
+            .saturating_add(source.repository().len())
+            .saturating_add(source.revision().len());
+        for entry in manifest.entries() {
+            bytes = bytes
+                .saturating_add(std::mem::size_of_val(entry))
+                .saturating_add(entry.path().len())
+                .saturating_add(entry.digest().len());
+        }
+        for file in self.receipt.files() {
+            bytes = bytes
+                .saturating_add(std::mem::size_of_val(file))
+                .saturating_add(file.path().len())
+                .saturating_add(file.digest().len())
+                .saturating_add(file.identity().len());
+        }
+        let snapshot = match self.receipt.outcome() {
+            CommitOutcome::Durable(snapshot)
+            | CommitOutcome::DurabilityUnknown { snapshot, .. } => snapshot,
+        };
+        bytes = bytes
+            .saturating_add(snapshot.digest().len())
+            .saturating_add(snapshot.reference().map_or(0, str::len))
+            .saturating_add(snapshot.by_name_warning().map_or(0, str::len));
+        for name in snapshot.by_name() {
+            bytes = bytes
+                .saturating_add(std::mem::size_of_val(name))
+                .saturating_add(name.len());
+        }
+        bytes
     }
 }
 
@@ -232,7 +280,7 @@ impl PullRequest {
         };
         Ok(AcquiredSource {
             snapshot,
-            receipt,
+            receipt: Arc::new(receipt),
             cache: acquired_cache,
         })
     }

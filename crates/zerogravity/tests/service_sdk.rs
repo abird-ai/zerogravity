@@ -93,18 +93,27 @@ fn embedded_load_run_stream_exact_http_and_joined_shutdown() {
         ));
         let service = Service::embedded().await.unwrap();
         let client = service.client();
-        let mut models = client
-            .load_routes(ModelLoadRequest::CpuText {
-                declared: vec![("sdk".into(), source.clone()), ("private".into(), source)],
-                config: TextConfig {
-                    max_context: 64,
-                    max_output: 3,
-                    host_mib: 8192,
-                    ..Default::default()
-                },
-            })
-            .await
-            .unwrap();
+        let loading = client.load_routes(ModelLoadRequest::CpuText {
+            declared: vec![("sdk".into(), source.clone()), ("private".into(), source)],
+            config: TextConfig {
+                max_context: 64,
+                max_output: 3,
+                host_mib: 8192,
+                ..Default::default()
+            },
+        });
+        let load_id = loading.id().expect("accepted load identity");
+        let mut models = loading.await.unwrap();
+        let record = client.operations().get(load_id).unwrap();
+        let zerogravity::service::OperationState::Completed(result) = record.state else {
+            panic!("load outcome was not retained");
+        };
+        let zerogravity::service::RetainedValue::Models(references) =
+            result.as_ref().as_ref().unwrap()
+        else {
+            panic!("load outcome must contain exact model references");
+        };
+        assert_eq!(references.len(), 2);
         let model = models.swap_remove(
             models
                 .iter()
@@ -138,6 +147,15 @@ fn embedded_load_run_stream_exact_http_and_joined_shutdown() {
         assert_eq!(streamed.usage(), answer.usage());
         assert_eq!(streamed.finish_reason, answer.finish_reason);
         assert_eq!(delivered, answer.text());
+        // No result future is polled while the collector drives this request.
+        let mut started = model
+            .run(input)
+            .chat(false)
+            .max_tokens(2)
+            .observe_tokens(true)
+            .start()
+            .await
+            .unwrap();
         let listener = client.serve(&model).await.unwrap();
         let address = listener.local_addr();
         assert!(
@@ -169,6 +187,11 @@ fn embedded_load_run_stream_exact_http_and_joined_shutdown() {
             response["usage"]["completion_tokens"],
             answer.usage().completion_tokens
         );
+        let collected = started.result().await.unwrap();
+        assert_eq!(collected.text(), answer.text());
+        assert_eq!(collected.usage(), answer.usage());
+        assert_eq!(collected.finish_reason, answer.finish_reason);
+        drop(started);
         let refused =
             serde_json::json!({ "model": "private", "prompt": input, "max_tokens": 2 }).to_string();
         assert_eq!(http(address, "/v1/completions", Some(&refused)).0, 404);

@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: initial PS-F1 embedded SDK/loading/listener/async receipt slice verified; remaining PS-F1 work open.
+Status: PS-F1 native service, retained outcomes, collectors and settings/discovery verified; frontend migration and full F1 exit remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -76,7 +76,7 @@ Documentation batch; no runtime implementation in this commit.
 - [x] Keep F1/F2/F3 bounded; common memory work and independent backend
   consumers follow that exit without MCP, optimizer or all-backend gates.
 
-### Embedded Service and original async receipts — this implementation commit
+### `70b575b1` — Embedded Service and original async receipts
 
 - [x] Coordinate extraction ownership and introduce embedded Service/cloneable
   Client, independently reaped management work, exact references and joined shutdown.
@@ -91,6 +91,24 @@ Documentation batch; no runtime implementation in this commit.
 
 This accepts the initial native unit only. Remaining PS-F1 work below stays open;
 no new GPU inference qualification, durable F2 or live F3 support is claimed.
+
+### Retained outcomes, foreground collectors and native settings/discovery — this implementation commit
+
+- [x] Retain scoped queued/running/terminal management outcomes independently of
+  observer polling, with count/known-byte/TTL bounds and explicit expiry.
+- [x] Recover exact model views from retained references; share native acquisition
+  receipts and typed metadata without retaining live Runtime/Client owners.
+- [x] Add one bounded wake-driven collector per Service and foreground RunHandle;
+  reserve capacity before submission, drain original receipts and join shutdown.
+- [x] Share native settings/source operations through original discovery and
+  optimistic ConfigFile publication; return exact published configuration bytes.
+- [x] Pass 60 focused native tests and strict Clippy with serve/acquisition, plus
+  actual cached Qwen await/stream/start/HTTP result equality and joined shutdown.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,684 Rust test
+  executions, zero failures, 114 explicit skips; release CLI, TUI/Web, installer
+  and script checks pass. No new GPU physical qualification is claimed.
+
+Full F1 acceptance, F2 durability and F3 live registration remain open.
 
 ## Uncommitted
 
@@ -119,31 +137,36 @@ Contract: [public SDK](API_AND_PROTOCOLS.md#3-public-sdk). Apply the shared
 and [proportionate validation](API_AND_PROTOCOLS.md#8-validation-without-process-overhead)
 rules throughout the implementation; each checkbox is part of the coherent unit.
 
-The initial native unit above is verified.
+The native units above are verified.
 
-Remaining F1 work includes retained queryable management outcomes after observer
-drop, RunHandle/start collectors, complete typed frontend Actions/log sinks and
-Client discovery/settings orchestration. The broader checkboxes below stay open;
-this slice is not full F1 acceptance or durable F2/live F3 support.
+The verified native units implement retained queryable management outcomes after
+observer drop, RunHandle/start collectors and Client discovery/settings
+orchestration. Remaining F1 work includes complete typed frontend Actions/log
+sinks and presentation/configuration selection migration. The unchecked items
+below gate full F1 acceptance.
 
 - [ ] Extract host plus shared configuration, accepted source discovery,
   source selection, explicit acquisition and resident preparation together;
   reuse existing discovery/configuration/cache authorities and keep UI glue local.
 - [ ] Give Service independent management supervision/reaping, operational
   event/sink ownership and reliable joined shutdown.
-- [ ] Provide Service owner and cloneable direct Client with exact source,
+- [x] Provide Service owner and cloneable direct Client with exact source,
   registration, operation, listener and client lifetimes.
-- [ ] Expose pull/load/run/stream/serve/inspect over original operations; preserve
+- [x] Expose pull/load/run/stream/serve/inspect over original operations; preserve
   effective settings, explicit acquisition and actionable native errors.
-- [ ] Use original committed outputs/usage/results with explicit usage scope;
+- [x] Use original committed outputs/usage/results with explicit usage scope;
   preserve reliable terminal cancellation/worker-loss outcomes and one drained
   receipt across run/stream/start modes, without bounded UI copies as results.
-- [ ] Provide wakeable async waits and a shared blocking driver without token
+- [x] Provide wakeable async waits and a shared blocking driver without token
   scheduling duplication, UI polling dependence or per-call async runtimes.
 - [ ] Migrate CLI/TUI/Web to the same service behavior; embedding installs no
   process-global logging, signals, socket or UI as an implicit side effect.
-- [ ] Complete the real embedded SDK → run/stream → shared serving → shutdown
+- [x] Complete the real embedded SDK → run/stream → shared serving → shutdown
   exit. Sequential live registration remains required in PS-F3.
+
+Model-scoped listener `/health` still includes the global admission catalog.
+Scope that observation alongside the remaining frontend migration; execution
+admission and `/v1/models` already use the exact exposed registration.
 
 ### PS-F2 — Programmable contracts, records and observation
 

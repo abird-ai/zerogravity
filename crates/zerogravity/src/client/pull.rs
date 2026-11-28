@@ -29,13 +29,17 @@ pub struct PullBuilder {
 impl PullBuilder {
     pub fn start(mut self) -> Operation<AcquiredSource> {
         let input = self.input.take().expect("pull builder consumed once");
-        self.client.shared.submit(move |runtime, cancel| {
-            let request = match input {
-                PullInput::Request(request) => *request,
-                PullInput::Catalog(target) => PullRequest::catalog(target)?,
-            };
-            Ok(request.execute(runtime, cancel)?)
-        })
+        self.client.shared.submit_recorded(
+            OperationKind::Pull,
+            move |runtime, cancel| {
+                let request = match input {
+                    PullInput::Request(request) => *request,
+                    PullInput::Catalog(target) => PullRequest::catalog(target)?,
+                };
+                Ok(request.execute(runtime, cancel)?)
+            },
+            |source| RetainedValue::Pulled(Arc::new(source.clone())),
+        )
     }
     pub fn wait(self) -> Result<AcquiredSource> {
         self.start().wait()

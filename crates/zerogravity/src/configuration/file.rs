@@ -74,6 +74,16 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Return the exact published observation without a racy filesystem reread.
+    /// Later external changes are refused by this observation's next edit.
+    pub(crate) fn replace_observed(&self, bytes: &[u8]) -> Result<Self> {
+        self.replace(bytes)?;
+        Ok(Self {
+            path: self.path.clone(),
+            original: Some(bytes.to_vec()),
+        })
+    }
+
     pub fn remove(&self) -> Result<()> {
         self.require_existing()?;
         let lock = lock_parent(self.path.parent().expect("absolute file parent"))?;

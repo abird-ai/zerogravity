@@ -87,11 +87,13 @@ wakeable original output receipts are implemented. Await/stream/blocking results
 retain native output/usage and terminal outcomes; foreground TUI/Web ownership
 uses Service. No listener/UI/global process hooks are implicit in embedding.
 
-PS-F1 remains open for bounded retained/queryable management outcomes after
-observer drop, RunHandle/start collectors, complete typed frontend Actions and
-operational log sinks, Client discovery/settings orchestration and the full
+The next native unit adds bounded queryable management outcomes after observer
+drop, shared RunHandle/start collectors and Client discovery/settings orchestration.
+Focused native tests/Clippy, the real cached-model await/stream/start/HTTP lifecycle
+and the complete isolated repository gate pass. PS-F1 remains open for complete typed
+frontend Actions, operational log sinks, configuration selection and the full
 working exit below. Both existing-source CPU SDK lifecycles and the complete
-assembled `scripts/check.sh` gate passed. This accepts the initial native unit;
+assembled `scripts/check.sh` gate passed for the initial unit at `70b575b1`;
 full F1 acceptance, durable F2/live F3 support and new GPU qualification remain
 outside this checkpoint.
 

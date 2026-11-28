@@ -3,7 +3,7 @@ use super::{Client, ModelHandle, ModelReference};
 use crate::{
     control::{ControlError, ServeBinding},
     runtime::text::ServiceError,
-    service::{Operation, Result},
+    service::{Operation, OperationKind, Result, RetainedValue},
     serving::{
         ServerBuilder, TextService,
         ingress::IngressLimits,
@@ -52,36 +52,43 @@ impl ServeBuilder {
     }
     pub fn start(self) -> Operation<ListenerHandle> {
         let client = self.client.clone();
-        self.client.shared.submit(move |runtime, _| {
-            if !self.same_service {
-                return Err(ControlError::Service(ServiceError::new(
-                    409,
-                    "wrong_service",
-                    "model belongs to another service",
-                )));
-            }
-            let scope = ExactModel {
-                runtime: runtime.clone(),
-                model: self.model.clone(),
-            };
-            scope.check(&self.model.alias)?;
-            let binding = runtime.control().start_serving_with(
-                ServerBuilder::from_service(Arc::new(scope)),
-                crate::control::ServeOptions {
-                    address: self.address,
-                    limits: self.limits,
-                    api_key: self.api_key,
-                    enable_per_request_metrics: false,
-                    enable_error_details: self.details,
-                    prefix_sharing_scope: None,
-                },
-            )?;
-            Ok(ListenerHandle {
-                client,
-                binding,
-                model: self.model,
-            })
-        })
+        self.client.shared.submit_recorded(
+            OperationKind::Serve,
+            move |runtime, _| {
+                if !self.same_service {
+                    return Err(ControlError::Service(ServiceError::new(
+                        409,
+                        "wrong_service",
+                        "model belongs to another service",
+                    )));
+                }
+                let scope = ExactModel {
+                    runtime: runtime.clone(),
+                    model: self.model.clone(),
+                };
+                scope.check(&self.model.alias)?;
+                let binding = runtime.control().start_serving_with(
+                    ServerBuilder::from_service(Arc::new(scope)),
+                    crate::control::ServeOptions {
+                        address: self.address,
+                        limits: self.limits,
+                        api_key: self.api_key,
+                        enable_per_request_metrics: false,
+                        enable_error_details: self.details,
+                        prefix_sharing_scope: None,
+                    },
+                )?;
+                Ok(ListenerHandle {
+                    client,
+                    binding,
+                    model: self.model,
+                })
+            },
+            |listener| RetainedValue::Listener {
+                binding: listener.binding,
+                model: listener.model.clone(),
+            },
+        )
     }
     pub async fn run(self) -> Result<ListenerHandle> {
         self.start().await
@@ -110,10 +117,14 @@ impl ListenerHandle {
     }
     pub fn stop(&self) -> Operation<()> {
         let generation = self.binding.generation;
-        self.client.shared.submit(move |runtime, _| {
-            runtime.control().stop_serving(generation)?;
-            Ok(())
-        })
+        self.client.shared.submit_recorded(
+            OperationKind::StopServing,
+            move |runtime, _| {
+                runtime.control().stop_serving(generation)?;
+                Ok(())
+            },
+            |()| RetainedValue::Done,
+        )
     }
 }
 struct ExactModel {

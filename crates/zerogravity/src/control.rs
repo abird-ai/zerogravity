@@ -178,14 +178,70 @@ pub enum ControlReply {
 pub enum ControlError {
     Core(Error),
     Service(ServiceError),
+    /// One original native failure shared by an observer and retained outcome.
+    Shared(std::sync::Arc<ControlError>),
 }
 impl ControlError {
+    /// Borrow the original typed failure through any retained observation.
+    pub fn original(&self) -> &Self {
+        let mut error = self;
+        while let Self::Shared(shared) = error {
+            error = shared;
+        }
+        error
+    }
+    pub fn into_service(self) -> ServiceError {
+        match self {
+            Self::Service(error) => error,
+            Self::Shared(error) if matches!(error.original(), Self::Service(_)) => {
+                let Self::Service(error) = error.original() else {
+                    unreachable!()
+                };
+                error.clone()
+            }
+            error => ServiceError::inference(error.into_core()),
+        }
+    }
     /// Preserve the native cause when a presentation returns the core error type.
     pub fn into_core(self) -> Error {
         match self {
             Self::Core(error) => error,
             Self::Service(error) => error.into_core(),
+            Self::Shared(error) => match std::sync::Arc::try_unwrap(error) {
+                Ok(error) => error.into_core(),
+                Err(shared) => match shared.original() {
+                    Self::Service(error) => error.clone().into_core(),
+                    Self::Core(error) => match error {
+                        Error::Malformed(message) => Error::Malformed(message.clone()),
+                        Error::InvalidInput(message) => Error::InvalidInput(message.clone()),
+                        Error::Unsupported(message) => Error::Unsupported(message.clone()),
+                        Error::Resource(limit) => Error::Resource(limit.clone()),
+                        Error::Limit(message) => Error::Limit(message.clone()),
+                        Error::State(message) => Error::State(message.clone()),
+                        Error::Io(error) => Error::Io(match error.raw_os_error() {
+                            Some(code) => std::io::Error::from_raw_os_error(code),
+                            None => std::io::Error::new(error.kind(), SharedIoCause(shared)),
+                        }),
+                    },
+                    Self::Shared(_) => unreachable!("original error is unwrapped"),
+                },
+            },
         }
+    }
+}
+#[derive(Debug)]
+struct SharedIoCause(std::sync::Arc<ControlError>);
+impl std::fmt::Display for SharedIoCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0.original() {
+            ControlError::Core(Error::Io(error)) => error.fmt(f),
+            error => error.fmt(f),
+        }
+    }
+}
+impl std::error::Error for SharedIoCause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.original())
     }
 }
 impl From<Error> for ControlError {
@@ -203,6 +259,7 @@ impl std::fmt::Display for ControlError {
         match self {
             Self::Core(error) => error.fmt(f),
             Self::Service(error) => error.fmt(f),
+            Self::Shared(error) => error.fmt(f),
         }
     }
 }
@@ -211,6 +268,7 @@ impl std::error::Error for ControlError {
         match self {
             Self::Core(error) => Some(error),
             Self::Service(error) => Some(error),
+            Self::Shared(error) => Some(error.as_ref()),
         }
     }
 }

@@ -99,13 +99,26 @@ pub fn sources(doc: &crate::configuration::ConfigDocument) -> Vec<Source> {
 /// Change the existing configuration document atomically. The caller supplies
 /// the observed file, so stale edits cannot overwrite another writer.
 pub fn replace(file: &crate::configuration::ConfigFile, entries: &[Source]) -> Result<()> {
+    replace_observed(file, entries).map(|_| ())
+}
+
+/// Same atomic publication, retaining its exact resulting observation.
+pub(crate) fn replace_observed(
+    file: &crate::configuration::ConfigFile,
+    entries: &[Source],
+) -> Result<crate::configuration::ConfigFile> {
     validate(entries)?;
     let yaml =
         serde_yaml::to_string(entries).map_err(|_| bad("cannot encode discovery sources"))?;
-    file.change(crate::configuration::Change::Set {
-        path: "sources",
-        yaml: &yaml,
-    })
+    let bytes = crate::configuration::changed(
+        file.path(),
+        file.bytes(),
+        crate::configuration::Change::Set {
+            path: "sources",
+            yaml: &yaml,
+        },
+    )?;
+    file.replace_observed(&bytes)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
