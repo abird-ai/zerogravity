@@ -11,6 +11,8 @@ license = "MIT"
 diagnostic-cpu-checkpoint = []
 state-checkpoint = []
 serde = ["dep:serde"]
+schemars = ["serde", "dep:schemars"]
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"], optional = true }
+schemars = { version = "1", optional = true }

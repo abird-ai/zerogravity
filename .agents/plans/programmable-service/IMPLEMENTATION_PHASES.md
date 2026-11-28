@@ -321,18 +321,21 @@ Keep responsibilities small:
 
 An outward MCP crate is an alternative if dependency size/build isolation justifies it; it depends on the facade, and the facade must not depend back on it. The optional-module design is sufficient initially. Native inference must build and run without MCP, Web or TUI dependencies enabled.
 
-Proposed SDK hosting API, delivered by PS-M:
+Current optional `mcp` hosting API for the restricted native authoring/control
+surface; `Server::new` is observation-only and `from_adapter` preserves explicit
+grants. Model/source/listener/settings/run projections remain additional M1 work:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;
 let client = service.client();
 
 // The same application owns the service and exposes it to agents.
-zerogravity::mcp::Server::new(client)
+let result = zerogravity::mcp::Server::new(client)
     .serve_stdio()
-    .await?;
-
-service.shutdown().await?;
+    .await;
+let shutdown = service.shutdown().await;
+result?;
+shutdown?;
 ```
 
 The same host accepts an attached Client once native attachment is implemented:
@@ -345,7 +348,12 @@ zerogravity::mcp::Server::new(client)
     .await?;
 ```
 
-These are target shapes, not current compiled examples. Real applications also join shutdown on error paths. MCP host closure releases its subscriptions/transport and its own request scopes; it does not unload service-owned models or stop an independently owned Service.
+Embedded hosting is implemented; the attached example remains an M2 target.
+Real applications also join shutdown on error paths; the `mcp_stdio` example does
+so. MCP host closure releases its transport/request scopes without unloading
+Service-owned models or stopping the independently owned Service. The current
+host uses rmcp's 2026-07-28 core and typed operation polling; HTTP, authorized
+resources/subscriptions and optional extensions retain their actual consumers.
 
 PS-F2 establishes the adapter-facing contracts; PS-F3 completes and qualifies their supported lifecycle behavior. PS-M implements protocol/transport behavior afterward. SDK-hostability is an architectural requirement from the start, not a requirement to finish MCP before backend work.
 

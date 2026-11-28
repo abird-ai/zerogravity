@@ -26,6 +26,7 @@ pub const MAX_PROGRAM_PARAMETER_RANK: usize = 8;
 /// and query kind; these indices are observations, never source authority.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct ProgramQuery {
     pub after: Option<usize>,
     pub limit: usize,

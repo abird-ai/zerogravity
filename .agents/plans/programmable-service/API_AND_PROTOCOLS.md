@@ -1175,17 +1175,58 @@ Reuse public owned request/result types for serde/schema generation where suitab
 
 Use optional official [rmcp](https://github.com/modelcontextprotocol/rust-sdk) with the current compatible supported release and minimal needed features, resolved normally in Cargo.lock. It supplies protocol framing/version handling and standard transports. Keep schemas close to the owned request/result types; handlers invoke Client. No CLI shelling, separate job store or per-kernel tool catalogue.
 
-Target hosting API; the initial F1 slice does not implement the MCP module:
+### Current SDK host
+
+The optional `mcp` feature implements `Server::new(Client)`,
+`Server::from_adapter(AdapterClient)`, `serve(read, write)` and `serve_stdio()`
+using official rmcp 3.12. `new` grants observation only. A trusted application
+supplies an explicitly restricted/scoped Client to enable authoring, preparation,
+activation or private details. Requests cannot change their grants or scope.
+The host uses the caller's Tokio runtime and advertises only MCP 2026-07-28;
+rmcp owns protocol discovery, version handling and standard newline framing.
+
+Current hosting API; always join the original Service after the host finishes:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;
-zerogravity::mcp::Server::new(service.client())
+let result = zerogravity::mcp::Server::new(service.client())
     .serve_stdio()
-    .await?;
-service.shutdown().await?;
+    .await;
+let shutdown = service.shutdown().await;
+result?;
+shutdown?;
 ```
 
-The same Server accepts an attached Client in M2. Closing the adapter releases its request scopes/subscriptions, not independently service-owned models or jobs.
+Current tools are `capabilities` (empty arguments), `query` (tagged native
+`adapter::Query`) and `command` (tagged native `adapter::Command`). Their schemas
+are generated from the same owned request types and filtered by fixed native
+grants/compiled capabilities. Results retain native tagged outcomes; domain
+failures return `{error: ErrorInfo}` with `isError`, while malformed arguments and
+unknown tools return protocol errors. Exact unsigned 64-bit inputs are decimal
+strings; page sizes/node indices remain numbers. All native full-width unsigned
+result values, including machine-width counts, are decimal strings; narrower
+numeric values remain numbers. Native Rust/serde persistence formats are unchanged.
+
+The current projection includes supported task/model/mapping authoring and
+inspection, preparation, activation/durable publication, recipe records, operation
+get/cancel/results, resource observations and bounded control pages. Trusted
+native code still supplies original imported programs and loaded model owners.
+General model/source/listener/settings/run adapters and MCP resources/subscriptions
+remain additional consumers. The host does not advertise them before they exist.
+
+`RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
+adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;
+MCP cancellation is separate from explicit operation cancellation. Input arguments
+and structured results are bounded to 4 MiB; frame limits include protocol overhead
+and text fallback. Sixteen pending requests bound dispatch. Cancellation without a response retains
+its slot and prevents ID reuse until connection closure; reconnecting clears those
+unresolved protocol slots without cancelling native work. Stalled writes/close have a
+five-second deadline; negotiation has a fifteen-second deadline. Limits are public
+constants, not inference or physical-memory admission guarantees.
+
+The same Server can accept an attached Client once M2 implements it. HTTP hosting,
+authorization and optional protocol extensions remain separate. The domain table
+below is the target vocabulary for those broader native capabilities.
 
 | MCP projection | Native surface |
 | --- | --- |

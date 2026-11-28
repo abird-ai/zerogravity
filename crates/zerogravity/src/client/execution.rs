@@ -25,6 +25,7 @@ use zerogravity_engine::executable::ExecutableBundle;
 /// Exact live preparation. A reference alone grants no source or execution access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct RegionReference {
     pub service_id: u64,
     pub preparation_id: u64,

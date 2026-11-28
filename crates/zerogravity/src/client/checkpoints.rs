@@ -9,6 +9,7 @@ use zerogravity_model_qwen35::{CommittedCheckpointMetadata, LoadedQwenModel};
 /// Exact Service-scoped metadata observation. No file or source authority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct CheckpointRef {
     pub service_id: u64,
     pub id: u64,

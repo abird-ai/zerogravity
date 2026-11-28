@@ -37,6 +37,7 @@ use std::{
 /// the original model; bindings name registrations without retaining them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct TaskDefinition {
     pub graph: Config,
     pub pipeline: String,
@@ -44,19 +45,27 @@ pub struct TaskDefinition {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct TaskBinding {
     pub model: String,
     pub reference: ModelReference,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 #[allow(clippy::large_enum_variant)] // Cold bounded patches preserve the existing owned API.
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum TaskEdit {
     Graph(PipelinePatch),
     Bindings(Vec<TaskBinding>),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct DraftRef {
     pub service_id: u64,
     pub id: u64,
@@ -75,6 +84,7 @@ impl DraftRef {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct RevisionRef {
     pub service_id: u64,
     pub id: u64,
@@ -118,6 +128,7 @@ impl Default for AuthoringLimits {
 /// loading a recipe never restores a registration or source permission.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct TaskRecipe {
     pub graph: Config,
     pub pipeline: String,

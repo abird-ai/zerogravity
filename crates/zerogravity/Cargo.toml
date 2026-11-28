@@ -12,6 +12,8 @@ license = "MIT"
 default = ["cpu", "model-qwen35", "text"]
 # Cold embedded server API; protocol execution migrates in Fabric F2.
 serve = ["dep:zerogravity-serving"]
+# SDK-hosted MCP projects the native restricted Client; execution stays independent.
+mcp = ["dep:rmcp", "dep:schemars", "dep:tokio", "zerogravity-core/schemars"]
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
 cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]
@@ -97,9 +99,14 @@ sha2 = "=0.10.9"
 # Restart-safe cold Service identities.
 getrandom = "0.3"
 futures-lite = { version = "=2.6.1", optional = true }
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"], optional = true }
+schemars = { version = "1", optional = true }
+tokio = { version = "1", default-features = false, features = ["io-util", "io-std", "rt", "sync", "time", "macros"], optional = true }
 
 [dev-dependencies]
 base64 = "=0.22.1"
+rmcp = { version = "3.12", default-features = false, features = ["client", "transport-async-rw"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "rt", "sync", "time", "macros"] }
 # Existing runtime observer; explicit diagnostics only, never an execution route.
 cubecl-runtime = { version = "=0.11.0", default-features = false, features = ["std"] }
 
@@ -216,6 +223,11 @@ required-features = ["qwen35-cuda-qualification"]
 name = "qwen35_cuda_lifecycle"
 path = "tests/qwen35_cuda_lifecycle.rs"
 required-features = ["qwen35-cuda-qualification", "zerogravity-gpu/hardware-abort-probe"]
+
+[[example]]
+name = "mcp_stdio"
+path = "examples/mcp_stdio.rs"
+required-features = ["mcp"]
 
 [[example]]
 name = "fabric_sdk"

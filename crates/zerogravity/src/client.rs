@@ -380,6 +380,8 @@ fn handles(client: &Client) -> Result<Vec<ModelHandle>> {
 }
 /// Exact process-local registration; an alias alone is never an execution permit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ModelReference {
     pub alias: String,
     pub registration_id: u64,

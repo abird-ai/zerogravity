@@ -19,6 +19,8 @@ pub mod client;
 pub mod configuration;
 pub mod control;
 pub mod loading;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod service;
 pub use client::{Client, ModelHandle, ModelReference, RunHandle, RunResult};
 pub use service::{Service, ServiceBuilder};

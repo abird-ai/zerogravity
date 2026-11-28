@@ -57,6 +57,8 @@ impl Drafts<'_> {
 
 /// Names one live preparation. Copying it does not retain or recreate an owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct TaskReference {
     pub service_id: u64,
     pub preparation_id: u64,
@@ -78,6 +80,7 @@ pub struct TaskSnapshot {
 /// Exact future-request binding generation in one Service.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct TaskBindingReference {
     pub service_id: u64,
     pub name: String,

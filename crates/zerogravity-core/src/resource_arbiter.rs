@@ -23,6 +23,8 @@ pub use host_workspace::HostWorkspace;
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct PhysicalDeviceKey {
     /// Explicit backend/service namespace; must correspond to one physical
     /// resource domain, not merely a model name.

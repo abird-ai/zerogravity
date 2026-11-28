@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. Initial SDK-hosted MCP projects the existing restricted native contracts; remaining M1 adapters and M2 attachment stay open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -602,7 +602,7 @@ Guarded prepared-task activation, durable activation publication/reconciliation
 and the remaining F3 integration exit stay open. This unit introduces no second
 scheduler, registry, resource authority or activation journal.
 
-### Guarded task activation and common foundation exit — this implementation commit
+### `7e04d55c` — Guarded task activation and common foundation exit
 
 - [x] Publish/retire exact prepared serial-task bindings with optimistic generations
   in the original bounded registry. Retain tombstones; protect active preparations
@@ -636,6 +636,38 @@ Reuse the unchanged physical CUDA shared-reader/selective-retirement check from
 above accept the bounded common PS-F1/F2/F3 exit. Ready backend, adapter and
 capability lanes can proceed independently. Generalized continuation, submitted
 GPU recovery and live policy transitions remain with their actual consumers.
+
+### SDK-hosted MCP over the native restricted Client — this implementation commit
+
+- [x] Add optional `mcp` with official rmcp 3.12 and minimal stdio/byte-stream
+  features. `Server::new(Client)` is observation-only; `from_adapter` uses the
+  trusted embedder's fixed grants and command scope. Service ownership stays native.
+- [x] Project the complete current restricted authoring/inspection surface through
+  `capabilities`, `query` and `command`; reuse canonical request types and optional
+  generated schemas. Discovery filters native variants by grants and compiled scope.
+- [x] Encode full-width unsigned references/results as exact decimal strings;
+  keep bounded input options numeric and reject unknown command/reference fields.
+- [x] Bound frames, arguments, results and pending requests; bound stalled writes
+  and joined closure. MCP disconnect/cancellation never implicitly cancels accepted
+  Service operations. Explicit native operation cancellation retains its grants.
+- [x] Pass 124 native/schema unit tests (six explicit skips), both rmcp client
+  integration scenarios and strict minimal-MCP Clippy. Qualify current discovery,
+  native authoring/operation continuity, grant/refusal/exact-integer behavior,
+  argument/result/frame bounds and joined stalled-writer shutdown.
+- [x] Pass the actual cached Qwen 0.8B CPU lifecycle (35.98 s): MCP task
+  preparation/activation, reconnect continuity, exact native text/token counts
+  with final-stage usage scope, deactivation and original model retirement.
+  The fixture acquires no weights.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (1,454.78 s): 2,824 Rust test executions, zero failures and 123 explicit skips
+  across 339 suites, including CPU and minimal MCP coverage. Release CLI,
+  actual TUI/Web, operational logs, installer and script checks pass. Full
+  stdout/stderr and successful joined completion were inspected.
+
+This accepts the existing restricted native surface only. General model/source/
+listener/settings/run adapters, MCP HTTP authorization/resources/subscriptions and
+native attachment remain with their concrete M1/M2 consumers. No new mathematical,
+backend, source, StateRoot or physical resource path is introduced.
 
 ## Uncommitted
 
@@ -798,14 +830,19 @@ and [native attachment](API_AND_PROTOCOLS.md#6-native-attachment-protocol-m2).
 Use optional rmcp and existing HTTP/async/serde libraries; no custom framing or
 CLI-private SDK. M1/M2 remain independent over the native foundation.
 
-- [ ] M1: implement optional MCP host directly over Client, usable by embedded
-  SDK applications without CLI/daemon dependency.
-- [ ] M1: expose supported capabilities, model/control/authoring/inspect operations,
-  resource inspection/policy/settings/maintenance, operation get/cancel/results
-  and bounded observations with native grants. Missing memory/tier capabilities
-  do not block MCP on already supported operations.
-- [ ] M1: negotiate supported core/extension features; ordinary polling works
-  without optional Tasks/Events support.
+- [x] M1: implement optional stdio/byte-stream MCP host directly over Client,
+  usable by embedded SDK applications without CLI/daemon dependency.
+- [x] M1: expose current restricted native capabilities, task/model/mapping
+  authoring and inspection, task activation/durability, resource observations,
+  operation get/cancel/results and bounded control pages with original grants.
+- [ ] M1: extend the owned native adapter to actual model/source/listener/settings/
+  maintenance and bounded run operations, then project them through MCP. Live
+  policy and missing memory/tier capabilities retain their actual consumers.
+- [ ] M1: add authorized MCP resources and supported notifications/HTTP hosting
+  with their actual access/lifetime contracts; stdio needs no HTTP auth framework.
+- [x] M1: advertise the current supported 2026-07-28 core through rmcp; native
+  operation polling needs no optional Tasks/Events. Add extensions only with an
+  actual consumer; no legacy compatibility is advertised by this host.
 - [ ] M2: implement authenticated versioned native endpoint/Client transport,
   exact service epoch/identity and bounded subscriptions. Keep decoded event
   schemas independent of the receiving build's execution features: move pure

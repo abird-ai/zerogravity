@@ -20,6 +20,7 @@ pub enum ShapeMissPolicy {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum ExecutionMode {
     Portable,
     Native,
@@ -36,6 +37,7 @@ pub enum ExecutionMode {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum CompiledProvider {
     Migraphx,
     TensorRt,
@@ -54,6 +56,8 @@ pub struct SelectionPolicy {
 /// Selected physical mode description; not evidence, a state bridge or Ready.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct SelectedMode {
     pub provider: ProviderKind,
     pub mode: ExecutionMode,

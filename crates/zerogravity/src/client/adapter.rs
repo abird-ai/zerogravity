@@ -240,6 +240,7 @@ pub enum DurableCommand {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum Query {
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
@@ -469,6 +470,7 @@ pub enum QueryResult {
 /// Recipe-save and keyed mapping preparation commands replay scoped keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum Command {
     #[cfg(all(feature = "cache", target_os = "linux"))]
     CreateMappingDraft {
