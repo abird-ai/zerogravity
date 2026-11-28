@@ -20,7 +20,6 @@ use zerogravity::configuration::ConfigFile;
 use zerogravity::{
     Error, Result, Runtime,
     configuration::{self as cfg, ConfigDocument},
-    control::ServeSummary,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -174,35 +173,25 @@ impl Selection {
     }
 }
 
-pub(crate) fn runtime() -> Result<Runtime> {
-    Runtime::builder()
-        .limits(zerogravity::runtime::SchedulerLimits {
-            max_active: 32 * zerogravity::runtime::text::MAX_ACTIVE_PER_WORKER,
-            max_queued: None,
-            ..Default::default()
-        })
-        .build()
+fn runtime_builder() -> zerogravity::RuntimeBuilder {
+    Runtime::builder().limits(zerogravity::runtime::SchedulerLimits {
+        max_active: 32 * zerogravity::runtime::text::MAX_ACTIVE_PER_WORKER,
+        max_queued: None,
+        ..Default::default()
+    })
 }
 
-/// Foreground process exit, not a client navigation operation. The worker is
-/// joined by the caller first; no concurrent start/stop remains in this UI.
-pub(crate) fn retire(runtime: &Runtime) -> Result<()> {
-    #[cfg(feature = "serve")]
-    let stopped = (|| match runtime.control().serving()? {
-        ServeSummary::Listening { binding, .. } | ServeSummary::Finished { binding } => {
-            runtime.control().stop_serving(binding.generation)
-        }
-        ServeSummary::Idle | ServeSummary::Unavailable => Ok(()),
-        ServeSummary::Transitioning => {
-            Err(Error::State("Listener transition still in progress".into()))
-        }
-    })();
-    #[cfg(not(feature = "serve"))]
-    let stopped = {
-        let _ = ServeSummary::Unavailable;
-        Ok(())
-    };
-    combine(stopped, runtime.shutdown())
+/// The foreground application owns the Service; native and Web views borrow it.
+pub(crate) fn service() -> Result<zerogravity::Service> {
+    zerogravity::Service::builder()
+        .runtime_builder(runtime_builder())
+        .build_blocking()
+        .map_err(zerogravity::control::ControlError::into_core)
+}
+
+#[cfg(all(test, feature = "tui", feature = "web"))]
+pub(crate) fn runtime() -> Result<Runtime> {
+    runtime_builder().build()
 }
 
 pub(crate) fn combine(primary: Result<()>, cleanup: Result<()>) -> Result<()> {

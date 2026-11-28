@@ -575,6 +575,35 @@ impl Runtime {
             )
         })
     }
+    /// Admission and exact-registration validation share the lifecycle lock.
+    pub fn request_registered_semantic_ingress(
+        &self,
+        request: crate::router::SemanticRequest,
+        registration_id: u64,
+        ingress: Vec<crate::router::pending::ServingCharge>,
+        sharing: Option<crate::state_cache::PrefixSharingScope>,
+    ) -> std::result::Result<RequestEvents, ServiceError> {
+        self.with_text_router(|router| {
+            if router
+                .registration(&request.model)
+                .is_none_or(|owner| owner.id != registration_id)
+            {
+                return Err(ServiceError::new(
+                    409,
+                    "stale_registration",
+                    "selected model registration is no longer ready",
+                ));
+            }
+            request.validate_input(self.inner.limits.max_input_bytes)?;
+            router.request_with(
+                request,
+                Some(ingress),
+                sharing,
+                self.inner.limits.max_input_bytes,
+            )
+        })
+    }
+
     pub fn invalidate_prefix_scope(
         &self,
         sharing: crate::state_cache::PrefixSharingScope,

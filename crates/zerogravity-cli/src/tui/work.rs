@@ -2,7 +2,7 @@
 //! actual worker, cancellation, output and terminal result.
 use super::{library::Key, settings};
 pub(super) use crate::control_host::work::{Completed, Owner, Prompt, Request, Response};
-pub(super) use crate::control_host::{Document, combine, retire};
+pub(super) use crate::control_host::{Document, combine};
 
 impl Request {
     fn detail_key(&self) -> Option<Key> {

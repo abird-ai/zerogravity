@@ -3,7 +3,9 @@
 use crate::{
     Error, Result, Runtime,
     model_instance::ModelInstance,
-    output::{OutputPoll, OutputStream, ResponseEvent, next_blocking, poll_event},
+    output::{
+        OutputPoll, OutputStream, ResponseEvent, next_blocking, poll_event, poll_event_async,
+    },
     request::{TaskTarget, TextControls, TextTask},
     router::{
         RegisteredOwner, RequestEvents, Router, ServiceError,
@@ -11,7 +13,12 @@ use crate::{
     },
     runtime::{service_error, submit_text, task_error},
 };
-use std::{borrow::Cow, num::NonZeroUsize, sync::Arc};
+use std::{
+    borrow::Cow,
+    num::NonZeroUsize,
+    sync::Arc,
+    task::{Context, Poll},
+};
 use zerogravity_core::{
     identity::SourceIdentity,
     pipeline::{Config, ModelInstance as DeclaredModel, PipelineNode},
@@ -237,6 +244,7 @@ pub(crate) fn submit_pipeline(
         runtime: runtime.clone(),
         stage: 0,
         finished: false,
+        cancel_requested: false,
         controls,
         _charge: charge,
     }))
@@ -291,6 +299,7 @@ struct LanguageStream {
     runtime: Runtime,
     stage: usize,
     finished: bool,
+    cancel_requested: bool,
     controls: TextControls,
     _charge: ServingCharge,
 }
@@ -322,22 +331,12 @@ impl LanguageStream {
         Ok(())
     }
 }
-impl OutputStream for LanguageStream {
-    fn next(&mut self) -> Result<Option<ResponseEvent>> {
-        next_blocking(self)
-    }
-    fn poll_next(
+impl LanguageStream {
+    fn consume(
         &mut self,
-        timeout: std::time::Duration,
+        poll: std::result::Result<OutputPoll, ServiceError>,
     ) -> std::result::Result<OutputPoll, ServiceError> {
-        if self.finished {
-            return Ok(OutputPoll::Finished);
-        }
-        let Some(active) = self.active.as_ref() else {
-            self.finished = true;
-            return Ok(OutputPoll::Finished);
-        };
-        let event = match poll_event(active, timeout) {
+        let event = match poll {
             Ok(OutputPoll::Event(event)) => event,
             Ok(other) => return Ok(other),
             Err(error) => {
@@ -349,6 +348,14 @@ impl OutputStream for LanguageStream {
         let intermediate = self.stage + 1 < self.plan.stages().len();
         match event {
             ResponseEvent::Done { output, .. } if intermediate => {
+                if self.cancel_requested {
+                    self.finished = true;
+                    return Ok(OutputPoll::Event(ResponseEvent::Error(ServiceError::new(
+                        499,
+                        "cancelled",
+                        "pipeline cancelled before its next stage",
+                    ))));
+                }
                 if let Err(error) = self.advance(output) {
                     self.finished = true;
                     return Err(error);
@@ -357,7 +364,6 @@ impl OutputStream for LanguageStream {
             }
             event => {
                 if matches!(event, ResponseEvent::Done { .. } | ResponseEvent::Error(_)) {
-                    // Keep terminal transport through consumer stream lifetime.
                     self.finished = true;
                 } else if intermediate {
                     self.active.take();
@@ -372,12 +378,63 @@ impl OutputStream for LanguageStream {
             }
         }
     }
+}
+impl OutputStream for LanguageStream {
+    fn next(&mut self) -> Result<Option<ResponseEvent>> {
+        next_blocking(self)
+    }
+    fn request_id(&self) -> Option<u64> {
+        self.active.as_ref().map(|events| events.id)
+    }
+    fn poll_next(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> std::result::Result<OutputPoll, ServiceError> {
+        if self.finished {
+            return Ok(OutputPoll::Finished);
+        }
+        let Some(active) = self.active.as_ref() else {
+            self.finished = true;
+            return Err(ServiceError::new(
+                500,
+                "pipeline_output",
+                "pipeline lost its active receipt",
+            ));
+        };
+        let result = poll_event(active, timeout);
+        self.consume(result)
+    }
+    fn poll_next_async(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<std::result::Result<OutputPoll, ServiceError>> {
+        loop {
+            if self.finished {
+                return Poll::Ready(Ok(OutputPoll::Finished));
+            }
+            let Some(active) = self.active.as_ref() else {
+                self.finished = true;
+                return Poll::Ready(Err(ServiceError::new(
+                    500,
+                    "pipeline_output",
+                    "pipeline lost its active receipt",
+                )));
+            };
+            let result = std::task::ready!(poll_event_async(active, cx));
+            match self.consume(result) {
+                // A completed intermediate stage has submitted its successor;
+                // register on that original receiver before returning Pending.
+                Ok(OutputPoll::Pending) => continue,
+                result => return Poll::Ready(result),
+            }
+        }
+    }
     fn cancel(&mut self) -> Result<()> {
         if !self.finished {
+            self.cancel_requested = true;
             if let Some(active) = &self.active {
                 active.cancel();
             }
-            self.finished = true;
         }
         Ok(())
     }

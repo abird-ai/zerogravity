@@ -578,7 +578,11 @@ pub(super) fn acquire_for_run(
     }
 }
 
-#[cfg(feature = "model-qwen35")]
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "text",
+    any(feature = "cuda", feature = "hip")
+))]
 fn transfer_recipe(
     operation: zerogravity::control::DownloadOperation<'_>,
     hub: &zerogravity::artifacts::HubPull<'_>,

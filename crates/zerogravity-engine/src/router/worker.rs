@@ -342,13 +342,17 @@ fn missing_observation() -> ServiceError {
         "committed packet has no publication observation",
     )
 }
+fn terminal_error(events: &event_channel::mpsc::SyncSender<ResponseEvent>, error: ServiceError) {
+    events.fail_terminal(ResponseEvent::Error(error));
+}
+
 pub fn fail<A: Executor>(row: &Active<A>, stats: &WorkStats, error: ServiceError) {
     if error.status == 499 && error.code == "cancelled" {
         stats.cancelled.fetch_add(1, Ordering::Relaxed);
     } else {
         stats.failed.fetch_add(1, Ordering::Relaxed);
     }
-    let _ = row.errors.try_send(ResponseEvent::Error(error));
+    terminal_error(&row.errors, error);
 }
 fn eligible<A: Executor>(
     mut row: Active<A>,
@@ -356,6 +360,7 @@ fn eligible<A: Executor>(
     stats: &WorkStats,
 ) -> Option<Active<A>> {
     if row.cancelled.load(Ordering::Acquire) {
+        terminal_error(&row.errors, super::dispatch::cancelled_error());
         stats.cancelled.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -394,6 +399,7 @@ pub fn advance_single<A: Executor>(
 ) {
     let mut row = if matches!(row.policy, WorkPolicy::Sequential) {
         if row.cancelled.load(Ordering::Acquire) {
+            terminal_error(&row.errors, super::dispatch::cancelled_error());
             stats.cancelled.fetch_add(1, Ordering::Relaxed);
             return;
         }
@@ -408,6 +414,7 @@ pub fn advance_single<A: Executor>(
     match row.step(stats) {
         Ok(Progress::Parked) => active.push_back(row),
         Ok(Progress::Cancelled) => {
+            terminal_error(&row.errors, super::dispatch::cancelled_error());
             stats.cancelled.fetch_add(1, Ordering::Relaxed);
         }
         Ok(progress) => {
@@ -466,6 +473,7 @@ fn run<A: Executor>(
         if matches!(config.policy, WorkPolicy::Waves(_)) {
             active.retain(|row| {
                 if row.cancelled.load(Ordering::Acquire) {
+                    terminal_error(&row.errors, super::dispatch::cancelled_error());
                     stats.cancelled.fetch_add(1, Ordering::Relaxed);
                     false
                 } else {
@@ -504,6 +512,7 @@ fn run<A: Executor>(
                     }
                 };
                 if job.cancelled.load(Ordering::Acquire) {
+                    terminal_error(&job.events, super::dispatch::cancelled_error());
                     stats.cancelled.fetch_add(1, Ordering::Relaxed);
                     continue;
                 }
@@ -535,7 +544,7 @@ fn run<A: Executor>(
                         } else {
                             stats.failed.fetch_add(1, Ordering::Relaxed);
                         }
-                        let _ = errors.try_send(ResponseEvent::Error(error));
+                        terminal_error(&errors, error);
                     }
                 }
             }
@@ -669,7 +678,7 @@ pub fn advance_round<A: Executor>(
                 .fetch_add(admitted.len() as u64, Ordering::Relaxed);
             for index in wave.indices {
                 if let Some(row) = pending[index].take() {
-                    let _ = row.errors.try_send(ResponseEvent::Error(error.clone()));
+                    terminal_error(&row.errors, error.clone());
                 }
             }
             continue;

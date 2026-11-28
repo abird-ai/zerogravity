@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: UX-11D accepted; provider discovery landed; foundation API/protocol contracts specified; implementation not started.
+Status: initial PS-F1 embedded SDK/loading/listener/async receipt slice verified; remaining PS-F1 work open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -19,7 +19,7 @@ backend-specific work stays in its existing owning plans.
 
 ### `d8b55472` — Programmable stack design and developer README
 
-Documentation batch; runtime implementation has not started.
+Documentation batch; no runtime implementation in this commit.
 
 - [x] Inspect original service/control/host, source preparation, SDK, semantic
   program, state/resource/capture and persistence boundaries.
@@ -65,7 +65,7 @@ Documentation batch; runtime implementation has not started.
   browse/repository pages/cursors and existing qualification. Broader discovery
   adapters remain independent; acquisition/eligibility retain original owners.
 
-### Resource scheduling, paging and cache integration — this documentation commit
+### `a0307523` — Resource scheduling, paging and cache integration
 
 - [x] Reconcile the new memory/serving design with native Service/SDK/MCP:
   one resource facade, existing configuration/operation/continuation owners.
@@ -76,6 +76,22 @@ Documentation batch; runtime implementation has not started.
 - [x] Keep F1/F2/F3 bounded; common memory work and independent backend
   consumers follow that exit without MCP, optimizer or all-backend gates.
 
+### Embedded Service and original async receipts — this implementation commit
+
+- [x] Coordinate extraction ownership and introduce embedded Service/cloneable
+  Client, independently reaped management work, exact references and joined shutdown.
+- [x] Share canonical cold source selection, explicit pull and original preparation
+  with CLI consumers; retain native source/receipt/cache context and refusal policy.
+- [x] Return complete original output/usage through await/stream/blocking views;
+  retain drainable cancellation, worker-loss wakeups and ordered UTF-8/terminal delivery.
+- [x] Reuse the original control-owned exact model listener and generation checks;
+  TUI/Web foreground lifetime now uses Service. Join outside the control slot lock.
+- [x] Pass both existing-source CPU SDK lifecycles and the complete isolated
+  `scripts/check.sh` gate, including release CLI, TUI/Web and shutdown checks.
+
+This accepts the initial native unit only. Remaining PS-F1 work below stays open;
+no new GPU inference qualification, durable F2 or live F3 support is claimed.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -84,14 +100,7 @@ Documentation batch; runtime implementation has not started.
   execution capabilities are qualified; remaining package/Web/About metadata
   proposals are separate from the applied README and diagram.
 
-**PS-F1 entry — API/protocol contracts prepared (28 Nov):**
-
-- [ ] Coordinate current control/preparation/lifecycle file ownership before
-  extraction; read the latest source and retain the ongoing GPU lifetime fixes.
-  Reuse applicable owner checks without another provider/backend matrix or a
-  historical source freeze.
-
-Start with current AGENTS.md, CURRENT_HANDOFF, this checklist, service design
+Start with current AGENTS.md, this checklist, service design
 §§2–4 and 12–14, the [API contract](API_AND_PROTOCOLS.md), and the linked PS-F1
 entry. The provider design and acceptance remain in [model acquisition](../model-acquisition/TODO.md) and
 [CLI source discovery](../cli-ux/NEXT_ITERATION_CLI_UX_AND_MODEL_LIFECYCLE.md).
@@ -99,9 +108,9 @@ Source-provider definitions already live in the SDK facade. Reuse them and
 move their orchestration into Service; retain execution-provider contracts
 in their original layer. No separate provider registry or UI-private SDK.
 
-This preparation changes plans only. All PS-F1 implementation items remain
-open; the next implementation unit is embedded Service/Client plus the
-migrated frontends and actual load/run/stream/serve/shutdown acceptance.
+The initial implementation is recorded above. PS-F1 remains open for the
+remaining native surfaces and frontend migrations below; PS-F2/F3 and backend
+parity are unchanged.
 
 ### PS-F1 — Reusable Service and simple SDK
 
@@ -109,6 +118,13 @@ Contract: [public SDK](API_AND_PROTOCOLS.md#3-public-sdk). Apply the shared
 [Rust reuse/performance](API_AND_PROTOCOLS.md#2-rust-design-and-library-reuse)
 and [proportionate validation](API_AND_PROTOCOLS.md#8-validation-without-process-overhead)
 rules throughout the implementation; each checkbox is part of the coherent unit.
+
+The initial native unit above is verified.
+
+Remaining F1 work includes retained queryable management outcomes after observer
+drop, RunHandle/start collectors, complete typed frontend Actions/log sinks and
+Client discovery/settings orchestration. The broader checkboxes below stay open;
+this slice is not full F1 acceptance or durable F2/live F3 support.
 
 - [ ] Extract host plus shared configuration, accepted source discovery,
   source selection, explicit acquisition and resident preparation together;
@@ -320,6 +336,16 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   replacement unless a real supported extension ABI exists.
 
 ## Tests and verification
+
+The existing authorized local Qwen 0.8B source passed both embedded SDK checks:
+ordinary local-path load/run/joined shutdown, and atomic route-set load → native
+run/stream → exact same-registration HTTP output/usage → joined shutdown. The
+latter also rejects a hidden alias and cross-Service reference; no download.
+The complete isolated `scripts/check.sh` gate passed on the assembled source,
+including strict Clippy, CPU/feature tests, acquisition fixtures, portable release
+CLI, TUI/Web interaction, installer integrity and joined shutdown. Final no-UI
+CUDA CLI Clippy also passed. This verifies the initial unit, not the full F1 exit.
+Existing backend evidence retains its original scope; no new physical GPU claim.
 
 The initial README update passed link/anchor, Markdown, SVG and visual checks.
 The release-focused follow-up replaces checkout-relative commands with the

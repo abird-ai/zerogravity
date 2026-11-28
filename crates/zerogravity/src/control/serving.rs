@@ -28,15 +28,30 @@ pub(super) struct ServeState {
 #[derive(Default)]
 struct Slot {
     generation: u64,
+    transitioning: bool,
     server: Option<(ServeBinding, ServerHandle)>,
+}
+
+/// Keep the transition visible while transport work runs outside the slot lock.
+struct Transition<'a>(&'a ServeState);
+impl Drop for Transition<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.0.slot.lock() {
+            slot.transitioning = false;
+        }
+    }
 }
 
 impl ServeState {
     fn change(&self) -> Result<MutexGuard<'_, Slot>> {
-        self.slot.try_lock().map_err(|error| match error {
+        let slot = self.slot.try_lock().map_err(|error| match error {
             TryLockError::WouldBlock => Error::State("serving transition in progress".into()),
             TryLockError::Poisoned(_) => Error::State("serving control lock poisoned".into()),
-        })
+        })?;
+        if slot.transitioning {
+            return Err(Error::State("serving transition in progress".into()));
+        }
+        Ok(slot)
     }
     pub(super) fn observe(&self) -> Result<ServeSummary> {
         let slot = match self.slot.try_lock() {
@@ -46,6 +61,9 @@ impl ServeState {
                 return Err(Error::State("serving control lock poisoned".into()));
             }
         };
+        if slot.transitioning {
+            return Ok(ServeSummary::Transitioning);
+        }
         Ok(match &slot.server {
             None => ServeSummary::Idle,
             Some((binding, handle)) if handle.is_finished() => {
@@ -68,21 +86,33 @@ impl ControlPlane<'_> {
     /// The slot excludes concurrent start/stop; snapshots report a transition
     /// without blocking on the original transport admission or thread join.
     pub fn start_serving(&self, options: ServeOptions) -> Result<ServeBinding> {
+        self.start_serving_with(self.runtime.server(), options)
+    }
+
+    /// The same listener owner can expose an exact native model view.
+    pub(crate) fn start_serving_with(
+        &self,
+        builder: crate::serving::ServerBuilder,
+        options: ServeOptions,
+    ) -> Result<ServeBinding> {
         let result = (|| {
-            let mut slot = self.state.serving.change()?;
-            if slot.server.is_some() {
-                return Err(Error::State(
-                    "control-owned inference server already exists; stop it first".into(),
-                ));
-            }
-            let generation = slot
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| Error::Limit("serving generation exhausted".into()))?;
+            let generation = {
+                let mut slot = self.state.serving.change()?;
+                if slot.server.is_some() {
+                    return Err(Error::State(
+                        "control-owned inference server already exists; stop it first".into(),
+                    ));
+                }
+                let generation = slot
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(|| Error::Limit("serving generation exhausted".into()))?;
+                slot.transitioning = true;
+                generation
+            };
+            let transition = Transition(&self.state.serving);
             let events = std::sync::Arc::clone(&self.state.events);
-            let handle = self
-                .runtime
-                .server()
+            let handle = builder
                 .bind(options.address)
                 .limits(options.limits)
                 .api_key(options.api_key)
@@ -101,8 +131,17 @@ impl ControlPlane<'_> {
                 generation,
                 address: handle.local_addr(),
             };
-            slot.generation = generation;
-            slot.server = Some((binding, handle));
+            {
+                let mut slot = self
+                    .state
+                    .serving
+                    .slot
+                    .lock()
+                    .map_err(|_| Error::State("serving control lock poisoned".into()))?;
+                slot.generation = generation;
+                slot.server = Some((binding, handle));
+            }
+            drop(transition);
             Ok(binding)
         })();
         self.emit(ControlEventKind::ServeStartFinished {
@@ -116,18 +155,24 @@ impl ControlPlane<'_> {
     /// shutdown: transport and inference have independent owners.
     pub fn stop_serving(&self, generation: u64) -> Result<()> {
         let result = (|| {
-            let mut slot = self.state.serving.change()?;
-            if slot
-                .server
-                .as_ref()
-                .is_none_or(|(binding, _)| binding.generation != generation)
-            {
-                return Err(Error::State(
-                    "selected inference server generation is no longer owned".into(),
-                ));
-            }
-            let (_, handle) = slot.server.take().expect("checked server generation");
-            handle.shutdown()
+            let handle = {
+                let mut slot = self.state.serving.change()?;
+                if slot
+                    .server
+                    .as_ref()
+                    .is_none_or(|(binding, _)| binding.generation != generation)
+                {
+                    return Err(Error::State(
+                        "selected inference server generation is no longer owned".into(),
+                    ));
+                }
+                slot.transitioning = true;
+                slot.server.take().expect("checked server generation").1
+            };
+            let transition = Transition(&self.state.serving);
+            let result = handle.shutdown();
+            drop(transition);
+            result
         })();
         self.emit(ControlEventKind::ServeStopFinished {
             generation,

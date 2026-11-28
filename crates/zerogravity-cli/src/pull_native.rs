@@ -1,10 +1,6 @@
 //! Explicit interactive-client acquisition intent. No terminal or secondary runtime.
 use super::*;
-use zerogravity::{
-    Runtime,
-    cache::{CacheMetadata, provenance::ProviderLocator},
-    run_policy::SourceSelector,
-};
+use zerogravity::{Runtime, cache::provenance::ProviderLocator, run_policy::SourceSelector};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Intent {
@@ -196,87 +192,25 @@ impl Intent {
         cancel: &Arc<AtomicBool>,
         offline: bool,
     ) -> Result<String> {
-        use std::sync::atomic::Ordering;
-        if offline {
-            return Err(Error::Unsupported(
-                "Offline mode prohibits acquisition".into(),
-            ));
-        }
-        if cancel.load(Ordering::Acquire) {
-            return Err(Error::State("acquisition canceled".into()));
-        }
-        let root = zerogravity::cache::paths::resolve_root(
-            None,
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )?;
-        let disk = match CacheMetadata::open(&root) {
-            Ok(metadata) => metadata.disk_limit_bytes()?,
-            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => DISK_DEFAULT,
-            Err(error) => return Err(error),
-        };
-        let control = runtime.control();
-        let receipt = match self {
+        use zerogravity::loading::pull::{PullRequest as NativePull, Selection as NativeSelection};
+        let mut request = match self {
+            Self::Files(request) => NativePull::new(NativeSelection::Files(request.clone())),
+            Self::Quant(request) => NativePull::new(NativeSelection::Quant(request.clone())),
             #[cfg(feature = "model-qwen35")]
-            Self::Recipe(target) => {
-                let recipe = zerogravity::models::QwenPullRecipe::for_target(target)?;
-                if recipe.bytes() > disk {
-                    return Err(Error::Limit("approved source exceeds existing cache disk policy; acquire explicitly with sufficient disk limit".into()));
-                }
-                let request = recipe.request();
-                let mut bounds = PullLimits::default();
-                bounds.cache.max_snapshot_bytes = recipe.bytes();
-                let hub =
-                    runtime
-                        .artifacts()
-                        .hub(HubSelection::Files(&request), bounds, None, None)?;
-                let client = hub_client(Provider::HuggingFace, None)?;
-                let admission = admission(MEMORY_DEFAULT)?;
-                let operation = control
-                    .begin_download(cancel.clone())?
-                    .expect_snapshot(recipe.snapshot())?;
-                transfer_recipe(operation, &hub, &client, &admission, &recipe, &root, disk)?
-            }
-            selection => {
-                let request = match selection {
-                    Self::Files(request) => HubSelection::Files(request),
-                    Self::Quant(request) => HubSelection::Quant(request),
-                    #[cfg(feature = "model-qwen35")]
-                    Self::Recipe(_) => unreachable!(),
-                };
-                let bounds = PullLimits::default();
-                let hub = runtime.artifacts().hub(request, bounds, None, None)?;
-                let client = hub_client(request.provider(), None)?;
-                let admission = admission(MEMORY_DEFAULT)?;
-                let operation = control.begin_download(cancel.clone())?;
-                transfer_hub(
-                    operation,
-                    &hub,
-                    &client,
-                    &admission,
-                    || {
-                        let mut cache = CacheOptions::new(Some(root), disk);
-                        cache.limits = bounds.cache;
-                        CacheStore::open(cache)
-                    },
-                    |_| Ok(()),
-                )?
-            }
+            Self::Recipe(target) => NativePull::catalog(target.clone())?,
         };
-        match receipt.outcome() {
-            CommitOutcome::Durable(snapshot) => Ok(format!(
-                "Durable snapshot: {}{}",
-                snapshot.digest(),
-                if snapshot.by_name_warning().is_some() {
-                    " · by-name projection needs refresh"
-                } else {
-                    ""
-                },
-            )),
-            CommitOutcome::DurabilityUnknown { .. } => Err(Error::State(
-                "Cache publication durability unknown; inspect before retrying".into(),
-            )),
-        }
+        request.offline = offline;
+        let acquired = request.execute(runtime, cancel)?;
+        let warning = match acquired.receipt().outcome() {
+            CommitOutcome::Durable(snapshot) if snapshot.by_name_warning().is_some() => {
+                " · by-name projection needs refresh"
+            }
+            _ => "",
+        };
+        Ok(format!(
+            "Durable snapshot: {}{warning}",
+            acquired.snapshot()
+        ))
     }
 }
 

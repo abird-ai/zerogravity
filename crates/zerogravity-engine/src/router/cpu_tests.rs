@@ -1071,12 +1071,17 @@ fn pipeline_cancel_and_retirement_never_submit_a_future_stage() {
         OutputPoll::Pending
     ));
     cancelled.cancel().unwrap();
+    // The in-flight owner has not returned yet; requested is not terminal.
     assert!(matches!(
         cancelled.poll_next(Duration::ZERO).unwrap(),
-        OutputPoll::Finished
+        OutputPoll::Pending
+    ));
+    gate.release();
+    assert!(matches!(
+        cancelled.next().unwrap(),
+        Some(ResponseEvent::Error(error)) if error.code == "cancelled"
     ));
     assert!(cancelled.next().unwrap().is_none());
-    gate.release();
     drop(cancelled);
     assert_eq!(second.next.load(Ordering::Acquire), 0);
     let mut active = runtime

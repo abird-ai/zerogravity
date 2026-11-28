@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: UX-11D accepted; provider discovery landed; foundation API/protocol contracts specified, implementation not started
+Status: initial PS-F1 embedded SDK/loading/listener/async receipt slice verified; remaining PS-F1 work open
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -16,7 +16,7 @@ The common prerequisite is **PS-F1 → PS-F2 → PS-F3**, not completion of the 
 
 The SDK is the native programming surface. It can be used directly, embedded in another application, or consumed by an optional MCP host. The MCP implementation is an outward adapter over Service/Client; it does not own inference or require CLI-private orchestration.
 
-All interfaces in these documents remain target APIs until implemented and accepted. [API and protocol contracts](API_AND_PROTOCOLS.md) defines the public surface, identities, lifetimes, wire mapping and compatibility in one place. This document defines outcomes and dependency boundaries; [TODO.md](TODO.md) is the live completion checklist.
+Interfaces in these documents remain target APIs until their actual supported scope is implemented and accepted; the initial PS-F1 slice below does not accept the whole surface. [API and protocol contracts](API_AND_PROTOCOLS.md) defines the public surface, identities, lifetimes, wire mapping and compatibility in one place. This document defines outcomes and dependency boundaries; [TODO.md](TODO.md) is the live completion checklist.
 
 ```mermaid
 flowchart TB
@@ -79,6 +79,21 @@ Apply the [Rust design and reuse rules](API_AND_PROTOCOLS.md#2-rust-design-and-l
 **API:** [Public SDK and result/lifetime contracts](API_AND_PROTOCOLS.md#3-public-sdk). F1 establishes the completed-result builder convention and exact registration/listener/request identities; wire transport remains M2.
 
 **Entry:** UX-11D is accepted and native discovery is committed. Read its current implementation/qualification and coordinate active configuration/control/preparation/lifecycle file ownership before extraction. Reported commit IDs identify work, not a requirement to restore historical source. Broader provider features remain in their owning plan.
+
+**Current implementation (28 Nov; initial unit verified):** embedded Service/Client,
+independent management reaping, shared canonical source/pull/preparation policy,
+exact native listeners through the original control-owned serving slot and
+wakeable original output receipts are implemented. Await/stream/blocking results
+retain native output/usage and terminal outcomes; foreground TUI/Web ownership
+uses Service. No listener/UI/global process hooks are implicit in embedding.
+
+PS-F1 remains open for bounded retained/queryable management outcomes after
+observer drop, RunHandle/start collectors, complete typed frontend Actions and
+operational log sinks, Client discovery/settings orchestration and the full
+working exit below. Both existing-source CPU SDK lifecycles and the complete
+assembled `scripts/check.sh` gate passed. This accepts the initial native unit;
+full F1 acceptance, durable F2/live F3 support and new GPU qualification remain
+outside this checkpoint.
 
 #### Incoming source boundary
 

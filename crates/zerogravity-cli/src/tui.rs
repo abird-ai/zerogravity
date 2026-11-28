@@ -46,15 +46,20 @@ pub(super) fn launch(selection: Option<(&str, &str)>, offline: bool) -> Result<(
         return Ok(());
     }
     let document = Document::new(selection, offline)?;
-    let runtime = control_host::runtime()?;
     let stop = terminal::Stop::install()?;
+    let service = control_host::service()?;
     let result = session(
-        &runtime,
+        service.runtime(),
         Selection::new(document),
         output::reporter().color_enabled(),
         &stop,
     );
-    let result = work::combine(result, work::retire(&runtime));
+    let result = work::combine(
+        result,
+        service
+            .shutdown_blocking()
+            .map_err(zerogravity::control::ControlError::into_core),
+    );
     output::operational::status(
         "control",
         if result.is_ok() {

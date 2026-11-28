@@ -192,6 +192,7 @@ fn incomplete_utf8_waits_then_emits_the_original_complete_decode_once() {
     let host = ServingHost::new(256).unwrap();
     let baseline = host.snapshot().unwrap();
     let (sender, receiver) = mpsc::try_sync_channel(&host, "utf8-test", "complete", 1).unwrap();
+    let backpressure = sender.clone();
     let mut output = GeneratedText::new(output_tokenizer(&host, true), sender, true, 2, 7);
     assert_eq!(
         output.present_committed(4, Instant::now()).unwrap(),
@@ -201,18 +202,30 @@ fn incomplete_utf8_waits_then_emits_the_original_complete_decode_once() {
         receiver.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
+    // Only a full delta slot blocks presentation; Done has a separate cell.
+    assert!(
+        backpressure
+            .try_send(ResponseEvent::Text("occupied".into()))
+            .is_ok()
+    );
     assert_eq!(
         output.present_committed(5, Instant::now()).unwrap(),
         Presentation::Blocked
     );
-    assert_eq!(text(receiver.recv().unwrap()), "é");
+    assert_eq!(output.resume().unwrap(), Presentation::Blocked);
+    assert_eq!(text(receiver.recv().unwrap()), "occupied");
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
     assert_eq!(output.resume().unwrap(), Presentation::Finished);
+    assert_eq!(text(receiver.recv().unwrap()), "é");
     done(receiver.recv().unwrap(), "é", 2, "length");
     assert!(matches!(
         receiver.try_recv(),
         Err(mpsc::TryRecvError::Empty)
     ));
-    drop((output, receiver));
+    drop((output, receiver, backpressure));
     assert_eq!(host.snapshot().unwrap(), baseline);
 }
 
@@ -225,7 +238,7 @@ fn final_incomplete_utf8_keeps_original_replacement_flush_semantics() {
     let mut output = GeneratedText::new(output_tokenizer(&host, true), sender, true, 1, 7);
     assert_eq!(
         output.present_committed(4, Instant::now()).unwrap(),
-        Presentation::Blocked
+        Presentation::Finished
     );
     assert_eq!(text(receiver.recv().unwrap()), "�");
     assert_eq!(output.resume().unwrap(), Presentation::Finished);

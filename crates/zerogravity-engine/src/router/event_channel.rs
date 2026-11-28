@@ -35,6 +35,13 @@ pub mod mpsc {
         senders: usize,
         receiver_closed: bool,
         async_reader: Option<Waker>,
+        // One original outcome, independent of the bounded delta inventory.
+        terminal: Option<T>,
+        terminal_published: bool,
+        terminal_sealed: bool,
+        disconnected: Option<T>,
+        cancelled_disconnect: Option<(Arc<std::sync::atomic::AtomicBool>, T)>,
+        async_terminal: Option<Waker>,
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -105,6 +112,12 @@ pub mod mpsc {
                 senders: 1,
                 receiver_closed: false,
                 async_reader: None,
+                terminal: None,
+                terminal_published: false,
+                terminal_sealed: false,
+                disconnected: None,
+                cancelled_disconnect: None,
+                async_terminal: None,
             }),
             ready: Condvar::new(),
             _charge: charge,
@@ -126,6 +139,80 @@ pub mod mpsc {
         }
     }
     impl<T> SyncSender<T> {
+        /// Fallback supplied by the request owner; producer loss is never EOF success.
+        pub fn on_disconnect(&self, event: T) {
+            let previous = self
+                .inner
+                .state
+                .lock()
+                .expect("event channel")
+                .disconnected
+                .replace(event);
+            drop(previous);
+        }
+        /// Queued cancellation is finalized when its last execution owner drops,
+        /// outside the pending-queue locks. Unwinding still reports producer loss.
+        pub fn on_cancelled_disconnect(&self, flag: Arc<std::sync::atomic::AtomicBool>, event: T) {
+            let previous = self
+                .inner
+                .state
+                .lock()
+                .expect("event channel")
+                .cancelled_disconnect
+                .replace((flag, event));
+            drop(previous);
+        }
+        /// Retain the original native outcome even while delta delivery is blocked.
+        /// First publication wins; this never establishes physical retirement.
+        pub fn publish_terminal(&self, event: T) {
+            let mut state = self.inner.state.lock().expect("event channel");
+            if state.terminal_published {
+                return;
+            }
+            state.terminal_published = true;
+            state.terminal = Some(event);
+            let wake = state.async_terminal.take();
+            self.inner.ready.notify_all();
+            drop(state);
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+        }
+        /// Presentation failed before the result was sealed. An independently
+        /// consumed native result stays consumed; otherwise report the failure
+        /// instead of silently dropping the remaining committed deltas.
+        pub fn fail_terminal(&self, event: T) {
+            let mut state = self.inner.state.lock().expect("event channel");
+            if state.terminal_sealed || (state.terminal_published && state.terminal.is_none()) {
+                return;
+            }
+            state.terminal_published = true;
+            state.terminal_sealed = true;
+            let previous = state.terminal.replace(event);
+            let wake = state.async_reader.take();
+            let terminal_wake = state.async_terminal.take();
+            self.inner.ready.notify_all();
+            drop(state);
+            drop(previous);
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+            if let Some(wake) = terminal_wake {
+                wake.wake();
+            }
+        }
+        /// Publish the terminal event to delta consumers only after all preceding
+        /// deltas have entered their original queue.
+        pub fn seal_terminal(&self) {
+            let mut state = self.inner.state.lock().expect("event channel");
+            state.terminal_sealed = true;
+            let wake = state.async_reader.take();
+            self.inner.ready.notify_all();
+            drop(state);
+            if let Some(wake) = wake {
+                wake.wake();
+            }
+        }
         pub fn try_send(&self, item: T) -> Result<(), TrySendError<T>> {
             let mut state = self.inner.state.lock().expect("event channel");
             if state.receiver_closed {
@@ -156,10 +243,45 @@ pub mod mpsc {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.senders = state.senders.saturating_sub(1);
             if state.senders == 0 {
+                // An unsealed outcome still has undelivered deltas. Producer
+                // loss reports interruption rather than silently dropping them.
+                let result_consumed = state.terminal_published && state.terminal.is_none();
+                let mut unused_fallback = None;
+                let abandoned = if !state.terminal_sealed && !result_consumed {
+                    let fallback = match state.cancelled_disconnect.take() {
+                        Some((flag, event))
+                            if !std::thread::panicking()
+                                && flag.load(std::sync::atomic::Ordering::Acquire) =>
+                        {
+                            unused_fallback = state.disconnected.take();
+                            Some(event)
+                        }
+                        Some((_, event)) => {
+                            unused_fallback = Some(event);
+                            state.disconnected.take()
+                        }
+                        None => state.disconnected.take(),
+                    };
+                    if fallback.is_some() {
+                        state.terminal_published = true;
+                        std::mem::replace(&mut state.terminal, fallback)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                state.terminal_sealed = true;
                 self.inner.ready.notify_all();
                 let wake = state.async_reader.take();
+                let terminal_wake = state.async_terminal.take();
                 drop(state);
+                drop(abandoned);
+                drop(unused_fallback);
                 if let Some(wake) = wake {
+                    wake.wake();
+                }
+                if let Some(wake) = terminal_wake {
                     wake.wake();
                 }
             }
@@ -168,7 +290,11 @@ pub mod mpsc {
     impl<T> Receiver<T> {
         fn pop(state: &mut State<T>) -> Option<T> {
             if state.len == 0 {
-                return None;
+                return if state.terminal_sealed {
+                    state.terminal.take()
+                } else {
+                    None
+                };
             }
             let capacity = state.slots.len();
             let index = state.head;
@@ -176,6 +302,26 @@ pub mod mpsc {
             state.head = (state.head + 1) % capacity;
             state.len -= 1;
             value
+        }
+        /// Alternative sole result consumption. Unlike `poll_recv`, this can
+        /// return the native outcome before queued deltas are drained. Do not
+        /// combine both consuming views when a terminal event is required.
+        pub fn poll_terminal(&self, cx: &mut Context<'_>) -> Poll<Result<T, RecvError>> {
+            let mut state = self.inner.state.lock().expect("event channel");
+            if let Some(event) = state.terminal.take() {
+                return Poll::Ready(Ok(event));
+            }
+            if state.senders == 0 || state.terminal_published {
+                return Poll::Ready(Err(RecvError));
+            }
+            if state
+                .async_terminal
+                .as_ref()
+                .is_none_or(|w| !w.will_wake(cx.waker()))
+            {
+                state.async_terminal = Some(cx.waker().clone());
+            }
+            Poll::Pending
         }
         pub fn try_recv(&self) -> Result<T, TryRecvError> {
             let mut state = self.inner.state.lock().expect("event channel");
@@ -257,9 +403,17 @@ pub mod mpsc {
             state.receiver_closed = true;
             // Remove a retained task waker before dropping the receiver.
             let wake = state.async_reader.take();
+            let terminal_wake = state.async_terminal.take();
             self.inner.ready.notify_all();
+            // Retire the private, possibly unsealed result outside the lock too.
+            state.terminal_sealed = true;
+            let fallback = state.disconnected.take();
+            let cancelled_fallback = state.cancelled_disconnect.take();
             drop(state);
             drop(wake);
+            drop(terminal_wake);
+            drop(fallback);
+            drop(cancelled_fallback);
             let mut state = self
                 .inner
                 .state
@@ -335,6 +489,93 @@ mod tests {
         drop(receiver);
         assert_eq!(Arc::strong_count(&count), refs);
         assert!(sender.try_send(9).is_err());
+    }
+
+    #[test]
+    fn terminal_error_survives_full_delta_queue_and_producer_loss() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.on_disconnect(99);
+        assert!(sender.try_send(7).is_ok());
+        sender.fail_terminal(42);
+        drop(sender);
+        assert_eq!(receiver.recv().unwrap(), 7);
+        assert_eq!(receiver.recv().unwrap(), 42);
+        assert!(receiver.recv().is_err());
+    }
+
+    #[test]
+    fn producer_loss_wakes_terminal_waiter_without_delta_credit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::Wake;
+        struct Count(AtomicUsize);
+        impl Wake for Count {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.on_disconnect(99);
+        assert!(sender.try_send(7).is_ok());
+        let count = Arc::new(Count(AtomicUsize::new(0)));
+        let waker = Waker::from(count.clone());
+        let mut cx = Context::from_waker(&waker);
+        assert!(receiver.poll_terminal(&mut cx).is_pending());
+        let other = sender.clone();
+        drop(sender);
+        assert_eq!(count.0.load(Ordering::Relaxed), 0);
+        drop(other);
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+        assert!(matches!(
+            receiver.poll_terminal(&mut cx),
+            Poll::Ready(Ok(99))
+        ));
+        assert_eq!(receiver.recv().unwrap(), 7);
+    }
+
+    #[test]
+    fn unsealed_success_cannot_hide_abandoned_delta_delivery() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.on_disconnect(99);
+        assert!(sender.try_send(7).is_ok());
+        sender.publish_terminal(42);
+        drop(sender);
+        assert_eq!(receiver.recv().unwrap(), 7);
+        assert_eq!(receiver.recv().unwrap(), 99);
+    }
+
+    #[test]
+    fn consuming_native_terminal_cannot_publish_a_second_fallback_result() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.on_disconnect(99);
+        sender.publish_terminal(42);
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(matches!(
+            receiver.poll_terminal(&mut cx),
+            Poll::Ready(Ok(42))
+        ));
+        drop(sender);
+        assert!(matches!(
+            receiver.poll_terminal(&mut cx),
+            Poll::Ready(Err(_))
+        ));
+    }
+
+    #[test]
+    fn cancelled_execution_owner_drop_reports_cancellation_but_unwinding_reports_loss() {
+        use std::sync::atomic::AtomicBool;
+        for panic in [false, true] {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            sender.on_disconnect(99);
+            sender.on_cancelled_disconnect(Arc::new(AtomicBool::new(true)), 42);
+            assert!(sender.try_send(7).is_ok());
+            let worker = std::thread::spawn(move || {
+                let _owner = sender;
+                assert!(!panic, "injected worker loss after cancellation request");
+            });
+            assert_eq!(worker.join().is_err(), panic);
+            assert_eq!(receiver.recv().unwrap(), 7);
+            assert_eq!(receiver.recv().unwrap(), if panic { 99 } else { 42 });
+        }
     }
 
     #[test]

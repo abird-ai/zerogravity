@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: Implementation contract; proposed APIs, not implemented support
+Status: Target contracts; initial PS-F1 native slice implemented, full F1 exit pending
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -10,7 +10,11 @@ Decision: 28 November 2026 (Asia/Singapore)
 
 This is the authoritative target API/protocol reference for the [foundation phases](IMPLEMENTATION_PHASES.md). The [service design](README.md) explains ownership; [composition](COMPOSITION_AND_ADAPTIVE_EXECUTION.md) explains mathematical/task semantics. Keep contracts here and completion in [TODO.md](TODO.md). Once implemented, exported Rust types, adapter schemas and their documented behavior become the authority; update these examples with the implementation.
 
-Names below are target shapes. They describe useful operations and invariants, not a requirement for a crate, trait, registry or test suite per row. Convenience builders and adapters use the same checked operations.
+Current implementation notes and explicitly marked SDK examples describe the initial Rust surfaces; remaining names, examples and delivery tables below are target contracts. They describe useful operations and invariants, not a requirement for a crate, trait, registry or test suite per row. Convenience builders and adapters use the same checked operations.
+
+**Current implementation boundary:** the exported Rust APIs in `zerogravity::{service, client, loading}` implement an initial F1 slice: one embedded Service, cloneable direct Client, autonomous serialized management work, explicit native pull, initial cold load/load_routes, exact model references, completed text runs and streams, inspection/unload, exact-model serving through the original listener owner, and explicit joined shutdown. Async receipt waits and blocking waits consume the same original receipt; completed RunResult data is caller-owned and byte-bounded. TUI/Web now hold the Service owner, while their existing action adapters remain partly separate. The [live TODO](TODO.md) owns completion and acceptance status; source presence does not establish a completed F1 exit or full validation.
+
+Retained queryable operation results, run.start/RunHandle collectors, Client discovery/settings/capability/program accessors, complete frontend action/sink migration, owned adapter commands/grants and durability are not implemented by this slice. Existing discovery/configuration and advanced Runtime APIs remain available in their original modules. Pull preserves original recipe, cache and payload-hold restrictions; it does not make every catalog selector acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |
@@ -54,23 +58,28 @@ The serving crate already depends on engine and the facade depends on serving. N
 
 ### 3.1 Ownership and ordinary use
 
+**Current native API:** use an already acquired supported local source with its required sidecars. Serving requires the optional `serve` feature; neither load nor embedding acquires missing bytes.
+
 ```rust
 use zerogravity::Service;
 
 let service = Service::embedded().await?;
 let zg = service.client();
 
-let acquired = zg.pull("catalog:qwen3.5-0.8b").await?;
-let model = zg.load(acquired).await?;
-let answer = model.run("Explain speculative decoding.").await?;
+let model = zg.load(std::path::Path::new("/already-acquired/model.gguf")).await?;
+let answer = model.run("Explain speculative decoding.").max_tokens(64).await?;
 println!("{}", answer.text());
 
+let listener = zg.serve(&model).await?;
+println!("{}", listener.local_addr());
 service.shutdown().await?;
 ```
 
-Examples omit application error-path cleanup; production callers join owner shutdown on success and error. Service is the non-cloneable owner of one Runtime. Client is a cheap cloneable view. Embedding opens no listener/UI or process-global hooks implicitly.
+Examples omit application error-path cleanup; production callers join owner shutdown on success and error. Service is the non-cloneable owner of one Runtime. Client is a cheap cloneable view. Embedding opens no listener/UI or process-global hooks implicitly. Dropping Service requests supervised cleanup; explicit shutdown joins and reports its result. Dropping a ListenerHandle view leaves its Service-owned listener running.
 
-Builders are cold until awaited or started and use ordinary Future/IntoFuture behavior without boxed futures per token. Awaiting pull/load/run returns the completed typed result. Where useful, `.start().await` returns an accepted operation/run handle. Starting or awaiting the same consumed builder cannot submit twice. Blocking methods use the same operations and a long-lived driver, not a runtime per call.
+Pull/load/run builders are cold until awaited or started and use ordinary Future/IntoFuture behavior without boxed futures per token. Awaiting pull/load/run returns the completed typed result. Current pull/load `.start()` returns a management result observer; dropping it does not cancel the supervised work, and its outcome is not retained in a queryable registry. The target run `.start().await`/RunHandle collector remains unimplemented. Starting or awaiting the same consumed builder cannot submit twice. Current blocking methods use the same operations and original receiver waits without a per-call async runtime; the broader shared collector/driver contract remains a target.
+
+The following table describes the target SDK. The implementation boundary above identifies the current subset.
 
 | Surface | Input | Result and semantics |
 | --- | --- | --- |
@@ -88,9 +97,11 @@ Builders are cold until awaited or started and use ordinary Future/IntoFuture be
 
 Keep exact registration allowlisting in the original serving owner: `serve(&model)` cannot silently expose other loaded registrations. It shares weights/scheduler/registration with native runs. Preserve the advanced scoped ServerHandle's existing Drop contract; the new service-owned listener view stops only through an explicit stop or owner shutdown.
 
-F1 implements the existing initial atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
+The initial F1 slice implements the existing atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
 
 ### 3.2 Run, stream and cancellation
+
+**Current native stream API:**
 
 ```rust
 let mut stream = model.run("Explain Rust ownership.")
@@ -107,19 +118,21 @@ let result = stream.result().await?;
 println!("{:?}", result.usage());
 ```
 
-RunStream implements the runtime-neutral futures_core::Stream trait with typed Result events; try_next is a thin convenience over that same receiver. This keeps ordinary stream combinators available without imposing an async runtime on the engine. There is one owning consumer of the original charged receipt. Await-to-completion, stream and start are alternative submission/consumption modes.
+The current RunStream implements the runtime-neutral futures_core::Stream trait with typed Result events; try_next is a thin convenience over that same receiver. This keeps ordinary stream combinators available without imposing an async runtime on the engine. There is one owning consumer of the original charged receipt. Await-to-completion and stream are implemented alternative modes; the start/RunHandle mode below is a target contract.
 
 - `run(...).await` drains the receipt and returns its original terminal result.
 - `.stream()` yields committed events with original backpressure. `stream.result()` drains any remaining events and returns/caches the terminal result; it never submits again. Do not synthesize success from EOF.
-- `.start()` gives a RunHandle with cancel/result access and a collector on the shared driver. The collector consumes the original receiver even before result() is called; waiting only on a terminal cell while an unread token queue is full would deadlock. RunHandle retains the foreground cancellation guard independently: dropping its last public request owner requests cancellation while the collector drains terminal completion. The collector does not make the request service-owned.
+- **Target, not implemented:** `.start()` gives a RunHandle with cancel/result access and a collector on the shared driver. The collector consumes the original receiver even before result() is called; waiting only on a terminal cell while an unread token queue is full would deadlock. RunHandle retains the foreground cancellation guard independently: dropping its last public request owner requests cancellation while the collector drains terminal completion. The collector does not make the request service-owned.
 - Extend original receipt completion/wakeup for all terminal paths, including cancellation and worker loss. Completion notification must remain available independently of token-queue fullness or a dropped presentation. It is not another token transport or physical authority.
-- A cancellation reply means requested. Actual execution outcome comes from the original worker/receipt. Its supervisor may report interrupted or completion-unknown after worker loss; neither that report nor cancellation establishes physical retirement. Submitted resources remain owned until original retirement/quarantine. Current OutputStream::cancel closes its view immediately, so a wrapper alone cannot satisfy this contract.
+- A cancellation reply means requested. Actual execution outcome comes from the original worker/receipt. Its supervisor may report interrupted or completion-unknown after worker loss; neither that report nor cancellation establishes physical retirement. Submitted resources remain owned until original retirement/quarantine. The original OutputStream cancellation path now requests cancellation while keeping its receipt drainable; wrappers must preserve that terminal outcome.
 - Foreground runs/streams are request-scoped; dropping their final owning request handle requests cancellation. Client-view drop alone does not invalidate a retained run handle. Explicit service-owned/background inference uses a supervised collector and advertised retention, not an accidental detached stream.
 - Observers are separate from the sole result consumer. Slow telemetry may lose samples; accepted inference output cannot silently lose tokens. If a result exceeds its configured in-memory budget, use an explicitly supported artifact/spill path or report the limit without mislabelling truncation.
 
-RunResult carries original output, finish reason, usage, exact run/registration/revision identities and declared usage scope. Preserve length-limited finishes. Pipeline totals require collecting per-stage outcomes: today's serial driver forwards only the last stage's Done. Until extended, label that usage final-stage rather than whole-task. Committed output is distinct from network delivery, acknowledgement or playback.
+The current text ModelHandle RunResult carries original output, finish reason, usage, original request identity and the exact Service-bound registration reference, with usage scope `Model`. Immutable revision identities and complete task results remain target contracts. Preserve length-limited finishes. Pipeline totals require collecting per-stage outcomes: today's serial driver forwards only the last stage's Done. Until extended, label that usage final-stage rather than whole-task. Committed output is distinct from network delivery, acknowledgement or playback.
 
 ## 4. Programmable authoring and live control
+
+These authoring, live-control and resource convenience surfaces are target contracts; the initial F1 slice does not implement them.
 
 ### 4.1 One lifecycle, three typed domains
 
@@ -164,7 +177,7 @@ F2 uses existing model definitions, serial tasks and actual supported ClosedRegi
 
 ### 4.3 Composition and mapping examples
 
-Simple supported text chaining stays short:
+Target text-chain convenience API:
 
 ```rust
 let pipeline = zg.pipelines()
@@ -176,7 +189,7 @@ let answer = pipeline.run("Explain this proposal.").await?;
 
 The builder records immutable model/task references; preparation binds exact registrations. Admission retains every stage owner. Terminal-value edges carry committed output with declared bounds; incremental edges require supported stream contracts. No silent truncation, session sharing, mandatory host copy or new scheduler follows from an edge.
 
-A mapping change uses a region scoped to the actual semantic revision:
+The target mapping API uses a region scoped to the actual semantic revision:
 
 ```rust
 let program = model.program().await?;
@@ -203,6 +216,8 @@ Keep an explicit finite study before introducing search strategies:
 - StudyResult: all offered/admitted/refused/failed/cancelled/incomplete outcomes, comparisons, tested scope and decision: keep baseline, qualified candidate, or no qualifying result.
 
 These become E capabilities over F2 records/observations and F3 activation. A passing numerical comparison is not a speedup; a profile is not replay input. Portfolio policies are E2 preparation, not an automatic product of every E1 comparison.
+
+Target study/activation API:
 
 ```rust
 let report = zg.experiments().compare(&baseline, &candidate)
@@ -400,7 +415,7 @@ A run SSE response begins with acceptance containing its exact RunRef before out
 
 Routes expose the same typed handlers as direct Client. Do not hand-maintain an API per frontend. Native streaming disconnect requests cancellation only for its request-scoped run; disconnecting a command wait/observer does not cancel accepted service-owned work. Explicit background inference is a command with a supervised collector. A client run handle identifies the original request even when its output is collected asynchronously.
 
-Command example, after the native identity/compatibility check:
+Target command example, after the native identity/compatibility check; native attachment is not implemented by the initial F1 slice:
 
 ```json
 {
@@ -441,6 +456,8 @@ Reuse public owned request/result types for serde/schema generation where suitab
 ## 7. MCP projection (M1)
 
 Use optional official [rmcp](https://github.com/modelcontextprotocol/rust-sdk) with the current compatible supported release and minimal needed features, resolved normally in Cargo.lock. It supplies protocol framing/version handling and standard transports. Keep schemas close to the owned request/result types; handlers invoke Client. No CLI shelling, separate job store or per-kernel tool catalogue.
+
+Target hosting API; the initial F1 slice does not implement the MCP module:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;

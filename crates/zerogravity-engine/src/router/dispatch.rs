@@ -250,6 +250,10 @@ pub enum ResponseEvent {
     },
     Error(ServiceError),
 }
+pub(super) fn cancelled_error() -> ServiceError {
+    ServiceError::new(499, "cancelled", "request cancelled by its execution owner")
+}
+
 pub struct RequestEvents<E = ResponseEvent> {
     pub id: u64,
     pub model: String,
@@ -310,8 +314,8 @@ pub struct GeneratedText {
     stream: bool,
     generated: Vec<u32>,
     emitted: String,
-    // At most one Text delta and one terminal Done. Retry only unsent events;
-    // successfully queued output is never replayed after a GPU retry.
+    // Retry only unsent bounded deltas; the native Done has its own terminal
+    // cell. Successfully queued output is never replayed after a GPU retry.
     pending: VecDeque<ResponseEvent>,
     pending_emitted: Option<String>,
     terminal: bool,
@@ -513,7 +517,7 @@ impl GeneratedText {
             }
             if let Some(reason) = reason {
                 self.terminal = true;
-                self.pending.push_back(ResponseEvent::Done {
+                self.events.publish_terminal(ResponseEvent::Done {
                     output: decoded,
                     prompt_tokens: self.prompt_tokens,
                     cached_prompt_tokens: self.cached_prompt_tokens,
@@ -540,14 +544,10 @@ impl GeneratedText {
         while let Some(event) = self.pending.pop_front() {
             let text = matches!(&event, ResponseEvent::Text(_))
                 || matches!(&event, ResponseEvent::TokenText { text, .. } if !text.is_empty());
-            let done = matches!(&event, ResponseEvent::Done { .. });
             match self.events.try_send(event) {
                 Ok(()) => {
                     if text {
                         self.emitted = self.pending_emitted.take().expect("staged text frontier");
-                    }
-                    if done {
-                        self.finished = true;
                     }
                 }
                 Err(mpsc::TrySendError::Full(event)) => {
@@ -563,6 +563,10 @@ impl GeneratedText {
                 }
             }
         }
+        if self.terminal {
+            self.events.seal_terminal();
+            self.finished = true;
+        }
         Ok(if self.finished {
             Presentation::Finished
         } else {
@@ -574,6 +578,8 @@ impl GeneratedText {
         self.pending.clear();
         self.pending_emitted = None;
         self.failure = Some(error.clone());
+        self.events
+            .fail_terminal(ResponseEvent::Error(error.clone()));
         error
     }
 }
@@ -1619,6 +1625,11 @@ impl Router {
             "event-channel",
             EVENTS_PER_REQUEST,
         )?;
+        events_tx.on_disconnect(ResponseEvent::Error(ServiceError::new(
+            500,
+            "worker_disconnected",
+            "text worker lost before complete terminal delivery; physical completion may be unknown",
+        )));
         let cancel_charge = self.host.charge(
             &model_alias,
             "cancel-token",
@@ -1627,6 +1638,10 @@ impl Router {
         )?;
         let cancel = self.queue.cancel_token(Some(Arc::new(cancel_charge)));
         let cancelled = Arc::clone(cancel.flag());
+        events_tx.on_cancelled_disconnect(
+            Arc::clone(&cancelled),
+            ResponseEvent::Error(cancelled_error()),
+        );
         let metrics = MetricsLease {
             metrics: request.token_metrics.take(),
             _charges: token_metrics.is_some().then(|| Arc::clone(&charges)),
@@ -1956,6 +1971,30 @@ mod tests {
     }
 
     #[test]
+    fn native_terminal_result_is_available_while_final_delta_is_blocked() {
+        use std::task::{Context, Poll, Waker};
+        let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(
+            sender
+                .try_send(ResponseEvent::Text("occupied".into()))
+                .is_ok()
+        );
+        let mut output = GeneratedText::new(output_tokenizer(false), sender, true, 1, 7);
+        assert_eq!(output.present(2).unwrap(), Presentation::Blocked);
+        let mut cx = Context::from_waker(Waker::noop());
+        let result = match receiver.poll_terminal(&mut cx) {
+            Poll::Ready(Ok(result)) => result,
+            _ => panic!("native terminal must not wait for delta credit"),
+        };
+        done(result, "A", 1, "length");
+        // The alternative result view moved Done, without consuming its deltas.
+        assert_eq!(text(receiver.recv().unwrap()), "occupied");
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
+        assert_eq!(text(receiver.recv().unwrap()), "A");
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
     fn blocked_text_then_terminal_done_resume_without_loss_or_duplicate_tokens() {
         let (sender, receiver) = mpsc::sync_channel(1);
         assert!(
@@ -1978,12 +2017,12 @@ mod tests {
             Err(mpsc::TryRecvError::Empty)
         ));
 
-        // Text enters the one-event channel; terminal Done remains private.
-        assert_eq!(output.present(3).unwrap(), Presentation::Blocked);
+        // Final delta uses the bounded slot; Done uses the native terminal cell.
+        assert_eq!(output.present(3).unwrap(), Presentation::Finished);
         assert_eq!(output.emitted, "AB");
         assert_eq!(output.generated, [2, 3]);
-        assert_eq!(output.pending.len(), 1);
-        assert_eq!(output.resume().unwrap(), Presentation::Blocked);
+        assert!(output.pending.is_empty());
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
         assert_eq!(text(receiver.recv().unwrap()), "B");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
         done(receiver.recv().unwrap(), "AB", 2, "length");
@@ -2006,11 +2045,11 @@ mod tests {
         );
         let mut output = GeneratedText::new(output_tokenizer(false), sender, true, 1, 7);
         assert_eq!(output.present(2).unwrap(), Presentation::Blocked);
-        assert_eq!(output.pending.len(), 2);
+        assert_eq!(output.pending.len(), 1);
         assert_eq!(output.generated, [2]);
         assert_eq!(text(receiver.recv().unwrap()), "occupied");
-        assert_eq!(output.resume().unwrap(), Presentation::Blocked);
-        assert_eq!(output.pending.len(), 1);
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
+        assert!(output.pending.is_empty());
         assert_eq!(output.emitted, "A");
         assert_eq!(text(receiver.recv().unwrap()), "A");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
@@ -2032,10 +2071,10 @@ mod tests {
         let tokenizer = output_tokenizer(false);
         let eos = tokenizer.eos();
         let mut output = GeneratedText::new(tokenizer, sender, true, 2, 7);
-        assert_eq!(output.present(eos).unwrap(), Presentation::Blocked);
+        assert_eq!(output.present(eos).unwrap(), Presentation::Finished);
         assert!(output.generated.is_empty());
-        assert_eq!(output.pending.len(), 1);
-        assert_eq!(output.resume().unwrap(), Presentation::Blocked);
+        assert!(output.pending.is_empty());
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
         assert_eq!(text(receiver.recv().unwrap()), "occupied");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
         done(receiver.recv().unwrap(), "", 0, "stop");
@@ -2056,7 +2095,7 @@ mod tests {
             receiver.try_recv(),
             Err(mpsc::TryRecvError::Empty)
         ));
-        assert_eq!(output.present(5).unwrap(), Presentation::Blocked);
+        assert_eq!(output.present(5).unwrap(), Presentation::Finished);
         assert_eq!(text(receiver.recv().unwrap()), "é");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
         done(receiver.recv().unwrap(), "é", 2, "length");
@@ -2070,7 +2109,7 @@ mod tests {
     fn final_incomplete_utf8_keeps_original_replacement_flush_semantics() {
         let (sender, receiver) = mpsc::sync_channel(1);
         let mut output = GeneratedText::new(output_tokenizer(true), sender, true, 1, 7);
-        assert_eq!(output.present(4).unwrap(), Presentation::Blocked);
+        assert_eq!(output.present(4).unwrap(), Presentation::Finished);
         assert_eq!(text(receiver.recv().unwrap()), "�");
         assert_eq!(output.resume().unwrap(), Presentation::Finished);
         done(receiver.recv().unwrap(), "�", 1, "length");
@@ -2083,10 +2122,18 @@ mod tests {
     #[test]
     fn cpu_wrapper_refuses_backpressure_and_does_not_resume_a_partial_terminal() {
         let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(
+            sender
+                .try_send(ResponseEvent::Text("occupied".into()))
+                .is_ok()
+        );
         let mut output = GeneratedText::new(output_tokenizer(false), sender, true, 1, 7);
         let error = output.accept(2).unwrap_err();
         assert_eq!((error.status, error.code), (503, "backpressure"));
-        assert_eq!(text(receiver.recv().unwrap()), "A");
+        assert_eq!(text(receiver.recv().unwrap()), "occupied");
+        assert!(
+            matches!(receiver.recv().unwrap(), ResponseEvent::Error(error) if error.code == "backpressure")
+        );
         assert_eq!(output.resume().unwrap_err().code, "backpressure");
         assert_eq!(output.accept(3).unwrap_err().code, "backpressure");
         assert_eq!(output.generated, [2]);
@@ -2099,9 +2146,14 @@ mod tests {
     #[test]
     fn disconnected_terminal_never_replays_text_or_accepts_another_token() {
         let (sender, receiver) = mpsc::sync_channel(1);
+        assert!(
+            sender
+                .try_send(ResponseEvent::Text("occupied".into()))
+                .is_ok()
+        );
         let mut output = GeneratedText::new(output_tokenizer(false), sender, true, 1, 7);
         assert_eq!(output.present(2).unwrap(), Presentation::Blocked);
-        assert_eq!(text(receiver.recv().unwrap()), "A");
+        assert_eq!(text(receiver.recv().unwrap()), "occupied");
         drop(receiver);
         let error = output.resume().unwrap_err();
         assert_eq!((error.status, error.code), (499, "cancelled"));
@@ -2246,7 +2298,7 @@ mod tests {
             }
             _ => panic!("missing independent first byte token"),
         }
-        assert_eq!(output.resume().unwrap(), Presentation::Blocked);
+        assert_eq!(output.resume().unwrap(), Presentation::Finished);
         match receiver.recv().unwrap() {
             ResponseEvent::TokenText { text, token } => {
                 assert_eq!(text, "é");
@@ -2298,6 +2350,9 @@ mod tests {
                 "invalid_token_observation"
             );
             assert!(output.generated.is_empty());
+            assert!(
+                matches!(receiver.try_recv(), Ok(ResponseEvent::Error(error)) if error.code == "invalid_token_observation")
+            );
             assert!(receiver.try_recv().is_err());
         }
         let (sender, receiver) = mpsc::sync_channel(2);
@@ -2326,6 +2381,9 @@ mod tests {
             "invalid_token_observation"
         );
         assert_eq!(output.generated, [2]);
+        assert!(
+            matches!(receiver.try_recv(), Ok(ResponseEvent::Error(error)) if error.code == "invalid_token_observation")
+        );
         assert!(receiver.try_recv().is_err());
     }
 

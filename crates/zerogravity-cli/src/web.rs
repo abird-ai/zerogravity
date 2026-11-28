@@ -195,8 +195,9 @@ fn listen(args: &[String]) -> Result<SocketAddr> {
 pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
     let address = listen(args)?;
     let document = Selection::new(Document::new(selection, offline)?);
-    let runtime = control_host::runtime()?;
     let stop = Stop::install()?;
+    let service = control_host::service()?;
+    let runtime = service.runtime();
     crate::output::operational::start(crate::output::operational::Mode::Web);
     crate::output::operational::status(
         "control",
@@ -207,7 +208,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
     let result = (|| {
         let control = runtime.control();
         let mut events = control.subscribe();
-        let host = Host::start(&runtime, address, document, actions.clone())?;
+        let host = Host::start(runtime, address, document, actions.clone())?;
         use std::io::Write;
         let mut output = std::io::stdout().lock();
         writeln!(output, "Web UI: {}", host.private_url())?;
@@ -232,7 +233,9 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
     })();
     let result = control_host::combine(
         control_host::combine(result, actions.shutdown()),
-        control_host::retire(&runtime),
+        service
+            .shutdown_blocking()
+            .map_err(zerogravity::control::ControlError::into_core),
     );
     crate::output::operational::status(
         "control",

@@ -179,6 +179,15 @@ pub enum ControlError {
     Core(Error),
     Service(ServiceError),
 }
+impl ControlError {
+    /// Preserve the native cause when a presentation returns the core error type.
+    pub fn into_core(self) -> Error {
+        match self {
+            Self::Core(error) => error,
+            Self::Service(error) => error.into_core(),
+        }
+    }
+}
 impl From<Error> for ControlError {
     fn from(value: Error) -> Self {
         Self::Core(value)
