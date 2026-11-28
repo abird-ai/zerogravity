@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, checkpoint envelopes, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 and PS-F2 accepted on their supported native scope; F3 and later capability surfaces remain target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -461,10 +461,24 @@ nor conversation history, grants no prefix-cache identity and cannot resume a wh
 task/pipeline. Other families, GPU codecs and broader continuation remain explicit
 capability increments.
 
+### Existing extension boundaries
+
+Reuse the original semantic/source/provider libraries. These boundaries describe
+recognized contracts; they do not make every described operation executable.
+
+| Boundary | Existing authority and extension rule |
+| --- | --- |
+| Recognized semantics | SourceOperatorKind and authoritative ForwardPlan carry actual ports, numerical/source/state contracts. A new semantic primitive requires ordinary semantic/reference/backend work; an enum variant alone promises no provider. |
+| Artifacts and source | Artifact/ArtifactFormat readers and VerifiedTensorSource retain existing codecs and authenticated ownership. ProgramSource::same_issuer and RegionSource distinguish original authority from matching content descriptors. |
+| Provider preparation | RegionExecutionProvider and PreparedExecutable retain original source/program, exact selection and physical/lifetime contracts. Engine preparation verifies issuer, plan, scope and selection; unsupported regions refuse. |
+| Selection and external code | SelectedMode describes the selected physical mode, not Ready or qualification. A compiled variant does not imply an installed SDK or executable. Arbitrary artifact loading, ABI and isolation arrive with a real PS-X consumer, not an arbitrary Rust hotpatch ABI. |
+
+### Delivery scope
+
 | Delivery | Public contract available at that exit |
 | --- | --- |
 | F1 | Embedded Service/Client; source discovery/configuration, explicit pull, initial atomic load, run/stream/serve, inspect, complete results and joined shutdown. |
-| F2 | Owned adapter-facing commands/results, grants/capabilities/errors, supported task/model/mapping drafts and revisions, resource inspection/policy contracts, durable commands/results and bounded observations. Exercise existing models, a serial task and a supported closed region; unsupported elasticity/tier actions refuse explicitly. |
+| F2 | Owned adapter commands/results, native grants/capabilities/errors, supported task/model/mapping authoring, original inspection, CPU regions, durable recipes/keyed CPU preparation, bounded resource/control observation, prepared-region host advisories and committed CPU checkpoint inspection. Live policy and unsupported elasticity/tier actions retain their later consumers. |
 | F3 | Sequential registration, generation-checked activation, full admitted composition retention and resource-safe coexistence/retirement. Exact references are required wherever F1/F2 already use their corresponding objects. |
 | M1 / M2 | Optional SDK-hosted MCP / native attachment, respectively. Either can ship first over the foundation contracts. |
 | C / K / E / S / X | Broader task/model authoring; execution transforms; profiles/studies/policies; continuation; isolated extensions. Each adds supported payloads/implementations to existing operations. |
@@ -775,6 +789,46 @@ accepts checks the recorded numerical/state contract and selection objectives ag
 owns the accounting, scheduling and state semantics. One `zg.resources()`
 facade projects those original owners. Keep a few typed operations; no public
 reserve-page/dispatch-wave API, separate resource registry or second scheduler.
+
+#### Implemented prepared-region advisory
+
+On CPU/cache/Linux, the facade reuses the exact retained region and the original
+provider's conservative allocation envelopes for a supported row count:
+
+```rust
+let estimate = zg.resources().estimate_region(region.reference(), rows)?;
+// Same owned observation through the restricted adapter:
+let observed = adapter.query(Query::RegionResourceEstimate {
+    reference: region.reference(),
+    rows,
+})?;
+```
+
+RegionResourceEstimate contains only reference, rows,
+additional_host_output_bytes and additional_host_scratch_bytes. These are the
+original per-execution host admission bounds, including conservative buffer
+growth; they are not measured allocation/RSS, total request demand or observed
+free capacity. Caller input, retained source/weights/preparation backing and
+device/process totals are outside this scope, not zero.
+
+Lookup resolves the exact retained reference and original row contract; it does
+not prepare work, reserve credit, read model bytes or mutate policy. Execution
+independently admits the original buffers against current capacity. A successful
+estimate can coexist with an execution refusal. Forgetting the live reference
+ends lookup even if an existing native handle still retains its owner.
+
+The adapter advertises ResourceOperation::EstimatePreparedRegion only for that
+compiled intersection. The current observe grant is checked before reference/row
+resolution; detailed/private access is unnecessary for this safe observation.
+The query request and RegionResourceEstimate payload reject unknown fields.
+Immutable preparation bounds need no synthetic policy generation or sample
+timestamp; future dynamic capacity/policy estimates retain their actual
+generation, time and availability below.
+
+#### Target resource operations
+
+The broader operations below acquire implementations with their actual owners.
+Only advertised native operations are available.
 
 | Native surface | Input → result and boundary |
 | --- | --- |

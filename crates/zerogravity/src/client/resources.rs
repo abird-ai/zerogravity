@@ -1,5 +1,7 @@
 //! Bounded owner facts. Inspection never grants capacity or changes policy.
 use super::Client;
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+use super::RegionReference;
 use crate::{
     resource_arbiter::{MAX_RESOURCE_SUMMARY_PAGE, PhysicalDeviceKey, ResourceSummaryPage},
     service::Result,
@@ -99,6 +101,19 @@ pub struct SchedulerHostBudget {
 /// Original fixed-size native counters, with their original coverage and reset scope.
 pub use zerogravity_engine::router::statistics::Counters as ResourceCounters;
 
+/// Original conservative host admission bounds for one prepared invocation.
+/// Excludes retained weights, caller input, device allocations and total process
+/// memory. Inspection reserves no capacity and grants no admission guarantee.
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionResourceEstimate {
+    pub reference: RegionReference,
+    pub rows: usize,
+    pub additional_host_output_bytes: usize,
+    pub additional_host_scratch_bytes: usize,
+}
+
 pub struct Resources<'a> {
     client: &'a Client,
 }
@@ -108,6 +123,24 @@ impl Client {
     }
 }
 impl Resources<'_> {
+    /// Reuse the retained original preparation's conservative host allocation
+    /// envelopes for these rows. No preparation, reservation or policy mutation.
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    pub fn estimate_region(
+        &self,
+        reference: RegionReference,
+        rows: usize,
+    ) -> Result<RegionResourceEstimate> {
+        let (additional_host_output_bytes, additional_host_scratch_bytes) =
+            self.client.region(reference)?.host_buffer_bytes(rows)?;
+        Ok(RegionResourceEstimate {
+            reference,
+            rows,
+            additional_host_output_bytes,
+            additional_host_scratch_bytes,
+        })
+    }
+
     pub fn inspect(&self, query: ResourceQuery) -> Result<ResourceObservation> {
         if query.limit == 0 || query.limit > ResourceQuery::MAX_PAGE {
             return Err(

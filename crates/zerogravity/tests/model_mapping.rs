@@ -380,6 +380,78 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     assert_eq!(physical.observations, ObservationSupport::None);
     assert!(other.client().region(region.reference()).is_err());
 
+    // Estimates project original bounds without reserving source-owned host credit.
+    for rows in [1, 4, *facts.supported_rows.end()] {
+        let before = host.arbiter.snapshot(&host.resource)?.reserved;
+        let original = region.host_buffer_bytes(rows)?;
+        let estimate = client
+            .resources()
+            .estimate_region(region.reference(), rows)?;
+        assert_eq!(estimate.reference, region.reference());
+        assert_eq!(estimate.rows, rows);
+        assert_eq!(
+            (
+                estimate.additional_host_output_bytes,
+                estimate.additional_host_scratch_bytes,
+            ),
+            original
+        );
+        if rows == *facts.supported_rows.end() {
+            assert_eq!(
+                original,
+                (facts.max_host_output_bytes, facts.max_host_scratch_bytes)
+            );
+        }
+        let response = adapter.query(Query::RegionResourceEstimate {
+            reference: region.reference(),
+            rows,
+        })?;
+        let response: QueryResult = serde_json::from_slice(&serde_json::to_vec(&response)?)?;
+        let QueryResult::RegionResourceEstimate(observed) = response else {
+            panic!("region resource estimate")
+        };
+        assert_eq!(observed, estimate);
+        assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, before);
+    }
+    let before = host.arbiter.snapshot(&host.resource)?.reserved;
+    for rows in [0, *facts.supported_rows.end() + 1] {
+        assert!(region.host_buffer_bytes(rows).is_err());
+        assert!(
+            client
+                .resources()
+                .estimate_region(region.reference(), rows)
+                .is_err()
+        );
+        assert!(
+            adapter
+                .query(Query::RegionResourceEstimate {
+                    reference: region.reference(),
+                    rows,
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        other
+            .client()
+            .resources()
+            .estimate_region(region.reference(), 1)
+            .is_err()
+    );
+    let QueryResult::RegionResourceEstimate(observed) =
+        readonly.query(Query::RegionResourceEstimate {
+            reference: region.reference(),
+            rows: 1,
+        })?
+    else {
+        panic!("observe-only region resource estimate")
+    };
+    assert_eq!(
+        observed,
+        client.resources().estimate_region(region.reference(), 1)?
+    );
+    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, before);
+
     let token = OriginalWindowModelSource::fixed_prompt_ids()[0];
     let baseline = loaded.model.execute(token, None)?;
     let expected = baseline.normalized()?;
@@ -435,9 +507,33 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
             bytes: before.remaining,
         }],
     )?;
+    let pressured = host.arbiter.snapshot(&host.resource)?.reserved;
+    let estimate = client.resources().estimate_region(region.reference(), 1)?;
+    let QueryResult::RegionResourceEstimate(observed) =
+        adapter.query(Query::RegionResourceEstimate {
+            reference: region.reference(),
+            rows: 1,
+        })?
+    else {
+        panic!("pressured region resource estimate")
+    };
+    assert_eq!(observed, estimate);
+    assert_eq!(
+        (
+            estimate.additional_host_output_bytes,
+            estimate.additional_host_scratch_bytes,
+        ),
+        region.host_buffer_bytes(1)?
+    );
+    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, pressured);
     assert!(region.execute(call, input).is_err());
+    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, pressured);
     drop(blocker);
-    drop(region.execute(call, input)?);
+    let output = region.execute(call, input)?;
+    assert_eq!(output.source_identity(), plan.plan().source());
+    assert_eq!(output.rows(), 1);
+    assert_eq!(output.as_slice(), expected);
+    drop(output);
     assert_eq!(
         host.arbiter.snapshot(&host.resource)?.reserved,
         before.reserved
@@ -495,6 +591,22 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
         CommandResult::Removed,
     ));
     assert!(client.region(prepared.reference).is_err());
+    let before = host.arbiter.snapshot(&host.resource)?.reserved;
+    assert!(
+        client
+            .resources()
+            .estimate_region(prepared.reference, 1)
+            .is_err()
+    );
+    assert!(
+        adapter
+            .query(Query::RegionResourceEstimate {
+                reference: prepared.reference,
+                rows: 1,
+            })
+            .is_err()
+    );
+    assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, before);
     assert_eq!(recovered.execute(call, input)?.as_slice(), expected);
     client.forget_region(region.reference())?;
     client.mapping_drafts().remove_revision(mapping)?;
@@ -624,7 +736,7 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
         0
     );
     println!(
-        "MODEL_MAPPING_CPU_PASS original_source=true node_discovery=true boundary_pages=true exact_rows=1,4 decode=true adapter=true pressure_retry=true durable_recipes=true fresh_source_recovery=true retired=true"
+        "MODEL_MAPPING_CPU_PASS original_source=true node_discovery=true boundary_pages=true exact_rows=1,4 decode=true adapter=true resource_estimates=true observational_pressure=true pressure_retry=true durable_recipes=true fresh_source_recovery=true retired=true"
     );
     Ok(())
 }

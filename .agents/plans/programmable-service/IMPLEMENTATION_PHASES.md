@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; PS-F2 authoring/inspection, durable recipes and keyed CPU preparation, CPU regions, checkpoint envelopes, adapters and resource/control observations implemented; remaining F2 resource/observation contracts precede PS-F3
+Status: PS-F1 and PS-F2 accepted on their supported native scope; PS-F3 live ownership and the common foundation exit remain open
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -206,7 +206,14 @@ Committed GGUF CPU checkpoint metadata/compatibility now uses the existing codec
 source authority, bounded integrity reader and authoring collection. Restricted
 queries expose immutable observations; actual restore retains full native state
 validation, admission and SessionAuthority publication. Full task continuation is
-not implied. Broader observation/resource contracts and remaining exits stay open.
+not implied. Resources::estimate_region now exposes the retained original CPU
+provider's conservative per-invocation host output/scratch bounds through SDK and
+restricted adapters. It neither reserves capacity nor samples total demand.
+F2 is accepted on this supported native scope. Broader profiling belongs to PS-E1;
+transport identity to PS-M1/M2; additional durable effects and live policy to their
+actual consumers; dynamic memory/tiering to existing memory/backend lanes; worker
+IPC to PS-X. Generic GPU recovery waits for real device dispatch and original
+retirement authority. These remain explicitly unsupported follow-ons.
 Prepared plans do not yet pin every later-stage model owner; that F3 requirement
 is unchanged.
 
@@ -242,6 +249,12 @@ Define the checkpoint envelope and exact compatibility fields around existing qu
 - Two native clients see the same operation/result; duplicate command submission is idempotent.
 - Restart preserves recorded recipes/outcomes and reports interrupted work truthfully; rerun creates a new attempt with fresh preparation only on eligible domains. CPU or clean/no-submission recovery can qualify independently; generic GPU recovery and a cross-process broker are not foundation prerequisites.
 - A native adapter conformance test consumes only public Client contracts. Full MCP protocol implementation is not required.
+
+This exit is bounded to the advertised native scope above. Existing recognized
+semantic/source/artifact/provider boundaries are documented in the API contract;
+they do not imply arbitrary kernel loading or a plugin ABI. The owning TODO
+retains conditional follow-ons under their actual consumers. The common foundation
+release still requires F3's live ownership and integration exit.
 
 ### PS-F3 — Safe live ownership and foundation integration
 

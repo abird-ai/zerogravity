@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, CPU regions, restricted adapters, durable recipes and keyed CPU preparation, resource/control observations and committed CPU checkpoint inspection implemented. Fresh-source recovery and bounded CPU attempt continuity are qualified; remaining resource/observation contracts and PS-F3 remain open. Generic GPU domain recovery stays separate.
+Status: PS-F1 and PS-F2 accepted on their supported native scope. PS-F3 live ownership and the common foundation exit remain open. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -500,7 +500,7 @@ unkeyed preparation, region execution and neural state remain ephemeral. This
 closes the CPU/no-submission command-continuity scope, not generic GPU epoch
 recovery, neural continuation or the remaining F2/F3 foundation.
 
-### Committed CPU checkpoint inspection — this implementation commit
+### `bb6c4096` — Committed CPU checkpoint inspection
 
 - [x] Expose owned codec/version/profile, actual model/state identity, frontier,
   numerical bytes and serialized extent from the existing committed GGUF CPU
@@ -534,6 +534,36 @@ numerical-state validity or permission to restore. Original restore reopens and
 validates current bytes, admits storage and publishes through SessionAuthority.
 Sampler/history, prefix-cache credentials and full task continuation remain absent.
 
+### Prepared-region host advisories and PS-F2 closeout — this implementation commit
+
+- [x] Expose Resources::estimate_region over the original retained RegionHandle
+  and provider calculation. The strict owned result retains exact reference/rows
+  and conservative additional host output/scratch bounds, without preparation,
+  reservation or a claim about total process/device demand.
+- [x] Project the same result through restricted Query::RegionResourceEstimate
+  and advertise EstimatePreparedRegion only on CPU/cache/Linux. The current
+  observe grant precedes reference/row validation; no detail grant is required.
+- [x] Pass 102 SDK library tests (six existing explicit skips), including strict
+  request/payload decoding, injected-authority refusal and permission-before-lookup.
+- [x] Qualify the existing cached Qwen 0.8B CPU region lifecycle (382.85 s):
+  SDK/serialized-adapter bounds equal the original provider at one, four and
+  maximum rows; invalid rows and foreign/forgotten references refuse. Queries
+  leave original host accounting unchanged, including under full-credit pressure
+  while actual execution independently refuses. Release permits exact source/
+  row/output retry; retained handles and complete original retirement pass.
+  Existing source, shape, numerical, recipe and fresh-source recovery checks pass.
+- [x] Pass the final assembled isolated scripts/check.sh gate: 2,786 Rust test
+  executions, zero failures, 122 explicit skips across 335 suites (564.77 s).
+  Strict Clippy, optional-feature boundaries, portable release CLI, actual TUI/Web,
+  joined shutdown, installer and script checks pass. Full output and cleanup
+  inspected; no new model download, GPU launch or performance claim.
+- [x] Document existing semantic/artifact/provider boundaries and retain
+  conditional follow-on work under its original consumer. No new registry,
+  allocator, worker ABI or empty resource-policy framework is introduced.
+
+This accepts PS-F2's supported native scope. The common foundation release still
+requires PS-F3 safe live ownership and the complete admitted-composition workflow.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -549,23 +579,21 @@ Source-provider definitions and shared orchestration live in the SDK facade
 and Service. Retain execution-provider contracts in their original layer;
 reuse these owners for F2 rather than adding another registry or UI-private SDK.
 
-PS-F1 is accepted. Task/model/mapping authoring and original inspection are in
-place, including durable recipe recovery through fresh authenticated owners.
-Keyed CPU preparation now provides durable acceptance/outcomes and safe unstarted
-reconciliation. Complete remaining PS-F2 resource/observation contracts
-before PS-F3 safe live ownership. GPU epoch recovery remains unadvertised and does
-not gate the qualified CPU/no-submission foundation scope.
-Backend parity remains in its independent plans.
+PS-F1 and PS-F2 are accepted on their supported native scope, including
+prepared-region host advisories and committed CPU checkpoint compatibility.
+Durable recipe recovery uses fresh authenticated owners; keyed CPU preparation
+retains outcomes and safe unstarted reconciliation. GPU epoch recovery remains
+unadvertised and does not gate CPU/no-submission recovery.
 
-The committed CPU checkpoint metadata/compatibility surface is now implemented.
-Next coherent F2 closeout: project the existing RegionHandle::host_buffer_bytes
-through Resources/adapter as an exact prepared-region per-execution host advisory,
-then qualify public Client conformance using the existing model/mapping lifecycle.
-No estimate grants admission. Reconcile conditional transport/profile/worker and
-GPU-recovery items to their owning later consumers; preserve explicit unsupported
-capabilities. Then move to F3 live registration and admitted-composition ownership.
-Live policy transitions belong with their actual F3 consumer; generalized
-continuation, telemetry and GPU recovery do not become new foundation gates.
+Next coherent unit: PS-F3 safe live registration and complete admitted composition.
+In one real Service, load/run A, add B while preserving A's owners/sessions,
+prepare/run A→B and serve an exact registration. Guard later-stage alias changes
+by generation while admitted work retains its original complete composition.
+Include coexistence/preparation refusal, stale generation, cancellation, original
+retirement and durable activation reconciliation in this behavior. Use existing
+checkpoint compatibility as the supported consumer. Live policy transitions join
+their actual F3 consumer; generalized continuation, profiling and GPU recovery
+stay with the follow-on owners below. Backend parity remains in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
 
@@ -591,16 +619,15 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
 - [x] Expose bounded original node/port/operator inspection through SDK and
   adapters so agents can discover a region from an imported recording. Shared
   detailed pages preserve original semantics; learned tensor values remain separate.
-- [ ] Extend owned contracts and grants to the remaining F2 capability/resource
-  operations and actual transport identity scopes.
+- [x] Expose owned contracts and native grants for supported resource inspection,
+  prepared-region estimates and checkpoint observations. Transport principal/
+  endpoint identity is assigned to PS-M1/M2 below.
 - [x] Atomically save/replay scoped portable-task recipe commands with bounded
   retention, immutable results and fresh-binding recovery.
 - [x] Extend deduplication to supported CPU mapping preparation: retain resolved
   recipe and original operation before dispatch, immutable attempt outcomes,
   bounded inventory/replay and explicit new-key rerun. Distinguish durable facts
   from current live references; current grants apply to first submission/replay.
-- [ ] Extend durable dispatch only when new supported effect consumers require it;
-  arbitrary preparation/device submission is not advertised by this CPU scope.
 - [x] Persist portable task recipes and their command results before durable
   acknowledgement, reusing atomic publication without a separate index.
 - [x] Persist supported original authenticated model/mapping recipes, with exact
@@ -611,28 +638,39 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
 - [x] Reconcile CPU attempts without invented retirement: atomically interrupt
   unstarted work; preserve Started/CompletionUnknown until the original owner
   records an outcome. Never infer death from a different Service or restore credit.
-- [ ] Qualify physical-domain epochs with a real device-dispatch consumer; affected
-  admission stays fenced until original trusted retirement proof. Generic GPU
-  recovery is not required for the CPU/no-submission foundation exit.
 - [x] Keep retained management terminals separate from bounded control delivery;
   expose exact gaps, per-Service cursors, original timestamps and operation IDs.
-- [ ] Extend observation provenance/coverage and budgets to execution/profile
-  scopes; keep raw-input/tensor/output capture independently authorized.
 - [x] Expose original compact scheduler counters and bounded typed resource facts
   through Client and restricted adapters, without hot-path instrumentation.
 - [x] Establish read-only [resource inspection](API_AND_PROTOCOLS.md#45-resource-policy-and-cache-control)
   over original limits/queue/counters and process-wide accounting, with bounded
   ledger pages and explicit sampled consistency.
-- [ ] Extend resource policy/control and advisory demand where original consumers
-  support them. Distinguish saved defaults, desired/applied policy and actual
-  admission; elasticity/tiering remain explicit and no allocator belongs in F2.
+- [x] Project original conservative prepared-region host output/scratch bounds
+  through Resources and the adapter without reservation or a capacity guarantee.
+  Saved defaults retain the existing settings transaction; live policy and dynamic
+  memory work remain with the actual consumers listed below.
 - [x] Establish checkpoint envelope/compatibility contracts using the existing
   committed GGUF CPU codec, with original-source inspection and advisory target
   compatibility. Distinguish records/rerun, numerical restore and full task resume.
-- [ ] Establish recognized primitive/artifact/provider extension boundaries;
-  implement worker IPC only with the actual PS-X consumer.
-- [ ] Complete native Client/adapter conformance, supported draft preparation,
+- [x] Document existing recognized primitive/artifact/provider extension
+  boundaries in the API contract; worker IPC remains with its PS-X consumer.
+- [x] Complete native Client/adapter conformance, supported draft preparation,
   idempotent recovery and truthful unsupported-capability acceptance.
+
+### Conditional follow-ons — original owners, still open
+
+These do not broaden F2's supported CPU/native claim. Add each contract with its
+actual consumer and preserve unknown/unavailable results until then.
+
+| Open work | Existing owning phase |
+| --- | --- |
+| Transport/principal identity, endpoint authentication and cross-build metadata | PS-M1/M2, API §6; native restricted grants already apply. |
+| New durable effects and activation publication reconciliation | PS-F3 for activation; each later capability for its own effect. Existing keyed CPU preparation remains unchanged. |
+| Physical-domain epochs and submitted GPU recovery | First real backend/device-dispatch consumer; PS-X adds child admission/supervision. Unknown work stays fenced until original trusted retirement proof. |
+| Execution/profile provenance, trace budgets and separately authorized raw capture | PS-E1; bounded native management observation is already available. |
+| Live policy generations, drain and old obligations | PS-F3 with an actual supported policy consumer; no empty policy framework. |
+| Elastic demand, dynamic allocation, paging and tier maintenance | Existing memory/serving/backend plans; unknown demand is unavailable, not zero. |
+| Worker IPC, artifact ABI and isolation | PS-X with the first resource-consuming child; parent-issued authority and actual retirement remain required. |
 
 ### PS-F3 — Live ownership and common foundation exit
 
@@ -816,9 +854,9 @@ test/fixture/evidence gates. Reuse accepted unchanged-path evidence, combine
 related behavior, and add narrow checks only for concrete unresolved risks.
 Performance checks target real hot paths/workloads, not every accessor.
 
-- [ ] F1: original source/output/usage and request/owner shutdown semantics across
+- [x] F1: original source/output/usage and request/owner shutdown semantics across
   embedded SDK and migrated native clients.
-- [ ] F2: bounded drafts, semantic/source/state rejects, adapter grant denial,
+- [x] F2: bounded drafts, semantic/source/state rejects, adapter grant denial,
   command conflicts/durability, expiry and observer gaps.
 - [ ] F3: sequential loading, complete admitted task pinning, live activation,
   coexistence refusal and original reader/capture/physical retirement.

@@ -35,6 +35,8 @@ pub use observations::{
     ObservationFailure, ObservationKind, ObservationPage, Observations,
 };
 mod resources;
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub use resources::RegionResourceEstimate;
 pub use resources::{
     ResourceAccountingScope, ResourceConsistency, ResourceCounters, ResourceLimits,
     ResourceObservation, ResourceQuery, ResourceQueue, ResourceSampleWindow, Resources,

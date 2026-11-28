@@ -825,7 +825,11 @@ fn resource_inspection_projects_original_limits_ledger_and_safe_metadata() {
     };
     assert_eq!(
         capabilities.resource_operations,
-        [ResourceOperation::Inspect]
+        [
+            ResourceOperation::Inspect,
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            ResourceOperation::EstimatePreparedRegion,
+        ]
     );
     assert_eq!(capabilities.resource_max_page, ResourceQuery::MAX_PAGE);
     assert_eq!(
@@ -1659,4 +1663,107 @@ fn checkpoint_wire_queries_accept_only_retained_references_and_no_ingestion_or_r
         assert!(serde_json::from_value::<Query>(forged.clone()).is_err());
         assert!(serde_json::from_value::<Command>(forged).is_err());
     }
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn region_resource_wire_preserves_exact_request_and_rejects_unknown_fields() {
+    let reference = RegionReference {
+        service_id: 7,
+        preparation_id: 3,
+        revision: RevisionRef {
+            service_id: 7,
+            id: 2,
+        },
+    };
+    let query = Query::RegionResourceEstimate { reference, rows: 3 };
+    let encoded = serde_json::to_value(&query).unwrap();
+    let Query::RegionResourceEstimate {
+        reference: decoded,
+        rows,
+    } = serde_json::from_value::<Query>(encoded.clone()).unwrap()
+    else {
+        panic!("region resource query")
+    };
+    assert_eq!((decoded, rows), (reference, 3));
+    assert_eq!(encoded["kind"], "region_resource_estimate");
+    let mut injected = encoded.clone();
+    injected["grants"] = serde_json::json!({"observe": true});
+    assert!(serde_json::from_value::<Query>(injected).is_err());
+    let mut injected = encoded;
+    injected["reference"]["source"] = "PRIVATE_SOURCE".into();
+    assert!(serde_json::from_value::<Query>(injected).is_err());
+    let estimate = RegionResourceEstimate {
+        reference,
+        rows: 3,
+        additional_host_output_bytes: 128,
+        additional_host_scratch_bytes: 256,
+    };
+    let result = QueryResult::RegionResourceEstimate(estimate);
+    let encoded = serde_json::to_value(&result).unwrap();
+    let QueryResult::RegionResourceEstimate(decoded) =
+        serde_json::from_value::<QueryResult>(encoded.clone()).unwrap()
+    else {
+        panic!("region resource result")
+    };
+    assert_eq!(decoded, estimate);
+    assert_eq!(encoded["value"].as_object().unwrap().len(), 4);
+    let mut injected = encoded;
+    injected["value"]["device_bytes"] = 0.into();
+    assert!(serde_json::from_value::<QueryResult>(injected).is_err());
+}
+
+#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[test]
+fn region_resource_grants_precede_reference_and_row_checks() {
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    let draft = client
+        .drafts()
+        .create(definition(client.shared.id))
+        .unwrap();
+    let revision = client.drafts().freeze(draft).unwrap();
+    let wrong_kind = RegionReference {
+        service_id: client.shared.id,
+        preparation_id: revision.id,
+        revision,
+    };
+    let foreign = RegionReference {
+        service_id: client.shared.id.wrapping_add(1),
+        ..wrong_kind
+    };
+    let unknown = RegionReference {
+        preparation_id: u64::MAX,
+        ..wrong_kind
+    };
+    let denied = client.restricted(Grants::default());
+    let observer = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    for (reference, status, code) in [
+        (wrong_kind, 409, "authoring_kind_mismatch"),
+        (foreign, 409, "foreign_authoring_reference"),
+        (unknown, 404, "authoring_not_found"),
+    ] {
+        for rows in [0, 1, usize::MAX] {
+            let query = Query::RegionResourceEstimate { reference, rows };
+            let error = denied.query(query.clone()).unwrap_err();
+            assert_eq!(
+                (error.status, error.code.as_ref()),
+                (403, "permission_denied")
+            );
+            let error = observer.query(query).unwrap_err();
+            assert_eq!((error.status, error.code.as_ref()), (status, code));
+            assert!(error.private_detail.is_none());
+            let error = client
+                .resources()
+                .estimate_region(reference, rows)
+                .unwrap_err()
+                .into_service();
+            assert_eq!(error.status, status);
+            assert_eq!(error.details().code, code);
+        }
+    }
+    service.shutdown_blocking().unwrap();
 }

@@ -18,7 +18,7 @@ use super::observations::{
 use super::{CheckpointRef, CheckpointSnapshot};
 use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReference, TaskSnapshot};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-use super::{RegionReference, RegionSnapshot};
+use super::{RegionReference, RegionResourceEstimate, RegionSnapshot};
 #[cfg(all(feature = "cache", target_os = "linux"))]
 use crate::authoring::{
     MappingDefinition, MappingDescription, MappingEdit, MappingRecipe, ModelRecipe,
@@ -196,6 +196,8 @@ impl From<MappingDescription> for MappingView {
 #[serde(rename_all = "snake_case")]
 pub enum ResourceOperation {
     Inspect,
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    EstimatePreparedRegion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -303,6 +305,11 @@ pub enum Query {
     ResourceInspection {
         query: ResourceQuery,
     },
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    RegionResourceEstimate {
+        reference: RegionReference,
+        rows: usize,
+    },
     ObservationStart,
     Observations {
         cursor: ObservationCursor,
@@ -409,6 +416,8 @@ pub enum QueryResult {
     ))]
     Checkpoints(Vec<CheckpointSnapshot>),
     ResourceInspection(Box<ResourceObservation>),
+    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    RegionResourceEstimate(RegionResourceEstimate),
     ObservationStart(ObservationCursor),
     Observations(ObservationPage),
     Capabilities(Capabilities),
@@ -662,7 +671,11 @@ impl AdapterClient {
                 prepared_max_bytes: prepared.max_bytes,
                 recipe_store,
                 durable_commands,
-                resource_operations: vec![ResourceOperation::Inspect],
+                resource_operations: vec![
+                    ResourceOperation::Inspect,
+                    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                    ResourceOperation::EstimatePreparedRegion,
+                ],
                 resource_max_page: ResourceQuery::MAX_PAGE,
                 definition_domains: {
                     let domains = vec![DefinitionDomain::SerialTask];
@@ -892,6 +905,13 @@ impl AdapterClient {
                 .resources()
                 .inspect(query)
                 .map(|observation| QueryResult::ResourceInspection(Box::new(observation)))
+                .map_err(|error| self.error(error, None)),
+            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            Query::RegionResourceEstimate { reference, rows } => self
+                .client
+                .resources()
+                .estimate_region(reference, rows)
+                .map(QueryResult::RegionResourceEstimate)
                 .map_err(|error| self.error(error, None)),
             Query::ObservationStart => self
                 .client
