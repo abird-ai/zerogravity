@@ -116,7 +116,7 @@ pub(crate) use cpu::load_planned_router;
 #[cfg(all(feature = "cpu", feature = "cache"))]
 pub use cpu::load_router;
 #[cfg(all(feature = "cpu", feature = "cache"))]
-pub(crate) use cpu::load_router_declared;
+pub(crate) use cpu::{load_router_declared, prepare_addition};
 
 #[cfg(all(test, feature = "cpu", feature = "cache"))]
 mod tests;

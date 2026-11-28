@@ -44,6 +44,7 @@ enum TextPhase {
     Empty,
     Loading(std::thread::ThreadId),
     Ready(Router),
+    Adding(Router, std::thread::ThreadId),
     Retiring(Router, std::thread::ThreadId),
     Joining(std::thread::ThreadId),
     Closed,
@@ -51,7 +52,9 @@ enum TextPhase {
 impl TextControl {
     fn router(&self) -> Option<&Router> {
         match &self.phase {
-            TextPhase::Ready(router) | TextPhase::Retiring(router, _) => Some(router),
+            TextPhase::Ready(router)
+            | TextPhase::Adding(router, _)
+            | TextPhase::Retiring(router, _) => Some(router),
             _ => None,
         }
     }
@@ -62,7 +65,7 @@ impl TextControl {
             closed,
             phase: match &self.phase {
                 TextPhase::Empty => RuntimePhase::Empty,
-                TextPhase::Loading(_) => RuntimePhase::Loading,
+                TextPhase::Loading(_) | TextPhase::Adding(..) => RuntimePhase::Loading,
                 TextPhase::Ready(_) => RuntimePhase::Ready,
                 TextPhase::Retiring(..) => RuntimePhase::Retiring,
                 TextPhase::Joining(_) => RuntimePhase::Joining,
@@ -114,11 +117,11 @@ impl<'a> LifecycleOperation<'a> {
             .text
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if text.failure.is_none() {
+        if text.failure.is_none() && !matches!(text.phase, TextPhase::Adding(..)) {
             text.failure = failure.map(str::to_owned);
         }
-        if matches!(text.phase, TextPhase::Retiring(..)) {
-            let TextPhase::Retiring(router, _) =
+        if matches!(text.phase, TextPhase::Retiring(..) | TextPhase::Adding(..)) {
+            let (TextPhase::Retiring(router, _) | TextPhase::Adding(router, _)) =
                 std::mem::replace(&mut text.phase, TextPhase::Empty)
             else {
                 unreachable!()
@@ -338,6 +341,74 @@ impl Runtime {
         } else {
             Err(refusal)
         }
+    }
+
+    /// Prepare a bounded host registration while original requests keep running.
+    /// Publication alone holds the lifecycle lock; failed private work drops first.
+    pub fn add_host_text(
+        &self,
+        aliases: &[&str],
+        prepare: impl FnOnce(
+            &crate::router::pending::ServingHost,
+            crate::model_instance::execution::WorkerConfig,
+        ) -> std::result::Result<
+            std::collections::BTreeMap<String, Arc<dyn crate::model_instance::LogitModel>>,
+            ServiceError,
+        >,
+    ) -> std::result::Result<(), ServiceError> {
+        let (host, config) = {
+            let mut text = self.inner.text.lock().map_err(|_| runtime_lock_error())?;
+            if self.inner.closed.load(Ordering::Acquire) {
+                return Err(runtime_closed());
+            }
+            if let Some(failure) = &text.failure {
+                return Err(ServiceError::new(503, "runtime_failed", failure.clone()));
+            }
+            let TextPhase::Ready(router) = &text.phase else {
+                return Err(ServiceError::new(
+                    409,
+                    "runtime_busy",
+                    "live registration requires an idle configured lifecycle",
+                ));
+            };
+            let prepared = router.host_addition(aliases)?;
+            let TextPhase::Ready(router) = std::mem::replace(
+                &mut text.phase,
+                TextPhase::Joining(std::thread::current().id()),
+            ) else {
+                unreachable!()
+            };
+            text.phase = TextPhase::Adding(router, std::thread::current().id());
+            prepared
+        };
+        let operation = LifecycleOperation::new(&self.inner, "live text preparation panicked");
+        let models = prepare(&host, config)?;
+        if models.len() != aliases.len() || aliases.iter().any(|alias| !models.contains_key(*alias))
+        {
+            drop(models);
+            operation.finish();
+            return Err(ServiceError::new(
+                400,
+                "invalid_model",
+                "prepared registration differs from requested aliases",
+            ));
+        }
+        let prepared = Router::prepare_host_addition(&host, config, models)?;
+        let text = self.inner.text.lock().map_err(|_| runtime_lock_error())?;
+        if self.inner.closed.load(Ordering::Acquire) {
+            drop(text);
+            drop(prepared);
+            operation.finish();
+            return Err(runtime_closed());
+        }
+        let TextPhase::Adding(router, _) = &text.phase else {
+            unreachable!("owned add slot")
+        };
+        let retired = router.publish_host_addition(prepared);
+        drop(text);
+        drop(retired);
+        operation.finish();
+        Ok(())
     }
 
     /// Short snapshot/admission callback on the actual scheduler. Never hold
@@ -764,7 +835,7 @@ impl Runtime {
         Ok(text.router().map_or_else(Vec::new, |router| {
             router
                 .model_ids()
-                .filter_map(|id| router.model(id))
+                .filter_map(|id| router.model(&id))
                 .collect()
         }))
     }
@@ -792,9 +863,7 @@ impl Runtime {
         let router = text
             .router()
             .ok_or_else(|| Error::State("no source-bound text adapter configured".into()))?;
-        router
-            .aliases(model)
-            .map(|aliases| aliases.map(str::to_owned).collect())
+        router.aliases(model).map(Iterator::collect)
     }
 
     /// Close only the selected owner's admission, drain its accepted readers
@@ -890,7 +959,7 @@ impl Runtime {
                 .text
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if matches!(&text.phase, TextPhase::Loading(owner) | TextPhase::Joining(owner) | TextPhase::Retiring(_, owner) if *owner == current)
+            if matches!(&text.phase, TextPhase::Loading(owner) | TextPhase::Joining(owner) | TextPhase::Adding(_, owner) | TextPhase::Retiring(_, owner) if *owner == current)
             {
                 return Err(Error::State(
                     "blocking runtime shutdown from its loader/retirement owner is unsupported"
@@ -898,6 +967,9 @@ impl Runtime {
                 ));
             }
             self.inner.closed.store(true, Ordering::Release);
+            if let Some(router) = text.router() {
+                router.close_admission();
+            }
             loop {
                 match &text.phase {
                     TextPhase::Empty => {
@@ -915,7 +987,10 @@ impl Runtime {
                         };
                         break router;
                     }
-                    TextPhase::Loading(_) | TextPhase::Joining(_) | TextPhase::Retiring(..) => {
+                    TextPhase::Loading(_)
+                    | TextPhase::Joining(_)
+                    | TextPhase::Adding(..)
+                    | TextPhase::Retiring(..) => {
                         #[cfg(test)]
                         {
                             text.shutdown_waiters += 1;
@@ -997,6 +1072,16 @@ pub(crate) fn submit_text(
     input: Cow<'_, str>,
     controls: TextControls,
 ) -> std::result::Result<RequestEvents, ServiceError> {
+    submit_text_retained(router, alias, input, controls, None)
+}
+
+pub(crate) fn submit_text_retained(
+    router: &Router,
+    alias: &str,
+    input: Cow<'_, str>,
+    controls: TextControls,
+    retained: Option<crate::router::RetainedText>,
+) -> std::result::Result<RequestEvents, ServiceError> {
     let input_bytes = match &input {
         Cow::Borrowed(text) => text.len(),
         Cow::Owned(text) => text.capacity(),
@@ -1010,21 +1095,27 @@ pub(crate) fn submit_text(
         router
             .host()
             .charge(alias, "sdk-request-copy", AllocationClass::Scratch, bytes)?;
-    router.request_semantic_admitted(
-        crate::router::SemanticRequest {
-            model: alias.to_owned(),
-            input: crate::router::TextInput::from_text(input.into_owned(), controls.chat),
-            max_tokens: controls.max_output.get(),
-            stream: controls.stream,
-            token_metrics: controls
-                .observe_tokens
-                .then(|| crate::router::TokenMetricsRequest {
-                    started: std::time::Instant::now(),
-                    wire_request_id: None,
-                }),
-        },
-        vec![ingress],
-    )
+    let request = crate::router::SemanticRequest {
+        model: alias.to_owned(),
+        input: crate::router::TextInput::from_text(input.into_owned(), controls.chat),
+        max_tokens: controls.max_output.get(),
+        stream: controls.stream,
+        token_metrics: controls
+            .observe_tokens
+            .then(|| crate::router::TokenMetricsRequest {
+                started: std::time::Instant::now(),
+                wire_request_id: None,
+            }),
+    };
+    match retained {
+        Some(retained) => router.request_retained_text(
+            request,
+            vec![ingress],
+            retained,
+            crate::router::MAX_INPUT_BYTES,
+        ),
+        None => router.request_semantic_admitted(request, vec![ingress]),
+    }
 }
 
 /// Legacy SDK conversion uses the same typed service-error boundary.

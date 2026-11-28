@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 and PS-F2 accepted on their supported native scope. PS-F3 live ownership and the common foundation exit remain open. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2 accepted. PS-F3 live CPU registration and admitted composition are accepted on the compatible host-text scope; guarded activation, durable publication and the common foundation exit remain open. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -534,7 +534,7 @@ numerical-state validity or permission to restore. Original restore reopens and
 validates current bytes, admits storage and publishes through SessionAuthority.
 Sampler/history, prefix-cache credentials and full task continuation remain absent.
 
-### Prepared-region host advisories and PS-F2 closeout — this implementation commit
+### `5a87d357` — Prepared-region host advisories and PS-F2 closeout
 
 - [x] Expose Resources::estimate_region over the original retained RegionHandle
   and provider calculation. The strict owned result retains exact reference/rows
@@ -564,6 +564,44 @@ Sampler/history, prefix-cache credentials and full task continuation remain abse
 This accepts PS-F2's supported native scope. The common foundation release still
 requires PS-F3 safe live ownership and the complete admitted-composition workflow.
 
+### Live CPU registration and admitted composition — this implementation commit
+
+- [x] Add compatible host-text registrations through the original router, worker,
+  host budget and source loader. Prepare models and route metadata outside the
+  lifecycle lock; atomically publish only the requested aliases. Existing requests,
+  source owners, registrations and sessions continue unchanged.
+- [x] Reuse the live-add path for native CpuText and declared CPU loading,
+  including the SDK source/plan builders. Return only newly requested handles.
+  Configuration changes and other executors require explicit drain/reprepare.
+- [x] Bound the original mutable alias table, reclaim completed retired entries
+  on publication and issue fresh registration identities on alias reuse. Conflict,
+  capacity, preparation failure and shutdown do not replace existing owners.
+- [x] Retain every admitted pipeline stage through original model readers.
+  Keep queue/session/workspace admission at each real stage boundary; deferred
+  retention creates no request performance sample.
+- [x] Release unstarted stages on cancellation/failure. Shutdown revokes deferred
+  admission through original routes, waits actual active/queued work, and leaves
+  retained deferred backing charged until its final view drops.
+- [x] Pass 130 engine tests, including live add with active work, native alias
+  and configuration refusals, failed private-owner cleanup, alias reuse,
+  later-stage retirement and unpolled pipeline shutdown.
+- [x] Qualify the cached Qwen 0.8B CPU SDK lifecycle (106.43 s): load/run A,
+  add/run B with unchanged original A, exact prepared A→B and HTTP scope,
+  failed source/configuration refusal, cancellation, B draining while the admitted
+  chain completes exactly, and original A/B destruction plus joined shutdown.
+- [x] Pass the existing physical CUDA pipeline/selective-retirement consumer
+  of the shared reader path (35.32 s), using the declared Nix CUDA toolkit and
+  approved cached source. Three-stage exact output and original selective
+  retirement pass; this does not qualify GPU live additions.
+- [x] Pass the complete final assembled isolated `scripts/check.sh` gate
+  (677.03 s): 2,790 Rust test executions, zero failures and 122 explicit skips
+  across 335 suites. Release CLI, real TUI/Web, operational logs, installer and
+  script checks pass. Full output and joined cleanup results were inspected.
+
+Guarded prepared-task activation, durable activation publication/reconciliation
+and the remaining F3 integration exit stay open. This unit introduces no second
+scheduler, registry, resource authority or activation journal.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -585,15 +623,16 @@ Durable recipe recovery uses fresh authenticated owners; keyed CPU preparation
 retains outcomes and safe unstarted reconciliation. GPU epoch recovery remains
 unadvertised and does not gate CPU/no-submission recovery.
 
-Next coherent unit: PS-F3 safe live registration and complete admitted composition.
-In one real Service, load/run A, add B while preserving A's owners/sessions,
-prepare/run A→B and serve an exact registration. Guard later-stage alias changes
-by generation while admitted work retains its original complete composition.
-Include coexistence/preparation refusal, stale generation, cancellation, original
-retirement and durable activation reconciliation in this behavior. Use existing
-checkpoint compatibility as the supported consumer. Live policy transitions join
-their actual F3 consumer; generalized continuation, profiling and GPU recovery
-stay with the follow-on owners below. Backend parity remains in its independent plans.
+Live CPU registration and complete admitted-composition retention are accepted
+on the compatible host-text scope. Next complete F3's guarded activation of a
+supported prepared task and durable publication/reconciliation. Reuse exact
+registration identities and the existing command store; admitted work retains
+its original composition while new work follows the published generation or
+an exact refusal. Include stale generation, publication failures/retries, original
+retirement and the existing checkpoint compatibility consumer in that workflow.
+Live policy transitions join their actual F3 consumer. Generalized continuation,
+profiling and GPU recovery remain with the follow-on owners below; backend parity
+stays in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
 
@@ -676,16 +715,18 @@ actual consumer and preserve unknown/unavailable results until then.
 
 Contract: [references and activation](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control).
 
-- [ ] Implement bounded live add-registration through original catalog/admission;
-  loading B preserves registered A, its source owner and existing sessions.
-- [ ] Atomically publish exact new registrations only after preparation;
+- [x] Implement bounded live add-registration for compatible CPU host-text loads
+  through original catalog/admission; loading B preserves registered A, its
+  source owner and existing sessions.
+- [x] Atomically publish exact new registrations only after preparation;
   failed unpublished work retires through original owners.
 - [ ] Add generation-guarded route/pipeline activation for an existing qualified
   prepared revision and exact public alias retirement.
-- [ ] Retain all original owners for an admitted composition/session, including
-  later-stage models; admit compute workspace at actual stage boundaries.
-- [ ] Account old/new coexistence, fail preparation without damaging active
-  service, and expose explicit drain/reprepare when coexistence cannot fit.
+- [x] Retain all original owners for an admitted serial composition/session,
+  including later-stage models; admit compute workspace at actual stage boundaries.
+- [x] Account old/new coexistence for supported host-text additions, fail
+  preparation without damaging active service, and expose explicit drain/reprepare
+  when coexistence/configuration cannot fit.
 - [ ] Preserve capture/cache/buffer/queued-command lifetimes through actual
   completion/quarantine and original per-session StateRoot publication.
 - [ ] Apply generation/lifetime rules to supported resource-policy changes;

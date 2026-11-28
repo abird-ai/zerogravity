@@ -1,4 +1,4 @@
-//! One immutable alias table; aliases share the exact typed prepared owner.
+//! One bounded alias table; aliases share the exact typed prepared owner.
 //! Locks occur at admission, request handoff and retirement, never per token.
 use super::{
     ServiceError,
@@ -18,18 +18,20 @@ use crate::{
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Condvar, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard,
         atomic::{AtomicU64, Ordering},
     },
 };
 use zerogravity_core::identity::SourceIdentity;
 
-/// A single owner may be visible, draining, or retired. Its stable alias
-/// keys stay until the enclosing route set retires; no separate live catalog.
+/// A single owner may be visible, draining, or retired. Retired entries may
+/// be reclaimed by the next atomic registration; no separate live catalog.
 struct OwnerState<M> {
     model: Option<M>,
     lifecycle: ModelLifecycle,
     readers: usize,
+    deferred_readers: usize,
+    deferred_closed: bool,
 }
 
 /// Process-local registration, distinct from the source identity. Aliases
@@ -69,6 +71,7 @@ pub(super) struct Route<A: Executor> {
     translation: bool,
     public_translation: bool,
     performance: RegistrationPerformance,
+    _registration_charge: Option<Arc<super::pending::ServingCharge>>,
 }
 impl<A: Executor> Route<A> {
     fn new(model: RouteModel<A::Model>) -> Result<Self> {
@@ -98,6 +101,8 @@ impl<A: Executor> Route<A> {
                 model: Some(model),
                 lifecycle: ModelLifecycle::Ready,
                 readers: 0,
+                deferred_readers: 0,
+                deferred_closed: false,
             }),
             drained: Condvar::new(),
             retire,
@@ -108,6 +113,7 @@ impl<A: Executor> Route<A> {
             translation,
             public_translation,
             performance: RegistrationPerformance::new(std::time::Instant::now()),
+            _registration_charge: None,
         })
     }
     fn state(&self) -> MutexGuard<'_, OwnerState<RouteModel<A::Model>>> {
@@ -146,7 +152,11 @@ impl<A: Executor> Route<A> {
         })?;
         Ok((
             model,
-            ModelRead(self.clone(), RequestTiming::new(std::time::Instant::now())),
+            ModelRead {
+                owner: self.clone(),
+                timing: RequestTiming::new(std::time::Instant::now()),
+                deferred: false,
+            },
         ))
     }
     fn close(self: &Arc<Self>) -> Result<SelectiveRetirement> {
@@ -167,21 +177,62 @@ impl<A: Executor> Route<A> {
 }
 
 trait RouteControl: Send + Sync {
+    fn as_any(&self) -> &dyn std::any::Any;
+    fn registration(&self) -> RegisteredOwner;
     fn performance(&self) -> &RegistrationPerformance;
-    fn release(&self);
+    fn defer(&self) -> std::result::Result<(), ServiceError>;
+    fn activate(&self) -> std::result::Result<(), ServiceError>;
+    fn release(&self, deferred: bool);
+    fn close_deferred(&self);
     fn retire(&self) -> Result<()>;
     fn failed_retirement(&self);
 }
 impl<A: Executor> RouteControl for Route<A> {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn registration(&self) -> RegisteredOwner {
+        self.registration
+    }
     fn performance(&self) -> &RegistrationPerformance {
         &self.performance
     }
-    fn release(&self) {
+    fn defer(&self) -> std::result::Result<(), ServiceError> {
+        let mut state = self.state();
+        if state.deferred_closed || state.lifecycle != ModelLifecycle::Ready {
+            return Err(missing_model());
+        }
+        state.deferred_readers += 1;
+        Ok(())
+    }
+    fn activate(&self) -> std::result::Result<(), ServiceError> {
+        let mut state = self.state();
+        if state.deferred_closed {
+            return Err(ServiceError::new(
+                503,
+                "runtime_closed",
+                "pipeline admission is closed",
+            ));
+        }
+        state.deferred_readers -= 1;
+        Ok(())
+    }
+    fn release(&self, deferred: bool) {
         let mut state = self.state();
         state.readers -= 1;
-        if state.readers == 0 && state.lifecycle == ModelLifecycle::Draining {
+        if deferred {
+            state.deferred_readers -= 1;
+        }
+        if state.lifecycle == ModelLifecycle::Draining
+            && (state.readers == 0
+                || (state.deferred_closed && state.readers == state.deferred_readers))
+        {
             self.drained.notify_all();
         }
+    }
+    fn close_deferred(&self) {
+        self.state().deferred_closed = true;
+        self.drained.notify_all();
     }
     fn retire(&self) -> Result<()> {
         if !self.independent_retirement {
@@ -191,7 +242,14 @@ impl<A: Executor> RouteControl for Route<A> {
         }
         let mut state = self
             .drained
-            .wait_while(self.state(), |state| state.readers != 0)
+            .wait_while(self.state(), |state| {
+                state.readers
+                    != if state.deferred_closed {
+                        state.deferred_readers
+                    } else {
+                        0
+                    }
+            })
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if state.lifecycle != ModelLifecycle::Draining {
             return Err(Error::State(
@@ -233,18 +291,40 @@ impl<A: Executor> RouteControl for Route<A> {
 
 /// Original registry reader, moved from admitted request to active row.
 /// The last field of each owner, after its session/physical/decoder readers.
-pub struct ModelRead(Arc<dyn RouteControl>, RequestTiming);
+pub struct ModelRead {
+    owner: Arc<dyn RouteControl>,
+    timing: RequestTiming,
+    deferred: bool,
+}
 impl ModelRead {
+    pub(crate) fn registration(&self) -> RegisteredOwner {
+        self.owner.registration()
+    }
+    pub(crate) fn defer(&mut self) -> std::result::Result<(), ServiceError> {
+        self.owner.defer()?;
+        self.deferred = true;
+        Ok(())
+    }
+    pub(crate) fn begin_request(&mut self) -> std::result::Result<(), ServiceError> {
+        if self.deferred {
+            self.owner.activate()?;
+            self.deferred = false;
+        }
+        self.timing = RequestTiming::new(std::time::Instant::now());
+        Ok(())
+    }
     pub(super) fn observe_token(&mut self, committed: std::time::Instant) {
-        self.0.performance().observe(&mut self.1, committed);
+        self.owner
+            .performance()
+            .observe(&mut self.timing, committed);
     }
     pub(crate) fn complete(&mut self) {
-        self.0.performance().complete(&mut self.1);
+        self.owner.performance().complete(&mut self.timing);
     }
 }
 impl Drop for ModelRead {
     fn drop(&mut self) {
-        self.0.release();
+        self.owner.release(self.deferred);
     }
 }
 
@@ -262,7 +342,7 @@ impl Drop for SelectiveRetirement {
 }
 
 pub(crate) struct Registry<A: Executor> {
-    routes: BTreeMap<String, Arc<Route<A>>>,
+    routes: RwLock<BTreeMap<String, Arc<Route<A>>>>,
     has_finite_tasks: bool,
 }
 impl<A: Executor> Registry<A> {
@@ -296,18 +376,26 @@ impl<A: Executor> Registry<A> {
             routes.insert(alias, route);
         }
         Ok(Self {
-            routes,
+            routes: RwLock::new(routes),
             has_finite_tasks,
         })
+    }
+
+    fn routes(&self) -> RwLockReadGuard<'_, BTreeMap<String, Arc<Route<A>>>> {
+        self.routes
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn has_finite_tasks(&self) -> bool {
         self.has_finite_tasks
     }
 
-    fn retire_route(&self, route: &Arc<Route<A>>) -> Result<Option<SelectiveRetirement>> {
-        if self
-            .routes
+    fn retire_route(
+        routes: &BTreeMap<String, Arc<Route<A>>>,
+        route: &Arc<Route<A>>,
+    ) -> Result<Option<SelectiveRetirement>> {
+        if routes
             .values()
             .any(|other| !Arc::ptr_eq(route, other) && other.accepting())
         {
@@ -320,18 +408,22 @@ impl<A: Executor> Registry<A> {
 
     pub(super) fn model_for_job(
         &self,
-        alias: &str,
+        _alias: &str,
         reader: &ModelRead,
     ) -> std::result::Result<A::Model, ServiceError> {
-        let route = self.routes.get(alias).ok_or_else(missing_model)?;
-        if !std::ptr::addr_eq(route.as_ref() as &dyn RouteControl, reader.0.as_ref()) {
-            return Err(ServiceError::new(
-                500,
-                "model_reader",
-                "queued request belongs to another prepared owner",
-            ));
-        }
-        // Closed admission does not revoke a previously accepted reader.
+        // The original reader owns the exact typed route, independently of
+        // its public alias. Closed admission cannot revoke admitted work.
+        let route = reader
+            .owner
+            .as_any()
+            .downcast_ref::<Route<A>>()
+            .ok_or_else(|| {
+                ServiceError::new(
+                    500,
+                    "model_reader",
+                    "queued request belongs to another executor",
+                )
+            })?;
         match route.state().model.clone() {
             Some(RouteModel::Text(model)) => Ok(model),
             _ => Err(ServiceError::new(
@@ -343,10 +435,10 @@ impl<A: Executor> Registry<A> {
     }
 
     // Bounded cold adapter views, not a second registry. Retired/draining
-    // aliases are no longer exposed. Full shutdown waits for selective
-    // retirement before closing the queue and invoking its original hooks.
+    // aliases are no longer exposed. Shutdown closes deferred admission,
+    // then joins actual work and invokes the original retirement hooks.
     fn snapshot(&self) -> BTreeMap<String, A::Model> {
-        self.routes
+        self.routes()
             .iter()
             .filter_map(|(alias, route)| match route.model() {
                 Some(RouteModel::Text(model)) => Some((alias.clone(), model)),
@@ -359,10 +451,81 @@ impl<A: Executor> Registry<A> {
     }
 }
 
+pub(crate) struct HostAddition(BTreeMap<String, Arc<Route<super::host::HostLogits>>>);
+
+impl Registry<super::host::HostLogits> {
+    pub(super) fn validate_addition(
+        &self,
+        aliases: &[&str],
+    ) -> std::result::Result<(), ServiceError> {
+        super::validate_aliases(aliases.iter().copied())?;
+        let routes = self.routes();
+        let retained = routes
+            .values()
+            .filter(|route| route.state().lifecycle != ModelLifecycle::Retired)
+            .count();
+        if retained.saturating_add(aliases.len()) > 16 {
+            return Err(ServiceError::new(
+                409,
+                "registration_capacity",
+                "live catalog supports at most 16 aliases; retire existing owners before adding more",
+            ));
+        }
+        if aliases.iter().any(|alias| {
+            routes
+                .get(*alias)
+                .is_some_and(|route| route.state().lifecycle != ModelLifecycle::Retired)
+        }) {
+            return Err(ServiceError::new(
+                409,
+                "alias_conflict",
+                "model alias is already registered or retiring",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_addition(
+        models: BTreeMap<String, Arc<dyn crate::model_instance::LogitModel>>,
+        charge: super::pending::ServingCharge,
+    ) -> std::result::Result<HostAddition, ServiceError> {
+        let charge = Arc::new(charge);
+        let mut prepared = BTreeMap::<String, Arc<Route<super::host::HostLogits>>>::new();
+        for (alias, model) in models {
+            let identity = model.erased();
+            let route = match prepared.values().find(|route| route.matches(&identity)) {
+                Some(route) => route.clone(),
+                None => {
+                    let mut route =
+                        Route::new(RouteModel::Text(model)).map_err(ServiceError::inference)?;
+                    route._registration_charge = Some(charge.clone());
+                    Arc::new(route)
+                }
+            };
+            prepared.insert(alias, route);
+        }
+        Ok(HostAddition(prepared))
+    }
+    pub(super) fn publish_addition(&self, mut prepared: HostAddition) -> HostAddition {
+        let mut routes = self
+            .routes
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let retired = routes
+            .extract_if(.., |_, route| {
+                route.state().lifecycle == ModelLifecycle::Retired
+            })
+            .collect();
+        routes.append(&mut prepared.0);
+        HostAddition(retired)
+    }
+}
+
 fn missing_model() -> ServiceError {
     ServiceError::new(404, "model_not_found", "model is not registered")
 }
 pub(crate) trait Models: Send + Sync {
+    fn close_deferred(&self);
     fn model(&self, alias: &str) -> Option<Arc<dyn PreparedModel>>;
     fn realtime_text_registration(&self, alias: &str) -> std::result::Result<u64, ServiceError>;
     fn registration(&self, alias: &str) -> Option<RegisteredOwner>;
@@ -386,10 +549,10 @@ pub(crate) trait Models: Send + Sync {
         alias: &str,
         id: u64,
     ) -> Result<Option<SelectiveRetirement>>;
-    fn alias_slots(&self) -> usize;
+    fn as_any(&self) -> &dyn std::any::Any;
     fn ready_counts(&self) -> (usize, usize);
     fn catalog_snapshot(&self, registrations: Option<&[u64]>) -> Result<Vec<ModelSnapshot>>;
-    fn alias(&self, index: usize, public: bool) -> Option<&str>;
+    fn aliases(&self, public: bool) -> Vec<String>;
     fn begin_unload(&self, model: &ModelInstance) -> Result<Option<SelectiveRetirement>>;
     fn admission(
         &self,
@@ -402,21 +565,29 @@ pub(crate) trait Models: Send + Sync {
     fn retirement_pending(&self) -> bool;
 }
 impl<A: Executor> Models for Registry<A> {
+    fn close_deferred(&self) {
+        for route in self.routes().values() {
+            route.close_deferred();
+        }
+    }
     fn model(&self, alias: &str) -> Option<Arc<dyn PreparedModel>> {
-        match self.routes.get(alias)?.model()? {
+        let routes = self.routes();
+        match routes.get(alias)?.model()? {
             RouteModel::Text(model) => Some(model.erased()),
             RouteModel::Encoder(_) | RouteModel::Speech(_) => None,
         }
     }
     fn realtime_text_registration(&self, alias: &str) -> std::result::Result<u64, ServiceError> {
-        let route = self.routes.get(alias).ok_or_else(missing_model)?;
+        let routes = self.routes();
+        let route = routes.get(alias).ok_or_else(missing_model)?;
         if !route.public_realtime_text || !route.accepting() {
             return Err(missing_model());
         }
         Ok(route.registration.id)
     }
     fn registration(&self, alias: &str) -> Option<RegisteredOwner> {
-        let route = self.routes.get(alias)?;
+        let routes = self.routes();
+        let route = routes.get(alias)?;
         route.accepting().then_some(route.registration)
     }
 
@@ -424,11 +595,8 @@ impl<A: Executor> Models for Registry<A> {
         &self,
         alias: &str,
     ) -> std::result::Result<(Arc<dyn PreparedModel>, ModelRead), ServiceError> {
-        let (model, reader) = self
-            .routes
-            .get(alias)
-            .ok_or_else(missing_model)?
-            .acquire()?;
+        let routes = self.routes();
+        let (model, reader) = routes.get(alias).ok_or_else(missing_model)?.acquire()?;
         let reader = reader;
         let model = model;
         match model {
@@ -445,7 +613,8 @@ impl<A: Executor> Models for Registry<A> {
         alias: &str,
         public: bool,
     ) -> std::result::Result<(Arc<dyn EmbeddingEncoder>, ModelRead), ServiceError> {
-        let route = self.routes.get(alias).ok_or_else(missing_model)?;
+        let routes = self.routes();
+        let route = routes.get(alias).ok_or_else(missing_model)?;
         let (model, reader) = route.acquire()?;
         let reader = reader;
         let model = model;
@@ -469,7 +638,8 @@ impl<A: Executor> Models for Registry<A> {
         task: SpeechTask,
         public: bool,
     ) -> std::result::Result<(Arc<dyn SpeechRecognizer>, ModelRead), ServiceError> {
-        let route = self.routes.get(alias).ok_or_else(missing_model)?;
+        let routes = self.routes();
+        let route = routes.get(alias).ok_or_else(missing_model)?;
         let (model, reader) = route.acquire()?;
         let reader = reader;
         let model = model;
@@ -507,24 +677,24 @@ impl<A: Executor> Models for Registry<A> {
         alias: &str,
         id: u64,
     ) -> Result<Option<SelectiveRetirement>> {
-        let route = self
-            .routes
+        let routes = self.routes();
+        let route = routes
             .get(alias)
             .filter(|route| route.registration.id == id && route.accepting())
             .ok_or_else(|| Error::State("selected model registration is no longer ready".into()))?;
-        self.retire_route(route)
+        Self::retire_route(&routes, route)
     }
-    fn alias_slots(&self) -> usize {
-        self.routes.len()
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
     fn ready_counts(&self) -> (usize, usize) {
+        let routes = self.routes();
         let mut aliases = 0;
         let mut owners = 0;
-        for (index, route) in self.routes.values().enumerate() {
+        for (index, route) in routes.values().enumerate() {
             if route.accepting() {
                 aliases += 1;
-                if !self
-                    .routes
+                if !routes
                     .values()
                     .take(index)
                     .any(|prior| Arc::ptr_eq(prior, route))
@@ -536,11 +706,11 @@ impl<A: Executor> Models for Registry<A> {
         (aliases, owners)
     }
     fn catalog_snapshot(&self, registrations: Option<&[u64]>) -> Result<Vec<ModelSnapshot>> {
+        let routes = self.routes();
         let mut entries = Vec::new();
-        for (index, route) in self.routes.values().enumerate() {
+        for (index, route) in routes.values().enumerate() {
             if registrations.is_some_and(|ids| !ids.contains(&route.registration.id))
-                || self
-                    .routes
+                || routes
                     .values()
                     .take(index)
                     .any(|prior| Arc::ptr_eq(prior, route))
@@ -607,8 +777,7 @@ impl<A: Executor> Models for Registry<A> {
             entries.push(ModelSnapshot {
                 registration_id: route.registration.id,
                 source: route.registration.source,
-                aliases: self
-                    .routes
+                aliases: routes
                     .iter()
                     .filter(|(_, other)| Arc::ptr_eq(other, route))
                     .map(|(alias, _)| alias.clone())
@@ -622,24 +791,32 @@ impl<A: Executor> Models for Registry<A> {
         }
         Ok(entries)
     }
-    fn alias(&self, index: usize, public: bool) -> Option<&str> {
-        let (alias, route) = self.routes.iter().nth(index)?;
-        let state = route.state();
-        (state.lifecycle == ModelLifecycle::Ready
-            && (matches!(state.model.as_ref(), Some(RouteModel::Text(_)))
-                || (public
-                    && (route.public_embeddings
-                        || route.public_transcription
-                        || route.public_translation))))
-            .then_some(alias.as_str())
+    fn aliases(&self, public: bool) -> Vec<String> {
+        self.routes()
+            .iter()
+            .filter_map(|(alias, route)| {
+                let state = route.state();
+                if state.lifecycle == ModelLifecycle::Ready
+                    && (matches!(state.model.as_ref(), Some(RouteModel::Text(_)))
+                        || (public
+                            && (route.public_embeddings
+                                || route.public_transcription
+                                || route.public_translation)))
+                {
+                    Some(alias.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
     fn begin_unload(&self, model: &ModelInstance) -> Result<Option<SelectiveRetirement>> {
-        let route = self
-            .routes
+        let routes = self.routes();
+        let route = routes
             .values()
             .find(|route| route.matches(model.prepared()))
             .ok_or_else(|| Error::State("model is not the original registered owner".into()))?;
-        self.retire_route(route)
+        Self::retire_route(&routes, route)
     }
     fn admission(
         &self,
@@ -657,31 +834,6 @@ impl<A: Executor> Models for Registry<A> {
         A::retirement_pending(&self.snapshot())
     }
 }
-
-/// Allocation-free cold enumeration over stable alias slots. A retired slot
-/// is skipped; it cannot be reused within this cold route set.
-pub struct ModelIds<'a> {
-    pub(crate) models: &'a dyn Models,
-    pub(crate) index: usize,
-    pub(crate) public: bool,
-}
-impl<'a> Iterator for ModelIds<'a> {
-    type Item = &'a str;
-    fn next(&mut self) -> Option<Self::Item> {
-        while self.index < self.models.alias_slots() {
-            let index = self.index;
-            self.index += 1;
-            if let Some(alias) = self.models.alias(index, self.public) {
-                return Some(alias);
-            }
-        }
-        None
-    }
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (0, Some(self.models.alias_slots() - self.index))
-    }
-}
-impl std::iter::FusedIterator for ModelIds<'_> {}
 
 pub(crate) fn instance(models: &dyn Models, alias: &str) -> Option<ModelInstance> {
     models.model(alias).map(ModelInstance::new)

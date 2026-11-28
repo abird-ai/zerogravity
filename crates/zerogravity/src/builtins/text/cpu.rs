@@ -132,6 +132,46 @@ pub fn load_router(
         },
     )
 }
+pub(crate) fn prepare_addition(
+    declared: SourceDeclarations<'_>,
+    config: crate::runtime::TextConfig,
+    host: &ServingHost,
+    worker: zerogravity_engine::model_instance::execution::WorkerConfig,
+) -> Result<BTreeMap<String, Arc<dyn LogitModel>>, ServiceError> {
+    validate_config(
+        declared.len(),
+        config.workers,
+        config.active_per_worker,
+        config.max_context,
+        config.max_output,
+        config.max_pending,
+    )?;
+    let limit = host
+        .snapshot()
+        .ok_or_else(|| ServiceError::new(500, "host_state", "host budget unavailable"))?
+        .0;
+    if config.workers != worker.workers
+        || config.active_per_worker != worker.active
+        || config.max_context != worker.context
+        || config.max_output != worker.output
+        || config.max_pending != worker.max_pending
+        || (config.host_mib as u64).checked_mul(1024 * 1024) != Some(limit)
+    {
+        return Err(ServiceError::new(
+            409,
+            "live_config_conflict",
+            "live addition must preserve the current scheduler and host budget; drain and reprepare to change them",
+        ));
+    }
+    let models = load::load_models(declared.resolve()?, host, config.max_context)?;
+    let alias = models
+        .keys()
+        .next()
+        .ok_or_else(|| ServiceError::new(400, "invalid_model", "no model routes"))?;
+    crate::cpu::runtime::admit_global_rayon(&host.transfer_admission(alias, "global-rayon")?)?;
+    Ok(models)
+}
+
 pub(crate) fn load_router_declared(
     declared: SourceDeclarations<'_>,
     config: crate::runtime::TextConfig,

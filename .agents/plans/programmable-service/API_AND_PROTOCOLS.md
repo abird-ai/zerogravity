@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 and PS-F2 accepted on their supported native scope; F3 and later capability surfaces remain target contracts
+Status: PS-F1/F2 accepted; F3 live CPU registration and admitted composition accepted on the compatible host-text scope; guarded activation and later capabilities remain target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -14,7 +14,7 @@ Current implementation notes and explicitly marked SDK examples describe the ini
 
 **Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. Task/model/mapping authoring, restricted adapters and bounded durability are implemented as described below; remaining capability/resource contracts remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
+Ordinary CLI run/serve and command orchestration use joined Service scopes. CPU run adopts its original plan through `Client::load_routes(ModelLoadRequest::CpuPlanned(plan))`; source-bound GPU run and ordinary serving use their existing native load/listener/receipt operations. The executable owns signal registration, input and output; cancellation drains the original terminal receipt and command cleanup joins Service on success, error and unwind. PS-F1 is accepted on the assembled lifecycle and repository checks. PS-F2 authoring, restricted adapters, resource/control observation and bounded durability are accepted on the supported native scope described below. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Compatible host-text additions and complete admitted composition now use the original runtime, as described below. Guarded activation and durable publication remain F3. The [live TODO](TODO.md) owns qualification and completion.
 
 ### Current serial-task authoring surface
 
@@ -71,8 +71,9 @@ durable physical command/epoch reconciliation remain later work.
 Task results contain the exact TaskReference and final model registration.
 Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
 initial-stage submission. This does not claim aggregate pipeline accounting.
-Current preparation/run checks reject stale registrations; retaining every
-future stage model owner through live retirement remains F3.
+Preparation and new-run checks reject stale registrations. Once admitted, the
+original stream retains all stages independently of later public alias retirement;
+each stage still admits its own compute/storage when reached.
 
 ### Current model/mapping and partial execution surfaces
 
@@ -556,11 +557,62 @@ The following table describes the target SDK. The implementation boundary above 
 
 Keep exact registration allowlisting in the original serving owner: `serve(&model)` cannot silently expose other loaded registrations. It shares weights/scheduler/registration with native runs. Preserve the advanced scoped ServerHandle's existing Drop contract; the new service-owned listener view stops only through an explicit stop or owner shutdown.
 
-F1 implements the existing atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
+### Current live registration and composition
+
+Compatible CPU host-text routes can now be added to a configured Service through
+the same load operations. Native CpuText and declared CPU source/plan loading
+share the original source loader, host budget, queue and workers. CpuPlanned and
+other executors retain explicit unsupported live-add results.
+
+Each CpuText request below declares one distinct alias with the same configuration;
+the revision is frozen after binding the resulting exact A/B references.
+
+```rust
+let a = zg.load(cpu_request_a).wait()?;
+let b = zg.load(cpu_request_b).wait()?;
+// A frozen serial revision binds these exact A and B references.
+let task = zg.prepare_task(revision).wait()?;
+let running = task.run(prompt).submit_blocking()?;
+let retiring = zg.unload(b.reference());
+let answer = running.wait()?; // finishes on the originally admitted B
+retiring.wait()?;
+```
+
+The same load builders and management operations can be awaited. Route-set loads
+return only the requested new handles. Existing owners, source identities,
+registrations and in-flight sessions remain unchanged. New aliases must fit the
+existing 16-alias bound. Native CpuText additions reject occupied/draining aliases
+before model preparation; source/plan builders retain their prior cold source
+inspection. Completed retired entries are reclaimed at the next successful publication.
+Reusing a retired alias issues a fresh registration; old exact references refuse.
+
+The current scheduler, pending ceiling, context/output limits and host budget must
+match. Changes require explicit drain/reprepare; no failed add silently replaces
+the runtime or weakens admission. Native model and route metadata preparation runs
+outside the lifecycle lock. Publication is atomic; preparation failure, panic,
+capacity refusal and racing shutdown retire unpublished work through original
+owners while preserving the existing service.
+
+At pipeline submission, all exact stage owners are retained through original
+registry readers. Deferred stages reserve no queue slots, session or workspace;
+their real boundary performs ordinary admission. Actual queued work resolves its
+original typed reader, independently of mutable public aliases. Stage performance
+timing starts at that boundary, not while the stage is merely retained.
+
+Cancellation/terminal failure releases unstarted stages. Shutdown revokes future
+admission in the original route and wakes selective retirement, but still waits
+for active/queued work. A retained unpolled stream cannot block shutdown solely
+through a future-stage obligation; its model view continues holding real backing
+until terminal refusal/drop. Prepared recipes/plans remain metadata and do not
+indefinitely pin every model.
+
+Guarded prepared-task activation, durable activation intent/publication and live
+policy transitions remain separate F3 work. No wire/native activation capability
+or GPU live-add support is advertised by this scope.
 
 ### Native frontend and operational integration
 
-- `load_plan(loading::Plan)` supervises the original atomic route-set load and returns exact ModelHandle views. It shares the same preparation/registration authority as `load_routes`; it is not a live add-registration API.
+- `load_plan(loading::Plan)` supervises the original atomic route-set load and returns exact handles for its requested aliases. It shares the same supported live CPU registration path as `load_routes` and declared source loading.
 - `load_prepared_routes[_observed]` and `check_prepared_routes[_observed]` reuse the original cold planner. A check observes source/device policy and budgets; it reserves nothing, and actual load revalidates admission.
 - `preview_pull(PullRequest)` retains owned closure paths/revision/size metadata from original inspect resolution. Offline results explicitly remain unresolved, except exact compiled recipe facts. Preview never transfers payload or retains signed URLs/leases.
 - `settings(target)` includes read/validate/update and create/copy/remove/activate profile operations. Original exact-byte optimistic publication, profile protections and relative source identities remain authoritative. Active UI selection stays in the adapter. `SettingChange::Create(bytes)` initializes only a missing observed document through that same publication path; current existing or stale missing observations cannot overwrite a file.

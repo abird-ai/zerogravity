@@ -184,8 +184,8 @@ pub enum TextLoadPolicy {
     },
 }
 
-/// One complete cold route set. Aliases share the original source.
-/// A configured runtime refuses a new load until its last owner is retired.
+/// One atomic route set. Host text additions preserve the existing scheduler
+/// and owners; other executors require explicit drain/reprepare.
 pub enum ModelLoadRequest {
     /// Adopt the original direct CPU plan in the catalog's cold load slot.
     #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
@@ -273,6 +273,35 @@ pub enum ModelLoadRequest {
 }
 
 impl ModelLoadRequest {
+    pub(crate) fn aliases(&self) -> Vec<String> {
+        match self {
+            #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
+            ModelLoadRequest::CpuPlanned(plan) => vec![plan.model_alias().to_owned()],
+            ModelLoadRequest::CpuText { declared, .. } => {
+                declared.iter().map(|(alias, _)| alias.clone()).collect()
+            }
+            #[cfg(feature = "serve")]
+            ModelLoadRequest::ServingText { declared, .. } => {
+                declared.iter().map(|(alias, _)| alias.clone()).collect()
+            }
+            #[cfg(all(
+                feature = "text",
+                any(feature = "vulkan", feature = "cuda", feature = "hip")
+            ))]
+            ModelLoadRequest::GpuText { declared, .. } => {
+                declared.iter().map(|(alias, _)| alias.clone()).collect()
+            }
+            #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
+            ModelLoadRequest::QwenCuda { aliases, .. }
+            | ModelLoadRequest::QwenCudaWithStatePolicy { aliases, .. }
+            | ModelLoadRequest::QwenCudaWithSmartConfig { aliases, .. } => aliases.clone(),
+            #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+            ModelLoadRequest::QwenHip { aliases, .. }
+            | ModelLoadRequest::QwenHipWithBudget { aliases, .. }
+            | ModelLoadRequest::QwenHipNative { aliases, .. } => aliases.clone(),
+        }
+    }
+
     /// The qualified physical ceiling is stable across model lifetimes.
     /// The provider portion can be narrowed by actual available memory.
     #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
@@ -399,9 +428,41 @@ impl<'a> ModelCatalog<'a> {
         &self,
         request: ModelLoadRequest,
     ) -> std::result::Result<(), crate::runtime::text::ServiceError> {
-        self.runtime
-            .engine
-            .configure_text(|| crate::builtins::load_text(request, self.runtime.engine.limits()))
+        let status = self.runtime.engine.status();
+        if status.closed {
+            return Err(crate::runtime::text::ServiceError::new(
+                503,
+                "runtime_closed",
+                "Fabric runtime is shut down",
+            ));
+        }
+        if status.phase == crate::diagnostics::RuntimePhase::Empty {
+            return self.runtime.engine.configure_text(|| {
+                crate::builtins::load_text(request, self.runtime.engine.limits())
+            });
+        }
+        match request {
+            #[cfg(all(feature = "cpu", feature = "text", feature = "cache"))]
+            ModelLoadRequest::CpuText { declared, config } => {
+                let aliases: Vec<_> = declared.iter().map(|(alias, _)| alias.clone()).collect();
+                self.runtime.engine.add_host_text(
+                    &aliases.iter().map(String::as_str).collect::<Vec<_>>(),
+                    |host, worker| {
+                        crate::builtins::text::prepare_addition(
+                            crate::builtins::text::SourceDeclarations::Paths(declared),
+                            config,
+                            host,
+                            worker,
+                        )
+                    },
+                )
+            }
+            _ => Err(crate::runtime::text::ServiceError::new(
+                400,
+                "unsupported_live_registration",
+                "this route requires explicit drain and reprepare",
+            )),
+        }
     }
     /// Trusted prepared encoder composition. The original cold load slot
     /// covers preparation, publication and worker retirement.
@@ -458,6 +519,31 @@ impl<'a> ModelCatalog<'a> {
         policy: TextLoadPolicy,
         cache_root: Option<&std::path::Path>,
     ) -> std::result::Result<(), crate::runtime::text::ServiceError> {
+        #[cfg(all(feature = "cpu", feature = "text", feature = "cache"))]
+        if self.runtime.engine.status().phase != crate::diagnostics::RuntimePhase::Empty {
+            return match policy {
+                TextLoadPolicy::Cpu(config) => {
+                    let aliases: Vec<_> = declared.iter().map(|model| model.id.as_str()).collect();
+                    self.runtime.engine.add_host_text(&aliases, |host, worker| {
+                        crate::builtins::text::prepare_addition(
+                            crate::builtins::text::SourceDeclarations::Models(
+                                &declared.iter().collect::<Vec<_>>(),
+                                cache_root,
+                            ),
+                            config,
+                            host,
+                            worker,
+                        )
+                    })
+                }
+                #[allow(unreachable_patterns)]
+                _ => Err(crate::runtime::text::ServiceError::new(
+                    400,
+                    "unsupported_live_registration",
+                    "this route requires explicit drain and reprepare",
+                )),
+            };
+        }
         self.runtime.engine.configure_text(|| {
             zerogravity_engine::router::validate_aliases(declared.iter().map(|m| m.id.as_str()))?;
             let models = declared.iter().collect::<Vec<_>>();

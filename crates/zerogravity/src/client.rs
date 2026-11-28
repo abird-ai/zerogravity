@@ -135,14 +135,15 @@ impl Client {
             pending: None,
         }
     }
-    /// One atomic initial route-set load through the original catalog.
+    /// Atomically load the requested routes; supported live additions preserve existing owners.
     pub fn load_routes(&self, request: ModelLoadRequest) -> Operation<Vec<ModelHandle>> {
         let client = self.clone();
         self.shared.submit_recorded(
             OperationKind::Load,
             move |runtime, _| {
+                let aliases = native_aliases(&request);
                 runtime.control().load(request)?;
-                handles(&client)
+                handles_for(&client, &aliases)
             },
             |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
         )
@@ -158,8 +159,9 @@ impl Client {
                         ServiceError::new(499, "cancelled", "model loading was cancelled").into(),
                     );
                 }
+                let aliases = plan.aliases();
                 plan.load(runtime.control())?;
-                handles(&client)
+                handles_for(&client, &aliases)
             },
             |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
         )
@@ -194,8 +196,9 @@ impl Client {
                 .ok_or_else(|| {
                     ServiceError::new(499, "cancelled", "model preparation was cancelled")
                 })?;
+                let aliases = plan.aliases();
                 plan.load(runtime.control())?;
-                handles(&client)
+                handles_for(&client, &aliases)
             },
             |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
         )
@@ -337,6 +340,23 @@ impl Client {
     pub fn serve(&self, model: &ModelHandle) -> ServeBuilder {
         ServeBuilder::new(self.clone(), model)
     }
+}
+fn handles_for(client: &Client, aliases: &[String]) -> Result<Vec<ModelHandle>> {
+    let models = handles(client)?;
+    aliases
+        .iter()
+        .map(|alias| {
+            models
+                .iter()
+                .find(|model| model.reference.alias == *alias)
+                .cloned()
+                .ok_or_else(|| {
+                    ControlError::Core(crate::Error::State(
+                        "loaded alias absent from original catalog".into(),
+                    ))
+                })
+        })
+        .collect()
 }
 fn handles(client: &Client) -> Result<Vec<ModelHandle>> {
     let mut result = Vec::new();

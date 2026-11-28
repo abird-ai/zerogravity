@@ -359,7 +359,7 @@ impl TextService for Router {
         Router::charge_ingress(self, session, bytes)
     }
     fn model_ids(&self) -> Result<Vec<String>> {
-        Ok(Router::serving_model_ids(self).map(str::to_owned).collect())
+        Ok(Router::serving_model_ids(self).collect())
     }
     fn max_output(&self) -> Result<usize> {
         Ok(Router::max_output(self))

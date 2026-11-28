@@ -1094,7 +1094,7 @@ fn serial_pipeline_uses_exact_registrations_and_original_text_stream() {
 }
 
 #[test]
-fn pipeline_cancel_and_retirement_never_submit_a_future_stage() {
+fn pipeline_retains_admitted_future_owner_and_cancel_releases_unstarted_stages() {
     use crate::{
         Runtime, TaskTarget, TextControls, TextTask, output::OutputPoll, pipeline::LanguageBinding,
     };
@@ -1151,6 +1151,18 @@ fn pipeline_cancel_and_retirement_never_submit_a_future_stage() {
         OutputPoll::Pending
     ));
     cancelled.cancel().unwrap();
+    let retained = runtime.snapshot().unwrap();
+    let later = retained
+        .catalog
+        .iter()
+        .find(|m| m.source == b.source())
+        .unwrap();
+    assert_eq!(
+        later.admitted_requests, 0,
+        "cancel releases unstarted readers"
+    );
+    assert_eq!(later.performance.completed_requests, 0);
+    assert_eq!(later.performance.output_tokens, 0);
     // The in-flight owner has not returned yet; requested is not terminal.
     assert!(matches!(
         cancelled.poll_next(Duration::ZERO).unwrap(),
@@ -1167,27 +1179,63 @@ fn pipeline_cancel_and_retirement_never_submit_a_future_stage() {
     let mut active = runtime
         .run_pipeline(&plan, "y", 2.try_into().unwrap())
         .unwrap();
-    // This second owner has no accepted stage yet. Retire it while the
-    // predecessor runs or has a terminal event waiting for its consumer.
-    runtime.models().unload(&b).unwrap();
+    // No polling has submitted B. Its original registry reader already
+    // prevents physical retirement while the public alias closes.
     let weak = Arc::downgrade(b.prepared());
+    let source = b.source();
+    let unload_runtime = runtime.clone();
+    let retirement = thread::spawn(move || unload_runtime.models().unload(&b));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        let snapshot = runtime.snapshot().unwrap();
+        let later = snapshot
+            .catalog
+            .iter()
+            .find(|m| m.source == source)
+            .unwrap();
+        if later.lifecycle == crate::diagnostics::ModelLifecycle::Draining {
+            assert_eq!(later.admitted_requests, 1);
+            assert_eq!(later.performance.completed_requests, 0);
+            assert_eq!(later.performance.output_tokens, 0);
+            break;
+        }
+        thread::yield_now();
+    }
+    assert!(!retirement.is_finished());
     assert_eq!(second.next.load(Ordering::Acquire), 0);
-    drop((b, second));
+    assert!(runtime.models().resolve("alias").is_err());
+    assert_eq!(
+        runtime
+            .submit_task(TextTask {
+                target: TaskTarget::Pipeline(&plan),
+                input: "new",
+                controls: TextControls::new(2.try_into().unwrap()),
+            })
+            .err()
+            .unwrap()
+            .code,
+        "stale_pipeline"
+    );
+    let mut output = None;
+    loop {
+        assert!(Instant::now() < deadline);
+        match active.poll_next(Duration::from_millis(100)).unwrap() {
+            OutputPoll::Pending => continue,
+            OutputPoll::Event(ResponseEvent::Done { output: text, .. }) => output = Some(text),
+            OutputPoll::Event(ResponseEvent::Error(error)) => panic!("{error}"),
+            OutputPoll::Event(_) => {}
+            OutputPoll::Finished => break,
+        }
+    }
+    assert_eq!(output.as_deref(), Some("AB"));
+    assert_eq!(second.next.load(Ordering::Acquire), 1);
+    retirement.join().unwrap().unwrap();
+    drop(second);
     assert!(
         weak.upgrade().is_none(),
-        "prepared pipeline retains no model"
+        "plan and terminal stream retain no retired source"
     );
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let error = loop {
-        assert!(Instant::now() < deadline);
-        match active.poll_next(Duration::from_millis(100)) {
-            Ok(OutputPoll::Pending) => continue,
-            Err(error) => break error,
-            Ok(_) => panic!("future retired stage must not emit"),
-        }
-    };
-    assert_eq!(error.code, "stale_pipeline");
-    assert!(active.next().unwrap().is_none());
     drop(active);
     assert_eq!(
         done(&runtime.request_text(request("survivor")).unwrap()),
@@ -1195,6 +1243,114 @@ fn pipeline_cancel_and_retirement_never_submit_a_future_stage() {
     );
     runtime.shutdown().unwrap();
     drop((plan, a, first, runtime));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
+fn pipeline_shutdown_revokes_unstarted_readers_without_releasing_active_work() {
+    use crate::{Runtime, output::OutputPoll, pipeline::LanguageBinding};
+    let host = HostPool::isolated(256).unwrap();
+    let gate = Arc::new(Gate::default());
+    let first = MockModel::new(&host, Some(gate.clone()));
+    let second = MockModel::new(&host, None);
+    let runtime = Runtime::builder().build().unwrap();
+    runtime
+        .configure_text(|| {
+            Router::new(
+                BTreeMap::from([
+                    ("model".into(), first.clone() as Arc<dyn LogitModel>),
+                    ("alias".into(), second.clone() as Arc<dyn LogitModel>),
+                ]),
+                1,
+                1,
+                128,
+                16,
+                host.clone(),
+                Some(1),
+            )
+        })
+        .unwrap();
+    let a = runtime.models().resolve("model").unwrap();
+    let b = runtime.models().resolve("alias").unwrap();
+    let plan = runtime
+        .prepare_pipeline(
+            &language_chain(),
+            "chain",
+            &[
+                LanguageBinding {
+                    model: "first",
+                    alias: "model",
+                    owner: &a,
+                },
+                LanguageBinding {
+                    model: "second",
+                    alias: "alias",
+                    owner: &b,
+                },
+            ],
+        )
+        .unwrap();
+    let weak_a = Arc::downgrade(a.prepared());
+    let weak_b = Arc::downgrade(b.prepared());
+    let source_b = b.source();
+    let mut stream = runtime
+        .run_pipeline(&plan, "x", 2.try_into().unwrap())
+        .unwrap();
+    gate.entered();
+    drop((a, first, second));
+    let unload_runtime = runtime.clone();
+    let retirement = thread::spawn(move || unload_runtime.models().unload(&b));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        assert!(Instant::now() < deadline);
+        if runtime.snapshot().unwrap().catalog.iter().any(|model| {
+            model.source == source_b
+                && model.lifecycle == crate::diagnostics::ModelLifecycle::Draining
+        }) {
+            break;
+        }
+        thread::yield_now();
+    }
+    let shutdown_runtime = runtime.clone();
+    let (finished_tx, finished_rx) = std::sync::mpsc::sync_channel(1);
+    let shutdown = thread::spawn(move || finished_tx.send(shutdown_runtime.shutdown()).unwrap());
+    while !runtime.status().closed {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(!shutdown.is_finished(), "shutdown still waits for active A");
+    assert!(weak_a.upgrade().is_some(), "in-flight owner remains live");
+    gate.release();
+    finished_rx
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    shutdown.join().unwrap();
+    retirement.join().unwrap().unwrap();
+    assert!(weak_a.upgrade().is_none(), "actual active owner joined");
+    assert!(
+        weak_b.upgrade().is_some(),
+        "deferred view retains its original charge"
+    );
+    assert!(host.snapshot().unwrap().1 > 0);
+    assert_eq!(
+        stream.poll_next(Duration::from_secs(1)).err().unwrap().code,
+        "runtime_closed"
+    );
+    assert!(matches!(
+        stream.poll_next(Duration::ZERO).unwrap(),
+        OutputPoll::Finished
+    ));
+    assert!(
+        weak_b.upgrade().is_none(),
+        "revoked view drops after terminal refusal"
+    );
+    assert!(
+        runtime
+            .run_pipeline(&plan, "new", 2.try_into().unwrap())
+            .is_err()
+    );
+    drop((stream, plan, runtime));
     assert_eq!(host.snapshot().unwrap().1, 0);
 }
 
@@ -1819,4 +1975,199 @@ fn speech_cancelled_terminal_and_foreign_domain_refuse() {
     router.shutdown().unwrap();
     drop(router);
     assert_eq!(host.serving_bytes(), baseline);
+}
+
+#[test]
+fn live_registration_preserves_running_session_and_original_scheduler() {
+    let host = HostPool::isolated(256).unwrap();
+    let gate = Arc::new(Gate::default());
+    let original = MockModel::new(&host, Some(gate.clone()));
+    let runtime = crate::Runtime::builder()
+        .limits(crate::scheduler::SchedulerLimits {
+            max_active: 2,
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    runtime
+        .configure_text(|| Ok(router(&host, &original)))
+        .unwrap();
+    let first_owner = runtime.models().resolve("model").unwrap();
+    let before = runtime.snapshot().unwrap();
+    let first = runtime.request_text(request("first")).unwrap();
+    gate.entered();
+    runtime
+        .add_host_text(&["second"], |same_host, config| {
+            assert_eq!(config.workers, 1);
+            assert_eq!(same_host.snapshot().unwrap().0, host.snapshot().unwrap().0);
+            // Preparation callbacks can inspect and admit original work without the lifecycle lock.
+            assert_eq!(runtime.snapshot().unwrap().catalog.len(), 1);
+            let model: Arc<dyn LogitModel> = MockModel::new(same_host, None);
+            Ok(BTreeMap::from([("second".into(), model)]))
+        })
+        .unwrap();
+    let after = runtime.snapshot().unwrap();
+    assert_eq!(after.catalog.len(), 2);
+    assert_eq!(
+        after.catalog[0].registration_id,
+        before.catalog[0].registration_id
+    );
+    assert!(first_owner.shares_source(&runtime.models().resolve("model").unwrap()));
+    assert_eq!(
+        after.scheduler.as_ref().unwrap().queue.consumers,
+        before.scheduler.as_ref().unwrap().queue.consumers
+    );
+    gate.release();
+    assert_eq!(done(&first), "AB");
+    let mut second = request("second");
+    second.model = "second".into();
+    assert_eq!(done(&runtime.request_text(second).unwrap()), "AB");
+    assert_eq!(original.next.load(Ordering::Acquire), 1);
+    runtime.shutdown().unwrap();
+    drop((first, first_owner, original, runtime));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
+fn live_registration_refuses_before_source_and_unwinds_failed_private_owners() {
+    let host = HostPool::isolated(256).unwrap();
+    let original = MockModel::new(&host, None);
+    let runtime = crate::Runtime::builder()
+        .limits(crate::scheduler::SchedulerLimits {
+            max_active: 2,
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    runtime
+        .configure_text(|| Ok(router(&host, &original)))
+        .unwrap();
+    let baseline = host.snapshot().unwrap().1;
+    assert_eq!(
+        runtime
+            .add_host_text(&["model"], |_, _| panic!("collision reached source"))
+            .unwrap_err()
+            .code,
+        "alias_conflict"
+    );
+    assert!(
+        runtime
+            .add_host_text(&["failed"], |same_host, _| {
+                let _private = MockModel::new(same_host, None);
+                let _lease = same_host.admit(
+                    "failed",
+                    "pressure",
+                    AllocationClass::Scratch,
+                    same_host.snapshot().unwrap().0 + 1,
+                )?;
+                unreachable!()
+            })
+            .is_err()
+    );
+    assert_eq!(host.snapshot().unwrap().1, baseline);
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = runtime.add_host_text(&["panic"], |same_host, _| {
+                let _private = MockModel::new(same_host, None);
+                panic!("injected preparation panic")
+            });
+        }))
+        .is_err()
+    );
+    assert!(!runtime.status().failed);
+    assert_eq!(host.snapshot().unwrap().1, baseline);
+    let aliases: Vec<_> = (0..14).map(|i| format!("added-{i}")).collect();
+    runtime
+        .add_host_text(
+            &aliases.iter().map(String::as_str).collect::<Vec<_>>(),
+            |same_host, _| {
+                let model: Arc<dyn LogitModel> = MockModel::new(same_host, None);
+                Ok(aliases
+                    .iter()
+                    .map(|alias| (alias.clone(), model.clone()))
+                    .collect())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        runtime
+            .add_host_text(&["overflow"], |_, _| panic!(
+                "capacity refusal reached source"
+            ))
+            .unwrap_err()
+            .code,
+        "registration_capacity"
+    );
+    let old = runtime
+        .snapshot()
+        .unwrap()
+        .catalog
+        .into_iter()
+        .find(|entry| entry.aliases.contains(&aliases[0]))
+        .unwrap()
+        .registration_id;
+    runtime.unload_registration(&aliases[0], old).unwrap();
+    runtime
+        .add_host_text(&["added-0"], |same_host, _| {
+            let model: Arc<dyn LogitModel> = MockModel::new(same_host, None);
+            Ok(BTreeMap::from([("added-0".into(), model)]))
+        })
+        .unwrap();
+    let new = runtime
+        .snapshot()
+        .unwrap()
+        .catalog
+        .into_iter()
+        .find(|entry| entry.aliases.contains(&aliases[0]))
+        .unwrap()
+        .registration_id;
+    assert_ne!(new, old);
+    assert!(runtime.unload_registration("added-0", old).is_err());
+    assert_eq!(
+        done(&runtime.request_text(request("survivor")).unwrap()),
+        "AB"
+    );
+    runtime.shutdown().unwrap();
+    drop((original, runtime));
+    assert_eq!(host.snapshot().unwrap().1, 0);
+}
+
+#[test]
+fn shutdown_waits_for_live_preparation_and_refuses_unpublished_owner() {
+    let host = HostPool::isolated(256).unwrap();
+    let original = MockModel::new(&host, None);
+    let runtime = crate::Runtime::builder()
+        .limits(crate::scheduler::SchedulerLimits {
+            max_active: 2,
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    runtime
+        .configure_text(|| Ok(router(&host, &original)))
+        .unwrap();
+    let gate = Arc::new(Gate::default());
+    let loading = runtime.clone();
+    let preparing = gate.clone();
+    let add = thread::spawn(move || {
+        loading.add_host_text(&["unpublished"], |same_host, _| {
+            let model: Arc<dyn LogitModel> = MockModel::new(same_host, None);
+            preparing.worker();
+            Ok(BTreeMap::from([("unpublished".into(), model)]))
+        })
+    });
+    gate.entered();
+    assert_eq!(
+        done(&runtime.request_text(request("during preparation")).unwrap()),
+        "AB"
+    );
+    let stopping = runtime.clone();
+    let stop = thread::spawn(move || stopping.shutdown());
+    runtime.wait_for_shutdown_waiters(1);
+    gate.release();
+    assert_eq!(add.join().unwrap().unwrap_err().code, "runtime_closed");
+    stop.join().unwrap().unwrap();
+    assert!(runtime.status().closed);
+    drop((original, runtime));
+    assert_eq!(host.snapshot().unwrap().1, 0);
 }

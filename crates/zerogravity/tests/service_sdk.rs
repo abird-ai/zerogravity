@@ -1,4 +1,14 @@
 //! Explicit existing-source embedded acceptance; never acquires weights.
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "serve"
+))]
+#[allow(dead_code)]
+#[path = "support/language_pipeline.rs"]
+mod language_pipeline;
+
 use std::{
     future::Future,
     pin::Pin,
@@ -367,4 +377,276 @@ fn embedded_cpu_planned_run_stream_http_and_joined_shutdown() {
             assert!(std::net::TcpStream::connect(address).is_err());
         }
     });
+}
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "serve"
+))]
+#[test]
+#[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
+fn cached_cpu_live_registration_retains_admitted_chain_and_retires_original_owners() {
+    use std::{
+        io::{Read, Write},
+        net::{SocketAddr, TcpStream},
+        time::{Duration, Instant},
+    };
+    use zerogravity::{
+        Service,
+        authoring::{TaskBinding, TaskDefinition},
+        client::UsageScope,
+        models::{ModelLifecycle, ModelLoadRequest},
+        pipelines::ModelInstance,
+        runtime::TextConfig,
+    };
+    fn completion(address: SocketAddr, body: &str) -> (u16, serde_json::Value) {
+        let mut connection = TcpStream::connect(address).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(90)))
+            .unwrap();
+        write!(connection, "POST /v1/completions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut response = String::new();
+        connection.read_to_string(&mut response).unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        (
+            head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+            serde_json::from_str(body).unwrap(),
+        )
+    }
+    let source = std::path::PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/models/qwen35-0.8b/model.gguf"
+    ));
+    let config = TextConfig {
+        max_context: 64,
+        max_output: 3,
+        host_mib: 8192,
+        ..Default::default()
+    };
+    let request = |alias: &str, path: std::path::PathBuf, config| ModelLoadRequest::CpuText {
+        declared: vec![(alias.into(), path)],
+        config,
+    };
+    let service = Service::embedded_blocking().unwrap();
+    let client = service.client();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut first = client
+            .load_routes(request("live-a", source.clone(), config))
+            .wait()
+            .unwrap();
+        assert_eq!(first.len(), 1);
+        let a = first.remove(0);
+        let input = "Continue: 1, 2, 3,";
+        let answer = a.run(input).chat(false).max_tokens(2).wait().unwrap();
+        let a_before = a.inspect().unwrap();
+        let a_owner = client.runtime().models().resolve("live-a").unwrap();
+        let a_weak = Arc::downgrade(a_owner.prepared());
+        let pending_a = a
+            .run(input)
+            .chat(false)
+            .max_tokens(2)
+            .submit_blocking()
+            .unwrap();
+
+        let mut added = client
+            .load_routes(request("live-b", source.clone(), config))
+            .wait()
+            .unwrap();
+        assert_eq!(added.len(), 1, "live add returns only its new registration");
+        let b = added.remove(0);
+        let b_before = b.inspect().unwrap();
+        assert_ne!(a.reference().registration_id, b.reference().registration_id);
+        assert_eq!(client.inspect().unwrap().runtime.status.loaded_owners, 2);
+        let a_after = client.runtime().models().resolve("live-a").unwrap();
+        assert!(a_owner.shares_source(&a_after));
+        assert_eq!(a.inspect().unwrap().source, a_before.source);
+        assert_eq!(a.reference().registration_id, a_before.registration_id);
+        drop((a_owner, a_after));
+        let resumed_a = pending_a.wait().unwrap();
+        assert_eq!(resumed_a.text(), answer.text());
+        assert_eq!(resumed_a.usage(), answer.usage());
+        assert_eq!(resumed_a.finish_reason, answer.finish_reason);
+        let b_owner = client.runtime().models().resolve("live-b").unwrap();
+        let b_weak = Arc::downgrade(b_owner.prepared());
+        drop(b_owner);
+
+        let missing = source.with_file_name("not-an-authorized-source.gguf");
+        assert!(
+            client
+                .load_routes(request("failed", missing, config))
+                .wait()
+                .is_err()
+        );
+        assert!(
+            client
+                .load_routes(request(
+                    "mismatch",
+                    source.clone(),
+                    TextConfig {
+                        max_context: config.max_context + 1,
+                        ..config
+                    }
+                ))
+                .wait()
+                .is_err()
+        );
+        let after_refusal = a.inspect().unwrap();
+        assert_eq!(after_refusal.registration_id, a_before.registration_id);
+        assert_eq!(after_refusal.source, a_before.source);
+        assert!(client.resolve("failed").is_err());
+        assert!(client.resolve("mismatch").is_err());
+        assert_eq!(client.inspect().unwrap().runtime.status.loaded_owners, 2);
+
+        let b_direct = b.run(input).chat(false).max_tokens(2).wait().unwrap();
+        assert_eq!(b_direct.text(), answer.text());
+        assert_eq!(b_direct.usage(), answer.usage());
+        let baseline = b
+            .run(answer.text())
+            .chat(false)
+            .max_tokens(2)
+            .wait()
+            .unwrap();
+        let graph = language_pipeline::graph(
+            ["writer", "reviewer"]
+                .into_iter()
+                .map(|id| ModelInstance {
+                    id: id.into(),
+                    target: "qwen3.5-0.8b".into(),
+                    source: None,
+                    model_config: None,
+                    tokenizer: None,
+                    snapshot: None,
+                    native_artifacts: None,
+                })
+                .collect(),
+        );
+        let draft = client
+            .drafts()
+            .create(TaskDefinition {
+                graph,
+                pipeline: "chain".into(),
+                bindings: vec![
+                    TaskBinding {
+                        model: "writer".into(),
+                        reference: a.reference(),
+                    },
+                    TaskBinding {
+                        model: "reviewer".into(),
+                        reference: b.reference(),
+                    },
+                ],
+            })
+            .unwrap();
+        let revision = client.drafts().freeze(draft).unwrap();
+        let task = client.prepare_task(revision).wait().unwrap();
+        let snapshot = task.inspect().unwrap();
+        assert_eq!(snapshot.stages.len(), 2);
+        assert_eq!(snapshot.stages[0].model, a.reference());
+        assert_eq!(snapshot.stages[1].model, b.reference());
+        let second_client = service.client();
+        assert_eq!(
+            second_client
+                .task(snapshot.reference)
+                .unwrap()
+                .inspect()
+                .unwrap(),
+            snapshot
+        );
+
+        let mut cancelled = task.run(input).max_tokens(2).submit_blocking().unwrap();
+        cancelled.cancel().unwrap();
+        assert_eq!(cancelled.wait().unwrap_err().code, "cancelled");
+        let listener = client.serve(&a).start().wait().unwrap();
+        let address = listener.local_addr();
+        let body = serde_json::json!({ "model": "live-a", "prompt": input, "max_tokens": 2, "stream": false }).to_string();
+        let (status, response) = completion(address, &body);
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["choices"][0]["text"], answer.text());
+        assert_eq!(
+            response["choices"][0]["finish_reason"],
+            answer.finish_reason
+        );
+        assert_eq!(
+            response["usage"]["prompt_tokens"],
+            answer.usage().prompt_tokens
+        );
+        assert_eq!(
+            response["usage"]["completion_tokens"],
+            answer.usage().completion_tokens
+        );
+        let private =
+            serde_json::json!({ "model": "live-b", "prompt": input, "max_tokens": 2 }).to_string();
+        assert_eq!(completion(address, &private).0, 404);
+
+        let b_completed = b.inspect().unwrap().performance.completed_requests;
+        let admitted = task.run(input).max_tokens(2).submit_blocking().unwrap();
+        let pinned = b.inspect().unwrap();
+        assert!(pinned.admitted_requests > 0);
+        assert_eq!(pinned.performance.completed_requests, b_completed);
+        let retirement = second_client.unload(b.reference());
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = client
+                .inspect()
+                .unwrap()
+                .runtime
+                .catalog
+                .into_iter()
+                .find(|model| model.registration_id == b_before.registration_id)
+                .unwrap();
+            if state.lifecycle == ModelLifecycle::Draining {
+                assert!(state.admitted_requests > 0);
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "later-stage retirement did not enter drain"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(b_weak.upgrade().is_some());
+        assert!(b.run(input).chat(false).max_tokens(2).wait().is_err());
+        assert!(task.run(input).max_tokens(2).wait().is_err());
+        let completed = admitted.wait().unwrap();
+        retirement.wait().unwrap();
+        assert_eq!(completed.text(), baseline.text());
+        assert_eq!(completed.finish_reason, baseline.finish_reason);
+        assert_eq!(completed.usage().scope, UsageScope::FinalStage);
+        assert_eq!(
+            completed.usage().prompt_tokens,
+            baseline.usage().prompt_tokens
+        );
+        assert_eq!(
+            completed.usage().completion_tokens,
+            baseline.usage().completion_tokens
+        );
+        assert_eq!(completed.model, b.reference());
+        assert_eq!(completed.task, Some(snapshot.reference));
+        assert!(
+            b_weak.upgrade().is_none(),
+            "joined B retirement retains no executable source"
+        );
+        let rerun = a.run(input).chat(false).max_tokens(2).wait().unwrap();
+        assert_eq!(rerun.text(), answer.text());
+        assert_eq!(rerun.usage(), answer.usage());
+        client.forget_task(snapshot.reference).unwrap();
+        drop(task);
+        client.unload(a.reference()).wait().unwrap();
+        assert!(
+            a_weak.upgrade().is_none(),
+            "joined A retirement retains no executable source"
+        );
+        assert_eq!(client.inspect().unwrap().runtime.status.loaded_owners, 0);
+        address
+    }));
+    let cleanup = service.shutdown_blocking();
+    cleanup.unwrap();
+    let address = match result {
+        Ok(address) => address,
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
+    assert!(client.inspect().unwrap().runtime.status.closed);
+    assert!(TcpStream::connect(address).is_err());
 }

@@ -1,5 +1,6 @@
 //! Bounded serial language composition over the original text runtime.
-//! No pipeline worker, model reader, additional state publisher or registry.
+//! Original registry readers retain admitted stages; no additional worker,
+//! state publisher or registry.
 use crate::{
     Error, Result, Runtime,
     model_instance::ModelInstance,
@@ -8,10 +9,10 @@ use crate::{
     },
     request::{TaskTarget, TextControls, TextTask},
     router::{
-        RegisteredOwner, RequestEvents, Router, ServiceError,
+        RegisteredOwner, RequestEvents, RetainedText, Router, ServiceError,
         pending::{ServingCharge, checked_sum, vec_bytes},
     },
-    runtime::{service_error, submit_text, task_error},
+    runtime::{service_error, submit_text_retained, task_error},
 };
 use std::{
     borrow::Cow,
@@ -191,8 +192,8 @@ impl Runtime {
     /// Each stage receives the same finite output-token ceiling. Only the
     /// final stage's original stream and usage are returned. Intermediate
     /// stages publish their own committed text and hand it to the next request.
-    /// Future stages are not pre-admitted; unloading one can stop the chain
-    /// at the next boundary, never substitute another registration.
+    /// Admission retains every exact stage owner. Later queue, session and
+    /// workspace admission occurs only at the corresponding stage boundary.
     pub fn run_pipeline(
         &self,
         plan: &PreparedLanguagePipeline,
@@ -229,17 +230,26 @@ pub(crate) fn submit_pipeline(
         plan.name(),
         "pipeline-stream",
         AllocationClass::Output,
-        std::mem::size_of::<LanguageStream>() as u64 + 64,
+        checked_sum(&[
+            std::mem::size_of::<LanguageStream>() as u64 + 64,
+            vec_bytes::<Option<RetainedText>>(plan.stages().len())?,
+        ])?,
     )?;
     let stages = plan.stages();
-    let active = submit_text(
+    let mut retained = Vec::with_capacity(stages.len());
+    for stage in stages {
+        retained.push(Some(router.retain_text(stage.alias(), stage.registration)?));
+    }
+    let active = submit_text_retained(
         router,
         stages[0].alias(),
         Cow::Borrowed(input),
         stage_controls(controls, stages.len() == 1),
+        retained[0].take(),
     )?;
     Ok(Box::new(LanguageStream {
         active: Some(active),
+        retained,
         plan: plan.clone(),
         runtime: runtime.clone(),
         stage: 0,
@@ -295,6 +305,7 @@ struct LanguageStream {
     // Drop the original request/cancellation and transport before the
     // runtime handle and stream/plan credits.
     active: Option<RequestEvents>,
+    retained: Vec<Option<RetainedText>>,
     plan: PreparedLanguagePipeline,
     runtime: Runtime,
     stage: usize,
@@ -304,9 +315,11 @@ struct LanguageStream {
     _charge: ServingCharge,
 }
 impl LanguageStream {
+    fn finish(&mut self) {
+        self.finished = true;
+        self.retained.clear();
+    }
     fn advance(&mut self, output: String) -> std::result::Result<(), ServiceError> {
-        // Check only the next original stage; already accepted work and
-        // unrelated later stages are not revalidated/substituted here.
         let next = self.stage + 1;
         let stages = self.plan.stages();
         TextTask {
@@ -315,15 +328,23 @@ impl LanguageStream {
             controls: self.controls,
         }
         .validate(self.runtime.limits().max_input_bytes)?;
+        let retained = self.retained[next].take().ok_or_else(|| {
+            ServiceError::new(
+                500,
+                "pipeline_owner",
+                "pipeline lost its admitted stage owner",
+            )
+        })?;
         let active = self.runtime.with_text_router(|router| {
-            stages[next].require(router)?;
             // Predecessor's original transport stays live until the
-            // successor admits the moved String's capacity.
-            submit_text(
+            // successor admits the moved String's capacity. Public alias
+            // retirement cannot revoke the original admitted reader.
+            submit_text_retained(
                 router,
                 stages[next].alias(),
                 Cow::Owned(output),
                 stage_controls(self.controls, next + 1 == stages.len()),
+                Some(retained),
             )
         })?;
         self.active = Some(active);
@@ -341,7 +362,7 @@ impl LanguageStream {
             Ok(other) => return Ok(other),
             Err(error) => {
                 self.active.take();
-                self.finished = true;
+                self.finish();
                 return Err(error);
             }
         };
@@ -349,7 +370,7 @@ impl LanguageStream {
         match event {
             ResponseEvent::Done { output, .. } if intermediate => {
                 if self.cancel_requested {
-                    self.finished = true;
+                    self.finish();
                     return Ok(OutputPoll::Event(ResponseEvent::Error(ServiceError::new(
                         499,
                         "cancelled",
@@ -357,17 +378,17 @@ impl LanguageStream {
                     ))));
                 }
                 if let Err(error) = self.advance(output) {
-                    self.finished = true;
+                    self.finish();
                     return Err(error);
                 }
                 Ok(OutputPoll::Pending)
             }
             event => {
                 if matches!(event, ResponseEvent::Done { .. } | ResponseEvent::Error(_)) {
-                    self.finished = true;
+                    self.finish();
                 } else if intermediate {
                     self.active.take();
-                    self.finished = true;
+                    self.finish();
                     return Err(ServiceError::new(
                         500,
                         "pipeline_output",
@@ -394,7 +415,7 @@ impl OutputStream for LanguageStream {
             return Ok(OutputPoll::Finished);
         }
         let Some(active) = self.active.as_ref() else {
-            self.finished = true;
+            self.finish();
             return Err(ServiceError::new(
                 500,
                 "pipeline_output",
@@ -413,7 +434,7 @@ impl OutputStream for LanguageStream {
                 return Poll::Ready(Ok(OutputPoll::Finished));
             }
             let Some(active) = self.active.as_ref() else {
-                self.finished = true;
+                self.finish();
                 return Poll::Ready(Err(ServiceError::new(
                     500,
                     "pipeline_output",
@@ -432,6 +453,7 @@ impl OutputStream for LanguageStream {
     fn cancel(&mut self) -> Result<()> {
         if !self.finished {
             self.cancel_requested = true;
+            self.retained.clear();
             if let Some(active) = &self.active {
                 active.cancel();
             }

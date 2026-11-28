@@ -254,6 +254,14 @@ pub(super) fn cancelled_error() -> ServiceError {
     ServiceError::new(499, "cancelled", "request cancelled by its execution owner")
 }
 
+/// Original registry ownership retained for a later stage. No queue slot,
+/// session, scratch or output workspace is admitted until actual submission.
+pub(crate) struct RetainedText {
+    registry: std::sync::Weak<dyn registry::Models>,
+    model: Arc<dyn crate::model_instance::PreparedModel>,
+    reader: ModelRead,
+}
+
 pub struct RequestEvents<E = ResponseEvent> {
     pub id: u64,
     pub model: String,
@@ -1043,7 +1051,7 @@ impl Router {
     pub(crate) fn aliases<'a>(
         &'a self,
         model: &'a ModelInstance,
-    ) -> crate::Result<impl Iterator<Item = &'a str> + 'a> {
+    ) -> crate::Result<impl Iterator<Item = String> + 'a> {
         let mut aliases = self
             .model_ids()
             .filter(move |id| {
@@ -1074,20 +1082,65 @@ impl Router {
     pub fn host(&self) -> &HostPool {
         &self.host
     }
-    pub fn model_ids(&self) -> impl Iterator<Item = &str> {
-        registry::ModelIds {
-            models: self.models.as_ref(),
-            index: 0,
-            public: false,
-        }
+    pub fn model_ids(&self) -> impl Iterator<Item = String> {
+        self.models.aliases(false).into_iter()
     }
-    /// Text aliases plus explicitly qualified public encoder aliases.
-    pub fn serving_model_ids(&self) -> impl Iterator<Item = &str> {
-        registry::ModelIds {
-            models: self.models.as_ref(),
-            index: 0,
-            public: true,
+    /// Text aliases plus explicitly qualified public finite-task aliases.
+    pub fn serving_model_ids(&self) -> impl Iterator<Item = String> {
+        self.models.aliases(true).into_iter()
+    }
+
+    pub(crate) fn host_addition(
+        &self,
+        aliases: &[&str],
+    ) -> Result<(HostPool, WorkerConfig), ServiceError> {
+        let registry = self.models.as_any().downcast_ref::<registry::Registry<HostLogits>>()
+            .ok_or_else(|| ServiceError::new(400, "unsupported_live_registration", "live addition requires the host text executor; drain and reprepare this route set"))?;
+        registry.validate_addition(aliases)?;
+        Ok((self.host.clone(), self.config))
+    }
+    pub(crate) fn prepare_host_addition(
+        host: &HostPool,
+        config: WorkerConfig,
+        models: BTreeMap<String, Arc<dyn LogitModel>>,
+    ) -> Result<registry::HostAddition, ServiceError> {
+        for model in models.values() {
+            if !model.source().is_bound()
+                || model.max_context() < config.context
+                || matches!(model.prefill(), Prefill::Chunks(0))
+            {
+                return Err(ServiceError::new(
+                    400,
+                    "invalid_model",
+                    "unbound source or context/quantum exceeds prepared model admission",
+                ));
+            }
         }
+        let per_alias = pending::checked_sum(&[arc_bytes::<registry::Route<HostLogits>>()?, 512])?;
+        let bytes = pending::checked_sum(&[
+            arc_bytes::<ServingCharge>()?,
+            per_alias.checked_mul(models.len() as u64).ok_or_else(|| {
+                ServiceError::new(400, "size_overflow", "route inventory overflow")
+            })?,
+            models.keys().map(|alias| alias.capacity() as u64).sum(),
+        ])?;
+        let charge = host.charge(
+            "serve-workers",
+            "live-registration",
+            AllocationClass::Scratch,
+            bytes,
+        )?;
+        registry::Registry::<HostLogits>::prepare_addition(models, charge)
+    }
+    pub(crate) fn publish_host_addition(
+        &self,
+        prepared: registry::HostAddition,
+    ) -> registry::HostAddition {
+        self.models
+            .as_any()
+            .downcast_ref::<registry::Registry<HostLogits>>()
+            .expect("validated host registry")
+            .publish_addition(prepared)
     }
 
     pub fn public_embedding_dimensions(&self, alias: &str) -> Result<usize, ServiceError> {
@@ -1530,14 +1583,80 @@ impl Router {
         Ok(receipt)
     }
 
+    pub(crate) fn retain_text(
+        &self,
+        alias: &str,
+        registration: RegisteredOwner,
+    ) -> Result<RetainedText, ServiceError> {
+        let (model, reader) = self.models.acquire(alias)?;
+        let mut reader = reader;
+        let model = model;
+        if reader.registration() != registration {
+            return Err(ServiceError::new(
+                409,
+                "stale_pipeline",
+                "pipeline model registration changed before admission",
+            ));
+        }
+        reader.defer()?;
+        Ok(RetainedText {
+            registry: Arc::downgrade(&self.models),
+            model,
+            reader,
+        })
+    }
+
+    pub(crate) fn request_retained_text(
+        &self,
+        request: SemanticRequest,
+        ingress: Vec<ServingCharge>,
+        mut retained: RetainedText,
+        max_input_bytes: usize,
+    ) -> Result<RequestEvents, ServiceError> {
+        if !retained.registry.ptr_eq(&Arc::downgrade(&self.models)) {
+            return Err(ServiceError::new(
+                409,
+                "pipeline_owner",
+                "pipeline owner belongs to another router",
+            ));
+        }
+        retained.reader.begin_request()?;
+        self.request_from_reader(request, Some(ingress), None, max_input_bytes, retained)
+    }
+
     pub(crate) fn request_with(
+        &self,
+        request: SemanticRequest,
+        ingress: Option<Vec<ServingCharge>>,
+        prefix_sharing: Option<crate::state_cache::PrefixSharingScope>,
+        max_input_bytes: usize,
+    ) -> Result<RequestEvents, ServiceError> {
+        let (model, reader) = self.models.acquire(&request.model)?;
+        self.request_from_reader(
+            request,
+            ingress,
+            prefix_sharing,
+            max_input_bytes,
+            RetainedText {
+                registry: Arc::downgrade(&self.models),
+                model,
+                reader,
+            },
+        )
+    }
+
+    fn request_from_reader(
         &self,
         mut request: SemanticRequest,
         ingress: Option<Vec<ServingCharge>>,
         prefix_sharing: Option<crate::state_cache::PrefixSharingScope>,
         max_input_bytes: usize,
+        retained: RetainedText,
     ) -> Result<RequestEvents, ServiceError> {
-        let (model, model_reader) = self.models.acquire(&request.model)?;
+        // Validation/admission failures drop the model view before its
+        // original registry reader permits independent retirement.
+        let model_reader = retained.reader;
+        let model = retained.model;
         let input_limit = max_input_bytes.min(MAX_INPUT_BYTES);
         request.validate_input(input_limit)?;
         if request.max_tokens == 0 || request.max_tokens > self.config.output {
@@ -1679,6 +1798,7 @@ impl Router {
 }
 impl Router {
     pub(crate) fn close_admission(&self) {
+        self.models.close_deferred();
         self.queue.close();
     }
     pub fn shutdown(&mut self) -> std::io::Result<()> {

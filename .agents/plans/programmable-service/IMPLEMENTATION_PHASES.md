@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 and PS-F2 accepted on their supported native scope; PS-F3 live ownership and the common foundation exit remain open
+Status: PS-F1/F2 accepted; F3 live CPU registration and admitted composition accepted on the compatible host-text scope; guarded activation and the common foundation exit remain open
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -214,8 +214,8 @@ transport identity to PS-M1/M2; additional durable effects and live policy to th
 actual consumers; dynamic memory/tiering to existing memory/backend lanes; worker
 IPC to PS-X. Generic GPU recovery waits for real device dispatch and original
 retirement authority. These remain explicitly unsupported follow-ons.
-Prepared plans do not yet pin every later-stage model owner; that F3 requirement
-is unchanged.
+Prepared plans remain metadata. F3 now retains every original model owner when a
+composition is admitted, with per-stage compute admission and original retirement.
 
 **API:** [Typed authoring/live references](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control) and [commands, errors and observations](API_AND_PROTOCOLS.md#5-operations-errors-and-observation). Establish these native shapes now; later adapters add transport, and capability lanes add supported semantics.
 
@@ -259,6 +259,17 @@ release still requires F3's live ownership and integration exit.
 ### PS-F3 — Safe live ownership and foundation integration
 
 **Outcome:** later lanes can change supported registrations and prepared revisions without redesigning the shared lifecycle.
+
+**Current implementation:** compatible host-text additions reuse the original
+router, workers, host budget and CPU source loader. Private preparation runs
+outside the lifecycle lock; bounded alias publication preserves existing owners
+and sessions. Native/declared SDK loads return only requested new handles.
+Admitted serial tasks retain all original stage readers through retirement;
+future stage compute remains independently admitted. Shutdown revokes deferred
+admission, waits active work and preserves retained backing. Actual CPU lifecycle,
+physical CUDA shared-reader retirement and the final assembled repository gate
+pass. Guarded prepared-task activation, durable publication/reconciliation and
+the common F3 integration exit remain open.
 
 **API:** [Prepared references and guarded activation](API_AND_PROTOCOLS.md#4-programmable-authoring-and-live-control). Publish actual generations and retirement/coexistence outcomes; complete candidates, diagnostic regions and persistent recipes remain distinct.
 

@@ -87,6 +87,20 @@ enum Load {
     Native(crate::models::ModelLoadRequest),
 }
 impl Plan {
+    pub(crate) fn aliases(&self) -> Vec<String> {
+        match &self.load {
+            Load::Declared(models, _) => models.iter().map(|model| model.id.clone()).collect(),
+            #[cfg(all(
+                feature = "model-qwen35",
+                feature = "text",
+                feature = "cache",
+                target_os = "linux",
+                any(feature = "cuda", feature = "hip")
+            ))]
+            Load::Native(request) => request.aliases(),
+        }
+    }
+
     pub fn load(self, control: ControlPlane<'_>) -> Result<(), ServiceError> {
         match self.load {
             Load::Declared(models, config) => {
