@@ -1,15 +1,18 @@
 //! Shared cold configuration actions and typed observations; no second store.
-use super::Target;
-use std::{fmt, path::Path, sync::Arc};
+use super::{Target, work::Cancellation};
+use std::fmt;
+#[cfg(feature = "tui")]
+use zerogravity::Error;
 use zerogravity::{
-    Error, Result,
-    configuration::{self as cfg, Change, ConfigDocument, ConfigFile, INITIAL},
+    Result,
+    client::{ConfigurationSnapshot, SettingChange},
+    configuration::{self as cfg, ConfigDocument},
 };
 
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     pub target: Target,
-    file: Arc<ConfigFile>,
+    file: ConfigurationSnapshot,
 }
 impl fmt::Debug for Snapshot {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -30,7 +33,7 @@ impl Eq for Snapshot {}
 impl Snapshot {
     pub(crate) fn open(target: Target) -> Result<Self> {
         Ok(Self {
-            file: Arc::new(target.open()?),
+            file: ConfigurationSnapshot::read(target.native()?)?,
             target,
         })
     }
@@ -46,14 +49,6 @@ impl Snapshot {
     #[cfg(feature = "web")]
     pub fn node(&self) -> Result<serde_yaml::Value> {
         cfg::document_value(self.file.path(), self.file.bytes())
-    }
-    fn require_current(&self) -> Result<()> {
-        if Self::open(self.target.clone())? != *self {
-            return Err(Error::State(
-                "configuration changed since it was read; reload before saving".into(),
-            ));
-        }
-        Ok(())
     }
 }
 
@@ -141,7 +136,7 @@ pub(crate) fn observe(target: Target) -> Result<Observed> {
     let (node, mut effective) = match (|| -> Result<_> {
         Ok((
             cfg::document_value(file.path(), file.bytes())?,
-            cfg::explain(file.path(), file.bytes())?,
+            file.effective()?,
         ))
     })() {
         Ok(pair) => pair,
@@ -257,95 +252,106 @@ impl Outcome {
         }
     }
 }
-fn new_profile(name: &str, bytes: &[u8], source: Option<&Path>) -> Result<Outcome> {
-    if name == "default" {
-        return Err(Error::Malformed(
-            "default is config.yaml; edit it instead".into(),
-        ));
-    }
+fn new_profile(
+    client: &zerogravity::Client,
+    name: &str,
+    source: Option<Snapshot>,
+    cancellation: &Cancellation,
+) -> Result<Outcome> {
     let target = Target::profile(name)?;
-    let file = ConfigFile::open(target.path.clone())?;
-    let copied;
-    let bytes = if let Some(source) = source {
-        copied = cfg::copy_document(source, file.path(), bytes)?;
-        &copied
-    } else {
-        bytes
+    let settings = client.settings(target.native()?);
+    let operation = match source {
+        Some(source) => settings.copy_profile(source.file),
+        None => settings.create_profile(),
     };
-    file.create(bytes)?;
+    cancellation
+        .wait(operation)
+        .map_err(|error| error.into_core())?;
     let mut outcome = Outcome::message(format!("Created profile {name}"));
     outcome.editor = Some(target);
     Ok(outcome)
 }
-fn save(file: Snapshot, bytes: Vec<u8>, active: &Target) -> Result<Outcome> {
-    let doc = if file.target.path == active.path {
-        Some(zerogravity::pipelines::parse_document(&bytes)?)
-    } else {
-        None
-    };
-    file.file.replace(&bytes)?;
+fn save(
+    client: &zerogravity::Client,
+    file: Snapshot,
+    change: SettingChange,
+    active: &Target,
+    cancellation: &Cancellation,
+) -> Result<Outcome> {
+    let operation = client
+        .settings(file.target.native()?)
+        .update(file.file, change);
+    let saved = cancellation
+        .wait(operation)
+        .map_err(|error| error.into_core())?;
     let mut outcome = Outcome::message("Saved configuration");
-    if let Some(doc) = doc {
-        outcome.active = Some((active.clone(), doc));
+    if file.target.path == active.path {
+        outcome.active = Some((active.clone(), saved.document()?));
     }
     Ok(outcome)
 }
-pub(crate) fn perform(action: Action, active: &Target) -> Result<Outcome> {
+pub(super) fn perform(
+    client: &zerogravity::Client,
+    action: Action,
+    active: &Target,
+    cancellation: &Cancellation,
+) -> Result<Outcome> {
     match action {
-        Action::Create(name) => new_profile(&name, INITIAL.as_bytes(), None),
-        Action::Copy { source, name } => {
-            source.require_current()?;
-            new_profile(&name, source.file.bytes(), Some(source.file.path()))
-        }
+        Action::Create(name) => new_profile(client, &name, None, cancellation),
+        Action::Copy { source, name } => new_profile(client, &name, Some(source), cancellation),
         Action::Remove(file) => {
-            if file
-                .target
-                .profile
-                .as_deref()
-                .is_none_or(|name| name == "default")
-                || file.target.path == active.path
-            {
-                return Err(Error::Unsupported("Select another active profile before removing a named profile; default and portable files are protected".into()));
-            }
-            file.file.remove()?;
+            let operation = client
+                .settings(file.target.native()?)
+                .remove_profile(file.file, active.native()?);
+            cancellation
+                .wait(operation)
+                .map_err(|error| error.into_core())?;
             let mut outcome = Outcome::message("Removed profile");
             outcome.editor = Some(active.clone());
             Ok(outcome)
         }
         Action::Activate(file) => {
-            file.require_current()?;
-            let doc = cfg::validate(file.file.path(), file.file.bytes())?;
+            let operation = client.settings(file.target.native()?).activate(file.file);
+            let snapshot = cancellation
+                .wait(operation)
+                .map_err(|error| error.into_core())?;
             let mut outcome = Outcome::message(format!(
                 "Activated {} for future actions",
                 file.target.label()
             ));
-            outcome.active = Some((file.target, doc));
+            outcome.active = Some((file.target, snapshot.document()?));
             Ok(outcome)
         }
         Action::Validate(file) => {
-            file.require_current()?;
-            cfg::validate(file.file.path(), file.file.bytes())?;
+            let operation = client.settings(file.target.native()?).validate(file.file);
+            cancellation
+                .wait(operation)
+                .map_err(|error| error.into_core())?;
             Ok(Outcome::message("Valid configuration (cold policy only)"))
         }
-        Action::Set { file, key, value } => {
-            let bytes = cfg::changed(
-                file.file.path(),
-                file.file.bytes(),
-                Change::Set {
-                    path: &key,
-                    yaml: &value,
-                },
-            )?;
-            save(file, bytes, active)
-        }
-        Action::Unset { file, key } => {
-            let bytes = cfg::changed(
-                file.file.path(),
-                file.file.bytes(),
-                Change::Unset { path: &key },
-            )?;
-            save(file, bytes, active)
-        }
-        Action::Replace { file, yaml } => save(file, yaml.into_bytes(), active),
+        Action::Set { file, key, value } => save(
+            client,
+            file,
+            SettingChange::Set {
+                path: key,
+                yaml: value,
+            },
+            active,
+            cancellation,
+        ),
+        Action::Unset { file, key } => save(
+            client,
+            file,
+            SettingChange::Unset { path: key },
+            active,
+            cancellation,
+        ),
+        Action::Replace { file, yaml } => save(
+            client,
+            file,
+            SettingChange::Replace(yaml.into_bytes()),
+            active,
+            cancellation,
+        ),
     }
 }

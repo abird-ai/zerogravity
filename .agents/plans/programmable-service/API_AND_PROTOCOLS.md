@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: Target contracts; PS-F1 native service, retained outcomes and collectors implemented, full F1 exit pending
+Status: Target contracts; native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit pending
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -12,9 +12,9 @@ This is the authoritative target API/protocol reference for the [foundation phas
 
 Current implementation notes and explicitly marked SDK examples describe the initial Rust surfaces; remaining names, examples and delivery tables below are target contracts. They describe useful operations and invariants, not a requirement for a crate, trait, registry or test suite per row. Convenience builders and adapters use the same checked operations.
 
-**Current implementation boundary:** the exported Rust APIs in `zerogravity::{service, client, loading}` implement an initial F1 slice: one embedded Service, cloneable direct Client, autonomous serialized management work, explicit native pull, initial cold load/load_routes, exact model references, completed text runs and streams, inspection/unload, exact-model serving through the original listener owner, and explicit joined shutdown. Async receipt waits and blocking waits consume the same original receipt; completed RunResult data is caller-owned and byte-bounded. TUI/Web now hold the Service owner, while their existing action adapters remain partly separate. The [live TODO](TODO.md) owns completion and acceptance status; source presence does not establish a completed F1 exit or full validation.
+**Current implementation boundary:** `zerogravity::{service, client, loading, operational}` implements embedded Service/Client, autonomous serialized management, bounded retained outcomes, native discovery/settings/profile operations, explicit pull/preview, cold fit/preparation/load, exact model references, complete run/stream/start results, cache maintenance, serving and joined shutdown. Async and blocking views consume original receipts. TUI/Web Actions submit the same typed operations, propagate cancellation and publish terminal presentation independently of UI polling. Their inference adapter drains the original terminal result. Operational history and explicit sinks belong to Service; process environment, terminal setup and destination selection stay in the executable.
 
-The next native unit adds bounded retained operation results, run.start/RunHandle collectors and explicit-target Client discovery/settings orchestration. Complete frontend action/sink migration, capability/program accessors, owned adapter commands/grants and durability remain open. Existing discovery/configuration and advanced Runtime APIs remain available in their original modules. Pull preserves original recipe, cache and payload-hold restrictions; it does not make every catalog selector acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3.
+Ordinary CLI run/serve and command orchestration still use their existing process lifecycle; that migration and assembled acceptance gate full F1. Capability/program accessors, owned adapter commands/grants and durability remain F2 work. Existing advanced Runtime APIs remain valid. Pull preserves original recipe, cache and payload-hold restrictions; not every catalog selector is acquirable. AcquiredSource loading currently supports the default cache context; custom-cache callers use explicit native load requests. Sequential live registration remains F3. The [live TODO](TODO.md) owns qualification and completion.
 
 | Delivery | Public contract available at that exit |
 | --- | --- |
@@ -98,6 +98,16 @@ The following table describes the target SDK. The implementation boundary above 
 Keep exact registration allowlisting in the original serving owner: `serve(&model)` cannot silently expose other loaded registrations. It shares weights/scheduler/registration with native runs. Preserve the advanced scoped ServerHandle's existing Drop contract; the new service-owned listener view stops only through an explicit stop or owner shutdown.
 
 The initial F1 slice implements the existing atomic model/route-set preparation. Sequential independent loads become supported in F3; before then a second unsupported load refuses explicitly instead of replacing the first model. Advanced callers retain the existing Runtime/provider APIs.
+
+### Native frontend and operational integration
+
+- `load_prepared_routes[_observed]` and `check_prepared_routes[_observed]` reuse the original cold planner. A check observes source/device policy and budgets; it reserves nothing, and actual load revalidates admission.
+- `preview_pull(PullRequest)` retains owned closure paths/revision/size metadata from original inspect resolution. Offline results explicitly remain unresolved, except exact compiled recipe facts. Preview never transfers payload or retains signed URLs/leases.
+- `settings(target)` includes read/validate/update and create/copy/remove/activate profile operations. Original exact-byte optimistic publication, profile protections and relative source identities remain authoritative. Active UI selection stays in the adapter.
+- Cache inspection/verification/alias/reclamation return the original owned metadata/outcome through shared `Arc` views. `start_serving`/`stop_serving` retain the original configured route-set and generation rules; `serve(&model)` scopes execution, models and health to its exact exposed registration.
+- `Service::builder().operational(log)` accepts an explicit `operational::Log`; `Client::operational()` observes it. Default history is memory-only and bounded. Optional `Sink`/`Writer` destinations have no implicit global/environment/file hooks. Native control events and management terminals publish without UI polling; joined shutdown flushes sinks and reports failures. Sink I/O errors/panics are contained, remaining sinks still run, and private native causes stay outside safe terminal projections.
+
+These are native operations and observations, not transport DTOs, durable F2 commands or general authorization grants.
 
 ### Native management observations
 

@@ -27,7 +27,9 @@ impl OperationId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OperationKind {
     Load,
+    LoadCheck,
     Pull,
+    PullPreview,
     Unload,
     Serve,
     StopServing,
@@ -35,11 +37,22 @@ pub enum OperationKind {
     Sources,
     Browse,
     Repository,
+    CacheInspection,
+    CacheVerification,
+    CacheAlias,
+    CacheReclamation,
 }
 /// Native terminal payloads contain only owned metadata and exact references.
 #[derive(Clone, Debug)]
 pub enum RetainedValue {
     Done,
+    Serving(crate::control::ServeBinding),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Cached(Arc<crate::control::CachedModelDetail>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    CacheAlias(Arc<crate::cache::ByNameUpdate>),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Reclaimed(Arc<crate::cache::ReclaimOutcome>),
     Models(Vec<ModelReference>),
     Listener {
         binding: crate::control::ServeBinding,
@@ -52,11 +65,22 @@ pub enum RetainedValue {
     Repository(Arc<crate::discovery::Repository>),
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     Pulled(Arc<crate::loading::pull::AcquiredSource>),
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    PullPreview(Arc<crate::loading::pull::PullPreview>),
 }
 impl RetainedValue {
     fn accounted_bytes(&self) -> usize {
         let payload = match self {
-            Self::Done => 0,
+            Self::Done | Self::Serving(_) => 0,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::Cached(value) => crate::client::cache::cached_bytes(value),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::CacheAlias(value) => std::mem::size_of_val(value.as_ref())
+                .saturating_add(value.name().len())
+                .saturating_add(value.snapshot().map_or(0, str::len))
+                .saturating_add(value.projection_warning().map_or(0, str::len)),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::Reclaimed(value) => crate::client::cache::reclaim_bytes(value),
             Self::Models(models) => models
                 .capacity()
                 .saturating_mul(size_of::<ModelReference>())
@@ -89,6 +113,8 @@ impl RetainedValue {
                 ),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::Pulled(value) => value.accounted_bytes(),
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Self::PullPreview(value) => value.accounted_bytes(),
         };
         size_of::<Self>().saturating_add(payload)
     }

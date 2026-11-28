@@ -90,12 +90,20 @@ struct Log {
 pub(super) struct Events {
     log: Mutex<Log>,
     changed: Condvar,
+    operational: Mutex<Option<crate::operational::Log>>,
 }
 impl Events {
     fn lock(&self) -> MutexGuard<'_, Log> {
         self.log
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn set_operational(&self, operational: crate::operational::Log) {
+        *self
+            .operational
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(operational);
     }
 
     pub(super) fn publish(&self, kind: ControlEventKind) {
@@ -110,12 +118,23 @@ impl Events {
             .unwrap_or_default()
             .as_millis()
             .min(u64::MAX as u128) as u64;
-        log.events.push_back(ControlEvent {
+        let event = ControlEvent {
             sequence,
             timestamp_unix_ms,
             kind,
-        });
+        };
+        log.events.push_back(event);
         self.changed.notify_all();
+        drop(log);
+        let operational = self
+            .operational
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // Explicit cold observers run outside notification/control locks.
+        if let Some(operational) = operational {
+            operational.event(event);
+        }
     }
 
     pub(super) fn subscribe(&self) -> ControlEvents<'_> {
@@ -164,6 +183,31 @@ impl ControlEvents<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_log_observes_original_publication_without_a_polling_client() {
+        struct Observer(std::sync::Weak<Events>);
+        impl crate::operational::Sink for Observer {
+            fn record(&self, _record: &crate::operational::Record<'_>) -> std::io::Result<()> {
+                // A sink may read control observations; publication must release its lock.
+                assert_eq!(self.0.upgrade().unwrap().lock().next, 1);
+                Ok(())
+            }
+        }
+        let events = std::sync::Arc::new(Events::default());
+        let operational = crate::operational::Log::with_sink(std::sync::Arc::new(Observer(
+            std::sync::Arc::downgrade(&events),
+        )));
+        events.set_operational(operational.clone());
+        events.publish(ControlEventKind::ModelLoadFinished { success: true });
+        let history = operational.snapshot();
+        assert_eq!(history.entries().len(), 1);
+        assert_eq!(
+            history.entries()[0].component,
+            crate::operational::Component::Models
+        );
+        assert_eq!(history.entries()[0].message, "Load succeeded");
+    }
 
     #[test]
     fn independent_bounded_cursors_and_explicit_resync() {

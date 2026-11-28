@@ -1,16 +1,22 @@
 //! CLI consent and presentation adapter over the shared SDK cold planner.
+#[cfg(feature = "serve")]
 use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(feature = "serve")]
+pub(crate) use zerogravity::loading::Plan;
+pub(crate) use zerogravity::loading::route;
+#[cfg(feature = "serve")]
 pub(crate) use zerogravity::loading::{DEFAULT_ACTIVE, DEFAULT_HOST_MIB, DEFAULT_WORKERS};
-pub(crate) use zerogravity::loading::{Plan, route};
+#[cfg(feature = "serve")]
 use zerogravity::{pipelines::ServeDoc, run_policy::Request, runtime::text::ServiceError};
 
+#[cfg(feature = "serve")]
 pub(crate) struct Acquisition {
     pub offer: bool,
     pub pull: bool,
     pub cancel: Arc<AtomicBool>,
 }
 
+#[cfg(feature = "serve")]
 pub(crate) fn prepare(
     request: Request,
     settings: ServeDoc,

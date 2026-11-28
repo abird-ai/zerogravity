@@ -16,7 +16,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use zerogravity::configuration::ConfigFile;
 use zerogravity::{
     Error, Result, Runtime,
     configuration::{self as cfg, ConfigDocument},
@@ -29,6 +28,38 @@ pub(crate) struct Target {
     pub allow_missing: bool,
 }
 impl Target {
+    pub(crate) fn native(&self) -> Result<zerogravity::client::ConfigurationTarget> {
+        use zerogravity::client::ConfigurationTarget;
+        let path = if self.path.is_absolute() {
+            self.path.clone()
+        } else {
+            std::env::current_dir()?.join(&self.path)
+        };
+        let Some(name) = self.profile.as_deref() else {
+            return ConfigurationTarget::new(path, self.allow_missing);
+        };
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::Malformed("profile path has no namespace".into()))?;
+        let root = if name == "default" {
+            parent
+        } else {
+            parent
+                .parent()
+                .ok_or_else(|| Error::Malformed("profile path has no namespace".into()))?
+        };
+        let target = ConfigurationTarget::profile_in(root, name)?;
+        if target.path() != path {
+            return Err(Error::State(
+                "profile target does not match its namespace".into(),
+            ));
+        }
+        Ok(if self.allow_missing {
+            target
+        } else {
+            target.require_existing()
+        })
+    }
     pub fn selected(selection: Option<(&str, &str)>) -> Result<Self> {
         Ok(Self {
             path: crate::config_cli::selected_path(selection)?,
@@ -51,13 +82,6 @@ impl Target {
         self.profile
             .clone()
             .unwrap_or_else(|| self.path.display().to_string())
-    }
-    pub(crate) fn open(&self) -> Result<ConfigFile> {
-        let file = ConfigFile::open(self.path.clone())?;
-        if !self.allow_missing {
-            file.require_existing()?;
-        }
-        Ok(file)
     }
     pub fn read(&self) -> Result<Option<(PathBuf, ConfigDocument)>> {
         cfg::load_path(self.path.clone(), self.allow_missing)
@@ -185,13 +209,9 @@ fn runtime_builder() -> zerogravity::RuntimeBuilder {
 pub(crate) fn service() -> Result<zerogravity::Service> {
     zerogravity::Service::builder()
         .runtime_builder(runtime_builder())
+        .operational(crate::output::operational::service_log())
         .build_blocking()
         .map_err(zerogravity::control::ControlError::into_core)
-}
-
-#[cfg(all(test, feature = "tui", feature = "web"))]
-pub(crate) fn runtime() -> Result<Runtime> {
-    runtime_builder().build()
 }
 
 pub(crate) fn combine(primary: Result<()>, cleanup: Result<()>) -> Result<()> {

@@ -207,6 +207,14 @@ pub(super) struct Observer {
     last: Cell<Instant>,
 }
 impl Observer {
+    pub fn clone_for_worker(&self) -> Self {
+        Self {
+            task: self.task.clone(),
+            state: Arc::clone(&self.state),
+            log: Arc::clone(&self.log),
+            last: Cell::new(Instant::now()),
+        }
+    }
     pub fn new(
         task: Task,
         state: Arc<Mutex<Progress>>,

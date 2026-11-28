@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 native service, retained outcomes, collectors and settings/discovery verified; frontend migration and full F1 exit remain open.
+Status: PS-F1 native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -92,7 +92,7 @@ Documentation batch; no runtime implementation in this commit.
 This accepts the initial native unit only. Remaining PS-F1 work below stays open;
 no new GPU inference qualification, durable F2 or live F3 support is claimed.
 
-### Retained outcomes, foreground collectors and native settings/discovery — this implementation commit
+### `58940138` — Retained outcomes, foreground collectors and native settings/discovery
 
 - [x] Retain scoped queued/running/terminal management outcomes independently of
   observer polling, with count/known-byte/TTL bounds and explicit expiry.
@@ -110,7 +110,38 @@ no new GPU inference qualification, durable F2 or live F3 support is claimed.
 
 Full F1 acceptance, F2 durability and F3 live registration remain open.
 
+### Native TUI/Web operations and Service logs — this implementation commit
+
+- [x] Route interactive load, pull/preview, fit, unload, listener, settings/profile,
+  discovery and cache actions through typed native Client operations.
+- [x] Publish presentation terminals and release action slots without UI polling;
+  forward exact native cancellation and drain original foreground run terminals.
+- [x] Reuse original profile protections, optimistic exact-byte configuration,
+  immutable source resolution, cache outcomes and actual admission/retirement.
+- [x] Move reusable bounded operational history and explicit sinks into the SDK;
+  preserve original event publication, safe terminal details and joined flush.
+  Keep process destination selection local and each Service history independent.
+- [x] Contain sink I/O failures/panics, continue remaining sinks and preserve
+  the original management result. Embedding installs no global process hooks.
+- [x] Scope model-listener health to the exact exposed registration/alias and
+  exclude the global scheduler/catalog projection.
+- [x] Pass 68 focused native tests and 73 frontend tests, including native result
+  retention, offline preview, profile conflicts, autonomous completion and
+  independent bounded logs. Strict frontend Clippy passes.
+- [x] Pass the actual cached Qwen await/stream/start/HTTP comparison and joined
+  shutdown, including exact model health isolation (65.69 s; no new download).
+
+Ordinary CLI process orchestration remains the bounded F1 integration work below.
+
 ## Uncommitted
+
+### Current integration qualification
+
+- [ ] Complete the remaining isolated repository gate for the native frontend/log
+  integration. Focused native/frontend and real cached-model checks above pass;
+  the assembled run passed 1,305 Rust test executions before a Web-only unused
+  import. That feature fix is verified; remaining canonical script checks are
+  running from that boundary. Do not infer a completed full gate from this checkpoint.
 
 ### Documentation and prerequisite
 
@@ -126,9 +157,9 @@ Source-provider definitions already live in the SDK facade. Reuse them and
 move their orchestration into Service; retain execution-provider contracts
 in their original layer. No separate provider registry or UI-private SDK.
 
-The initial implementation is recorded above. PS-F1 remains open for the
-remaining native surfaces and frontend migrations below; PS-F2/F3 and backend
-parity are unchanged.
+The native and interactive implementation is recorded above. PS-F1 remains open
+for ordinary CLI process orchestration and its assembled exit; PS-F2/F3 and
+backend parity are unchanged.
 
 ### PS-F1 — Reusable Service and simple SDK
 
@@ -139,16 +170,20 @@ rules throughout the implementation; each checkbox is part of the coherent unit.
 
 The native units above are verified.
 
-The verified native units implement retained queryable management outcomes after
-observer drop, RunHandle/start collectors and Client discovery/settings
-orchestration. Remaining F1 work includes complete typed frontend Actions/log
-sinks and presentation/configuration selection migration. The unchecked items
-below gate full F1 acceptance.
+Native retained outcomes, RunHandle collectors, discovery/settings/profile flows,
+TUI/Web Actions and explicit operational sinks are implemented. Remaining F1 work
+is ordinary command lifecycle integration: `run_cli/qwen_source.rs` and
+`serve/mod.rs` still build/control/shutdown Runtime directly; the CPU run path
+uses its original direct source executor. Reconcile command-level config/pull
+orchestration with the same Service operations while preserving process-only
+signals, prompts, presentation and original resource retirement. Cold read-only
+Runtime observations and advanced borrowed APIs remain valid.
+The unchecked items below gate full F1 acceptance.
 
 - [ ] Extract host plus shared configuration, accepted source discovery,
   source selection, explicit acquisition and resident preparation together;
   reuse existing discovery/configuration/cache authorities and keep UI glue local.
-- [ ] Give Service independent management supervision/reaping, operational
+- [x] Give Service independent management supervision/reaping, operational
   event/sink ownership and reliable joined shutdown.
 - [x] Provide Service owner and cloneable direct Client with exact source,
   registration, operation, listener and client lifetimes.
@@ -164,9 +199,8 @@ below gate full F1 acceptance.
 - [x] Complete the real embedded SDK → run/stream → shared serving → shutdown
   exit. Sequential live registration remains required in PS-F3.
 
-Model-scoped listener `/health` still includes the global admission catalog.
-Scope that observation alongside the remaining frontend migration; execution
-admission and `/v1/models` already use the exact exposed registration.
+Model-scoped listener `/health` now returns only the selected original registration
+and alias; global scheduler/catalog diagnostics remain outside that exposed scope.
 
 ### PS-F2 — Programmable contracts, records and observation
 

@@ -1,5 +1,5 @@
-//! One foreground action slot shared by both clients. No effect queue.
-//! The worker is joined before replacement or host retirement.
+//! One foreground presentation slot over native Service operations.
+//! Completion publishes independently of UI polling; host retirement joins the adapter.
 #[cfg(feature = "tui")]
 use super::progress::FinishedTask;
 use super::{
@@ -9,16 +9,13 @@ use super::{
     work::{self, ActionResult, Completed, Request, Response},
 };
 use std::{
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, MutexGuard, atomic::Ordering},
     thread::{self, JoinHandle},
 };
 #[cfg(feature = "web")]
 use zerogravity::runtime::text::FailureCategory;
 use zerogravity::runtime::text::ServiceError;
-use zerogravity::{Error, Result, Runtime};
+use zerogravity::{Client, Error, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,11 +40,12 @@ struct Active {
     generates: bool,
     #[cfg(feature = "web")]
     settings: bool,
-    cancel: Arc<AtomicBool>,
+    cancel: work::Cancellation,
     response: Arc<Mutex<Response>>,
     task: Task,
     progress: Arc<Mutex<Progress>>,
-    worker: JoinHandle<ActionResult<Completed>>,
+    worker: Option<JoinHandle<()>>,
+    terminal: Arc<Mutex<Option<ActionResult<()>>>>,
 }
 impl Active {
     fn summary(&self) -> ActionSummary {
@@ -55,7 +53,7 @@ impl Active {
             id: self.id,
             origin: self.origin,
             title: self.title,
-            cancel_requested: self.cancel.load(Ordering::Acquire),
+            cancel_requested: self.cancel.flag().load(Ordering::Acquire),
         }
     }
     fn task(&self) -> Task {
@@ -78,11 +76,6 @@ impl Active {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         (revision != Some(response.revision)).then(|| response.clone())
     }
-    fn join(self) -> ActionResult<Completed> {
-        self.worker
-            .join()
-            .map_err(|_| Error::State("control action worker panicked".into()))?
-    }
 }
 
 #[cfg(feature = "web")]
@@ -97,11 +90,15 @@ pub(crate) struct WebResult {
 
 #[derive(Default)]
 struct Slot {
+    client: Option<Client>,
     next: u64,
     closed: bool,
     revision: u64,
     active: Option<Active>,
     logs: Arc<Mutex<Ring>>,
+    finished: Option<JoinHandle<()>>,
+    #[cfg(feature = "tui")]
+    native: Option<NativeResult>,
     #[cfg(feature = "tui")]
     last_task: Option<FinishedTask>,
     #[cfg(feature = "web")]
@@ -154,28 +151,37 @@ impl Slot {
         };
         self.logs().task(task, Some((success, details, causes)));
     }
-    #[cfg(feature = "web")]
-    fn reap_web(&mut self) {
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|job| job.origin == Origin::Web && job.worker.is_finished())
-        {
+    fn finish(&mut self, id: u64, result: ActionResult<Completed>) {
+        let Some(mut job) = self.active.take() else {
+            return;
+        };
+        if job.id != id {
+            self.active = Some(job);
             return;
         }
-        let job = self.active.take().expect("finished Web worker");
-        let summary = job.summary();
         let task = job.task();
-        let response = job.sample(None);
-        let settings = job.settings;
-        let result = job.join();
         self.record_terminal(&task, &result);
         #[cfg(feature = "tui")]
         if task.subject.is_some() {
             self.last_task = Some(FinishedTask::new(task, &result));
         }
-        let mut discovery = None;
-        let (state, message) = match result {
+        self.finished = job.worker.take();
+        match job.origin {
+            #[cfg(feature = "tui")]
+            Origin::Native => {
+                self.native = Some(NativeResult {
+                    id,
+                    response: job.sample(None),
+                    result,
+                });
+            }
+            #[cfg(feature = "web")]
+            Origin::Web => {
+                let summary = job.summary();
+                let response = job.sample(None);
+                let settings = job.settings;
+                let mut discovery = None;
+                let (state, message) = match result {
             Ok(Completed::Discovery(result)) => {
                 discovery = Some(result);
                 ("completed", "Source observations ready".into())
@@ -204,23 +210,43 @@ impl Slot {
                 }
             } else { safe_error(&error) }.into()),
         };
-        self.latest = Some(WebResult {
-            summary,
-            state,
-            message: Some(message),
-            response,
-            discovery,
-        });
+                self.latest = Some(WebResult {
+                    summary,
+                    state,
+                    message: Some(message),
+                    response,
+                    discovery,
+                });
+            }
+        }
         self.changed();
     }
 }
 
+#[cfg(feature = "tui")]
+struct NativeResult {
+    id: u64,
+    response: Option<Response>,
+    result: ActionResult<Completed>,
+}
+
+fn join(worker: Option<JoinHandle<()>>) -> Result<()> {
+    if let Some(worker) = worker
+        && worker.thread().id() != thread::current().id()
+    {
+        worker
+            .join()
+            .map_err(|_| Error::State("control presentation worker panicked".into()))?;
+    }
+    Ok(())
+}
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(job) = self.active.take() {
-            job.cancel.store(true, Ordering::Release);
-            let _ = job.join();
+        if let Some(mut job) = self.active.take() {
+            job.cancel.request();
+            let _ = join(job.worker.take());
         }
+        let _ = join(self.finished.take());
     }
 }
 
@@ -229,6 +255,12 @@ impl Drop for Slot {
 #[derive(Clone, Default)]
 pub(crate) struct Actions(Arc<Mutex<Slot>>);
 impl Actions {
+    pub fn new(client: &Client) -> Self {
+        let mut slot = Slot::default();
+        slot.client = Some(client.clone());
+        slot.logs = Arc::new(Mutex::new(Ring::with_log(client.operational())));
+        Self(Arc::new(Mutex::new(slot)))
+    }
     fn lock(&self) -> MutexGuard<'_, Slot> {
         self.0
             .lock()
@@ -242,16 +274,8 @@ impl Actions {
         f(&mut self.lock().logs())
     }
 
-    pub fn start(
-        &self,
-        runtime: &Runtime,
-        selection: &Selection,
-        request: Request,
-        origin: Origin,
-    ) -> Result<u64> {
+    pub fn start(&self, selection: &Selection, request: Request, origin: Origin) -> Result<u64> {
         let mut slot = self.lock();
-        #[cfg(feature = "web")]
-        slot.reap_web();
         if slot.closed || slot.active.is_some() {
             return Err(Error::State(
                 "An action is already in progress or the host is closing".into(),
@@ -266,10 +290,14 @@ impl Actions {
         let generates = request.generates();
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
-        let runtime = runtime.clone();
+        join(slot.finished.take())?;
+        let client = slot
+            .client
+            .clone()
+            .ok_or_else(|| Error::State("Action host has no native Service".into()))?;
         let selection = selection.clone();
         let document = selection.snapshot();
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = work::Cancellation::new(client.clone());
         let response = Arc::new(Mutex::new(Response::default()));
         let task = Task::new(
             ActionSummary {
@@ -286,23 +314,40 @@ impl Actions {
             Observer::new(task.clone(), Arc::clone(&progress), Arc::clone(&slot.logs));
         slot.next = id;
         slot.logs().start(id, title, task.correlation());
-        let flag = Arc::clone(&cancel);
+        let cancellation = cancel.clone();
         let output = Arc::clone(&response);
+        let terminal = Arc::new(Mutex::new(None));
+        let terminal_output = Arc::clone(&terminal);
+        let completion = Arc::downgrade(&self.0);
         let worker = thread::Builder::new()
             .name("zg-control-action".into())
             .spawn(move || {
-                work::perform(
-                    &runtime,
-                    &selection,
-                    &document,
-                    request,
-                    &flag,
-                    origin,
-                    work::Observation {
-                        response: &output,
-                        progress: &observation,
-                    },
-                )
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work::perform(
+                        &client,
+                        &selection,
+                        &document,
+                        request,
+                        &cancellation,
+                        origin,
+                        work::Observation {
+                            response: &output,
+                            progress: &observation,
+                        },
+                    )
+                }))
+                .unwrap_or_else(|_| {
+                    Err(Error::State("control presentation worker panicked".into()).into())
+                });
+                *terminal_output
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    Some(result.as_ref().map(|_| ()).map_err(Clone::clone));
+                if let Some(slot) = completion.upgrade() {
+                    slot.lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .finish(id, result);
+                }
             });
         let worker = match worker {
             Ok(worker) => worker,
@@ -329,7 +374,8 @@ impl Actions {
             response,
             task,
             progress,
-            worker,
+            worker: Some(worker),
+            terminal,
         });
         slot.changed();
         Ok(id)
@@ -337,18 +383,14 @@ impl Actions {
 
     #[cfg(feature = "tui")]
     pub fn active(&self) -> Option<ActionSummary> {
-        let slot = &mut *self.lock();
-        #[cfg(feature = "web")]
-        slot.reap_web();
+        let slot = &*self.lock();
         slot.active.as_ref().map(Active::summary)
     }
 
     /// Progress is sampled separately from the stable action identity.
     #[cfg(feature = "tui")]
     pub fn tasks(&self) -> (Option<Task>, Option<FinishedTask>) {
-        let slot = &mut *self.lock();
-        #[cfg(feature = "web")]
-        slot.reap_web();
+        let slot = &*self.lock();
         (
             slot.active.as_ref().map(Active::task),
             slot.last_task.clone(),
@@ -360,14 +402,12 @@ impl Actions {
     /// private work through a guessed or stale identity.
     pub fn cancel(&self, id: u64, origin: Option<Origin>) -> Result<()> {
         let mut slot = self.lock();
-        #[cfg(feature = "web")]
-        slot.reap_web();
         let job = slot
             .active
             .as_ref()
             .filter(|job| job.id == id && origin.is_none_or(|origin| origin == job.origin))
             .ok_or_else(|| Error::State("Selected action is no longer active".into()))?;
-        if !job.cancel.swap(true, Ordering::AcqRel) {
+        if !job.cancel.request() {
             slot.logs().cancel(id);
             slot.changed();
         }
@@ -381,40 +421,28 @@ impl Actions {
         revision: u64,
     ) -> (Option<Response>, Option<ActionResult<Completed>>) {
         let mut slot = self.lock();
-        let Some(job) = slot
+        if let Some(job) = slot
             .active
             .as_ref()
             .filter(|job| job.id == id && job.origin == Origin::Native)
-        else {
-            return (
-                None,
-                Some(Err(
-                    Error::State("Native action ownership lost".into()).into()
-                )),
-            );
-        };
-        let response = job.sample(Some(revision));
-        if !job.worker.is_finished() {
-            return (response, None);
+        {
+            return (job.sample(Some(revision)), None);
         }
-        let job = slot.active.take().expect("finished native worker");
-        // Completion may have arrived between the first sample and finished
-        // check; take the exact final bounded output before joining.
-        let response = job.sample(Some(revision));
-        let task = job.task();
-        let result = job.join();
-        slot.record_terminal(&task, &result);
-        if task.subject.is_some() {
-            slot.last_task = Some(FinishedTask::new(task, &result));
+        if slot.native.as_ref().is_some_and(|result| result.id == id) {
+            let result = slot.native.take().expect("native completion");
+            return (result.response, Some(result.result));
         }
-        slot.changed();
-        (response, Some(result))
+        (
+            None,
+            Some(Err(
+                Error::State("Native action ownership lost".into()).into()
+            )),
+        )
     }
 
     #[cfg(feature = "web")]
     pub fn observe(&self) -> (u64, Option<Task>, Option<u64>) {
-        let mut slot = self.lock();
-        slot.reap_web();
+        let slot = self.lock();
         let active = slot.active.as_ref().map(Active::task);
         let web = slot
             .active
@@ -427,8 +455,7 @@ impl Actions {
 
     #[cfg(feature = "web")]
     pub fn web_result(&self, id: u64) -> Option<WebResult> {
-        let mut slot = self.lock();
-        slot.reap_web();
+        let slot = self.lock();
         if let Some(job) = slot
             .active
             .as_ref()
@@ -449,24 +476,27 @@ impl Actions {
     }
 
     pub fn shutdown(&self) -> Result<()> {
-        let active = {
+        let (worker, terminal) = {
             let mut slot = self.lock();
             slot.closed = true;
-            slot.active.take()
+            if let Some(job) = slot.active.as_mut() {
+                job.cancel.request();
+                (job.worker.take(), Some(Arc::clone(&job.terminal)))
+            } else {
+                (slot.finished.take(), None)
+            }
         };
-        if let Some(job) = active {
-            job.cancel.store(true, Ordering::Release);
-            let progress = Arc::clone(&job.progress);
-            let mut task = job.task();
-            let result = job.join();
-            task.progress = progress
+        join(worker)?;
+        match terminal {
+            Some(terminal) => terminal
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            self.lock().record_terminal(&task, &result);
-            result.map(|_| ()).map_err(ServiceError::into_core)
-        } else {
-            Ok(())
+                .take()
+                .unwrap_or_else(|| {
+                    Err(Error::State("control presentation completion unavailable".into()).into())
+                })
+                .map_err(ServiceError::into_core),
+            None => Ok(()),
         }
     }
 }
@@ -503,68 +533,88 @@ mod tests {
     use crate::control_host::Document;
 
     #[test]
-    fn one_shared_slot_exact_cancel_and_private_native_result() {
-        let runtime = super::super::runtime().unwrap();
-        let selection = Selection::new(Document::test_default());
-        let actions = Actions::default();
+    fn exact_origin_cancellation_and_joined_publication() {
+        let service = super::super::service().unwrap();
+        let client = service.client();
+        let actions = Actions::new(&client);
+        let cancellation = work::Cancellation::new(client);
         let (release, wait) = std::sync::mpsc::channel();
-        // Hold the same production slot with a deterministic worker
-        // boundary. No model or transport mock in the execution path.
-        let cancel = Arc::new(AtomicBool::new(false));
-        {
-            let mut slot = actions.lock();
-            slot.next = 1;
-            slot.active = Some(Active {
-                id: 1,
-                origin: Origin::Native,
-                title: "Run",
-                generates: true,
-                settings: false,
-                cancel: cancel.clone(),
-                response: Arc::new(Mutex::new(Response::default())),
-                task: Task::new(
-                    ActionSummary {
-                        id: 1,
-                        origin: Origin::Native,
-                        title: "Run",
-                        cancel_requested: false,
-                    },
-                    &Request::Stop(1),
-                    "Auto",
-                ),
-                progress: Arc::new(Mutex::new(Progress::default())),
-                worker: thread::spawn(move || {
-                    wait.recv().unwrap();
-                    Ok(Completed::Message("native private result".into()))
-                }),
-            });
-        }
-        assert!(
-            actions
-                .start(&runtime, &selection, Request::Stop(1), Origin::Web)
-                .is_err()
-        );
-        assert!(actions.web_result(1).is_none());
+        let completion = Arc::downgrade(&actions.0);
+        let terminal = Arc::new(Mutex::new(None));
+        let terminal_output = Arc::clone(&terminal);
+        let worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            *terminal_output.lock().unwrap() = Some(Ok(()));
+            completion.upgrade().unwrap().lock().unwrap().finish(
+                1,
+                Ok(Completed::Message("native private completion".into())),
+            );
+        });
+        actions.lock().active = Some(Active {
+            id: 1,
+            origin: Origin::Native,
+            title: "Run",
+            generates: false,
+            settings: false,
+            cancel: cancellation.clone(),
+            response: Arc::new(Mutex::new(Response::default())),
+            task: Task::new(
+                ActionSummary {
+                    id: 1,
+                    origin: Origin::Native,
+                    title: "Run",
+                    cancel_requested: false,
+                },
+                &Request::Stop(1),
+                "Auto",
+            ),
+            progress: Arc::new(Mutex::new(Progress::default())),
+            worker: Some(worker),
+            terminal,
+        });
         assert!(actions.cancel(1, Some(Origin::Web)).is_err());
         assert!(actions.cancel(2, None).is_err());
-        assert!(!cancel.load(Ordering::Acquire));
+        assert!(!cancellation.flag().load(Ordering::Acquire));
         actions.cancel(1, None).unwrap();
-        assert!(cancel.load(Ordering::Acquire));
+        assert!(cancellation.flag().load(Ordering::Acquire));
+        assert!(actions.web_result(1).is_none());
         release.send(()).unwrap();
+        actions.shutdown().unwrap();
+        let (_, result) = actions.poll_native(1, 0);
+        assert!(
+            matches!(result.unwrap().unwrap(), Completed::Message(text) if text == "native private completion")
+        );
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    fn completion_releases_slot_without_ui_polling_and_preserves_private_result() {
+        let service = super::super::service().unwrap();
+        let client = service.client();
+        let selection = Selection::new(Document::test_default());
+        let actions = Actions::new(&client);
+        let id = actions
+            .start(
+                &selection,
+                Request::Unload(work::Owner {
+                    alias: "missing".into(),
+                    registration: 1,
+                }),
+                Origin::Native,
+            )
+            .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if let (_, Some(result)) = actions.poll_native(1, 0) {
-                assert!(
-                    matches!(result.unwrap(), Completed::Message(text) if text == "native private result")
-                );
-                break;
-            }
+        // Inspect the completion cell directly; no UI read reaps this action.
+        while actions.lock().active.is_some() {
             assert!(std::time::Instant::now() < deadline);
             thread::yield_now();
         }
-        let id = actions
+        assert!(actions.web_result(id).is_none());
+        assert!(actions.cancel(id, Some(Origin::Web)).is_err());
+        let (_, result) = actions.poll_native(id, 0);
+        assert!(result.unwrap().is_err());
+        let next = actions
             .start(
-                &runtime,
                 &selection,
                 Request::Unload(work::Owner {
                     alias: "missing".into(),
@@ -573,22 +623,13 @@ mod tests {
                 Origin::Web,
             )
             .unwrap();
-        assert_eq!(id, 2);
-        assert!(actions.cancel(1, None).is_err());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        loop {
-            if let Some(result) = actions.web_result(id)
-                && result.state != "running"
-            {
-                assert_eq!(result.state, "failed");
-                break;
-            }
+        assert_eq!(next, id + 1);
+        while actions.lock().active.is_some() {
             assert!(std::time::Instant::now() < deadline);
             thread::yield_now();
         }
-        assert!(actions.active().is_none());
-        assert!(actions.web_result(1).is_none());
+        assert_eq!(actions.web_result(next).unwrap().state, "failed");
         actions.shutdown().unwrap();
-        runtime.shutdown().unwrap();
+        service.shutdown_blocking().unwrap();
     }
 }

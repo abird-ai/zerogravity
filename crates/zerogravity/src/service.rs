@@ -38,6 +38,7 @@ pub(crate) struct Shared {
     admission: Mutex<Admission>,
     pub(crate) collector: collector::Handle,
     pub(crate) operations: operations::Registry,
+    pub(crate) operational: crate::operational::Log,
 }
 /// One application owner; dropping a client view never closes this owner.
 /// Explicit shutdown joins cleanup and returns its outcome. Drop requests
@@ -50,6 +51,7 @@ pub struct ServiceBuilder {
     runtime: RuntimeBuilder,
     retention: OperationRetention,
     max_collected_runs: usize,
+    operational: crate::operational::Log,
 }
 impl Default for ServiceBuilder {
     fn default() -> Self {
@@ -61,12 +63,17 @@ impl Default for ServiceBuilder {
             }),
             retention: OperationRetention::default(),
             max_collected_runs: 256,
+            operational: crate::operational::Log::default(),
         }
     }
 }
 impl ServiceBuilder {
     pub fn runtime_builder(mut self, runtime: RuntimeBuilder) -> Self {
         self.runtime = runtime;
+        self
+    }
+    pub fn operational(mut self, log: crate::operational::Log) -> Self {
+        self.operational = log;
         self
     }
     pub fn operation_retention(mut self, retention: OperationRetention) -> Self {
@@ -83,6 +90,7 @@ impl ServiceBuilder {
     pub fn build_blocking(self) -> Result<Service> {
         let retention = self.retention.validate()?;
         let runtime = self.runtime.build()?;
+        runtime.set_operational(self.operational.clone());
         let (sender, receiver) = mpsc::channel();
         static NEXT_SERVICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_SERVICE
@@ -101,6 +109,7 @@ impl ServiceBuilder {
             }),
             collector: collector_handle,
             operations: operations::Registry::new(id, retention),
+            operational: self.operational,
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
@@ -112,13 +121,20 @@ impl ServiceBuilder {
                             work(&worker_shared.runtime, &cancel);
                         }
                         Command::Shutdown(completion) => {
-                            completion
-                                .publish(shutdown_owned(&worker_shared.runtime, &mut collector));
+                            completion.publish(shutdown_owned(
+                                &worker_shared.runtime,
+                                &mut collector,
+                                &worker_shared.operational,
+                            ));
                             return;
                         }
                     }
                 }
-                let _ = shutdown_owned(&worker_shared.runtime, &mut collector);
+                let _ = shutdown_owned(
+                    &worker_shared.runtime,
+                    &mut collector,
+                    &worker_shared.operational,
+                );
             })
             .map_err(crate::Error::Io)?;
         Ok(Service {
@@ -201,7 +217,11 @@ impl Drop for Service {
         }
     }
 }
-fn shutdown_owned(runtime: &Runtime, collector: &mut collector::Collector) -> Result<()> {
+fn shutdown_owned(
+    runtime: &Runtime,
+    collector: &mut collector::Collector,
+    operational: &crate::operational::Log,
+) -> Result<()> {
     collector.request_stop();
     let mut failures = Vec::new();
     #[cfg(feature = "serve")]
@@ -225,6 +245,9 @@ fn shutdown_owned(runtime: &Runtime, collector: &mut collector::Collector) -> Re
     }
     if let Err(error) = collector.join() {
         failures.push(error.into_core());
+    }
+    if let Err(error) = operational.flush() {
+        failures.push(crate::Error::Io(error));
     }
     match failures.len() {
         0 => Ok(()),
@@ -346,6 +369,30 @@ impl Shared {
                             .unwrap_or_else(|error| error.into_inner());
                         admission.busy = false;
                         admission.active_cancel = None;
+                    }
+                    if let (Some(id), Some(kind)) = (id, kind) {
+                        use crate::operational::{Component, Entry, Level};
+                        let (level, details, outcome) = match &result {
+                            Ok(_) => (Level::Info, None, "completed"),
+                            Err(error) => {
+                                let details = match error.original() {
+                                    ControlError::Core(error) => {
+                                        crate::runtime::text::FailureDetails::core(error)
+                                    }
+                                    ControlError::Service(error) => error.details(),
+                                    ControlError::Shared(_) => unreachable!(),
+                                };
+                                (Level::Error, Some(details), "failed")
+                            }
+                        };
+                        let mut entry = Entry::new(
+                            level,
+                            Component::Control,
+                            format!("service {} operation {}", id.service_id(), id.sequence()),
+                            format!("{kind:?} {outcome}"),
+                        );
+                        entry.details = details;
+                        shared.operational.append(entry);
                     }
                     output.publish(result);
                 }),
@@ -613,6 +660,12 @@ mod tests {
             panic!("retained error")
         };
         assert!(Arc::ptr_eq(&observed, retained));
+        let log = client.operational().snapshot();
+        let entry = log.entries().back().unwrap();
+        assert_eq!(entry.message, "Load failed");
+        assert!(entry.details.is_some());
+        assert!(entry.causes.is_empty());
+        assert!(!entry.message.contains("exact native cause"));
         assert!(
             matches!(retained.as_ref(), ControlError::Core(crate::Error::InvalidInput(message)) if message == "exact native cause")
         );

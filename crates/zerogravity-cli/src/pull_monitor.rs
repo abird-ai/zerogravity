@@ -293,7 +293,6 @@ mod tests {
         },
     };
     use zerogravity::{
-        Runtime,
         acquisition::{
             PullLimits, ResolvedFile, ResolvedPullPlan,
             http::{HttpRequest, HttpResponse, HttpTransport},
@@ -382,7 +381,10 @@ mod tests {
         let admission = zerogravity::artifacts::transfer_admission(128 * 1024 * 1024).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let _signals = crate::signals::CancellationSignals::register(cancel.clone()).unwrap();
-        let runtime = Runtime::builder().build().unwrap();
+        let service = zerogravity::Service::embedded_blocking().unwrap();
+        #[cfg(any(feature = "tui", feature = "web"))]
+        let client = service.client();
+        let runtime = service.runtime();
         let control = runtime.control();
         let operation = control.begin_resolved_download(cancel.clone()).unwrap();
         let transport = Transport(
@@ -398,7 +400,7 @@ mod tests {
             control
                 .control_download(operation.id(), DownloadCommand::Pause)
                 .unwrap();
-            let actions = Actions::default();
+            let actions = Actions::new(&client);
             let document = Document::from_config(
                 Target {
                     path: root.join("unused.yaml"),
@@ -409,7 +411,7 @@ mod tests {
                 true,
             );
             let host = crate::web::Host::start(
-                &runtime,
+                runtime,
                 "127.0.0.1:0".parse().unwrap(),
                 Selection::new(document),
                 actions.clone(),
@@ -451,7 +453,7 @@ mod tests {
             let _ = io::stdin().read_line(&mut String::new()).unwrap();
             host.close().unwrap();
             actions.shutdown().unwrap();
-            runtime.shutdown().unwrap();
+            service.shutdown_blocking().unwrap();
             return;
         }
         #[cfg(feature = "tui")]
@@ -473,7 +475,7 @@ mod tests {
                         &mut |_| {},
                     )
                 });
-                let ui = crate::tui::download_fixture_session(&runtime, &root);
+                let ui = crate::tui::download_fixture_session(&client, &root);
                 cancel.store(true, Ordering::Release);
                 let result = worker.join().unwrap();
                 ui.unwrap();
@@ -503,7 +505,7 @@ mod tests {
                     SIZE as u64
                 );
             }
-            runtime.shutdown().unwrap();
+            service.shutdown_blocking().unwrap();
             return;
         }
         let terminal = TerminalInput::enter(TerminalInput::prepare().unwrap()).unwrap();
@@ -541,5 +543,6 @@ mod tests {
                 SIZE as u64
             );
         }
+        service.shutdown_blocking().unwrap();
     }
 }

@@ -1,6 +1,8 @@
 //! Explicit interactive-client acquisition intent. No terminal or secondary runtime.
 use super::*;
-use zerogravity::{Runtime, cache::provenance::ProviderLocator, run_policy::SourceSelector};
+#[cfg(any(test, feature = "model-qwen35"))]
+use zerogravity::Runtime;
+use zerogravity::{cache::provenance::ProviderLocator, run_policy::SourceSelector};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Intent {
@@ -135,63 +137,7 @@ impl Intent {
         ))
     }
 
-    /// Metadata-only resolution of the actual immutable file closure. An
-    /// offline preview remains explicitly unresolved except for exact recipes.
-    #[cfg(any(feature = "tui", feature = "web"))]
-    pub(crate) fn preview(
-        &self,
-        runtime: &Runtime,
-        cancel: &AtomicBool,
-        offline: bool,
-    ) -> Result<String> {
-        let confirmation = self.confirmation()?;
-        #[cfg(feature = "model-qwen35")]
-        if matches!(self, Self::Recipe(_)) {
-            return Ok(confirmation);
-        }
-        if offline {
-            return Ok(format!(
-                "{confirmation}\nOffline preview: file closure and sizes not resolved."
-            ));
-        }
-        let selection = match self {
-            Self::Files(request) => HubSelection::Files(request),
-            Self::Quant(request) => HubSelection::Quant(request),
-            #[cfg(feature = "model-qwen35")]
-            Self::Recipe(_) => unreachable!(),
-        };
-        let hub = runtime
-            .artifacts()
-            .hub(selection, PullLimits::default(), None, None)?;
-        let client = hub_client(selection.provider(), Some(20))?;
-        let admission = admission(MEMORY_DEFAULT)?;
-        let prepared = hub.resolve(&client, &admission, cancel, PullMode::Inspect)?;
-        let plan = prepared.plan();
-        let bytes = plan.total_bytes().map_or_else(
-            || format!("up to {} bytes", plan.maximum_bytes()),
-            |bytes| format!("{bytes} bytes"),
-        );
-        let mut message = format!(
-            "{confirmation}\nResolved closure: {} files · {bytes}\nRevision: {}",
-            plan.files().len(),
-            plan.source().revision()
-        );
-        // Bounded presentation, not a replacement for the original plan.
-        for file in plan.files().iter().take(24) {
-            message.push_str(&format!("\n{}", file.path()));
-        }
-        if plan.files().len() > 24 {
-            message.push_str("\n… additional closure files");
-        }
-        Ok(message)
-    }
-
-    pub(crate) fn execute(
-        &self,
-        runtime: &Runtime,
-        cancel: &Arc<AtomicBool>,
-        offline: bool,
-    ) -> Result<String> {
+    pub(crate) fn request(&self, offline: bool) -> Result<zerogravity::loading::pull::PullRequest> {
         use zerogravity::loading::pull::{PullRequest as NativePull, Selection as NativeSelection};
         let mut request = match self {
             Self::Files(request) => NativePull::new(NativeSelection::Files(request.clone())),
@@ -200,6 +146,17 @@ impl Intent {
             Self::Recipe(target) => NativePull::catalog(target.clone())?,
         };
         request.offline = offline;
+        Ok(request)
+    }
+
+    #[cfg(any(test, feature = "model-qwen35"))]
+    pub(crate) fn execute(
+        &self,
+        runtime: &Runtime,
+        cancel: &Arc<AtomicBool>,
+        offline: bool,
+    ) -> Result<String> {
+        let request = self.request(offline)?;
         let acquired = request.execute(runtime, cancel)?;
         let warning = match acquired.receipt().outcome() {
             CommitOutcome::Durable(snapshot) if snapshot.by_name_warning().is_some() => {

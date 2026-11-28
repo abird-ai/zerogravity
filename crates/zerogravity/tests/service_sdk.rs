@@ -171,6 +171,17 @@ fn embedded_load_run_stream_exact_http_and_joined_shutdown() {
             .map(|model| model["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, vec!["sdk"]);
+        let (status, health) = http(address, "/health", None);
+        assert_eq!(status, 200);
+        let catalog = health["admission"]["catalog"].as_array().unwrap();
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(
+            catalog[0]["registration_id"],
+            model.reference().registration_id
+        );
+        assert_eq!(catalog[0]["aliases"], serde_json::json!(["sdk"]));
+        assert!(health["admission"].get("scheduler").is_none());
+        assert!(!health.to_string().contains("private"));
         let body = serde_json::json!({ "model": "sdk", "prompt": input, "max_tokens": 2, "stream": false }).to_string();
         let (status, response) = http(address, "/v1/completions", Some(&body));
         assert_eq!(status, 200, "{response}");

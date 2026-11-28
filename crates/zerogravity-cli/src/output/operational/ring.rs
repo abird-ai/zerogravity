@@ -1,114 +1,16 @@
-//! Bounded operational observations; no prompts, model text or credentials.
+//! Frontend task/download formatting over the Service-owned native history.
 use super as operational;
+#[cfg(any(feature = "tui", feature = "web"))]
 use std::collections::VecDeque;
-use zerogravity::control::{ControlEvent, ControlEventKind, ReclaimStatus};
+use zerogravity::control::ControlEvent;
+#[cfg(all(test, feature = "tui"))]
+pub(crate) use zerogravity::operational::CAPACITY;
+pub(crate) use zerogravity::operational::{Component, Entry, Level};
+#[cfg(any(feature = "tui", feature = "web"))]
 use zerogravity::runtime::text::FailureDetails;
-
-pub(crate) const CAPACITY: usize = 128;
-pub(crate) use super::Level;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Component {
-    #[cfg(any(feature = "tui", feature = "web"))]
-    Action,
-    Models,
-    Requests,
-    Serve,
-    Cache,
-    #[cfg(any(
-        feature = "tui",
-        all(feature = "web", feature = "acquisition", target_os = "linux")
-    ))]
-    Download,
-    Control,
-}
-impl Component {
-    #[cfg(feature = "tui")]
-    pub const ALL: [Self; 7] = [
-        Self::Action,
-        Self::Models,
-        Self::Requests,
-        Self::Serve,
-        Self::Cache,
-        Self::Download,
-        Self::Control,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            #[cfg(any(feature = "tui", feature = "web"))]
-            Self::Action => "action",
-            Self::Models => "models",
-            Self::Requests => "requests",
-            Self::Serve => "serve",
-            Self::Cache => "cache",
-            #[cfg(any(
-                feature = "tui",
-                all(feature = "web", feature = "acquisition", target_os = "linux")
-            ))]
-            Self::Download => "download",
-            Self::Control => "control",
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct Entry {
-    pub sequence: u64,
-    pub timestamp_unix_ms: u64,
-    pub level: Level,
-    pub component: Component,
-    pub correlation: String,
-    pub message: String,
-    pub details: Option<FailureDetails>,
-    pub stage: Option<String>,
-    pub elapsed_ms: Option<u64>,
-    pub causes: Vec<String>,
-}
-impl Entry {
-    fn new(
-        level: Level,
-        component: Component,
-        correlation: String,
-        message: impl Into<String>,
-    ) -> Self {
-        Self {
-            sequence: 0,
-            timestamp_unix_ms: operational::now_ms(),
-            level,
-            component,
-            correlation,
-            message: message.into(),
-            details: None,
-            stage: None,
-            elapsed_ms: None,
-            causes: Vec::new(),
-        }
-    }
-}
-
-#[cfg(feature = "tui")]
-impl Entry {
-    pub fn line(&self) -> String {
-        format!(
-            "{} {:5} {:9} {}{} · {}{}",
-            operational::clock(self.timestamp_unix_ms),
-            self.level.label(),
-            self.component.label(),
-            self.stage
-                .as_ref()
-                .map_or_else(String::new, |stage| format!("{stage} · ")),
-            self.message,
-            self.correlation,
-            self.causes
-                .first()
-                .map_or_else(String::new, |cause| format!(" · {cause}"))
-        )
-    }
-}
-
-#[derive(Default)]
 pub(crate) struct Ring {
-    entries: VecDeque<Entry>,
-    next: u64,
+    log: zerogravity::operational::Log,
+    attached: bool,
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "acquisition",
@@ -129,26 +31,20 @@ pub(crate) struct Ring {
 }
 
 impl Ring {
-    fn append(&mut self, mut entry: Entry) {
-        entry.sequence = self.next;
-        self.next = self.next.saturating_add(1);
-        if self.entries.len() == CAPACITY {
-            self.entries.pop_front();
+    #[cfg(any(feature = "tui", feature = "web"))]
+    pub fn with_log(log: zerogravity::operational::Log) -> Self {
+        Self {
+            log,
+            attached: true,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            download: None,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            download_sample: None,
         }
-        operational::record(operational::Record {
-            timestamp_unix_ms: entry.timestamp_unix_ms,
-            level: entry.level,
-            component: entry.component.label(),
-            correlation: &entry.correlation,
-            message: &entry.message,
-            details: entry.details,
-            stage: entry.stage.as_deref(),
-            elapsed_ms: entry.elapsed_ms,
-            causes: &entry.causes,
-        });
-        self.entries.push_back(entry);
     }
-
+    fn append(&mut self, entry: Entry) {
+        self.log.append(entry);
+    }
     fn push(
         &mut self,
         level: Level,
@@ -261,100 +157,10 @@ impl Ring {
     }
 
     pub fn event(&mut self, event: ControlEvent) {
-        use ControlEventKind as E;
-        let outcome = |ok| if ok { Level::Info } else { Level::Error };
-        let result = |ok| if ok { "succeeded" } else { "failed" };
-        let (level, component, correlation, message) = match event.kind {
-            E::ModelLoadFinished { success } => (
-                outcome(success),
-                Component::Models,
-                "route set".into(),
-                format!("Load {}", result(success)),
-            ),
-            E::ModelUnloadFinished {
-                registration_id,
-                success,
-            } => (
-                outcome(success),
-                Component::Models,
-                format!("registration {registration_id}"),
-                format!("Unload {}", result(success)),
-            ),
-            E::RequestAccepted { registration_id } => (
-                Level::Info,
-                Component::Requests,
-                format!("registration {registration_id}"),
-                "Request accepted (not completed)".into(),
-            ),
-            E::CacheAliasFinished { success } => (
-                outcome(success),
-                Component::Cache,
-                "alias".into(),
-                format!("Alias {}", result(success)),
-            ),
-            E::CacheVerificationFinished { success } => (
-                outcome(success),
-                Component::Cache,
-                "verification".into(),
-                format!("Verification {}", result(success)),
-            ),
-            E::CacheReclamationFinished { outcome } => (
-                match outcome {
-                    ReclaimStatus::Failed => Level::Error,
-                    ReclaimStatus::Busy | ReclaimStatus::Referenced | ReclaimStatus::Incomplete => {
-                        Level::Warning
-                    }
-                    _ => Level::Info,
-                },
-                Component::Cache,
-                "reclaim".into(),
-                format!("Reclamation {outcome:?}"),
-            ),
-            E::ServeRequestFailed {
-                generation,
-                details,
-            } => {
-                let mut entry = Entry::new(
-                    if details.status.is_some_and(|status| status >= 500) {
-                        Level::Error
-                    } else {
-                        Level::Warning
-                    },
-                    Component::Serve,
-                    format!("event {} · generation {generation}", event.sequence),
-                    details.public_message(),
-                );
-                entry.details = Some(details);
-                entry.timestamp_unix_ms = event.timestamp_unix_ms;
-                self.append(entry);
-                return;
-            }
-            E::ServeStartFinished { success } => (
-                outcome(success),
-                Component::Serve,
-                "listener".into(),
-                format!("Start {}", result(success)),
-            ),
-            E::ServeStopFinished {
-                generation,
-                success,
-            } => (
-                outcome(success),
-                Component::Serve,
-                format!("generation {generation}"),
-                format!("Stop {}", result(success)),
-            ),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
-            E::DownloadChanged { .. } => return, // progress is not log history
-        };
-        let mut entry = Entry::new(
-            level,
-            component,
-            format!("event {} · {correlation}", event.sequence),
-            message,
-        );
-        entry.timestamp_unix_ms = event.timestamp_unix_ms;
-        self.append(entry);
+        // Service captures the original publication; UI cursors only invalidate views.
+        if !self.attached {
+            self.log.event(event);
+        }
     }
     #[cfg(all(
         any(feature = "tui", feature = "web"),
@@ -405,14 +211,35 @@ impl Ring {
 
     #[cfg(any(feature = "tui", feature = "web"))]
     pub fn revision(&self) -> u64 {
-        self.next
+        self.log.revision()
     }
     #[cfg(any(feature = "tui", feature = "web"))]
-    pub fn entries(&self) -> &VecDeque<Entry> {
-        &self.entries
+    pub fn entries(&self) -> VecDeque<Entry> {
+        self.log.snapshot().into_entries()
     }
     #[cfg(any(feature = "tui", feature = "web"))]
     pub fn dropped(&self) -> u64 {
-        self.next.saturating_sub(self.entries.len() as u64)
+        self.log.dropped()
+    }
+}
+
+impl Default for Ring {
+    fn default() -> Self {
+        Self {
+            log: operational::service_log(),
+            attached: false,
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "acquisition",
+                target_os = "linux"
+            ))]
+            download: None,
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "acquisition",
+                target_os = "linux"
+            ))]
+            download_sample: None,
+        }
     }
 }

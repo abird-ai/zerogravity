@@ -41,6 +41,50 @@ pub struct PullRequest {
     pub offline: bool,
 }
 
+/// Metadata-only preview; no credentials, signed URLs, cache leases or transfer authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullPreview {
+    UnresolvedOffline,
+    Catalog {
+        repository: String,
+        revision: String,
+        snapshot: String,
+        total_bytes: u64,
+    },
+    Resolved {
+        revision: String,
+        total_bytes: Option<u64>,
+        maximum_bytes: u64,
+        files: Vec<String>,
+    },
+}
+impl PullPreview {
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        std::mem::size_of::<Self>().saturating_add(match self {
+            Self::UnresolvedOffline => 0,
+            Self::Catalog {
+                repository,
+                revision,
+                snapshot,
+                ..
+            } => repository
+                .capacity()
+                .saturating_add(revision.capacity())
+                .saturating_add(snapshot.capacity()),
+            Self::Resolved {
+                revision, files, ..
+            } => revision
+                .capacity()
+                .saturating_add(
+                    files
+                        .capacity()
+                        .saturating_mul(std::mem::size_of::<String>()),
+                )
+                .saturating_add(files.iter().map(String::capacity).sum::<usize>()),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AcquiredSource {
     snapshot: String,
@@ -146,6 +190,77 @@ impl PullRequest {
                 "catalog acquisition recipe is not compiled".into(),
             ))
         }
+    }
+
+    /// Resolve only provider metadata through the original inspect plan validation.
+    /// Offline returns an explicit unresolved observation; exact recipes remain inspectable.
+    pub fn preview(&self, runtime: &Runtime, cancel: &Arc<AtomicBool>) -> Result<PullPreview> {
+        runtime.engine.require_open()?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::State("acquisition preview canceled".into()));
+        }
+        self.limits.validate()?;
+        if self.memory_bytes == 0 {
+            return Err(Error::Limit(
+                "acquisition transfer memory must be nonzero".into(),
+            ));
+        }
+        #[cfg(feature = "model-qwen35")]
+        if let Selection::Catalog(target) = &self.selection {
+            if self.native.is_some() || self.reference.is_some() {
+                return Err(Error::Unsupported(
+                    "exact catalog acquisition does not accept native or reference overrides"
+                        .into(),
+                ));
+            }
+            let recipe = crate::models::QwenPullRecipe::for_target(target)?;
+            recipe.request().validate(&self.limits)?;
+            if recipe.bytes() > self.limits.cache.max_snapshot_bytes {
+                return Err(Error::Limit(
+                    "approved source exceeds caller snapshot bound".into(),
+                ));
+            }
+            return Ok(PullPreview::Catalog {
+                repository: recipe.repository().into(),
+                revision: recipe.revision().into(),
+                snapshot: recipe.snapshot().into(),
+                total_bytes: recipe.bytes(),
+            });
+        }
+        let selection = match &self.selection {
+            Selection::Files(request) => HubSelection::Files(request),
+            Selection::Quant(request) => HubSelection::Quant(request),
+            Selection::Filters(request) => HubSelection::Filters(request),
+            #[cfg(feature = "model-qwen35")]
+            Selection::Catalog(_) => unreachable!(),
+        };
+        refuse_payload_hold(selection)?;
+        let hub = runtime.artifacts().hub(
+            selection,
+            self.limits,
+            self.reference.clone(),
+            self.native.clone(),
+        )?;
+        if self.offline {
+            return Ok(PullPreview::UnresolvedOffline);
+        }
+        let client = hub_client(
+            selection.provider(),
+            self.timeout.or(Some(Duration::from_secs(20))),
+        )?;
+        let admission = transfer_admission(self.memory_bytes)?;
+        let prepared = hub.resolve(&client, &admission, cancel, PullMode::Inspect)?;
+        let plan = prepared.plan();
+        Ok(PullPreview::Resolved {
+            revision: plan.source().revision().into(),
+            total_bytes: plan.total_bytes(),
+            maximum_bytes: plan.maximum_bytes(),
+            files: plan
+                .files()
+                .iter()
+                .map(|file| file.path().to_owned())
+                .collect(),
+        })
     }
 
     pub fn execute(&self, runtime: &Runtime, cancel: &Arc<AtomicBool>) -> Result<AcquiredSource> {
@@ -382,6 +497,15 @@ mod tests {
             },
         });
         pull.offline = true;
+        assert_eq!(
+            pull.preview(&runtime, &Arc::new(AtomicBool::new(false)))
+                .unwrap(),
+            PullPreview::UnresolvedOffline
+        );
+        assert!(
+            pull.preview(&runtime, &Arc::new(AtomicBool::new(true)))
+                .is_err()
+        );
         assert!(
             pull.execute(&runtime, &Arc::new(AtomicBool::new(false)))
                 .is_err()

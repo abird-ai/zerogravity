@@ -116,15 +116,7 @@ impl ListenerHandle {
         self.binding.address
     }
     pub fn stop(&self) -> Operation<()> {
-        let generation = self.binding.generation;
-        self.client.shared.submit_recorded(
-            OperationKind::StopServing,
-            move |runtime, _| {
-                runtime.control().stop_serving(generation)?;
-                Ok(())
-            },
-            |()| RetainedValue::Done,
-        )
+        self.client.stop_serving(self.binding.generation)
     }
 }
 struct ExactModel {
@@ -140,26 +132,26 @@ impl ExactModel {
                 "model is not exposed by this listener",
             ));
         }
-        let found = self
-            .runtime
+        self.snapshot().map(|_| ())
+    }
+    fn snapshot(&self) -> std::result::Result<crate::models::ModelSnapshot, ServiceError> {
+        self.runtime
             .models()
             .snapshot()
             .map_err(ServiceError::inference)?
             .into_iter()
-            .any(|snapshot| {
+            .find(|snapshot| {
                 snapshot.registration_id == self.model.registration_id
-                    && snapshot.aliases.iter().any(|candidate| candidate == alias)
+                    && snapshot.aliases.contains(&self.model.alias)
                     && snapshot.capabilities.is_some()
-            });
-        if found {
-            Ok(())
-        } else {
-            Err(ServiceError::new(
-                409,
-                "stale_registration",
-                "exposed model registration is no longer ready",
-            ))
-        }
+            })
+            .ok_or_else(|| {
+                ServiceError::new(
+                    409,
+                    "stale_registration",
+                    "exposed model registration is no longer ready",
+                )
+            })
     }
     fn request(
         &self,
@@ -236,7 +228,11 @@ impl TextService for ExactModel {
         self.runtime.engine.max_output()
     }
     fn admission(&self) -> std::result::Result<serde_json::Value, ServiceError> {
-        self.runtime.engine.admission()
+        let mut model = self.snapshot()?;
+        model.aliases.retain(|alias| alias == &self.model.alias);
+        // Global scheduler/admission diagnostics may name other registrations.
+        // This listener exposes only the selected original owner observation.
+        Ok(serde_json::json!({ "scope": "registration", "catalog": [model] }))
     }
     fn validate_chat(&self, alias: &str) -> std::result::Result<(), ServiceError> {
         self.check(alias)?;

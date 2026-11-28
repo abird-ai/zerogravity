@@ -47,9 +47,10 @@ pub(super) fn launch(selection: Option<(&str, &str)>, offline: bool) -> Result<(
     }
     let document = Document::new(selection, offline)?;
     let stop = terminal::Stop::install()?;
+    output::operational::start(output::operational::Mode::Interactive);
     let service = control_host::service()?;
     let result = session(
-        service.runtime(),
+        &service.client(),
         Selection::new(document),
         output::reporter().color_enabled(),
         &stop,
@@ -73,22 +74,26 @@ pub(super) fn launch(selection: Option<(&str, &str)>, offline: bool) -> Result<(
 }
 
 #[cfg(all(test, feature = "acquisition", target_os = "linux"))]
-pub(crate) fn download_fixture_session(runtime: &Runtime, root: &std::path::Path) -> Result<()> {
+pub(crate) fn download_fixture_session(
+    client: &zerogravity::Client,
+    root: &std::path::Path,
+) -> Result<()> {
     let stop = terminal::Stop::install()?;
     let mut document = Document::test_default();
     document.target.path = root.join("config.yaml");
-    session(runtime, Selection::new(document), false, &stop)
+    output::operational::start(output::operational::Mode::Interactive);
+    session(client, Selection::new(document), false, &stop)
 }
 
 /// Client-local session over the caller's runtime; effectful actions have
 /// explicit ownership, and view changes never retire shared owners.
 fn session(
-    runtime: &Runtime,
+    client: &zerogravity::Client,
     document: Selection,
     color: bool,
     stop: &terminal::Stop,
 ) -> Result<()> {
-    output::operational::start(output::operational::Mode::Interactive);
+    let runtime = client.runtime();
     output::operational::status(
         "control",
         crate::output::operational::Level::Info,
@@ -97,7 +102,7 @@ fn session(
     let control = runtime.control();
     let mut events = control.subscribe();
     let snapshot = control.snapshot()?;
-    let actions = Actions::default();
+    let actions = Actions::new(client);
     let mut app = App {
         navigation: Navigation::default(),
         snapshot,
@@ -446,7 +451,7 @@ impl App {
         }
     }
 
-    fn start(&mut self, runtime: &Runtime, request: Request) {
+    fn start(&mut self, _runtime: &Runtime, request: Request) {
         if self.job.is_some() || self.active.is_some() {
             self.notice =
                 Some("An action is already in progress; wait or request cancellation".into());
@@ -454,10 +459,7 @@ impl App {
         }
         let generates = request.generates();
         let mut job = Job::ticket(&request);
-        match self
-            .actions
-            .start(runtime, &self.document, request, Origin::Native)
-        {
+        match self.actions.start(&self.document, request, Origin::Native) {
             Ok(id) => {
                 job.id = id;
                 if generates {

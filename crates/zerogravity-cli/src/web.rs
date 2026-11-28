@@ -196,15 +196,15 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
     let address = listen(args)?;
     let document = Selection::new(Document::new(selection, offline)?);
     let stop = Stop::install()?;
+    crate::output::operational::start(crate::output::operational::Mode::Web);
     let service = control_host::service()?;
     let runtime = service.runtime();
-    crate::output::operational::start(crate::output::operational::Mode::Web);
     crate::output::operational::status(
         "control",
         crate::output::operational::Level::Info,
         "Web control host started",
     );
-    let actions = Actions::default();
+    let actions = Actions::new(&service.client());
     let result = (|| {
         let control = runtime.control();
         let mut events = control.subscribe();

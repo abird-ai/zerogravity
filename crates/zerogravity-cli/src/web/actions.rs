@@ -395,6 +395,7 @@ pub(super) fn submit(
     shared: &Shared,
     body: &[u8],
 ) -> Result<(&'static str, Value), &'static str> {
+    let _ = runtime;
     let intent = serde_json::from_slice::<Input>(body)
         .ok()
         .and_then(Input::validate)
@@ -415,7 +416,7 @@ pub(super) fn submit(
             }
             let id = shared
                 .actions
-                .start(runtime, &shared.selection, request, Origin::Web)
+                .start(&shared.selection, request, Origin::Web)
                 .map_err(|error| match error {
                     zerogravity::Error::State(_) => "409 Conflict",
                     _ => "503 Service Unavailable",

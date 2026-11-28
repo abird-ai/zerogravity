@@ -26,6 +26,7 @@ pub mod discovery;
 pub mod embedding;
 pub mod model;
 pub mod models;
+pub mod operational;
 pub mod pipelines;
 pub mod run;
 pub mod runtime;

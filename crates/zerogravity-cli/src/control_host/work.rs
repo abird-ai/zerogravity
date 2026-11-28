@@ -1,5 +1,4 @@
-//! Shared action execution. Original resident planner, ControlPlane and
-//! OutputStream remain the only execution owners.
+//! Presentation adapters over native Service operations and original receipts.
 use super::{Document, execution::Execution};
 use super::{
     progress::{self, Observer, Stage},
@@ -8,20 +7,14 @@ use super::{
 use crate::resident;
 use zerogravity::runtime::text::ServiceError;
 pub(super) type ActionResult<T> = std::result::Result<T, ServiceError>;
-use std::{
-    num::NonZeroUsize,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
+#[cfg(any(test, all(feature = "cache", target_os = "linux")))]
+use std::time::Duration;
 use zerogravity::{
-    Error, Result, Runtime,
-    control::RegisteredModel,
-    diagnostics::RuntimePhase,
-    models::ModelLifecycle,
-    run::{OutputPoll, ResponseEvent, TextControls, config::resolve_serving},
+    Client, Error, control::ControlError, diagnostics::RuntimePhase, run::config::resolve_serving,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,11 +23,78 @@ pub(crate) struct Owner {
     pub registration: u64,
 }
 impl Owner {
-    fn reference(&self) -> RegisteredModel<'_> {
-        RegisteredModel {
-            alias: &self.alias,
-            registration_id: self.registration,
+    fn model(&self, client: &Client) -> ActionResult<zerogravity::ModelHandle> {
+        let model = client
+            .resolve(&self.alias)
+            .map_err(ControlError::into_service)?;
+        if model.reference().registration_id != self.registration {
+            return Err(Error::State("Selected registration is no longer ready".into()).into());
         }
+        Ok(model)
+    }
+}
+
+/// Adapter cancellation intent, bridged to the currently admitted native operation.
+#[derive(Clone)]
+pub(super) struct Cancellation(Arc<CancellationState>);
+struct CancellationState {
+    client: Client,
+    flag: Arc<AtomicBool>,
+    operation: Mutex<Option<zerogravity::client::OperationId>>,
+    worker: Mutex<Option<std::thread::Thread>>,
+}
+impl Cancellation {
+    pub fn new(client: Client) -> Self {
+        Self(Arc::new(CancellationState {
+            client,
+            flag: Arc::new(AtomicBool::new(false)),
+            operation: Mutex::new(None),
+            worker: Mutex::new(None),
+        }))
+    }
+    pub fn flag(&self) -> &Arc<AtomicBool> {
+        &self.0.flag
+    }
+    /// Returns whether cancellation had already been requested.
+    pub fn request(&self) -> bool {
+        let previous = self.flag().swap(true, Ordering::AcqRel);
+        if let Some(id) = *self
+            .0
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            let _ = self.0.client.operations().cancel(id);
+        }
+        if let Some(worker) = &*self
+            .0
+            .worker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            worker.unpark();
+        }
+        previous
+    }
+    pub(super) fn wait<T>(&self, operation: zerogravity::service::Operation<T>) -> ActionResult<T> {
+        {
+            let mut current = self
+                .0
+                .operation
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *current = operation.id();
+            if self.flag().load(Ordering::Acquire) {
+                operation.cancel();
+            }
+        }
+        let result = operation.wait().map_err(ControlError::into_service);
+        *self
+            .0
+            .operation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        result
     }
 }
 
@@ -243,23 +303,29 @@ pub(super) struct Observation<'a> {
 }
 
 pub(super) fn perform(
-    runtime: &Runtime,
+    client: &Client,
     selection: &super::Selection,
     document: &Document,
     request: Request,
-    cancel: &Arc<AtomicBool>,
+    cancellation: &Cancellation,
     origin: super::Origin,
     Observation {
         response: output,
         progress,
     }: Observation<'_>,
 ) -> ActionResult<Completed> {
+    let cancel = cancellation.flag();
+    *cancellation
+        .0
+        .worker
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::thread::current());
     if let Request::Settings(action) = request {
         if cancel.load(Ordering::Acquire) {
             return Ok(Completed::Message("Cancelled before starting".into()));
         }
         let changes = !matches!(&action, settings::Action::Validate(_));
-        let result = settings::perform(action, &document.target);
+        let result = settings::perform(client, action, &document.target, cancellation);
         // A failed publication can still have changed durable bytes.
         if result.is_err() && changes {
             selection.configuration_changed();
@@ -287,7 +353,6 @@ pub(super) fn perform(
     if cancel.load(Ordering::Acquire) {
         return Ok(Completed::Message("Cancelled before starting".into()));
     }
-    let control = runtime.control();
     let browser = match origin {
         #[cfg(feature = "web")]
         super::Origin::Web => true,
@@ -302,48 +367,26 @@ pub(super) fn perform(
             cursor,
             online,
         } => {
-            let doc = document.read()?.map(|(_, doc)| doc).unwrap_or_default();
-            let source = zerogravity::discovery::sources(&doc)
-                .into_iter()
-                .find(|item| item.name == source && item.enabled)
-                .ok_or_else(|| Error::State("Discovery source changed or is disabled".into()))?;
-            if cursor.is_some() && (!online || source.kind == zerogravity::discovery::Kind::Local) {
-                return Err(Error::Malformed("unexpected discovery cursor".into()).into());
-            }
-            let result = if source.kind == zerogravity::discovery::Kind::Local {
-                zerogravity::discovery::local(&source, &query, page, cancel)?
-            } else if online {
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
-                {
-                    zerogravity::discovery::browse(
-                        &source,
-                        &query,
+            let observation =
+                cancellation.wait(client.sources(document.target.native()?).browse(
+                    zerogravity::client::SourceQuery {
+                        source,
+                        query,
                         page,
-                        cursor.as_deref(),
-                        document.offline,
-                        cancel,
-                    )?
-                }
-                #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
-                {
-                    return Err(
-                        Error::Unsupported("Remote discovery requires acquisition".into()).into(),
-                    );
-                }
-            } else {
-                let query = query.to_lowercase();
-                zerogravity::discovery::Page {
-                    entries: zerogravity::discovery::curated(&source)
-                        .into_iter()
-                        .filter(|e| {
-                            e.name.to_lowercase().contains(&query)
-                                || e.curated.as_ref().is_some_and(|n| n.contains(&query))
-                        })
-                        .collect(),
-                    more: false,
-                    next_cursor: None,
-                }
-            };
+                        cursor,
+                        online,
+                        offline: document.offline,
+                    },
+                ))?;
+            let source = observation.source;
+            let zerogravity::client::SourceQuery {
+                query,
+                page,
+                cursor,
+                online,
+                ..
+            } = observation.query;
+            let result = observation.result;
             Ok(Completed::Discovery(Box::new(DiscoveryResult::Page {
                 source: source.name,
                 query,
@@ -355,7 +398,37 @@ pub(super) fn perform(
         }
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         Request::PullPreview(intent) => {
-            let message = intent.preview(runtime, cancel, document.offline)?;
+            use zerogravity::loading::pull::PullPreview;
+            let mut message = intent.confirmation()?;
+            let preview =
+                cancellation.wait(client.preview_pull(intent.request(document.offline)?))?;
+            match preview.as_ref() {
+                PullPreview::UnresolvedOffline => {
+                    message.push_str("\nOffline preview: file closure and sizes not resolved.")
+                }
+                PullPreview::Catalog { .. } => {}
+                PullPreview::Resolved {
+                    revision,
+                    total_bytes,
+                    maximum_bytes,
+                    files,
+                } => {
+                    let bytes = total_bytes.map_or_else(
+                        || format!("up to {maximum_bytes} bytes"),
+                        |bytes| format!("{bytes} bytes"),
+                    );
+                    message.push_str(&format!(
+                        "\nResolved closure: {} files · {bytes}\nRevision: {revision}",
+                        files.len()
+                    ));
+                    for file in files.iter().take(24) {
+                        message.push_str(&format!("\n{file}"));
+                    }
+                    if files.len() > 24 {
+                        message.push_str("\n… additional closure files");
+                    }
+                }
+            }
             Ok(Completed::ConfirmPull {
                 intent: Box::new(intent),
                 message,
@@ -366,7 +439,11 @@ pub(super) fn perform(
             {
                 Ok(Completed::Discovery(Box::new(
                     DiscoveryResult::Repository {
-                        result: zerogravity::discovery::files(&locator, document.offline, cancel)?,
+                        result: cancellation.wait(
+                            client
+                                .sources(document.target.native()?)
+                                .repository(locator, document.offline),
+                        )?,
                     },
                 )))
             }
@@ -392,75 +469,70 @@ pub(super) fn perform(
                 )
                 .into());
             }
-            let file = document.target.open()?;
-            let doc = zerogravity::pipelines::parse_document(file.bytes())?;
-            if zerogravity::discovery::sources(&doc) != expected
-                || selection.snapshot().target != document.target
-            {
+            let sources = client.sources(document.target.native()?);
+            let snapshot = cancellation.wait(sources.list())?;
+            if snapshot.entries() != expected || selection.snapshot().target != document.target {
                 return Err(Error::State(
                     "Discovery sources changed; refresh before saving".into(),
                 )
                 .into());
             }
-            let result = zerogravity::discovery::replace(&file, &entries);
+            let result = cancellation.wait(sources.replace(snapshot, entries));
             selection.configuration_changed();
             result?;
             Ok(Completed::Message("Discovery sources updated".into()))
         }
         Request::Inspect(digest) => cache_action(
-            control,
+            client,
             CacheAction::Inspect,
             &digest,
-            cancel,
+            cancellation,
             browser,
             progress,
-        )
-        .map_err(ServiceError::inference),
+        ),
         Request::Verify(digest) => cache_action(
-            control,
+            client,
             CacheAction::Verify,
             &digest,
-            cancel,
+            cancellation,
             browser,
             progress,
-        )
-        .map_err(ServiceError::inference),
+        ),
         Request::Reclaim { digest, apply } => cache_action(
-            control,
+            client,
             CacheAction::Reclaim(apply),
             &digest,
-            cancel,
+            cancellation,
             browser,
             progress,
-        )
-        .map_err(ServiceError::inference),
+        ),
         Request::Alias { digest, name } => cache_action(
-            control,
+            client,
             CacheAction::Alias(name),
             &digest,
-            cancel,
+            cancellation,
             browser,
             progress,
-        )
-        .map_err(ServiceError::inference),
+        ),
         other => {
-            execute(runtime, document, other, cancel, output, progress).map(Completed::Message)
+            execute(client, document, other, cancellation, output, progress).map(Completed::Message)
         }
     }
 }
 
 fn execute(
-    runtime: &Runtime,
+    client: &Client,
     document: &Document,
     request: Request,
-    cancel: &Arc<AtomicBool>,
+    cancellation: &Cancellation,
     output: &Mutex<Response>,
     progress: &Observer,
 ) -> ActionResult<String> {
+    let runtime = client.runtime();
+    let cancel = cancellation.flag();
     if cancel.load(Ordering::Acquire) {
         return Ok("Cancelled before starting".into());
     }
-    let control = runtime.control();
     match request {
         Request::Settings(_) => unreachable!("settings worker dispatch"),
         Request::Browse { .. } | Request::Repository { .. } | Request::SaveSources { .. } => {
@@ -474,31 +546,36 @@ fn execute(
             progress::stage(progress, Stage::Resolving);
             let (request, settings) =
                 resolve_request(document, &source, Execution::on_device(device.clone()))?;
-            let plan = resident::prepare(
+            let observation = progress.clone_for_worker();
+            cancellation.wait(client.check_prepared_routes_observed(
                 request,
                 settings,
                 None,
-                resident::Acquisition {
-                    offer: false,
-                    pull: false,
-                    cancel: Arc::clone(cancel),
+                move |route| {
+                    progress::update(&observation, |p| p.resolved = Some(route.to_owned()))
                 },
-                &|route| progress::update(progress, |p| p.resolved = Some(route.to_owned())),
-            )?;
-            if plan.is_some() {
-                Ok(format!(
-                    "Cold source/device policy accepted for {device}.\nMetadata and budget observation only; actual load must revalidate and admit."
-                ))
-            } else {
-                Ok("Cancelled before device policy check completed".into())
-            }
+            ))?;
+            Ok(format!(
+                "Cold source/device policy accepted for {device}.\nMetadata and budget observation only; actual load must revalidate and admit."
+            ))
         }
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         Request::Pull(intent) => {
             progress::stage(progress, Stage::Downloading);
-            intent
-                .execute(runtime, cancel, document.offline)
-                .map_err(ServiceError::inference)
+            let request = intent.request(document.offline)?;
+            let acquired = cancellation.wait(client.pull(request).start())?;
+            let warning = match acquired.receipt().outcome() {
+                zerogravity::cache::CommitOutcome::Durable(snapshot)
+                    if snapshot.by_name_warning().is_some() =>
+                {
+                    " · by-name projection needs refresh"
+                }
+                _ => "",
+            };
+            Ok(format!(
+                "Durable snapshot: {}{warning}",
+                acquired.snapshot()
+            ))
         }
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         Request::PullPreview(_) => unreachable!("preview worker dispatch"),
@@ -519,48 +596,37 @@ fn execute(
                 return Err(Error::InvalidInput("Quick run requires one source; load the configured route set and select an owner".into()).into());
             }
             let alias = request.graph.models.first().map(|model| model.id.clone());
-            let Some(plan) = resident::prepare(
-                request,
-                settings,
-                None,
-                resident::Acquisition {
-                    offer: false,
-                    pull: false,
-                    cancel: Arc::clone(cancel),
-                },
-                &|route| progress::update(progress, |p| p.resolved = Some(route.to_owned())),
-            )?
-            else {
-                return Ok("Cancelled before model load".into());
-            };
             if cancel.load(Ordering::Acquire) {
                 return Ok("Cancelled before model load".into());
             }
             progress::stage(progress, Stage::Loading);
-            plan.load(control)?;
+            let observation = progress.clone_for_worker();
+            let models = cancellation.wait(client.load_prepared_routes_observed(
+                request,
+                settings,
+                None,
+                move |route| {
+                    progress::update(&observation, |p| p.resolved = Some(route.to_owned()))
+                },
+            ))?;
             if let Some(prompt) = prompt {
                 if cancel.load(Ordering::Acquire) {
                     return Ok("Load completed; run skipped after cancellation request".into());
                 }
                 let alias = alias.expect("validated single route");
-                let snapshot = control.snapshot()?;
-                let model = snapshot
-                    .runtime
-                    .catalog
+                let model = models
                     .iter()
-                    .find(|model| {
-                        model.lifecycle == ModelLifecycle::Ready && model.aliases.contains(&alias)
-                    })
+                    .find(|model| model.reference().alias == alias)
                     .ok_or_else(|| Error::State("Loaded registration is no longer ready".into()))?;
                 progress::stage(progress, Stage::Generating);
                 invoke(
-                    runtime,
+                    client,
                     Owner {
                         alias,
-                        registration: model.registration_id,
+                        registration: model.reference().registration_id,
                     },
                     prompt,
-                    cancel,
+                    cancellation,
                     output,
                 )
             } else {
@@ -574,11 +640,12 @@ fn execute(
         }
         Request::Invoke { owner, prompt } => {
             progress::stage(progress, Stage::Generating);
-            invoke(runtime, owner, prompt, cancel, output)
+            invoke(client, owner, prompt, cancellation, output)
         }
         Request::Unload(owner) => {
             progress::stage(progress, Stage::Retiring);
-            control.unload(owner.reference())?;
+            let model = owner.model(client)?;
+            cancellation.wait(client.unload(model.reference()))?;
             Ok(format!("Registration {} retired", owner.registration))
         }
         Request::Start(address) => {
@@ -607,7 +674,7 @@ fn execute(
                 if cancel.load(Ordering::Acquire) {
                     return Ok("Cancelled before listener start".into());
                 }
-                let binding = control.start_serving(listener.options())?;
+                let binding = cancellation.wait(client.start_serving(listener.options()))?;
                 Ok(format!("Listening: http://{}/v1", binding.address))
             }
             #[cfg(not(feature = "serve"))]
@@ -622,7 +689,7 @@ fn execute(
         Request::Stop(generation) => {
             #[cfg(feature = "serve")]
             {
-                control.stop_serving(generation)?;
+                cancellation.wait(client.stop_serving(generation))?;
                 Ok("Listener stopped; loaded models retained".into())
             }
             #[cfg(not(feature = "serve"))]
@@ -644,13 +711,13 @@ enum CacheAction {
     Alias(String),
 }
 fn cache_action(
-    control: zerogravity::control::ControlPlane<'_>,
+    client: &Client,
     action: CacheAction,
     digest: &str,
-    cancel: &AtomicBool,
+    cancellation: &Cancellation,
     browser: bool,
     progress: &Observer,
-) -> Result<Completed> {
+) -> ActionResult<Completed> {
     #[cfg(all(feature = "cache", target_os = "linux"))]
     {
         use zerogravity::{
@@ -665,22 +732,28 @@ fn cache_action(
                     progress::stage(progress, Stage::Verifying);
                     let mut last = std::time::Instant::now();
                     let mut files = 0;
-                    control.verify_cached_observed(&root, &selector, None, cancel, |sample| {
-                        // Avoid locking the presentation slot per hash chunk.
-                        if sample.bytes_read == 0
-                            || sample.files_verified != files
-                            || last.elapsed() >= Duration::from_millis(100)
-                        {
-                            progress::update(progress, |p| p.verification = Some(sample));
-                            last = std::time::Instant::now();
-                            files = sample.files_verified;
-                        }
-                    })?
+                    let progress = progress.clone_for_worker();
+                    cancellation.wait(client.verify_cached_observed(
+                        root.clone(),
+                        selector,
+                        None,
+                        move |sample| {
+                            // Avoid locking the presentation slot per hash chunk.
+                            if sample.bytes_read == 0
+                                || sample.files_verified != files
+                                || last.elapsed() >= Duration::from_millis(100)
+                            {
+                                progress::update(&progress, |p| p.verification = Some(sample));
+                                last = std::time::Instant::now();
+                                files = sample.files_verified;
+                            }
+                        },
+                    ))?
                 } else {
                     progress::stage(progress, Stage::Inspecting);
-                    control.inspect_cached(&root, &selector, None)?
+                    cancellation.wait(client.inspect_cached(root.clone(), selector, None))?
                 };
-                let manifest = detail.manifest;
+                let manifest = &detail.manifest;
                 let source = manifest.source();
                 Ok(Completed::Message(format!(
                     "{}\nSnapshot: {}\n{}:{}@{}\n{} files · {} bytes\nNo execution or remote freshness qualification.",
@@ -706,7 +779,8 @@ fn cache_action(
                 )))
             }
             CacheAction::Alias(name) => {
-                let result = control.alias_cached(&root, digest, &name)?;
+                let result =
+                    cancellation.wait(client.alias_cached(root.clone(), digest.into(), name))?;
                 Ok(Completed::Message(format!(
                     "Alias by-name:{} {}\nSnapshot: {}{}",
                     result.name(),
@@ -724,17 +798,16 @@ fn cache_action(
                 )))
             }
             CacheAction::Reclaim(apply) => {
-                let result = control.reclaim_cached(
-                    &root,
-                    digest,
+                let result = cancellation.wait(client.reclaim_cached(
+                    root.clone(),
+                    digest.into(),
                     if apply {
                         ReclaimMode::Apply
                     } else {
                         ReclaimMode::DryRun
                     },
-                    cancel,
-                )?;
-                match result {
+                ))?;
+                match result.as_ref() {
                     ReclaimOutcome::DryRun(report) => Ok(Completed::Message(format!(
                         "Removal preview; no mutation\n{} candidate files · {} candidate directories\nApply revalidates exact target.",
                         report.candidate_files(),
@@ -775,33 +848,62 @@ fn cache_action(
             }
             _ => {}
         }
-        let _ = (control, digest, cancel, browser, progress);
-        Err(Error::Unsupported(
-            "Cache operations require Linux and cache feature".into(),
-        ))
+        let _ = (client, digest, cancellation, browser, progress);
+        Err(Error::Unsupported("Cache operations require Linux and cache feature".into()).into())
     }
 }
 
+struct ThreadWake(std::thread::Thread);
+impl std::task::Wake for ThreadWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+fn wait_future<F: std::future::Future>(
+    future: F,
+    cancel: Option<&AtomicBool>,
+) -> Option<F::Output> {
+    let waker = std::task::Waker::from(Arc::new(ThreadWake(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return None;
+        }
+        match future.as_mut().poll(&mut context) {
+            std::task::Poll::Ready(result) => return Some(result),
+            std::task::Poll::Pending => std::thread::park(),
+        }
+    }
+}
 fn invoke(
-    runtime: &Runtime,
+    client: &Client,
     owner: Owner,
     prompt: Prompt,
-    cancel: &AtomicBool,
+    cancellation: &Cancellation,
     output: &Mutex<Response>,
 ) -> ActionResult<String> {
+    let cancel = cancellation.flag();
     if cancel.load(Ordering::Acquire) {
         return Ok("Cancelled before request admission".into());
     }
-    let scheduler = runtime
+    let model = owner.model(client)?;
+    let scheduler = client
+        .runtime()
         .scheduler_snapshot()?
         .ok_or_else(|| Error::State("No ready text scheduler".into()))?;
-    let max_output = NonZeroUsize::new(scheduler.config.output)
-        .ok_or_else(|| Error::State("No admitted output capacity".into()))?;
-    let mut controls = TextControls::new(max_output);
-    controls.chat = prompt.chat;
-    let mut stream = runtime
-        .control()
-        .invoke(owner.reference(), &prompt.text, controls)?;
+    let mut stream = wait_future(
+        model
+            .run(prompt.text)
+            .max_tokens(scheduler.config.output)
+            .chat(prompt.chat)
+            .stream(),
+        None,
+    )
+    .expect("noncancelling admission")?;
     {
         let mut response = output
             .lock()
@@ -809,50 +911,80 @@ fn invoke(
         response.owner = Some(owner);
         response.revision = response.revision.wrapping_add(1);
     }
+    let mut cancelling = false;
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if !cancelling && cancel.load(Ordering::Acquire) {
             stream.cancel()?;
-            return Ok("Cancellation requested; output stream closed".into());
+            cancelling = true;
         }
-        match stream.poll_next(Duration::from_millis(100))? {
-            OutputPoll::Pending => {}
-            OutputPoll::Event(
-                ResponseEvent::Text(text) | ResponseEvent::TokenText { text, .. },
-            ) => {
-                output
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .append(&text);
+        let next = wait_future(stream.try_next(), (!cancelling).then_some(cancel.as_ref()));
+        let Some(next) = next else { continue };
+        match next? {
+            Some(zerogravity::client::RunEvent::Output(event)) => {
+                if let zerogravity::run::ResponseEvent::Text(text)
+                | zerogravity::run::ResponseEvent::TokenText { text, .. } = event
+                {
+                    output
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .append(&text);
+                }
             }
-            OutputPoll::Event(ResponseEvent::Done {
-                output: text,
-                prompt_tokens,
-                completion_tokens,
-                finish_reason,
-                ..
-            }) => {
+            Some(zerogravity::client::RunEvent::Done(result)) => {
                 let mut response = output
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                response.done(&text);
+                response.done(result.text());
+                let usage = result.usage();
                 #[cfg(feature = "web")]
                 {
                     response.usage = Some(Usage {
-                        prompt_tokens,
-                        completion_tokens,
-                        finish_reason,
+                        prompt_tokens: usage.prompt_tokens,
+                        completion_tokens: usage.completion_tokens,
+                        finish_reason: result.finish_reason,
                     });
                 }
                 return Ok(format!(
-                    "{completion_tokens} output tokens · {prompt_tokens} prompt tokens · {finish_reason}"
+                    "{} output tokens · {} prompt tokens · {}",
+                    usage.completion_tokens, usage.prompt_tokens, result.finish_reason
                 ));
             }
-            OutputPoll::Event(ResponseEvent::Error(error)) => return Err(error),
-            OutputPoll::Finished => {
+            None => {
                 return Err(
                     Error::State("Text stream ended without a terminal result".into()).into(),
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_wakes_a_parked_foreground_observer() {
+        let service = zerogravity::Service::embedded_blocking().unwrap();
+        let cancellation = Cancellation::new(service.client());
+        let observer = cancellation.clone();
+        let (ready, wait) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            *observer.0.worker.lock().unwrap() = Some(std::thread::current());
+            let mut ready = Some(ready);
+            wait_future(
+                std::future::poll_fn(|_| {
+                    if let Some(ready) = ready.take() {
+                        ready.send(()).unwrap();
+                    }
+                    std::task::Poll::<()>::Pending
+                }),
+                Some(observer.flag().as_ref()),
+            )
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!cancellation.request());
+        assert!(cancellation.request());
+        assert!(worker.join().unwrap().is_none());
+        service.shutdown_blocking().unwrap();
     }
 }

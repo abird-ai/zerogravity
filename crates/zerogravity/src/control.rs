@@ -39,6 +39,12 @@ pub(crate) struct ControlState {
     serving: serving::ServeState,
 }
 
+impl ControlState {
+    pub(crate) fn set_operational(&self, operational: crate::operational::Log) {
+        self.events.set_operational(operational);
+    }
+}
+
 /// A borrowed view of the same Runtime. Closing a client view never shuts
 /// down models, requests, or the listener owned by the process/runtime.
 #[derive(Clone, Copy)]

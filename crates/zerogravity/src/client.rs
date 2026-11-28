@@ -21,6 +21,8 @@ pub use listener::{ListenerHandle, ServeBuilder};
 mod pull;
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
 pub use pull::{PullBuilder, PullInput};
+#[cfg(all(feature = "cache", target_os = "linux"))]
+pub(crate) mod cache;
 mod native_load;
 use native_load::native_aliases;
 mod run;
@@ -56,6 +58,13 @@ impl Client {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
     }
+    /// Advanced borrowed view; the Service remains the shutdown owner.
+    pub fn runtime(&self) -> &crate::Runtime {
+        &self.shared.runtime
+    }
+    pub fn operational(&self) -> crate::operational::Log {
+        self.shared.operational.clone()
+    }
     pub fn operations(&self) -> Operations<'_> {
         Operations {
             shared: &self.shared,
@@ -85,6 +94,101 @@ impl Client {
                 handles(&client)
             },
             |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
+        )
+    }
+    /// Prepare and atomically load the original declared route set.
+    pub fn load_prepared_routes(
+        &self,
+        request: crate::run_policy::Request,
+        settings: crate::pipelines::ServeDoc,
+        pending_override: Option<Option<usize>>,
+    ) -> Operation<Vec<ModelHandle>> {
+        self.load_prepared_routes_observed(request, settings, pending_override, |_| {})
+    }
+    pub fn load_prepared_routes_observed(
+        &self,
+        request: crate::run_policy::Request,
+        settings: crate::pipelines::ServeDoc,
+        pending_override: Option<Option<usize>>,
+        observe: impl Fn(&str) + Send + 'static,
+    ) -> Operation<Vec<ModelHandle>> {
+        let client = self.clone();
+        self.shared.submit_recorded(
+            OperationKind::Load,
+            move |runtime, cancel| {
+                let plan = crate::loading::prepare(
+                    request,
+                    settings,
+                    pending_override,
+                    Arc::clone(cancel),
+                    &observe,
+                )?
+                .ok_or_else(|| {
+                    ServiceError::new(499, "cancelled", "model preparation was cancelled")
+                })?;
+                plan.load(runtime.control())?;
+                handles(&client)
+            },
+            |models| RetainedValue::Models(models.iter().map(ModelHandle::reference).collect()),
+        )
+    }
+    /// Inspect source/device policy and budgets without registering or loading a model.
+    /// A successful check is an observation, not a reservation; load revalidates it.
+    pub fn check_prepared_routes(
+        &self,
+        request: crate::run_policy::Request,
+        settings: crate::pipelines::ServeDoc,
+        pending_override: Option<Option<usize>>,
+    ) -> Operation<()> {
+        self.check_prepared_routes_observed(request, settings, pending_override, |_| {})
+    }
+    pub fn check_prepared_routes_observed(
+        &self,
+        request: crate::run_policy::Request,
+        settings: crate::pipelines::ServeDoc,
+        pending_override: Option<Option<usize>>,
+        observe: impl Fn(&str) + Send + 'static,
+    ) -> Operation<()> {
+        self.shared.submit_recorded(
+            OperationKind::LoadCheck,
+            move |_, cancel| {
+                crate::loading::prepare(
+                    request,
+                    settings,
+                    pending_override,
+                    Arc::clone(cancel),
+                    &observe,
+                )?
+                .ok_or_else(|| {
+                    ServiceError::new(499, "cancelled", "model preparation was cancelled")
+                })?;
+                Ok(())
+            },
+            |()| RetainedValue::Done,
+        )
+    }
+    /// Expose this runtime's configured route set through its original listener.
+    #[cfg(feature = "serve")]
+    pub fn start_serving(
+        &self,
+        options: crate::control::ServeOptions,
+    ) -> Operation<crate::control::ServeBinding> {
+        self.shared.submit_recorded(
+            OperationKind::Serve,
+            move |runtime, _| Ok(runtime.control().start_serving(options)?),
+            |binding| RetainedValue::Serving(*binding),
+        )
+    }
+    /// Generation is relative to this Client's Service-owned listener slot.
+    #[cfg(feature = "serve")]
+    pub fn stop_serving(&self, generation: u64) -> Operation<()> {
+        self.shared.submit_recorded(
+            OperationKind::StopServing,
+            move |runtime, _| {
+                runtime.control().stop_serving(generation)?;
+                Ok(())
+            },
+            |()| RetainedValue::Done,
         )
     }
     /// Recover a live view from a retained exact registration reference.

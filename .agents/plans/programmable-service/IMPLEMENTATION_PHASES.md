@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: initial PS-F1 embedded SDK/loading/listener/async receipt slice verified; remaining PS-F1 work open
+Status: PS-F1 native Service and TUI/Web integration implemented; ordinary CLI lifecycle and full F1 exit open
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -87,15 +87,19 @@ wakeable original output receipts are implemented. Await/stream/blocking results
 retain native output/usage and terminal outcomes; foreground TUI/Web ownership
 uses Service. No listener/UI/global process hooks are implicit in embedding.
 
-The next native unit adds bounded queryable management outcomes after observer
-drop, shared RunHandle/start collectors and Client discovery/settings orchestration.
-Focused native tests/Clippy, the real cached-model await/stream/start/HTTP lifecycle
-and the complete isolated repository gate pass. PS-F1 remains open for complete typed
-frontend Actions, operational log sinks, configuration selection and the full
-working exit below. Both existing-source CPU SDK lifecycles and the complete
-assembled `scripts/check.sh` gate passed for the initial unit at `70b575b1`;
-full F1 acceptance, durable F2/live F3 support and new GPU qualification remain
-outside this checkpoint.
+Bounded queryable management outcomes after observer drop, shared RunHandle/start
+collectors and Client discovery/settings orchestration landed at `58940138`.
+The following unit moves TUI/Web Actions, profile operations, fit/pull previews,
+cache maintenance and operational sinks onto native Service/Client. Presentation
+workers complete without UI polling, forward exact native cancellation and drain
+foreground terminal results. Process bootstrap selects logs before Service creation.
+
+Ordinary CLI `run`/`serve` still use their existing execution/process lifecycle;
+command-level configuration/pull orchestration also needs reconciliation. Preserve
+their output, prompt/acquisition policy, signal handling and original retirement
+when migrating. Complete this bounded remaining integration and the working exit
+below before declaring F1 accepted. The [live TODO](TODO.md) records actual checks;
+durable F2/live F3 support and new GPU qualification remain separate.
 
 #### Incoming source boundary
 

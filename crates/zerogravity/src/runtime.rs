@@ -35,6 +35,11 @@ impl Runtime {
     pub fn control(&self) -> crate::control::ControlPlane<'_> {
         crate::control::ControlPlane::new(self, self.control.get_or_init(Default::default))
     }
+    pub(crate) fn set_operational(&self, operational: crate::operational::Log) {
+        self.control
+            .get_or_init(Default::default)
+            .set_operational(operational);
+    }
     pub fn builder() -> RuntimeBuilder {
         RuntimeBuilder::default()
     }

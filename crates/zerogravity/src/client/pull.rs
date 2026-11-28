@@ -1,5 +1,5 @@
 use super::*;
-use crate::loading::pull::{AcquiredSource, PullRequest};
+use crate::loading::pull::{AcquiredSource, PullPreview, PullRequest};
 
 pub enum PullInput {
     Request(Box<PullRequest>),
@@ -57,5 +57,49 @@ impl Future for PullBuilder {
             self.pending = Some(builder.start());
         }
         Pin::new(self.pending.as_mut().expect("pull operation")).poll(cx)
+    }
+}
+
+impl Client {
+    pub fn preview_pull(&self, request: PullRequest) -> Operation<Arc<PullPreview>> {
+        self.shared.submit_recorded(
+            OperationKind::PullPreview,
+            move |runtime, cancel| Ok(Arc::new(request.preview(runtime, cancel)?)),
+            |preview| RetainedValue::PullPreview(Arc::clone(preview)),
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn offline_preview_retains_owned_metadata_after_result_observation_and_shutdown() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let mut request = PullRequest::from(crate::acquisition::PullRequest {
+            provider: crate::acquisition::Provider::HuggingFace,
+            repository: "org/model".into(),
+            revision: "a".repeat(40),
+            selection: crate::acquisition::Selection::Files {
+                paths: vec!["model.gguf".into()],
+                subfolder: None,
+            },
+        });
+        request.offline = true;
+        let operation = client.preview_pull(request);
+        let id = operation.id().unwrap();
+        assert!(matches!(
+            operation.wait().unwrap().as_ref(),
+            PullPreview::UnresolvedOffline
+        ));
+        service.shutdown_blocking().unwrap();
+        let snapshot = client.operations().get(id).unwrap();
+        let crate::service::OperationState::Completed(result) = snapshot.state else {
+            panic!("preview not completed")
+        };
+        assert!(
+            matches!(result.as_ref(), Ok(RetainedValue::PullPreview(preview)) if matches!(preview.as_ref(), PullPreview::UnresolvedOffline))
+        );
+        assert!(client.runtime().control().download().is_none());
     }
 }
