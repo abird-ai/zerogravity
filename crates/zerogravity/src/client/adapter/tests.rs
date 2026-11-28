@@ -371,6 +371,94 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         panic!("saved recipe")
     };
     assert_eq!(first, replay);
+    let query = Query::SavedRecord { reference: first };
+    let encoded = serde_json::to_value(&query).unwrap();
+    let decoded: Query = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+    let mut injected = encoded;
+    injected["source_authority"] = 7.into();
+    assert!(serde_json::from_value::<Query>(injected).is_err());
+    for grants in [
+        Grants {
+            observe: true,
+            ..Default::default()
+        },
+        Grants {
+            private_details: true,
+            ..Default::default()
+        },
+    ] {
+        assert_eq!(
+            client
+                .restricted(grants)
+                .query(query.clone())
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "permission_denied"
+        );
+    }
+    let detailed = client.restricted(Grants {
+        observe: true,
+        private_details: true,
+        ..Default::default()
+    });
+    let encoded = serde_json::to_value(detailed.query(query).unwrap()).unwrap();
+    let decoded: QueryResult = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(encoded, serde_json::to_value(&decoded).unwrap());
+    let QueryResult::SavedRecord(StoredRecipe::Task(observed)) = decoded else {
+        panic!("saved task record")
+    };
+    assert_eq!(
+        serde_json::to_value(observed).unwrap(),
+        serde_json::to_value(&recipe).unwrap()
+    );
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    {
+        // A prior key must conflict before this foreign, nonexistent ref is resolved.
+        let foreign = RevisionRef {
+            service_id: client.shared.id.wrapping_add(1),
+            id: u64::MAX,
+        };
+        for command in [
+            Command::SaveModelRecipe {
+                key: "save-chat".into(),
+                reference: foreign,
+            },
+            Command::SaveMappingRecipe {
+                key: "save-chat".into(),
+                reference: foreign,
+            },
+        ] {
+            assert_eq!(
+                denied.command(command.clone()).unwrap_err().code.as_ref(),
+                "permission_denied"
+            );
+            assert_eq!(
+                alpha.command(command).unwrap_err().code.as_ref(),
+                "command_conflict"
+            );
+        }
+        let detailed = client.restricted(Grants {
+            observe: true,
+            private_details: true,
+            ..Default::default()
+        });
+        for query in [
+            Query::SavedModelRecipe { reference: first },
+            Query::SavedMappingRecipe { reference: first },
+        ] {
+            assert_eq!(
+                alpha.query(query.clone()).unwrap_err().code.as_ref(),
+                "permission_denied"
+            );
+            assert_eq!(
+                detailed.query(query).unwrap_err().code.as_ref(),
+                "wrong_recipe_kind"
+            );
+        }
+        assert_eq!(client.recipes().list().unwrap(), [first]);
+    }
     assert_eq!(
         denied.command(command).unwrap_err().code.as_ref(),
         "permission_denied"
@@ -421,10 +509,17 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         panic!("capabilities")
     };
     assert_eq!(capabilities.recipe_store.unwrap().entries, 2);
-    assert_eq!(
-        capabilities.durable_commands,
-        [DurableCommand::SaveTaskRecipe]
-    );
+    let durable_commands = vec![DurableCommand::SaveTaskRecipe];
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    let durable_commands = {
+        let mut commands = durable_commands;
+        commands.extend([
+            DurableCommand::SaveModelRecipe,
+            DurableCommand::SaveMappingRecipe,
+        ]);
+        commands
+    };
+    assert_eq!(capabilities.durable_commands, durable_commands);
     assert_eq!(capabilities.durability, Durability::Ephemeral);
     assert!(!capabilities.command_deduplication);
     service.shutdown_blocking().unwrap();
@@ -890,6 +985,92 @@ fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks()
                 .preparation_kinds
                 .contains(&PreparationKind::MappingRegion)
         );
+    }
+    service.shutdown_blocking().unwrap();
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn saved_model_and_mapping_wire_types_require_exact_refs_and_native_rebinding() {
+    let reference = RevisionRef {
+        service_id: 7,
+        id: 2,
+    };
+    for command in [
+        Command::SaveModelRecipe {
+            key: "save-model".into(),
+            reference,
+        },
+        Command::SaveMappingRecipe {
+            key: "save-mapping".into(),
+            reference,
+        },
+    ] {
+        let encoded = serde_json::to_value(&command).unwrap();
+        let decoded: Command = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+        for field in ["source", "program", "recipe", "grants"] {
+            let mut injected = encoded.clone();
+            injected[field] = serde_json::json!({});
+            assert!(serde_json::from_value::<Command>(injected).is_err());
+        }
+        let mut draft = encoded;
+        draft["reference"]["version"] = 1.into();
+        assert!(serde_json::from_value::<Command>(draft).is_err());
+    }
+    let saved = RecipeRef {
+        store_id: [3; 16],
+        id: 1,
+    };
+    for query in [
+        Query::SavedModelRecipe { reference: saved },
+        Query::SavedMappingRecipe { reference: saved },
+    ] {
+        let encoded = serde_json::to_value(query).unwrap();
+        let decoded: Query = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(encoded, serde_json::to_value(decoded).unwrap());
+    }
+    // Saved metadata cannot enroll a source or construct an execution owner over the wire.
+    for kind in [
+        "reopen_model_recipe",
+        "reopen_mapping_recipe",
+        "import_model",
+    ] {
+        assert!(
+            serde_json::from_value::<Command>(serde_json::json!({
+                "kind": kind,
+                "reference": saved,
+                "program": {},
+            }))
+            .is_err()
+        );
+    }
+    let service = Service::builder().build_blocking().unwrap();
+    let client = service.client();
+    for query in [
+        Query::SavedModelRecipe { reference: saved },
+        Query::SavedMappingRecipe { reference: saved },
+    ] {
+        for grants in [
+            Grants {
+                observe: true,
+                ..Default::default()
+            },
+            Grants {
+                private_details: true,
+                ..Default::default()
+            },
+        ] {
+            assert_eq!(
+                client
+                    .restricted(grants)
+                    .query(query.clone())
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "permission_denied"
+            );
+        }
     }
     service.shutdown_blocking().unwrap();
 }

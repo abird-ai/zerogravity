@@ -1,5 +1,7 @@
 //! Explicit cold durable recipe transactions; no model or execution restoration.
-use super::{TaskRecipe, capacity, refusal};
+#[cfg(all(feature = "cache", target_os = "linux"))]
+use super::{MappingRecipe, ModelRecipe};
+use super::{RevisionRef, TaskRecipe, capacity, refusal};
 use crate::{atomic_file, control::ControlError, service::Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,6 +40,33 @@ pub struct RecipeStoreInfo {
     pub bytes: usize,
     pub limits: RecipeStoreLimits,
 }
+/// Portable immutable data, without a source issuer or live execution owner.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+#[allow(clippy::large_enum_variant)] // Cold bounded records retain the existing task schema.
+pub enum StoredRecipe {
+    Task(TaskRecipe),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Model(ModelRecipe),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Mapping(MappingRecipe),
+}
+impl StoredRecipe {
+    pub fn validate(&self) -> Result<()> {
+        match self {
+            Self::Task(recipe) => recipe.validate().map(|_| ()),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::Model(recipe) => recipe.validate(),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::Mapping(recipe) => recipe.validate(),
+        }
+    }
+}
 pub(crate) struct RecipeStore {
     path: PathBuf,
     store_id: StoreId,
@@ -55,8 +84,72 @@ struct State {
 struct Entry {
     scope: String,
     key: String,
+    recipe: StoredRecipe,
+    id: u64,
+    // Original command intent only; never used as a fresh native binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submitted: Option<RevisionRef>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StateV1 {
+    version: u32,
+    store_id: StoreId,
+    entries: Vec<EntryV1>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntryV1 {
+    scope: String,
+    key: String,
     recipe: TaskRecipe,
     id: u64,
+}
+enum Intent<'a> {
+    Task(&'a TaskRecipe),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Model(RevisionRef),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    Mapping(RevisionRef),
+}
+impl Intent<'_> {
+    fn matches(&self, entry: &Entry, limit: usize) -> bool {
+        match (self, &entry.recipe, entry.submitted) {
+            (Self::Task(submitted), StoredRecipe::Task(original), None) => {
+                match (encode(original, limit), encode(submitted, limit)) {
+                    (Ok(original), Ok(submitted)) => original == submitted,
+                    _ => false,
+                }
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            (Self::Model(submitted), StoredRecipe::Model(_), Some(original))
+            | (Self::Mapping(submitted), StoredRecipe::Mapping(_), Some(original)) => {
+                *submitted == original
+            }
+            _ => false,
+        }
+    }
+    fn reference(&self) -> Option<RevisionRef> {
+        match self {
+            Self::Task(_) => None,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::Model(reference) | Self::Mapping(reference) => Some(*reference),
+        }
+    }
+}
+impl Entry {
+    fn validate(&self) -> Result<()> {
+        self.recipe.validate()?;
+        let valid = match (&self.recipe, self.submitted) {
+            (StoredRecipe::Task(_), None) => true,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            (StoredRecipe::Model(_) | StoredRecipe::Mapping(_), Some(reference)) => {
+                reference.service_id != 0 && reference.id != 0
+            }
+            _ => false,
+        };
+        if valid { Ok(()) } else { Err(corrupt()) }
+    }
 }
 struct Observed {
     file: File,
@@ -107,7 +200,7 @@ impl RecipeStore {
                     ));
                 }
                 let state = State {
-                    version: 1,
+                    version: 2,
                     store_id,
                     entries: Vec::new(),
                 };
@@ -123,24 +216,52 @@ impl RecipeStore {
         })
     }
     pub(crate) fn save(&self, scope: &str, key: &str, recipe: TaskRecipe) -> Result<RecipeRef> {
+        self.save_with(scope, key, Intent::Task(&recipe), || {
+            Ok(StoredRecipe::Task(recipe.clone()))
+        })
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub(crate) fn save_model(
+        &self,
+        scope: &str,
+        key: &str,
+        reference: RevisionRef,
+        resolve: impl FnOnce() -> Result<ModelRecipe>,
+    ) -> Result<RecipeRef> {
+        self.save_with(scope, key, Intent::Model(reference), || {
+            resolve().map(StoredRecipe::Model)
+        })
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub(crate) fn save_mapping(
+        &self,
+        scope: &str,
+        key: &str,
+        reference: RevisionRef,
+        resolve: impl FnOnce() -> Result<MappingRecipe>,
+    ) -> Result<RecipeRef> {
+        self.save_with(scope, key, Intent::Mapping(reference), || {
+            resolve().map(StoredRecipe::Mapping)
+        })
+    }
+    fn save_with(
+        &self,
+        scope: &str,
+        key: &str,
+        intent: Intent<'_>,
+        resolve: impl FnOnce() -> Result<StoredRecipe>,
+    ) -> Result<RecipeRef> {
         check_key(scope, key)?;
         let lock = atomic_file::lock_parent(self.parent())?;
         let mut observed = self.observe()?;
-        // Claim/check the submitted key before semantic validation or any effect.
+        // Compare submitted intent before resolving native references or any effect.
         if let Some(entry) = observed
             .state
             .entries
             .iter()
             .find(|entry| entry.scope == scope && entry.key == key)
         {
-            let same = match (
-                encode(&entry.recipe, self.limits.max_bytes),
-                encode(&recipe, self.limits.max_bytes),
-            ) {
-                (Ok(original), Ok(submitted)) => original == submitted,
-                _ => false,
-            };
-            if !same {
+            if !intent.matches(entry, self.limits.max_bytes) {
                 return Err(refusal(
                     409,
                     "command_conflict",
@@ -153,7 +274,6 @@ impl RecipeStore {
                 id: entry.id,
             });
         }
-        recipe.validate()?;
         if observed.state.entries.len() >= self.limits.max_count {
             return Err(capacity());
         }
@@ -161,12 +281,15 @@ impl RecipeStore {
             .ok()
             .and_then(|id| id.checked_add(1))
             .ok_or_else(|| refusal(500, "recipe_id_exhausted", "recipe sequence exhausted"))?;
-        observed.state.entries.push(Entry {
+        let entry = Entry {
             scope: scope.into(),
             key: key.into(),
-            recipe,
+            recipe: resolve()?,
             id,
-        });
+            submitted: intent.reference(),
+        };
+        entry.validate()?;
+        observed.state.entries.push(entry);
         let bytes = encode(&observed.state, self.limits.max_bytes)?;
         atomic_file::publish(&self.path, true, &bytes, &lock).map_err(publication)?;
         Ok(RecipeRef {
@@ -175,6 +298,27 @@ impl RecipeStore {
         })
     }
     pub(crate) fn get(&self, reference: RecipeRef) -> Result<TaskRecipe> {
+        match self.get_record(reference)? {
+            StoredRecipe::Task(recipe) => Ok(recipe),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            _ => Err(wrong_kind()),
+        }
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub(crate) fn get_model(&self, reference: RecipeRef) -> Result<ModelRecipe> {
+        match self.get_record(reference)? {
+            StoredRecipe::Model(recipe) => Ok(recipe),
+            _ => Err(wrong_kind()),
+        }
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub(crate) fn get_mapping(&self, reference: RecipeRef) -> Result<MappingRecipe> {
+        match self.get_record(reference)? {
+            StoredRecipe::Mapping(recipe) => Ok(recipe),
+            _ => Err(wrong_kind()),
+        }
+    }
+    pub(crate) fn get_record(&self, reference: RecipeRef) -> Result<StoredRecipe> {
         let lock = atomic_file::lock_parent(self.parent())?;
         let observed = self.observe()?;
         if reference.store_id != self.store_id {
@@ -275,8 +419,37 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
     if bytes.len() > limits.max_bytes {
         return Err(corrupt());
     }
-    let state: State = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
-    if state.version != 1 || state.store_id == [0; 16] || state.entries.len() > limits.max_count {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    let version: Version = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+    let state: State = match version.version {
+        1 => {
+            let legacy: StateV1 = serde_json::from_slice(&bytes).map_err(|_| corrupt())?;
+            if legacy.version != 1 {
+                return Err(corrupt());
+            }
+            State {
+                version: 2,
+                store_id: legacy.store_id,
+                entries: legacy
+                    .entries
+                    .into_iter()
+                    .map(|entry| Entry {
+                        scope: entry.scope,
+                        key: entry.key,
+                        recipe: StoredRecipe::Task(entry.recipe),
+                        id: entry.id,
+                        submitted: None,
+                    })
+                    .collect(),
+            }
+        }
+        2 => serde_json::from_slice(&bytes).map_err(|_| corrupt())?,
+        _ => return Err(corrupt()),
+    };
+    if state.version != 2 || state.store_id == [0; 16] || state.entries.len() > limits.max_count {
         return Err(corrupt());
     }
     let mut keys = BTreeSet::new();
@@ -284,7 +457,7 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
         if entry.id != index as u64 + 1
             || check_key(&entry.scope, &entry.key).is_err()
             || !keys.insert((&entry.scope, &entry.key))
-            || entry.recipe.validate().is_err()
+            || entry.validate().is_err()
         {
             return Err(corrupt());
         }
@@ -336,6 +509,14 @@ fn corrupt() -> ControlError {
         409,
         "invalid_recipe_store",
         "recipe store is incompatible, corrupt, nonregular or exceeds its limits",
+    )
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+fn wrong_kind() -> ControlError {
+    refusal(
+        409,
+        "wrong_recipe_kind",
+        "durable recipe has a different definition kind",
     )
 }
 fn missing() -> ControlError {

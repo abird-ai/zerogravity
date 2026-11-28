@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (service, composition and execution review)
 Owner: @pvl
-Status: PS-F1 accepted; PS-F2 task/model/mapping authoring and inspection, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2 contracts/recovery precede PS-F3
+Status: PS-F1 accepted; PS-F2 task/model/mapping authoring, inspection and durable recipes, CPU regions, adapters and resource/control observations implemented; remaining F2 contracts/recovery precede PS-F3
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — foundations and parallel implementation
@@ -176,7 +176,12 @@ receipts. The restricted Client exposes owned version-1 authoring/preparation
 commands, observations, safe errors and service-wide grants. Optional portable
 task recipes now persist with scoped keyed replay in a bounded atomic store;
 reopening requires explicit fresh model bindings before preparation. Only
-SaveTaskRecipe advertises durable deduplication. Resource inspection now reads
+recipe-save commands advertise durable deduplication. Model/mapping identity recipes
+share that store, preserving authenticated digests and exact supported semantic
+fingerprints. Native restore requires fresh authenticated owners; live references,
+preparations and physical effects remain ephemeral. Scoped replay precedes live
+reference lookup, and Service IDs no longer deterministically repeat after restart.
+Resource inspection now reads
 bounded original ledger pages and native scheduler facts; owned control cursors
 reuse the existing ring, with gaps and retained management-completion correlation.
 Native model imports now retain original ModelProgram/source owners in that

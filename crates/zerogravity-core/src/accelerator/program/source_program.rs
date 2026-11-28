@@ -1390,7 +1390,6 @@ impl PlanBuilder {
             nodes: self.nodes,
             semantics: Arc::new(ForwardPlanSemantics {
                 metadata: None,
-                #[cfg(feature = "state-checkpoint")]
                 checkpoint_revision: None,
                 source_template: self.source_template,
                 source: self.source,
@@ -1432,7 +1431,6 @@ impl PlanBuilder {
             nodes: self.nodes,
             semantics: Arc::new(ForwardPlanSemantics {
                 metadata: None,
-                #[cfg(feature = "state-checkpoint")]
                 checkpoint_revision: None,
                 source_template: self.source_template,
                 source: self.source,
@@ -1461,7 +1459,6 @@ impl ForwardPlan {
     /// Source model's explicit stable semantic revision. Not authentication,
     /// a provider permit, a buffer import receipt or a local source identity.
     /// Declare once on the original completed template, before it is shared.
-    #[cfg(feature = "state-checkpoint")]
     pub fn declare_checkpoint_revision(
         &mut self,
         revision: crate::identity::ArtifactDigest,
@@ -1483,7 +1480,6 @@ impl ForwardPlan {
         Ok(())
     }
 
-    #[cfg(feature = "state-checkpoint")]
     pub fn checkpoint_revision(&self) -> Option<crate::identity::ArtifactDigest> {
         self.checkpoint_revision
     }

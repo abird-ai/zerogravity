@@ -1,6 +1,6 @@
 //! Version 1 authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
-//! Only SaveTaskRecipe has durable scoped-key replay; other commands are ephemeral.
+//! Recipe-save commands have durable scoped-key replay; other commands are ephemeral.
 #[cfg(all(feature = "cache", target_os = "linux"))]
 use super::inspection::{
     MAX_PROGRAM_METADATA_BYTES, MAX_PROGRAM_NAME_BYTES, MAX_PROGRAM_OPERANDS, MAX_PROGRAM_PAGE,
@@ -14,11 +14,13 @@ use super::{Client, OperationId, ResourceObservation, ResourceQuery, TaskReferen
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 use super::{RegionReference, RegionSnapshot};
 #[cfg(all(feature = "cache", target_os = "linux"))]
-use crate::authoring::{MappingDefinition, MappingDescription, MappingEdit};
+use crate::authoring::{
+    MappingDefinition, MappingDescription, MappingEdit, MappingRecipe, ModelRecipe,
+};
 use crate::{
     authoring::{
-        DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, TaskDefinition, TaskEdit, TaskRecipe,
-        ValidationReport,
+        DraftRef, RecipeRef, RecipeStoreInfo, RevisionRef, StoredRecipe, TaskDefinition, TaskEdit,
+        TaskRecipe, ValidationReport,
     },
     control::ControlError,
     runtime::text::ServiceError,
@@ -202,6 +204,10 @@ pub struct ObservationCapabilities {
 #[serde(rename_all = "snake_case")]
 pub enum DurableCommand {
     SaveTaskRecipe,
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SaveModelRecipe,
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SaveMappingRecipe,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -289,6 +295,17 @@ pub enum Query {
     SavedRecipe {
         reference: RecipeRef,
     },
+    SavedRecord {
+        reference: RecipeRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SavedModelRecipe {
+        reference: RecipeRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SavedMappingRecipe {
+        reference: RecipeRef,
+    },
     SavedCommand {
         key: String,
     },
@@ -350,11 +367,16 @@ pub enum QueryResult {
     Tasks(Vec<TaskSnapshot>),
     SavedRecipes(Vec<RecipeRef>),
     SavedRecipe(TaskRecipe),
+    SavedRecord(StoredRecipe),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SavedModelRecipe(ModelRecipe),
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SavedMappingRecipe(MappingRecipe),
     SavedCommand(RecipeRef),
 }
 
 /// Every mutation is checked against the immutable view before native dispatch.
-/// Only SaveTaskRecipe replays a scoped key; other commands are fresh invocations.
+/// Recipe-save commands replay scoped keys; other commands are fresh invocations.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -410,6 +432,16 @@ pub enum Command {
     SaveTaskRecipe {
         key: String,
         recipe: TaskRecipe,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SaveModelRecipe {
+        key: String,
+        reference: RevisionRef,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    SaveMappingRecipe {
+        key: String,
+        reference: RevisionRef,
     },
     CreateDraft {
         definition: TaskDefinition,
@@ -530,7 +562,17 @@ impl AdapterClient {
                 .transpose()
                 .map_err(|error| self.error(error, None))?;
             let durable_commands = if recipe_store.is_some() {
-                vec![DurableCommand::SaveTaskRecipe]
+                let commands = vec![DurableCommand::SaveTaskRecipe];
+                #[cfg(all(feature = "cache", target_os = "linux"))]
+                let commands = {
+                    let mut commands = commands;
+                    commands.extend([
+                        DurableCommand::SaveModelRecipe,
+                        DurableCommand::SaveMappingRecipe,
+                    ]);
+                    commands
+                };
+                commands
             } else {
                 Vec::new()
             };
@@ -755,6 +797,32 @@ impl AdapterClient {
                     .map(QueryResult::SavedRecipe)
                     .map_err(|error| self.error(error, None))
             }
+            Query::SavedRecord { reference } => {
+                self.require(self.grants.private_details)?;
+                self.client
+                    .recipes()
+                    .get_record(reference)
+                    .map(QueryResult::SavedRecord)
+                    .map_err(|error| self.error(error, None))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::SavedModelRecipe { reference } => {
+                self.require(self.grants.private_details)?;
+                self.client
+                    .recipes()
+                    .get_model(reference)
+                    .map(QueryResult::SavedModelRecipe)
+                    .map_err(|error| self.error(error, None))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Query::SavedMappingRecipe { reference } => {
+                self.require(self.grants.private_details)?;
+                self.client
+                    .recipes()
+                    .get_mapping(reference)
+                    .map(QueryResult::SavedMappingRecipe)
+                    .map_err(|error| self.error(error, None))
+            }
             Query::SavedCommand { key } => self
                 .client
                 .recipes_in(&self.command_scope)
@@ -905,6 +973,18 @@ impl AdapterClient {
                 };
             }
 
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::SaveModelRecipe { key, reference } => self
+                .client
+                .recipes_in(&self.command_scope)
+                .save_model(&key, reference)
+                .map(CommandResult::SavedRecipe),
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Command::SaveMappingRecipe { key, reference } => self
+                .client
+                .recipes_in(&self.command_scope)
+                .save_mapping(&key, reference)
+                .map(CommandResult::SavedRecipe),
             Command::SaveTaskRecipe { key, recipe } => self
                 .client
                 .recipes_in(&self.command_scope)

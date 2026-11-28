@@ -842,7 +842,6 @@ pub struct ForwardPlan {
 pub struct ForwardPlanSemantics {
     metadata: Option<Arc<PreparedPlanMetadata>>,
     // Stable declared source/semantic revision for explicit cold persistence.
-    #[cfg(feature = "state-checkpoint")]
     checkpoint_revision: Option<crate::identity::ArtifactDigest>,
     source_template: Option<SourcePlanGeometry>,
     source: SourceIdentity,
@@ -1478,7 +1477,6 @@ impl PlanBuilder {
                 nodes: self.nodes,
                 semantics: Arc::new(ForwardPlanSemantics {
                     metadata: None,
-                    #[cfg(feature = "state-checkpoint")]
                     checkpoint_revision: None,
                     source_template: self.source_template,
                     source: self.source,
@@ -1527,7 +1525,6 @@ impl PlanBuilder {
             nodes: self.nodes,
             semantics: Arc::new(ForwardPlanSemantics {
                 metadata: None,
-                #[cfg(feature = "state-checkpoint")]
                 checkpoint_revision: None,
                 source_template: self.source_template,
                 source: self.source,

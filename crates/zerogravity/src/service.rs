@@ -118,10 +118,7 @@ impl ServiceBuilder {
         let runtime = self.runtime.build()?;
         runtime.set_operational(self.operational.clone());
         let (sender, receiver) = mpsc::channel();
-        static NEXT_SERVICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let id = NEXT_SERVICE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| crate::Error::Limit("service identity exhausted".into()))?;
+        let id = new_service_id()?;
         let authoring = crate::authoring::Registry::new(id, self.authoring)?;
         let mut collector = collector::Collector::start(self.max_collected_runs)?;
         let collector_handle = collector.handle();
@@ -175,6 +172,20 @@ impl ServiceBuilder {
             shared,
             worker: Some(worker),
         })
+    }
+}
+/// A reference namespace, never authorization. OS randomness prevents a process
+/// restart from deterministically reissuing old durable command intents. Keep
+/// issued values exactly representable by JSON clients using IEEE-754 numbers.
+fn new_service_id() -> Result<u64> {
+    loop {
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes)
+            .map_err(|error| crate::Error::State(format!("service identity entropy: {error}")))?;
+        let id = u64::from_ne_bytes(bytes) & ((1_u64 << 53) - 1);
+        if id != 0 {
+            return Ok(id);
+        }
     }
 }
 impl Service {
@@ -598,6 +609,7 @@ mod tests {
     fn dropped_management_observer_does_not_prevent_completion_or_next_action() {
         let service = Service::embedded_blocking().unwrap();
         let client = service.client();
+        assert!((1..=(1_u64 << 53) - 1).contains(&client.shared.id));
         let (release, released) = mpsc::channel();
         let (done, completed) = mpsc::channel();
         let operation = client.shared.submit(move |_, _| {

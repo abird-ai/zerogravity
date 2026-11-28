@@ -196,11 +196,10 @@ pub(crate) fn build_forward_plan(
         parameter,
     )?;
     let plan = recorded.plan;
-    #[cfg(feature = "state-checkpoint")]
     let plan = {
         let mut plan = plan;
         Arc::get_mut(&mut plan)
-            .ok_or_else(|| Error::State("original recorded checkpoint template is shared".into()))?
+            .ok_or_else(|| Error::State("original recorded semantic template is shared".into()))?
             .declare_checkpoint_revision(source.checkpoint_revision())?;
         plan
     };

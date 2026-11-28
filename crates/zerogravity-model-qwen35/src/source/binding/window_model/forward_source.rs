@@ -88,9 +88,8 @@ impl ForwardSourceSeal {
         self.source.source()
     }
     /// Version of the actual authenticated source and recorded family math.
-    /// Bump the explicit semantic revision when persisted state compatibility
+    /// Bump the explicit semantic revision when persisted model/state compatibility
     /// changes. Numerical/provider/layout compatibility is checked separately.
-    #[cfg(feature = "state-checkpoint")]
     pub(crate) fn checkpoint_revision(&self) -> zerogravity_core::identity::ArtifactDigest {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();

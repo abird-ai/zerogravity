@@ -9,12 +9,16 @@ use crate::{
     service::Result,
 };
 #[cfg(all(feature = "cache", target_os = "linux"))]
+mod program_recipes;
+#[cfg(all(feature = "cache", target_os = "linux"))]
+pub use program_recipes::{MappingRecipe, ModelRecipe};
+#[cfg(all(feature = "cache", target_os = "linux"))]
 mod programs;
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub use programs::{MappingDefinition, MappingDescription, MappingEdit};
 mod recipes;
 pub(crate) use recipes::RecipeStore;
-pub use recipes::{RecipeRef, RecipeStoreInfo, RecipeStoreLimits, StoreId};
+pub use recipes::{RecipeRef, RecipeStoreInfo, RecipeStoreLimits, StoreId, StoredRecipe};
 
 use serde::{Deserialize, Serialize};
 use std::{

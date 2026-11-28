@@ -31,9 +31,30 @@ use zerogravity::{
 };
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+struct RecipeDirectory(std::path::PathBuf);
+impl RecipeDirectory {
+    fn new() -> std::io::Result<Self> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("zg-model-recipes-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+impl Drop for RecipeDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 #[ignore = "requires the approved cached Qwen 0.8B original HF source; CPU only"]
 fn cached_model_mapping_region_lifecycle() -> TestResult {
+    let directory = RecipeDirectory::new()?;
+    let store_path = directory.0.join("recipes.json");
     let loaded = source::Loaded::open_with_chunk(
         "08",
         &source_import::canonical_root("08")?,
@@ -56,7 +77,10 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
             )
         })
         .expect("original input RMS");
-    let service = Service::embedded_blocking()?;
+    let first_source = plan.plan().source();
+    let service = Service::builder()
+        .recipe_store(&store_path, Default::default())
+        .build_blocking()?;
     let client = service.client();
     let other = Service::embedded_blocking()?;
     let readonly = client.restricted(Grants {
@@ -77,6 +101,30 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     });
     let draft = client.model_drafts().import(plan.model_program()?)?;
     let model = client.model_drafts().freeze(draft)?;
+    let CommandResult::SavedRecipe(saved_model) = adapter.command(Command::SaveModelRecipe {
+        key: "model".into(),
+        reference: model,
+    })?
+    else {
+        panic!("saved model recipe")
+    };
+    let model_recipe = client.recipes().get_model(saved_model)?;
+    assert_eq!(client.recipes().save_model("model", model)?, saved_model);
+    assert!(client.recipes().get(saved_model).is_err());
+    assert!(
+        readonly
+            .query(Query::SavedModelRecipe {
+                reference: saved_model
+            })
+            .is_err()
+    );
+    let QueryResult::SavedModelRecipe(observed) = inspector.query(Query::SavedModelRecipe {
+        reference: saved_model,
+    })?
+    else {
+        panic!("model recipe metadata")
+    };
+    assert_eq!(observed, model_recipe);
 
     // Discover the actual region through owned adapter pages, without a source reader.
     let mut after = None;
@@ -297,6 +345,27 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
             .inspect(mapping, ProgramQuery::default())?
     );
 
+    // A mapping saves through its original retained owner even after model removal.
+    assert_eq!(client.recipes().save_model("model", model)?, saved_model);
+    let CommandResult::SavedRecipe(saved_mapping) =
+        adapter.command(Command::SaveMappingRecipe {
+            key: "mapping".into(),
+            reference: mapping,
+        })?
+    else {
+        panic!("saved mapping recipe")
+    };
+    let mapping_recipe = client.recipes().get_mapping(saved_mapping)?;
+    assert_eq!(mapping_recipe.model, model_recipe);
+    assert_eq!(mapping_recipe.nodes, definition.nodes);
+    let QueryResult::SavedMappingRecipe(observed) = inspector.query(Query::SavedMappingRecipe {
+        reference: saved_mapping,
+    })?
+    else {
+        panic!("mapping recipe metadata")
+    };
+    assert_eq!(observed, mapping_recipe);
+
     // Mapping retains the exact semantic/source owner after model record removal.
     let region = client.prepare_mapping(mapping).wait()?;
     let facts = region.snapshot()?;
@@ -435,6 +504,8 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     drop(foreign);
     drop(another_plan);
     drop(invocation);
+    let saved_input = baseline.embedding()?.to_vec();
+    let saved_expected = baseline.normalized()?.to_vec();
     drop(baseline);
     // Shutdown clears service source/preparation retention even with a client alive.
     let last = client.model_drafts().import(plan.model_program()?)?;
@@ -454,8 +525,106 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
     drop(original);
     loaded.close()?;
     assert_eq!(host.arbiter.snapshot(&host.resource)?.reserved, 0);
+    // Reopen the durable store and authenticated source after every original
+    // physical/source owner has retired. No prior live reference is rebound.
+    let reopened = Service::builder()
+        .recipe_store(&store_path, Default::default())
+        .build_blocking()?;
+    let restored = reopened.client();
+    assert!(restored.model_drafts().revision(model).is_err());
+    assert_eq!(restored.recipes().save_model("model", model)?, saved_model);
+    assert_eq!(
+        restored.recipes().save_mapping("mapping", mapping)?,
+        saved_mapping
+    );
+    assert_eq!(restored.recipes().get_model(saved_model)?, model_recipe);
+    assert_eq!(
+        restored.recipes().get_mapping(saved_mapping)?,
+        mapping_recipe
+    );
+
+    let fresh = source::Loaded::open_with_chunk(
+        "08",
+        &source_import::canonical_root("08")?,
+        true,
+        1024 * 1024,
+    )?;
+    let fresh_host = fresh.host.clone();
+    let fresh_original = OriginalWindowModelSource::from_owner(fresh.model.owner().clone())?;
+    let fresh_seal = fresh_original.bind_cpu_forward_source()?;
+    let fresh_plan = fresh_seal.build_plan(512)?;
+    assert_ne!(fresh_plan.plan().source(), first_source);
+
+    let mut wrong_source = model_recipe.clone();
+    let alternate = if wrong_source.bundle_sha256.starts_with('a') {
+        "b"
+    } else {
+        "a"
+    };
+    wrong_source.bundle_sha256.replace_range(..1, alternate);
+    assert!(
+        restored
+            .model_drafts()
+            .restore(&wrong_source, fresh_plan.model_program()?)
+            .is_err()
+    );
+    assert!(
+        restored
+            .model_drafts()
+            .restore(&model_recipe, fresh_seal.build_plan(1024)?.model_program()?)
+            .is_err()
+    );
+
+    let fresh_draft = restored
+        .model_drafts()
+        .restore(&model_recipe, fresh_plan.model_program()?)?;
+    let fresh_model = restored.model_drafts().freeze(fresh_draft)?;
+    assert_ne!(fresh_model.service_id, model.service_id);
+    assert!(restored.recipes().save_model("model", fresh_model).is_err());
+    let mut wrong_range = mapping_recipe.clone();
+    wrong_range.nodes = usize::MAX - 1..usize::MAX;
+    assert!(
+        restored
+            .mapping_drafts()
+            .restore(&wrong_range, fresh_model)
+            .is_err()
+    );
+    let fresh_mapping = restored
+        .mapping_drafts()
+        .restore(&mapping_recipe, fresh_model)?;
+    let fresh_mapping = restored.mapping_drafts().freeze(fresh_mapping)?;
+    let fresh_region = restored.prepare_mapping(fresh_mapping).wait()?;
+    let fresh_call =
+        fresh_plan.bind_invocation(InvocationPhase::Prefill, 0, Arc::from([token]), true)?;
+    let output = fresh_region.execute(
+        fresh_call
+            .bound_invocation()
+            .call(InvocationPhase::Prefill)?,
+        &saved_input,
+    )?;
+    assert_eq!(output.source_identity(), fresh_plan.plan().source());
+    assert!(
+        output
+            .as_slice()
+            .iter()
+            .zip(&saved_expected)
+            .all(|(actual, expected)| actual.to_bits() == expected.to_bits())
+    );
+    assert_eq!(output.as_slice().len(), saved_expected.len());
+    drop(output);
+    drop(fresh_region);
+    drop(fresh_call);
+    reopened.shutdown_blocking()?;
+    drop(fresh_plan);
+    drop(fresh_seal);
+    drop(fresh_original);
+    fresh.close()?;
+    assert_eq!(
+        fresh_host.arbiter.snapshot(&fresh_host.resource)?.reserved,
+        0
+    );
     println!(
-        "MODEL_MAPPING_CPU_PASS original_source=true node_discovery=true boundary_pages=true exact_rows=1,4 decode=true adapter=true pressure_retry=true retired=true"
+        "MODEL_MAPPING_CPU_PASS original_source=true node_discovery=true boundary_pages=true exact_rows=1,4 decode=true adapter=true pressure_retry=true durable_recipes=true fresh_source_recovery=true retired=true"
     );
     Ok(())
 }

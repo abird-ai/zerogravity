@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (native SDK, composition and protocol review)
 Owner: @pvl
-Status: PS-F1 accepted; F2 task/model/mapping authoring and inspection, CPU regions, adapters, durable task recipes and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
+Status: PS-F1 accepted; F2 task/model/mapping authoring, inspection and durable recipes, CPU regions, adapters and resource/control observations implemented; remaining F2/F3 surfaces are target contracts
 Decision: 28 November 2026 (Asia/Singapore)
 
 # Programmable stack — API and protocol contracts
@@ -144,8 +144,9 @@ inventories, managed preparation and safe metadata under existing grants.
 They cannot import a program, replace its mathematics or submit raw tensor
 execution. Native source identity is not deserialized into a capability:
 adapter ProgramView contains scoped references and scalar geometry only.
-Model/mapping records are ephemeral; durable source/artifact recipes and
-raw artifact execution remain separate work.
+Live model/mapping records are Service-scoped; explicit durable identity recipes
+below restore through fresh authenticated native programs. Raw artifact execution
+remains separate work.
 
 ### Original program and boundary inspection
 
@@ -280,11 +281,57 @@ host choose the command namespace; namespaces do not isolate recipe visibility
 or grant authority. Keys are never automatically evicted or reused. Capacity
 refuses new saves; retiring the store ends that deduplication horizon.
 
-Adapters expose SaveTaskRecipe, SavedRecipes, SavedRecipe and SavedCommand through
-their existing typed commands/queries. Save and replay require the current author
-grant; recipe contents require observation plus private-detail grants.
-Capabilities expose optional store facts and a specific durable_commands list
-containing SaveTaskRecipe. Other commands retain their current ephemeral behavior.
+Original model/mapping recipes use this same store on cache-enabled Linux builds.
+ModelRecipe contains authenticated index/bundle digests and source extent, the
+family's declared semantic revision and a versioned fingerprint of the exact
+original recording. MappingRecipe adds the original node range and SelectedMode;
+it embeds model identity rather than an expired live reference.
+
+```rust
+let saved_model = zg.recipes().save_model("model-v1", model)?;
+let saved_mapping = zg.recipes().save_mapping("rms-v1", mapping)?;
+
+// Reopen the same store; authenticate a fresh source and build its native plan.
+let recipe = zg.recipes().get_model(saved_model)?;
+let draft = zg.model_drafts().restore(&recipe, fresh_forward.model_program()?)?;
+let model = zg.model_drafts().freeze(draft)?;
+let recipe = zg.recipes().get_mapping(saved_mapping)?;
+let draft = zg.mapping_drafts().restore(&recipe, model)?;
+let mapping = zg.mapping_drafts().freeze(draft)?;
+let region = zg.prepare_mapping(mapping).await?;
+```
+
+Capture and restore use the original source owner and bounded inspection projection.
+Fingerprint v1 includes all supported operator/operand/topology, shape, precision,
+numerical, state and geometry facts, with source IDs normalized only after native
+binding checks. Its metadata encoding is a persistence contract; inspection schema
+changes must preserve that encoding or add explicit version compatibility. Missing
+stable revisions, incomplete projections, invocation plans, unrepresented constants
+and special contracts refuse. This does not serialize ForwardPlan or reconstruct a
+family from arbitrary JSON. CPU Qwen original templates are the exercised consumer.
+
+Model/mapping command intent is the exact submitted RevisionRef. Replay checks
+scope, key, kind and that original reference before resolving any live record,
+including after deletion/restart. A fresh revision under the old key conflicts.
+Service reference namespaces use nonzero OS-random 53-bit IDs, exactly representable
+by JSON clients, instead of a counter that restarts at one. This removes deterministic
+restart reuse; it is reference isolation, never authorization or physical retirement
+proof. Restore checks compatibility before publishing an authoring record;
+ordinary closed-region and provider admission still apply.
+
+Version 2 store entries tag Task/Model/Mapping and retain submitted intent. Legacy
+version 1 task stores open and replay without rewriting; only a successful append
+migrates them, preserving store identity, references and keys. All kinds share
+the same count/byte limits and publication transaction. Unsupported kinds fail closed.
+`get_record(reference)` returns StoredRecipe for kind discovery; existing task
+`get` and typed `get_model/get_mapping` refuse wrong-kind references.
+
+Adapters expose SaveTaskRecipe/SaveModelRecipe/SaveMappingRecipe, SavedRecipes,
+SavedRecord, typed SavedRecipe/SavedModelRecipe/SavedMappingRecipe and SavedCommand.
+Save and replay require the current author grant; contents require observation plus
+private-detail grants. Configured-store capabilities list the supported save commands
+as durable; the general command surface remains Ephemeral. Wire adapters cannot
+construct source authority, restore a native program or submit raw tensor execution.
 
 Recipe recovery remains separate from execution recovery. Preparing a recovered
 recipe authenticates/binds current owners through the existing native path;

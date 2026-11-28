@@ -6042,6 +6042,7 @@ dependencies = [
  "cubecl-runtime",
  "futures-core",
  "futures-lite",
+ "getrandom 0.3.4",
  "nvml-wrapper",
  "rustix 1.1.5",
  "serde",

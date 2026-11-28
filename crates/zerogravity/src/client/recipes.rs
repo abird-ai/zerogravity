@@ -1,7 +1,7 @@
 //! Explicit synchronous durable recipe I/O; no execution owner or live binding.
 use super::Client;
 use crate::{
-    authoring::{RecipeRef, RecipeStore, RecipeStoreInfo, TaskRecipe},
+    authoring::{RecipeRef, RecipeStore, RecipeStoreInfo, StoredRecipe, TaskRecipe},
     runtime::text::ServiceError,
     service::Result,
 };
@@ -18,6 +18,10 @@ impl Recipes<'_> {
     }
     pub fn get(&self, reference: RecipeRef) -> Result<TaskRecipe> {
         self.store()?.get(reference)
+    }
+    /// Read any supported recipe kind through the shared durable reference space.
+    pub fn get_record(&self, reference: RecipeRef) -> Result<StoredRecipe> {
+        self.store()?.get_record(reference)
     }
     pub fn list(&self) -> Result<Vec<RecipeRef>> {
         self.store()?.list()
@@ -38,6 +42,42 @@ impl Recipes<'_> {
             )
             .into()
         })
+    }
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+impl Recipes<'_> {
+    /// Save this exact immutable revision. Replays resolve the original key before
+    /// looking up live records, including after deletion or a Service restart.
+    pub fn save_model(
+        &self,
+        key: &str,
+        reference: crate::authoring::RevisionRef,
+    ) -> Result<RecipeRef> {
+        self.store()?.save_model(self.scope, key, reference, || {
+            let program = self.client.shared.authoring.snapshot_model(reference)?;
+            crate::authoring::ModelRecipe::from_program(&program)
+        })
+    }
+    pub fn save_mapping(
+        &self,
+        key: &str,
+        reference: crate::authoring::RevisionRef,
+    ) -> Result<RecipeRef> {
+        self.store()?.save_mapping(self.scope, key, reference, || {
+            let (definition, program) = self.client.shared.authoring.snapshot_mapping(reference)?;
+            program.closed_region(definition.nodes.clone())?;
+            Ok(crate::authoring::MappingRecipe {
+                model: crate::authoring::ModelRecipe::from_program(&program)?,
+                nodes: definition.nodes,
+                selected: definition.selected,
+            })
+        })
+    }
+    pub fn get_model(&self, reference: RecipeRef) -> Result<crate::authoring::ModelRecipe> {
+        self.store()?.get_model(reference)
+    }
+    pub fn get_mapping(&self, reference: RecipeRef) -> Result<crate::authoring::MappingRecipe> {
+        self.store()?.get_mapping(reference)
     }
 }
 impl Client {

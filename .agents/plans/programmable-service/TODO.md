@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original program/boundary inspection, actual CPU closed-region preparation, restricted adapters, durable keyed task recipes, resource inspection and control observations implemented. Durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
+Status: PS-F1 accepted. PS-F2 task/model/mapping authoring, original inspection, actual CPU closed-region preparation, restricted adapters, durable keyed task/model/mapping recipes, resource inspection and control observations implemented. Fresh-source recovery is qualified; durable physical commands, remaining resource/observation/recovery contracts and PS-F3 remain open.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -391,7 +391,7 @@ Broader model mathematics, chained/fused kernels, remote tensor/artifact executi
 durable model/mapping records and live route activation remain later work.
 This provider is partial diagnostic execution, never a complete inference route.
 
-### Original program and region inspection — this implementation commit
+### `a4de17b6` — Original program and region inspection
 
 - [x] Expose shared native/adapter pages from exact immutable original recordings:
   ordered nodes/values, operator geometry, numerical contracts, parameter metadata
@@ -425,6 +425,41 @@ operations expose topology and explicitly unavailable detailed metadata. No new
 model math, physical provider support, raw capture, MCP transport or durability
 is claimed; remaining F2 recovery and F3 ownership stay open.
 
+### Durable model and mapping recipe recovery — this implementation commit
+
+- [x] Extend the existing bounded atomic store with tagged task/model/mapping
+  records and original submitted revision intent. Preserve task APIs and strict
+  legacy reads; replay never rewrites v1 and successful append alone migrates it.
+- [x] Capture authenticated index/bundle/extent and original semantic revision,
+  with a versioned complete supported-recording fingerprint. Fresh native source
+  identity may differ; source, geometry, numerical/state/operator/operand drift
+  refuses. Incomplete projections and unrepresented contracts remain unsupported.
+- [x] Replay exact scoped key/kind/reference before live record resolution.
+  Restore through original native import/closed-region/provider operations;
+  retain no execution authority in serialized recipes.
+- [x] Extend restricted save/query capabilities, including generic kind discovery.
+  Current author grants govern replay; observation/detail grants govern contents.
+  Keep physical commands ephemeral and avoid implicit source loading.
+- [x] Replace restart-reset Service counters with nonzero OS-random JSON-safe
+  53-bit reference namespaces. No new authorization or physical retirement claim.
+- [x] Pass 93 focused SDK library tests, including stable source-normalized
+  fingerprints, migration, mixed store bounds/replay and adapter grant/schema checks.
+- [x] Qualify cached original HF model save → full owner retirement → fresh
+  authenticated source → native restore → exact CPU region execution and retirement
+  (383.22 s; no download). Replay survives deleted records and Service reopening;
+  new intent conflicts. Changed source/context and invalid mapping bounds refuse.
+  Original one/four-row prefill, decode, pressure/retry and adapter checks pass.
+- [x] Pass the complete isolated `scripts/check.sh` gate: 2,762 Rust test
+  executions, zero failures, 120 explicit skips across 333 suites (919.19 s).
+  Strict CPU/service Clippy, feature boundaries, portable release CLI, actual
+  TUI/Web, operational logs, installer and script checks pass; all semantic and
+  cleanup output inspected. No new GPU execution/performance claim.
+
+Recovery reconstructs no program or physical state from JSON. Supported original
+templates require fresh native authentication and recording; prepared handles,
+physical commands/domain reconciliation and neural continuation remain separate.
+The v1 semantic fingerprint encoding is an explicit persistence contract.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -441,8 +476,9 @@ and Service. Retain execution-provider contracts in their original layer;
 reuse these owners for F2 rather than adding another registry or UI-private SDK.
 
 PS-F1 is accepted. Task/model/mapping authoring and original inspection are in
-place. Complete PS-F2 durable physical commands and source recipes, remaining
-resource/observation/recovery contracts, then PS-F3 safe live ownership.
+place, including durable recipe recovery through fresh authenticated owners.
+Complete PS-F2 durable physical commands and remaining resource/observation/recovery
+contracts before PS-F3 safe live ownership.
 Backend parity remains in its independent plans.
 
 ### PS-F2 — Programmable contracts, records and observation
@@ -479,9 +515,12 @@ and [commands/results/observations](API_AND_PROTOCOLS.md#5-operations-errors-and
   and bounded result/deduplication retention.
 - [x] Persist portable task recipes and their command results before durable
   acknowledgement, reusing atomic publication without a separate index.
-- [ ] Extend persisted recipes to original authenticated model/artifact identities
-  and the remaining model/mapping domains.
-- [ ] Reconcile service/domain epochs, interrupted and completion-unknown work;
+- [x] Persist supported original authenticated model/mapping recipes, with exact
+  source/semantic/program compatibility before fresh native restore. Unsupported
+  recordings require explicit later capability support, not a parallel graph IR.
+- [x] Issue restart-random, JSON-safe Service reference namespaces for durable
+  command intent; preserve existing typed native/wire references.
+- [ ] Reconcile physical-domain epochs, interrupted and completion-unknown work;
   affected admission remains fenced until original trusted retirement proof.
 - [x] Keep retained management terminals separate from bounded control delivery;
   expose exact gaps, per-Service cursors, original timestamps and operation IDs.

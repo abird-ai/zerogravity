@@ -4,7 +4,10 @@ use super::{
     inspection::{self, ProgramPage, ProgramQuery, ProgramRegionInspection},
 };
 use crate::{
-    authoring::{DraftRef, MappingDefinition, MappingDescription, MappingEdit, RevisionRef},
+    authoring::{
+        DraftRef, MappingDefinition, MappingDescription, MappingEdit, MappingRecipe, ModelRecipe,
+        RevisionRef,
+    },
     service::Result,
 };
 use std::ops::Range;
@@ -31,6 +34,17 @@ impl ModelDrafts<'_> {
     /// or mathematical reconstruction occurs in this authoring operation.
     pub fn import(&self, program: ModelProgram<VerifiedTensorSource>) -> Result<DraftRef> {
         self.client.shared.require_open()?;
+        self.client.shared.authoring.import_model(program)
+    }
+    /// Restore a saved identity using a fresh authenticated native program.
+    /// Compatibility is checked before publishing any new authoring record.
+    pub fn restore(
+        &self,
+        recipe: &ModelRecipe,
+        program: ModelProgram<VerifiedTensorSource>,
+    ) -> Result<DraftRef> {
+        self.client.shared.require_open()?;
+        recipe.require_program(&program)?;
         self.client.shared.authoring.import_model(program)
     }
     pub fn create(&self, program: ModelProgram<VerifiedTensorSource>) -> Result<DraftRef> {
@@ -104,6 +118,22 @@ impl ModelDrafts<'_> {
     }
 }
 impl MappingDrafts<'_> {
+    /// Restore the saved selection against an exactly compatible current model.
+    /// Original closed-region validation and later provider admission still apply.
+    pub fn restore(&self, recipe: &MappingRecipe, model: RevisionRef) -> Result<DraftRef> {
+        self.client.shared.require_open()?;
+        recipe.validate()?;
+        let program = self.client.shared.authoring.snapshot_model(model)?;
+        recipe.model.require_program(&program)?;
+        self.client
+            .shared
+            .authoring
+            .create_mapping(MappingDefinition {
+                model,
+                nodes: recipe.nodes.clone(),
+                selected: recipe.selected,
+            })
+    }
     pub fn create(&self, definition: MappingDefinition) -> Result<DraftRef> {
         self.client.shared.require_open()?;
         self.client.shared.authoring.create_mapping(definition)

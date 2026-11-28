@@ -205,3 +205,274 @@ fn capacity_corruption_replacement_and_nonregular_paths_fail_closed() {
         "invalid_recipe_store"
     );
 }
+
+#[test]
+fn legacy_task_records_replay_without_rewrite_and_migrate_only_on_successful_append() {
+    let temp = Temp::new();
+    let store_id = [7u8; 16];
+    let original = serde_json::to_vec(&serde_json::json!({
+        "version": 1,
+        "store_id": store_id,
+        "entries": [{"scope": "owner", "key": "legacy", "recipe": recipe(), "id": 1}],
+    }))
+    .unwrap();
+    fs::write(temp.file(), &original).unwrap();
+    let first = RecipeRef { store_id, id: 1 };
+    let bounded = RecipeStore::open(
+        temp.file(),
+        RecipeStoreLimits {
+            max_count: 64,
+            max_bytes: original.len(),
+        },
+    )
+    .unwrap();
+    assert_eq!(bounded.save("owner", "legacy", recipe()).unwrap(), first);
+    assert_eq!(bounded.get(first).unwrap().validate().unwrap(), 1);
+    assert_eq!(bounded.list().unwrap(), [first]);
+    assert_eq!(bounded.info().unwrap().bytes, original.len());
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
+    assert_eq!(
+        code(bounded.save("owner", "new", recipe())),
+        "authoring_capacity"
+    );
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
+    drop(bounded);
+
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    let second = store.save("owner", "new", recipe()).unwrap();
+    assert_eq!(second, RecipeRef { store_id, id: 2 });
+    assert_eq!(store.lookup("owner", "legacy").unwrap(), first);
+    assert_eq!(store.save("owner", "legacy", recipe()).unwrap(), first);
+    let migrated: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    assert_eq!(migrated["version"], 2);
+    assert_eq!(migrated["entries"][0]["recipe"]["kind"], "task");
+    assert!(migrated["entries"][0].get("submitted").is_none());
+    drop(store);
+    let reopened = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    assert_eq!(reopened.list().unwrap(), [first, second]);
+    assert_eq!(reopened.get(first).unwrap().validate().unwrap(), 1);
+
+    let mut unknown: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    unknown["entries"][0]["submitted"] = serde_json::json!({"service_id": 1, "id": 1});
+    fs::write(temp.file(), serde_json::to_vec(&unknown).unwrap()).unwrap();
+    assert_eq!(
+        code(RecipeStore::open(temp.file(), RecipeStoreLimits::default())),
+        "invalid_recipe_store"
+    );
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+fn model_recipe() -> ModelRecipe {
+    ModelRecipe {
+        version: 1,
+        index_sha256: "a".repeat(64),
+        bundle_sha256: "b".repeat(64),
+        source_bytes: 128,
+        semantic_revision: [1; 32],
+        program_sha256: [2; 32],
+    }
+}
+#[cfg(all(feature = "cache", target_os = "linux"))]
+fn mapping_recipe() -> MappingRecipe {
+    MappingRecipe {
+        model: model_recipe(),
+        nodes: 0..1,
+        selected: zerogravity_core::provider::SelectedMode {
+            provider: zerogravity_core::provider::ProviderKind::Cpu,
+            mode: zerogravity_core::provider::ExecutionMode::Native,
+        },
+    }
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn model_mapping_commands_replay_original_intent_before_fresh_resolution() {
+    use std::cell::Cell;
+    let temp = Temp::new();
+    let limits = RecipeStoreLimits {
+        max_count: 3,
+        ..Default::default()
+    };
+    let store = RecipeStore::open(temp.file(), limits).unwrap();
+    let native = RevisionRef {
+        service_id: 51,
+        id: 1,
+    };
+    let calls = Cell::new(0);
+    let model = store
+        .save_model("owner", "model", native, || {
+            calls.set(calls.get() + 1);
+            Ok(model_recipe())
+        })
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+    assert_eq!(
+        store
+            .save_model("owner", "model", native, || panic!("replay resolved"))
+            .unwrap(),
+        model
+    );
+    let another_epoch = RevisionRef {
+        service_id: 52,
+        ..native
+    };
+    assert_eq!(
+        code(store.save_model("owner", "model", another_epoch, || panic!(
+            "conflict resolved"
+        ))),
+        "command_conflict"
+    );
+    assert_eq!(
+        code(store.save_mapping("owner", "model", native, || panic!("wrong kind resolved"))),
+        "command_conflict"
+    );
+    let mut invalid = recipe();
+    invalid.pipeline.clear();
+    assert_eq!(
+        code(store.save("owner", "model", invalid)),
+        "command_conflict"
+    );
+    assert_eq!(code(store.get(model)), "wrong_recipe_kind");
+    assert_eq!(code(store.get_mapping(model)), "wrong_recipe_kind");
+    assert_eq!(store.get_model(model).unwrap(), model_recipe());
+    let original = fs::read(temp.file()).unwrap();
+    assert_eq!(
+        code(
+            store.save_mapping("owner", "mapping", native, || Err(refusal(
+                422,
+                "source_unavailable",
+                "source is unavailable"
+            )))
+        ),
+        "source_unavailable"
+    );
+    assert_eq!(code(store.lookup("owner", "mapping")), "recipe_not_found");
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
+    let mut invalid = mapping_recipe();
+    invalid.nodes = 1..1;
+    assert!(
+        store
+            .save_mapping("owner", "mapping", native, || Ok(invalid))
+            .is_err()
+    );
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
+    let mapping = store
+        .save_mapping("owner", "mapping", native, || Ok(mapping_recipe()))
+        .unwrap();
+    let task = store.save("owner", "task", recipe()).unwrap();
+    assert_eq!(store.list().unwrap(), [model, mapping, task]);
+    assert_eq!(code(store.get_model(task)), "wrong_recipe_kind");
+    assert_eq!(store.get_mapping(mapping).unwrap(), mapping_recipe());
+    assert!(matches!(
+        store.get_record(mapping).unwrap(),
+        StoredRecipe::Mapping(_)
+    ));
+    assert_eq!(
+        code(store.save_model("owner", "full", native, || panic!("full store resolved"))),
+        "authoring_capacity"
+    );
+    drop(store);
+
+    let reopened = RecipeStore::open(temp.file(), limits).unwrap();
+    assert_eq!(
+        reopened
+            .save_model("owner", "model", native, || panic!(
+                "restart replay resolved"
+            ))
+            .unwrap(),
+        model
+    );
+    assert_eq!(
+        reopened
+            .save_mapping("owner", "mapping", native, || panic!(
+                "restart replay resolved"
+            ))
+            .unwrap(),
+        mapping
+    );
+    assert_eq!(reopened.lookup("owner", "mapping").unwrap(), mapping);
+    for reference in [model, mapping] {
+        let portable = serde_json::to_string(&reopened.get_record(reference).unwrap()).unwrap();
+        assert!(!portable.contains("service_id"));
+        assert!(!portable.contains("registration_id"));
+        assert!(!portable.contains("source_identity"));
+    }
+    let encoded: serde_json::Value =
+        serde_json::from_slice(&fs::read(temp.file()).unwrap()).unwrap();
+    assert_eq!(
+        encoded["entries"][0]["submitted"],
+        serde_json::to_value(native).unwrap()
+    );
+    assert!(encoded["entries"][2].get("submitted").is_none());
+}
+
+#[cfg(all(feature = "cache", target_os = "linux"))]
+#[test]
+fn mixed_recipe_bytes_and_submitted_intent_corruption_fail_closed() {
+    let temp = Temp::new();
+    let store = RecipeStore::open(temp.file(), RecipeStoreLimits::default()).unwrap();
+    let native = RevisionRef {
+        service_id: 61,
+        id: 1,
+    };
+    let first = store
+        .save_model("owner", "model", native, || Ok(model_recipe()))
+        .unwrap();
+    let task = store.save("owner", "task", recipe()).unwrap();
+    let original = fs::read(temp.file()).unwrap();
+    let bounded = RecipeStore::open(
+        temp.file(),
+        RecipeStoreLimits {
+            max_count: 64,
+            max_bytes: original.len(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        code(bounded.save_mapping("owner", "mapping", native, || Ok(mapping_recipe()))),
+        "authoring_capacity"
+    );
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
+    assert_eq!(
+        bounded
+            .save_model("owner", "model", native, || panic!(
+                "bounded replay resolved"
+            ))
+            .unwrap(),
+        first
+    );
+
+    let base: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let mut corruptions = Vec::new();
+    let mut value = base.clone();
+    value["entries"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("submitted");
+    corruptions.push(value);
+    let mut value = base.clone();
+    value["entries"][0]["submitted"]["service_id"] = 0.into();
+    corruptions.push(value);
+    let mut value = base.clone();
+    value["entries"][1]["submitted"] = serde_json::to_value(native).unwrap();
+    corruptions.push(value);
+    let mut value = base.clone();
+    value["entries"][0]["recipe"]["kind"] = "unknown".into();
+    corruptions.push(value);
+    let mut value = base.clone();
+    value["entries"][0]["recipe"]["unexpected"] = true.into();
+    corruptions.push(value);
+    let mut value = base.clone();
+    value["entries"][0]["recipe"]["value"]["index_sha256"] = "invalid".into();
+    corruptions.push(value);
+    for value in corruptions {
+        fs::write(temp.file(), serde_json::to_vec(&value).unwrap()).unwrap();
+        assert_eq!(code(store.get_record(first)), "invalid_recipe_store");
+        assert_eq!(code(store.get(task)), "invalid_recipe_store");
+        assert_eq!(
+            code(RecipeStore::open(temp.file(), RecipeStoreLimits::default())),
+            "invalid_recipe_store"
+        );
+    }
+}
