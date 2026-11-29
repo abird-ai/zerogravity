@@ -445,7 +445,7 @@ fn operation_queries_and_cancellation_cannot_access_other_native_kinds_or_servic
             .unwrap_err()
             .code
             .as_ref(),
-        "operation_scope_denied"
+        "permission_denied"
     );
     assert_eq!(
         restricted
@@ -453,7 +453,7 @@ fn operation_queries_and_cancellation_cannot_access_other_native_kinds_or_servic
             .unwrap_err()
             .code
             .as_ref(),
-        "operation_scope_denied"
+        "permission_denied"
     );
     native.wait().unwrap();
     assert!(!client.operations().get(id).unwrap().cancellation_requested);

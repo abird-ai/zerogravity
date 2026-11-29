@@ -14,7 +14,10 @@ use zerogravity::{
     authoring::{DraftRef, RevisionRef, TaskBinding, TaskDefinition, TaskEdit},
     client::{
         ModelReference,
-        adapter::{Command, Grants, Query, TaskOperationState},
+        adapter::{
+            Command, Grants, ManagementCommand, ManagementContext, ManagementOutcome, Query,
+            SettingsChange, TaskOperationState,
+        },
     },
     mcp::{RunningServer, Server},
     pipelines::{Config, ModelInstance, Pipeline, PipelineEdge, PipelineNode, ValueKind},
@@ -102,6 +105,13 @@ fn full_grants() -> Grants {
         prepare: true,
         activate: true,
         private_details: true,
+        run: true,
+        manage_models: true,
+        manage_sources: true,
+        manage_settings: true,
+        manage_listeners: true,
+        maintain_cache: true,
+        ..Grants::default()
     }
 }
 
@@ -640,31 +650,34 @@ async fn sdk_mcp_bounded_arguments_results_and_joined_host_close() {
 #[tokio::test]
 #[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
 async fn cached_cpu_mcp_preparation_activation_and_original_model_retirement() {
-    use zerogravity::{models::ModelLoadRequest, runtime::TextConfig};
     let service = Service::embedded().await.unwrap();
     let client = service.client();
     let source = std::path::PathBuf::from(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../target/models/qwen35-0.8b/model.gguf"
     ));
-    let model = client
-        .load(ModelLoadRequest::CpuText {
-            declared: vec![("mcp".into(), source)],
-            config: TextConfig {
-                max_context: 64,
-                max_output: 3,
-                host_mib: 8192,
-                ..Default::default()
+    let (remote, host) = connect(Server::from_adapter(client.restricted(full_grants()))).await;
+    let loaded = command(
+        &remote,
+        Command::Management {
+            command: ManagementCommand::LoadModel {
+                source: source.to_string_lossy().into(),
             },
-        })
-        .await
-        .unwrap();
-    let owner = client.runtime().models().resolve("mcp").unwrap();
+        },
+    )
+    .await;
+    let TaskOperationState::ManagementSucceeded(ManagementOutcome::Models(models)) =
+        terminal(&remote, loaded["value"].clone()).await
+    else {
+        panic!("MCP load should retain exact original registration");
+    };
+    assert_eq!(models.len(), 1);
+    let model = client.model(models[0].clone()).unwrap();
+    let owner = client.runtime().models().resolve(&models[0].alias).unwrap();
     let weak = std::sync::Arc::downgrade(owner.prepared());
     drop(owner);
     let input = "Continue: 1, 2, 3,";
     let baseline = model.run(input).chat(false).max_tokens(2).await.unwrap();
-    let (remote, host) = connect(Server::from_adapter(client.restricted(full_grants()))).await;
     let created = command(
         &remote,
         Command::CreateDraft {
@@ -720,7 +733,70 @@ async fn cached_cpu_mcp_preparation_activation_and_original_model_retirement() {
     assert_eq!(active.task, Some(snapshot.reference));
     assert_eq!(active.reference.generation, 1);
     let task = client.task(snapshot.reference).unwrap();
+    let accepted_run = success(&remote, "command", json!({
+        "kind":"run", "request": {
+            "target": {"kind":"task", "reference": wire(serde_json::to_value(snapshot.reference).unwrap())},
+            "input": input, "max_tokens": 2, "max_result_bytes": 65536, "chat": false
+        }
+    })).await;
+    // Disconnect without a public foreground handle; Service keeps the native receipt.
+    remote.cancel().await.unwrap();
+    host.waiting().await.unwrap();
+    let (remote, host) = connect(Server::from_adapter(client.restricted(full_grants()))).await;
+    let TaskOperationState::RunSucceeded(remote_run) =
+        terminal(&remote, accepted_run["value"].clone()).await
+    else {
+        panic!("accepted Service-owned run must survive MCP disconnect");
+    };
     let actual = task.run(input).max_tokens(2).await.unwrap();
+    assert_eq!(remote_run.text, actual.text());
+    assert_eq!(remote_run.usage, *actual.usage());
+    assert_eq!(remote_run.finish_reason, actual.finish_reason);
+    let private_denied = client.restricted(Grants {
+        observe: true,
+        run: true,
+        ..Default::default()
+    });
+    let run_id = serde_json::from_value(native(accepted_run["value"].clone())).unwrap();
+    assert_eq!(
+        private_denied
+            .query(Query::Operation { id: run_id })
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+    #[cfg(feature = "serve")]
+    {
+        let listening = command(
+            &remote,
+            Command::Management {
+                command: ManagementCommand::StartListener {
+                    reference: model.reference(),
+                    address: "127.0.0.1:0".parse().unwrap(),
+                },
+            },
+        )
+        .await;
+        let TaskOperationState::ManagementSucceeded(ManagementOutcome::Listener {
+            reference, ..
+        }) = terminal(&remote, listening["value"].clone()).await
+        else {
+            panic!("original listener")
+        };
+        assert_ne!(reference.address.port(), 0);
+        let stopped = command(
+            &remote,
+            Command::Management {
+                command: ManagementCommand::StopListener { reference },
+            },
+        )
+        .await;
+        assert!(matches!(
+            terminal(&remote, stopped["value"].clone()).await,
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Done)
+        ));
+    }
     assert_eq!(actual.text(), baseline.text());
     assert_eq!(
         baseline.usage().scope,
@@ -732,7 +808,10 @@ async fn cached_cpu_mcp_preparation_activation_and_original_model_retirement() {
     assert_eq!(actual.finish_reason, baseline.finish_reason);
     assert_eq!(
         model.reference(),
-        client.resolve("mcp").unwrap().reference()
+        client
+            .resolve(&model.reference().alias)
+            .unwrap()
+            .reference()
     );
     assert!(weak.upgrade().is_some());
     let deactivation = command(
@@ -754,11 +833,104 @@ async fn cached_cpu_mcp_preparation_activation_and_original_model_retirement() {
     )
     .await;
     drop(task);
+    let unloaded = command(
+        &remote,
+        Command::Management {
+            command: ManagementCommand::UnloadModel {
+                reference: model.reference(),
+            },
+        },
+    )
+    .await;
+    assert!(matches!(
+        terminal(&remote, unloaded["value"].clone()).await,
+        TaskOperationState::ManagementSucceeded(ManagementOutcome::Done)
+    ));
     remote.cancel().await.unwrap();
     host.waiting().await.unwrap();
-    client.unload(model.reference()).await.unwrap();
     drop(model);
     assert!(weak.upgrade().is_none(), "original prepared owner retired");
     service.shutdown().await.unwrap();
     assert!(client.inspect().unwrap().runtime.status.closed);
+}
+
+#[tokio::test]
+async fn sdk_mcp_management_schema_and_native_configuration_reconnect() {
+    let service = Service::embedded().await.unwrap();
+    let client = service.client();
+    let root = std::env::temp_dir().join(format!("zg-mcp-config-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("config.yaml");
+    std::fs::write(&path, zerogravity::configuration::INITIAL).unwrap();
+    let grants = Grants {
+        observe: true,
+        manage_settings: true,
+        ..Default::default()
+    };
+    let adapter = client
+        .restricted(grants)
+        .with_management(ManagementContext {
+            configuration: Some(
+                zerogravity::client::ConfigurationTarget::new(path.clone(), true).unwrap(),
+            ),
+            cache_root: None,
+        });
+    let (remote, host) = connect(Server::from_adapter(adapter.clone())).await;
+    let tools = remote.list_tools(None).await.unwrap();
+    let schema = &tools
+        .tools
+        .iter()
+        .find(|t| t.name == "command")
+        .unwrap()
+        .input_schema;
+    let management = schema["$defs"]["ManagementCommand"].to_string();
+    assert!(management.contains("read_settings") && management.contains("update_settings"));
+    assert!(!management.contains("load_model") && !management.contains("reclaim_cache"));
+    let denied = call(
+        &remote,
+        "command",
+        json!({"kind":"management", "command":{"kind":"load_model", "source":"private.gguf"}}),
+    )
+    .await;
+    assert_eq!(denied.is_error, Some(true));
+    let observed = command(
+        &remote,
+        Command::Management {
+            command: ManagementCommand::ReadSettings,
+        },
+    )
+    .await;
+    remote.cancel().await.unwrap();
+    host.waiting().await.unwrap();
+    let (remote, host) = connect(Server::from_adapter(adapter)).await;
+    assert!(matches!(
+        terminal(&remote, observed["value"].clone()).await,
+        TaskOperationState::ManagementSucceeded(ManagementOutcome::Settings {
+            exists: true,
+            contents: None
+        })
+    ));
+    let observed_id = serde_json::from_value(native(observed["value"].clone())).unwrap();
+    let updated = command(
+        &remote,
+        Command::Management {
+            command: ManagementCommand::UpdateSettings {
+                observed: observed_id,
+                change: SettingsChange::Set {
+                    path: "ui.theme".into(),
+                    yaml: "dark".into(),
+                },
+            },
+        },
+    )
+    .await;
+    assert!(matches!(
+        terminal(&remote, updated["value"].clone()).await,
+        TaskOperationState::ManagementSucceeded(ManagementOutcome::Settings { .. })
+    ));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("dark"));
+    remote.cancel().await.unwrap();
+    host.waiting().await.unwrap();
+    service.shutdown().await.unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }

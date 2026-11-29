@@ -19,7 +19,7 @@ pub use activations::{
     ActivationStatus,
 };
 pub(crate) mod collector;
-mod operations;
+pub(crate) mod operations;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 pub(crate) mod preparations;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
@@ -50,7 +50,7 @@ pub(crate) struct Shared {
     pub(crate) runtime: Runtime,
     admission: Mutex<Admission>,
     pub(crate) collector: collector::Handle,
-    pub(crate) operations: operations::Registry,
+    pub(crate) operations: Arc<operations::Registry>,
     pub(crate) authoring: crate::authoring::Registry,
     pub(crate) tasks: tasks::PreparedTasks,
     pub(crate) recipes: Option<crate::authoring::RecipeStore>,
@@ -143,7 +143,7 @@ impl ServiceBuilder {
                 sender,
             }),
             collector: collector_handle,
-            operations: operations::Registry::new(id, retention),
+            operations: Arc::new(operations::Registry::new(id, retention)),
             authoring,
             tasks: tasks::PreparedTasks::new(self.authoring),
             recipes,

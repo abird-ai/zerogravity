@@ -1,5 +1,5 @@
 //! Schemas reuse the native request DTOs; only exact integer representation differs.
-use crate::client::adapter::{Command, Grants, Query};
+use crate::client::adapter::{Command, Grants, ManagementCommand, Query};
 use serde::{Serialize, Serializer, ser};
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
@@ -39,13 +39,17 @@ pub(super) fn query(grants: Grants) -> JsonObject {
     })
 }
 pub(super) fn command(grants: Grants) -> JsonObject {
-    scoped(command_native(), |kind| match kind {
+    let mut schema = scoped(command_native(), |kind| match kind {
+        "run" => grants.run,
+        "management" => has_management(grants),
         "activate_task"
         | "deactivate_task"
         | "activate_task_keyed"
         | "deactivate_task_keyed"
         | "reconcile_activation" => grants.activate,
-        "cancel_operation" => grants.prepare || grants.activate,
+        "cancel_operation" => {
+            grants.prepare || grants.activate || grants.run || has_management(grants)
+        }
         "prepare_mapping"
         | "prepare_mapping_keyed"
         | "reconcile_preparation"
@@ -53,7 +57,31 @@ pub(super) fn command(grants: Grants) -> JsonObject {
         | "prepare_task"
         | "forget_task" => grants.prepare,
         _ => grants.author,
-    })
+    });
+    if let Some(definition) = schema
+        .get_mut("$defs")
+        .and_then(|defs| defs.get_mut("ManagementCommand"))
+    {
+        for keyword in ["oneOf", "anyOf"] {
+            if let Some(variants) = definition.get_mut(keyword).and_then(Value::as_array_mut) {
+                variants.retain(|variant| {
+                    kind(variant).is_some_and(|kind| ManagementCommand::kind_allowed(kind, grants))
+                });
+                if variants.is_empty() {
+                    *definition = Value::Bool(false);
+                }
+                break;
+            }
+        }
+    }
+    schema
+}
+pub(super) fn has_management(grants: Grants) -> bool {
+    grants.manage_models
+        || grants.manage_sources
+        || grants.manage_settings
+        || (grants.manage_listeners && cfg!(feature = "serve"))
+        || (grants.maintain_cache && cfg!(all(feature = "cache", target_os = "linux")))
 }
 
 fn scoped(native: &Value, allowed: impl Fn(&str) -> bool) -> JsonObject {
@@ -480,6 +508,48 @@ mod tests {
             .iter()
             .filter_map(kind)
             .collect()
+    }
+    #[test]
+    fn discovery_omits_unavailable_domains_and_never_emits_an_empty_union() {
+        for grants in [
+            Grants {
+                author: true,
+                ..Default::default()
+            },
+            Grants {
+                manage_listeners: true,
+                ..Default::default()
+            },
+            Grants {
+                maintain_cache: true,
+                ..Default::default()
+            },
+        ] {
+            let schema = command(grants);
+            let definition = &schema["$defs"]["ManagementCommand"];
+            for keyword in ["oneOf", "anyOf"] {
+                assert!(
+                    definition
+                        .get(keyword)
+                        .and_then(Value::as_array)
+                        .is_none_or(|variants| !variants.is_empty())
+                );
+            }
+        }
+        assert_eq!(
+            has_management(Grants {
+                manage_listeners: true,
+                ..Default::default()
+            }),
+            cfg!(feature = "serve")
+        );
+        assert_eq!(
+            has_management(Grants {
+                maintain_cache: true,
+                ..Default::default()
+            }),
+            cfg!(all(feature = "cache", target_os = "linux"))
+        );
     }
     #[test]
     fn discovery_reuses_native_nested_types_and_scopes_permissions() {

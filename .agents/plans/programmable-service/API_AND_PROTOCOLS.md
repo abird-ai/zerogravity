@@ -51,23 +51,26 @@ original native plan/resource charges remain in their existing owners.
 
 `zg.restricted(client::adapter::Grants)` creates an owned adapter-facing view.
 Version-1 `Query`/`Command` enums and typed results use the same native methods,
-with observation, authoring, preparation, activation and private-detail grants fixed by the
-trusted embedder. Full recipe inspection needs private-detail access; safe
+with observation, authoring, preparation, activation, run, domain-management,
+online-source and private-detail grants fixed by the trusted embedder. Full recipe inspection needs private-detail access; safe
 preparation facts and errors do not. These grants are service-wide, not tenant
 identity isolation. The view exposes no native Client/runtime or execution handle.
 An ordinary preparation command returns an accepted OperationId; dropping its wait
 does not cancel preparation. Explicit keyed CPU preparation returns durable attempt
-facts, as described below. Operation queries cover task preparation, supported mapping preparation and
-binding activation/deactivation. Cancellation requires the matching preparation
-or activation grant.
+facts, as described below. Operation queries cover task preparation, supported
+mapping preparation, binding activation/deactivation, supported management and
+background runs. Observation/cancellation requires the grant matching the
+original operation kind; inference text additionally requires private-detail access.
 
 Capabilities report actual limits and keep the general command surface
 `Ephemeral` with `command_deduplication: false`. Drafts, revisions, live preparations
 and ordinary managed outcomes remain process-local; callers discard those references
 across host restarts. Explicit recipe saves, keyed CPU preparation and keyed task activation/deactivation
 advertise their own durable capabilities; retained records do not recreate live references.
-Full MCP transport, adapter inference, broader program/resource commands and
-durable physical command/epoch reconciliation remain later work.
+The SDK-hosted MCP transport and bounded adapter inference are implemented.
+Explicit acquisition preview/pull, authorized resources/notifications/HTTP,
+native attachment, broader unsupported program/resource commands and durable
+physical command/epoch reconciliation remain later work.
 
 Task results contain the exact TaskReference and final model registration.
 Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
@@ -761,8 +764,9 @@ Native settings/discovery require an explicit `ConfigurationTarget`; no selected
 CLI document or local-root grant is silently inherited. Configuration snapshots
 carry the original observed bytes. Updates and source replacements use the
 original optimistic atomic `ConfigFile` publication and return the exact bytes
-published, even if an external writer changes the file afterward. Restricted
-frontend checks remain in their adapters until the F2 grants contract migrates.
+published, even if an external writer changes the file afterward. The restricted
+adapter additionally enforces immutable grants and preserves the previously
+authorized Local source scopes for both source replacement and settings edits.
 
 ### 3.2 Run, stream and cancellation
 
@@ -1181,7 +1185,8 @@ The optional `mcp` feature implements `Server::new(Client)`,
 `Server::from_adapter(AdapterClient)`, `serve(read, write)` and `serve_stdio()`
 using official rmcp 3.12. `new` grants observation only. A trusted application
 supplies an explicitly restricted/scoped Client to enable authoring, preparation,
-activation or private details. Requests cannot change their grants or scope.
+activation, bounded inference, model/source/settings/listener/cache management or
+private details. Requests cannot change their grants or scope.
 The host uses the caller's Tokio runtime and advertises only MCP 2026-07-28;
 rmcp owns protocol discovery, version handling and standard newline framing.
 
@@ -1210,9 +1215,47 @@ numeric values remain numbers. Native Rust/serde persistence formats are unchang
 The current projection includes supported task/model/mapping authoring and
 inspection, preparation, activation/durable publication, recipe records, operation
 get/cancel/results, resource observations and bounded control pages. Trusted
-native code still supplies original imported programs and loaded model owners.
-General model/source/listener/settings/run adapters and MCP resources/subscriptions
-remain additional consumers. The host does not advertise them before they exist.
+native code still supplies original imported programs.
+
+`Query::Models`/`Model` expose bounded exact registrations; `Query::Listener`
+reports the original listener. `Command::Management` uses the same typed native
+`ManagementCommand` for existing-byte model load/unload, source read/browse/replace,
+settings read/update, loopback listener start/stop and cache inspect/verify/alias/
+reclaim. Domain grants are independent, default denied and checked again by the
+native adapter, including operation lookup/cancellation. A trusted embedder supplies
+fixed configuration/cache roots with `AdapterClient::with_management`; requests do
+not select those roots. Local model inputs refer to the Service host and pass the
+original native source/fit checks; loading never acquires missing bytes.
+
+Settings/source edits address an observed retained OperationId. The original native
+snapshot supplies exact path/bytes, preserving optimistic staleness and target
+checks. Restricted source edits preserve existing Local scopes and cannot add
+filesystem roots, including through the settings editor. Trusted native configuration
+owns new local-root authorization. Configuration contents, source scopes/locators and
+completed run text are private details. Source remote browsing additionally requires online_sources;
+metadata discovery is not a download or execution permit. Management pages/source
+lists are bounded to 64 entries, text fields to 16 KiB and encoded metadata to
+256 KiB. Oversized metadata refuses without silently dropping entries.
+
+`Command::Run { request: RunRequest }` accepts an exact model or prepared-task
+reference, explicit input/token/result limits and framing. It returns the original
+OperationId. `RunBuilder::start_background` submits on the existing native result
+collector and retains its terminal through the Service's original operation
+registry, separately from the serialized management worker. Limits are 1 MiB input,
+1 MiB result and 65,536 requested tokens; actual model/context/resource limits can
+refuse earlier. Native execution and full-result retention never silently truncate.
+Result text requires run plus private_details; final-stage usage remains truthful.
+
+No protocol disconnect owns an accepted background run. Explicit operation cancel
+wakes the original collector; Service shutdown preserves valid reserved slots and
+cancels/drains accepted receipts before retained terminal publication. Loss of the
+collector does not establish physical completion. These ordinary operations are
+ephemeral with the original bounded TTL/count/byte retention; they have no durable
+command-key replay or restart guarantee. Do not blindly resubmit an accepted effect
+after losing its receipt.
+
+Explicit acquisition preview/pull, MCP resources/subscriptions and HTTP remain
+additional consumers. They are not advertised as implemented by this projection.
 
 `RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
 adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;
@@ -1221,7 +1264,8 @@ and structured results are bounded to 4 MiB; frame limits include protocol overh
 and text fallback. Sixteen pending requests bound dispatch. Cancellation without a response retains
 its slot and prevents ID reuse until connection closure; reconnecting clears those
 unresolved protocol slots without cancelling native work. Stalled writes/close have a
-five-second deadline; negotiation has a fifteen-second deadline. Limits are public
+five-second deadline, including SDK error writes performed inside receive; idle
+reads remain unbounded by that write deadline. Negotiation has a fifteen-second deadline. Limits are public
 constants, not inference or physical-memory admission guarantees.
 
 The same Server can accept an attached Client once M2 implements it. HTTP hosting,
@@ -1251,7 +1295,7 @@ Official [current core](https://modelcontextprotocol.io/specification/2026-07-28
 - [stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) carries newline-delimited JSON-RPC; stdout is protocol-only. [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) uses POST with JSON or request-scoped SSE. This revision has no MCP protocol session, standalone GET event stream or Last-Event-ID replay. Native /events is a separate protocol.
 - Use supported core subscription notifications as invalidation hints. Detailed raw observation/replay remains the native contract. [Tasks and Events](https://modelcontextprotocol.io/extensions/overview) are optional Beta extensions, explicitly enabled and capability-checked; neither gates ordinary operations.
 - Long work always supports a normal tool result carrying OperationId plus get/cancel tools. Optional [Tasks](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks) maps that same durably accepted work, without another scheduler/store. Never return a Tasks result to a request lacking support.
-- Current HTTP stream closure cancels its MCP request; stdio uses cancellation notifications. Stop request-local output, preserve already accepted service-owned work, and reconcile a lost acceptance receipt by CommandKey. Explicit operation cancellation remains separate.
+- Current HTTP stream closure cancels its MCP request; stdio uses cancellation notifications. Stop request-local output and preserve already accepted service-owned work. Reconcile a lost acceptance receipt by the original CommandKey only when that capability advertises durable command continuity. Ordinary management/background operations are ephemeral: inspect retained operation/native state and avoid blind resubmission; a disconnected caller may not recover a lost OperationId. Explicit operation cancellation remains separate.
 - [Tool failures](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) use structured domain results with isError; malformed/unknown protocol requests use protocol errors. Native codes and authorized context remain available.
 - Service grants are authoritative. MCP HTTP validates Origin and uses its supported [authorization contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/index); a native local credential is not automatically interoperable MCP HTTP authorization. stdio follows host process credential policy.
 

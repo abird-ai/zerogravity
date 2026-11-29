@@ -1,4 +1,4 @@
-//! Optional SDK-hosted MCP projection of the restricted native authoring API.
+//! Optional SDK-hosted MCP projection of the restricted native Service API.
 //!
 //! The host supplies a Tokio runtime and owns the [`crate::Service`] lifetime.
 //! [`Server::new`] grants observation only. To authorize mutations, construct an
@@ -46,7 +46,9 @@
 //! deadline. Successful requests have no session byte or request-count lifetime
 //! limit. stdout is reserved for MCP with stdio.
 //!
-//! This module exposes no HTTP listener, authorization protocol, inference tool,
+//! Bounded runs and management commands reuse the original Service owners and
+//! retained operation results. Result text requires the private-detail grant.
+//! This module exposes no MCP HTTP listener, transport authorization protocol,
 //! MCP Tasks, subscriptions or additional scheduler/store.
 
 mod schema;
@@ -240,9 +242,14 @@ fn tools(grants: Grants) -> Vec<Tool> {
         tools.push(Tool::new("query", "Read supported native authoring, operation, resource and observation views. Use the tagged native query schema.", schema::query(grants))
             .annotate(ToolAnnotations::new().read_only(true).open_world(false)));
     }
-    if grants.author || grants.prepare || grants.activate {
-        tools.push(Tool::new("command", "Submit a supported native authoring, preparation, activation or cancellation command. Accepted operations remain Service-owned.", schema::command(grants))
-            .annotate(ToolAnnotations::new().read_only(false).open_world(false)));
+    if grants.author
+        || grants.prepare
+        || grants.activate
+        || grants.run
+        || schema::has_management(grants)
+    {
+        tools.push(Tool::new("command", "Submit an authorized native authoring, management, bounded inference or cancellation command. Accepted operations remain Service-owned. Inputs refer to the Service host.", schema::command(grants))
+            .annotate(ToolAnnotations::new().read_only(false).open_world(grants.online_sources)));
     }
     tools
 }

@@ -8,6 +8,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    task::Waker,
     time::{Duration, Instant},
 };
 
@@ -31,6 +32,7 @@ impl OperationId {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationKind {
+    Run,
     PrepareTask,
     ActivateTask,
     DeactivateTask,
@@ -54,6 +56,7 @@ pub enum OperationKind {
 /// Native terminal payloads contain only owned metadata and exact references.
 #[derive(Clone, Debug)]
 pub enum RetainedValue {
+    Run(Arc<crate::client::RunResult>),
     Done,
     Task(crate::client::TaskSnapshot),
     TaskBinding(crate::client::TaskBindingSnapshot),
@@ -84,6 +87,7 @@ pub enum RetainedValue {
 impl RetainedValue {
     fn accounted_bytes(&self) -> usize {
         let payload = match self {
+            Self::Run(result) => result.accounted_bytes(),
             Self::Done | Self::Serving(_) => 0,
             Self::TaskBinding(binding) => binding.reference.name.capacity(),
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
@@ -229,6 +233,7 @@ impl OperationRetention {
 struct Record {
     snapshot: OperationSnapshot,
     cancel: Arc<AtomicBool>,
+    wake: Option<Waker>,
     bytes: usize,
 }
 const RECORD_BYTES: usize = size_of::<Record>() + 2 * size_of::<usize>();
@@ -308,6 +313,7 @@ impl Registry {
                 state: OperationState::Queued,
             },
             cancel,
+            wake: None,
             bytes: RECORD_BYTES,
         });
         records.bytes = records.bytes.saturating_add(RECORD_BYTES);
@@ -369,6 +375,7 @@ impl Registry {
             .iter_mut()
             .find(|record| record.snapshot.id == id)
             .expect("active record retained");
+        record.wake = None;
         record.snapshot.completed_at = Some(now);
         record.snapshot.cancellation_requested = record.cancel.load(Ordering::Acquire);
         if fits {
@@ -455,7 +462,33 @@ impl Registry {
         }
         record.cancel.store(true, Ordering::Release);
         record.snapshot.cancellation_requested = true;
+        let wake = record.wake.clone();
+        drop(records);
+        if let Some(wake) = wake {
+            wake.wake();
+        }
         Ok(CancelStatus::Requested)
+    }
+    /// A collector shares the original cancellation flag and receives prompt wakeups.
+    pub(crate) fn set_cancel_waker(&self, id: OperationId, wake: Waker) {
+        let mut records = self.records.lock().unwrap_or_else(|e| e.into_inner());
+        let cancelled = if let Some(record) = records
+            .entries
+            .iter_mut()
+            .find(|record| record.snapshot.id == id)
+        {
+            if record.snapshot.completed_at.is_some() {
+                return;
+            }
+            record.wake = Some(wake.clone());
+            record.cancel.load(Ordering::Acquire)
+        } else {
+            false
+        };
+        drop(records);
+        if cancelled {
+            wake.wake();
+        }
     }
     fn check_scope(&self, id: OperationId) -> Result<()> {
         if id.service != self.service {

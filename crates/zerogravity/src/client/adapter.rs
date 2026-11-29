@@ -41,6 +41,17 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+mod management;
+pub use management::{
+    ListenerReference, ListenerView, MAX_MANAGEMENT_METADATA_BYTES, MAX_MANAGEMENT_PAGE,
+    MAX_MANAGEMENT_TEXT_BYTES, ManagementCommand, ManagementContext, ManagementOutcome, ModelPage,
+    ModelView, ReclaimView, SettingsChange, SourceBrowseRequest, SourceDefinition, SourceEntry,
+    SourceKind,
+};
+mod inference;
+pub use inference::{
+    MAX_RUN_INPUT_BYTES, MAX_RUN_RESULT_BYTES, MAX_RUN_TOKENS, RunOutput, RunRequest, RunTarget,
+};
 
 /// Service-wide permissions, fixed when the trusted Client creates a view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +64,20 @@ pub struct Grants {
     #[serde(default)]
     pub activate: bool,
     pub private_details: bool,
+    #[serde(default)]
+    pub run: bool,
+    #[serde(default)]
+    pub manage_models: bool,
+    #[serde(default)]
+    pub manage_sources: bool,
+    #[serde(default)]
+    pub online_sources: bool,
+    #[serde(default)]
+    pub manage_settings: bool,
+    #[serde(default)]
+    pub manage_listeners: bool,
+    #[serde(default)]
+    pub maintain_cache: bool,
 }
 
 /// No native Client, runtime or execution handle is exposed by this view.
@@ -61,6 +86,7 @@ pub struct AdapterClient {
     client: Client,
     grants: Grants,
     command_scope: String,
+    management: ManagementContext,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +125,15 @@ pub struct Capabilities {
     /// Validated envelope/source/extent/SHA256 facts from trusted native imports.
     /// Does not promise finite-value/fingerprint validation, restore or task continuation.
     pub checkpoint_inspection: bool,
+    pub bounded_run: bool,
+    pub run_max_input_bytes: usize,
+    pub run_max_result_bytes: usize,
+    pub run_max_tokens: usize,
+    pub management_commands: Vec<String>,
+    pub management_max_page: usize,
+    pub management_max_metadata_bytes: usize,
+    pub configuration_available: bool,
+    pub cache_context_available: bool,
 }
 
 /// Safe metadata from an immutable imported recording, independent of preparation support.
@@ -242,6 +277,15 @@ pub enum DurableCommand {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum Query {
+    Models {
+        after: Option<u64>,
+        limit: usize,
+    },
+    Model {
+        reference: super::ModelReference,
+    },
+    #[cfg(feature = "serve")]
+    Listener {},
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
         reference: DraftRef,
@@ -382,6 +426,10 @@ pub enum Query {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum QueryResult {
+    Models(ModelPage),
+    Model(ModelView),
+    #[cfg(feature = "serve")]
+    Listener(ListenerView),
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
         reference: DraftRef,
@@ -472,6 +520,12 @@ pub enum QueryResult {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum Command {
+    Management {
+        command: ManagementCommand,
+    },
+    Run {
+        request: RunRequest,
+    },
     #[cfg(all(feature = "cache", target_os = "linux"))]
     CreateMappingDraft {
         definition: MappingDefinition,
@@ -629,6 +683,8 @@ pub enum TaskOperationState {
     Running,
     Succeeded(TaskSnapshot),
     BindingSucceeded(TaskBindingSnapshot),
+    ManagementSucceeded(ManagementOutcome),
+    RunSucceeded(RunOutput),
     #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     RegionSucceeded(RegionSnapshot),
     Failed(ErrorInfo),
@@ -669,6 +725,7 @@ impl AdapterClient {
             client,
             grants,
             command_scope,
+            management: ManagementContext::default(),
         }
     }
     pub fn grants(&self) -> Grants {
@@ -780,6 +837,39 @@ impl AdapterClient {
                     feature = "model-qwen35",
                     feature = "state-checkpoint"
                 )),
+                bounded_run: self.grants.run,
+                run_max_input_bytes: MAX_RUN_INPUT_BYTES,
+                run_max_result_bytes: MAX_RUN_RESULT_BYTES,
+                run_max_tokens: MAX_RUN_TOKENS,
+                management_commands: [
+                    "load_model",
+                    "unload_model",
+                    "read_sources",
+                    "browse_sources",
+                    "replace_sources",
+                    "read_settings",
+                    "update_settings",
+                    #[cfg(feature = "serve")]
+                    "start_listener",
+                    #[cfg(feature = "serve")]
+                    "stop_listener",
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    "inspect_cache",
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    "verify_cache",
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    "alias_cache",
+                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    "reclaim_cache",
+                ]
+                .into_iter()
+                .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
+                .map(str::to_owned)
+                .collect(),
+                management_max_page: management::MAX_MANAGEMENT_PAGE,
+                management_max_metadata_bytes: management::MAX_MANAGEMENT_METADATA_BYTES,
+                configuration_available: self.management.configuration.is_some(),
+                cache_context_available: self.management.cache_root.is_some(),
                 observations: ObservationCapabilities {
                     stream: ObservationStream::ControlInvalidations,
                     retained_events: OBSERVATION_CAPACITY,
@@ -805,6 +895,12 @@ impl AdapterClient {
         }
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            Query::Models { after, limit } => {
+                self.models_page(after, limit).map(QueryResult::Models)
+            }
+            Query::Model { reference } => self.inspect_model(reference).map(QueryResult::Model),
+            #[cfg(feature = "serve")]
+            Query::Listener {} => self.listener_view().map(QueryResult::Listener),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Query::ModelDraft { reference } => self
                 .client
@@ -1106,9 +1202,9 @@ impl AdapterClient {
             | Command::ActivateTaskKeyed { .. }
             | Command::DeactivateTaskKeyed { .. }
             | Command::ReconcileActivation { .. } => self.require(self.grants.activate)?,
-            Command::CancelOperation { .. } => {
-                self.require(self.grants.prepare || self.grants.activate)?
-            }
+            Command::CancelOperation { .. } => {}
+            Command::Management { command } => self.require(command.is_allowed(self.grants))?,
+            Command::Run { .. } => self.require(self.grants.run)?,
             #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
             Command::PrepareMapping { .. }
             | Command::PrepareMappingKeyed { .. }
@@ -1121,6 +1217,8 @@ impl AdapterClient {
         }
         let drafts = self.client.drafts();
         let result = match command {
+            Command::Management { command } => return self.management_command(command),
+            Command::Run { request } => return self.run_request(request),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Command::CreateMappingDraft { definition } => self
                 .client
@@ -1315,12 +1413,7 @@ impl AdapterClient {
                 .map(CommandResult::Activation),
             Command::CancelOperation { id } => {
                 let snapshot = self.require_task_operation(id)?;
-                self.require(match snapshot.kind {
-                    OperationKind::ActivateTask | OperationKind::DeactivateTask => {
-                        self.grants.activate
-                    }
-                    _ => self.grants.prepare,
-                })?;
+                self.require(self.operation_mutation_allowed(snapshot.kind))?;
                 return self
                     .client
                     .operations()
@@ -1370,12 +1463,31 @@ impl AdapterClient {
             None,
         ))
     }
+    fn operation_mutation_allowed(&self, kind: OperationKind) -> bool {
+        if let Some(allowed) = self.management_permission(kind) {
+            return allowed;
+        }
+        match kind {
+            OperationKind::Run => self.grants.run,
+            OperationKind::ActivateTask | OperationKind::DeactivateTask => self.grants.activate,
+            OperationKind::PrepareTask | OperationKind::PrepareMapping => self.grants.prepare,
+            _ => false,
+        }
+    }
     fn require_task_operation(&self, id: OperationId) -> Result<crate::service::OperationSnapshot> {
         let snapshot = self
             .client
             .operations()
             .get(id)
             .map_err(|error| self.error(error, Some(id)))?;
+        if let Some(allowed) = self.management_permission(snapshot.kind) {
+            self.require(allowed)?;
+            return Ok(snapshot);
+        }
+        if snapshot.kind == OperationKind::Run {
+            self.require(self.grants.run)?;
+            return Ok(snapshot);
+        }
         if !matches!(
             snapshot.kind,
             OperationKind::PrepareTask
@@ -1387,7 +1499,7 @@ impl AdapterClient {
                 ServiceError::new(
                     403,
                     "operation_scope_denied",
-                    "this adapter only exposes task preparation and activation operations",
+                    "this adapter does not expose this operation kind",
                 )
                 .into(),
                 Some(id),
@@ -1409,7 +1521,19 @@ impl AdapterClient {
                 Ok(RetainedValue::Region(region)) => {
                     TaskOperationState::RegionSucceeded(region.clone())
                 }
-                Ok(_) => {
+                Ok(RetainedValue::Run(result)) => {
+                    self.require(self.grants.run && self.grants.private_details)?;
+                    TaskOperationState::RunSucceeded(RunOutput::from(result.as_ref()))
+                }
+                Ok(value) => {
+                    if let Some(outcome) = self.management_outcome(value)? {
+                        return Ok(TaskOperation {
+                            id,
+                            durability: Durability::Ephemeral,
+                            cancellation_requested: snapshot.cancellation_requested,
+                            state: TaskOperationState::ManagementSucceeded(outcome),
+                        });
+                    }
                     return Err(self.error(
                         ServiceError::new(
                             500,

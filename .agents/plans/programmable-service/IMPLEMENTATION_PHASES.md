@@ -323,7 +323,10 @@ An outward MCP crate is an alternative if dependency size/build isolation justif
 
 Current optional `mcp` hosting API for the restricted native authoring/control
 surface; `Server::new` is observation-only and `from_adapter` preserves explicit
-grants. Model/source/listener/settings/run projections remain additional M1 work:
+grants. The operational M1 continuation now projects supported model/source/
+listener/settings/cache management and bounded Service-owned inference. Explicit
+acquisition, MCP resources/notifications/HTTP and M2 attachment remain separate.
+The hosting API remains:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;

@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. Initial SDK-hosted MCP projects the existing restricted native contracts; remaining M1 adapters and M2 attachment stay open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management and bounded Service-owned inference; acquisition, resources/notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -637,7 +637,7 @@ above accept the bounded common PS-F1/F2/F3 exit. Ready backend, adapter and
 capability lanes can proceed independently. Generalized continuation, submitted
 GPU recovery and live policy transitions remain with their actual consumers.
 
-### SDK-hosted MCP over the native restricted Client — this implementation commit
+### `b262daba` — SDK-hosted MCP over the native restricted Client
 
 - [x] Add optional `mcp` with official rmcp 3.12 and minimal stdio/byte-stream
   features. `Server::new(Client)` is observation-only; `from_adapter` uses the
@@ -668,6 +668,63 @@ This accepts the existing restricted native surface only. General model/source/
 listener/settings/run adapters, MCP HTTP authorization/resources/subscriptions and
 native attachment remain with their concrete M1/M2 consumers. No new mathematical,
 backend, source, StateRoot or physical resource path is introduced.
+
+
+### Operational MCP and recovered transport/collector boundaries — this implementation commit
+
+- [x] Recover the precise next live PS-M item after `b262daba`; no interrupted
+  implementation bytes existed beyond unrelated preserved workspace changes.
+- [x] Bound the writer below rmcp so SDK-generated error replies from receive
+  have the same five-second stall deadline; idle reads do not acquire a timeout.
+- [x] Add typed model inventory/inspection and native existing-byte load/unload,
+  source read/browse/replace, validated settings read/update, exact loopback
+  listener start/stop and cache inspect/verify/alias/reclaim. Keep roots in a
+  trusted fixed ManagementContext; preserve source authentication, original
+  loaded registrations, cache references and all native resource/refusal rules.
+- [x] Add default-denied domain grants and scope native operation observation
+  and cancellation to the original operation kind. Exact prior retained config
+  snapshots protect settings/source edits; both edit paths reject new Local
+  filesystem scopes. Private config, paths and run text require private_details.
+  No new downloads or remote listener authorization.
+- [x] Add `RunBuilder::start_background` over the existing bounded collector and
+  operation registry; no management worker occupancy or separate run store.
+  Bound native adapter input/result/tokens. Disconnect preserves accepted work;
+  explicit cancellation wakes the original collector and does not invent terminal
+  completion. Retain original native text/usage and final-stage scope.
+- [x] Preserve valid collector reservations across graceful shutdown. Accepted
+  original receipts enqueue, cancel and drain before retained terminal publication;
+  invalidated worker-loss reservations explicitly report unknown completion.
+- [x] Extend generated MCP schemas and capability discovery from the same native
+  DTOs, including nested permission/compiled-feature filtering and exact
+  full-width integers. Empty unavailable schema unions are never advertised.
+- [x] Pass 132 focused CPU/native/schema library tests (six explicit skips),
+  three actual rmcp integration scenarios in both CPU and minimal feature
+  configurations, and strict minimal-MCP Clippy. Final authorization/schema
+  corrections pass all five management and seven minimal schema tests.
+- [x] Qualify the actual existing cached Qwen 0.8B lifecycle in 51.69 s: MCP load,
+  prepare/activate, accepted background run, disconnect/reconnect to exact native
+  text/usage/finish, loopback listener start/stop, task retirement and MCP unload.
+  Later source-root/schema and exhaustive-test-match corrections leave that
+  exercised physical path unchanged; reuse this applicable original-owner evidence.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (610.81 s): 2,840 Rust test executions, zero failures and 123 explicit skips
+  across 339 suites. Strict Clippy, feature boundaries, portable release CLI,
+  actual TUI/Web, operational logs, installer and script checks pass. Full
+  stdout/stderr, semantic outcomes and joined completion were inspected.
+
+Earlier probes are separate evidence: the initial minimal-MCP all-library run
+found an obsolete grant assertion (fixed) and an unchanged CPU-dependent fixture
+outside that minimal gate scope. A plain child netns failed before testing; the
+nested user/net wrapper preserves required isolation. One gate was stopped for
+the source-root/schema corrections. Their stale-write test was corrected to make
+a real edit, and the later full gate exposed one exhaustive test match (fixed).
+Only the complete final gate above establishes assembled acceptance.
+
+This completes the operational native projection on its tested scope. Explicit
+acquisition preview/pull, MCP resources/notifications/HTTP, M2 attachment, live
+policy/tiers and new backend/model capabilities remain separate real consumers.
+Only ordinary retained ephemeral results are added; background runs and new
+management commands have no durable command-key/restart/exactly-once guarantee.
 
 ## Uncommitted
 
@@ -835,9 +892,15 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] M1: expose current restricted native capabilities, task/model/mapping
   authoring and inspection, task activation/durability, resource observations,
   operation get/cancel/results and bounded control pages with original grants.
-- [ ] M1: extend the owned native adapter to actual model/source/listener/settings/
-  maintenance and bounded run operations, then project them through MCP. Live
-  policy and missing memory/tier capabilities retain their actual consumers.
+- [x] M1: extend the owned native adapter to existing-byte model load/unload,
+  bounded model inventory, source discovery/configuration, settings, loopback
+  listeners, cache maintenance and bounded Service-owned inference through MCP.
+  Fixed grants and original owners remain authoritative; acceptance is recorded
+  in the completed operational MCP section above.
+- [ ] M1: project explicit acquisition preview/pull and other remaining native
+  management capabilities with their actual consent, payload-hold, source and
+  retention contracts. No new download follows from model load or discovery.
+  Live policy and missing memory/tier capabilities retain their actual consumers.
 - [ ] M1: add authorized MCP resources and supported notifications/HTTP hosting
   with their actual access/lifetime contracts; stdio needs no HTTP auth framework.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native

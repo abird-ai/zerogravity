@@ -93,6 +93,8 @@ fn cached_model_mapping_region_lifecycle() -> TestResult {
         prepare: true,
         activate: false,
         private_details: false,
+
+        ..Grants::default()
     });
 
     let inspector = client.restricted(Grants {

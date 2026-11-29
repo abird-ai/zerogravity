@@ -102,6 +102,60 @@ impl<R: AsyncRead + Unpin> AsyncRead for BoundedRead<R> {
     }
 }
 
+// rmcp can write protocol errors from receive(), bypassing Transport::send.
+// Keep stalled IO bounded at the writer without imposing an idle-read deadline.
+struct BoundedWrite<W> {
+    write: W,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
+    state: Arc<State>,
+}
+impl<W> BoundedWrite<W> {
+    fn poll_result<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match result {
+            Poll::Ready(result) => {
+                self.deadline = None;
+                if let Err(error) = &result {
+                    self.state.io_error(error);
+                }
+                Poll::Ready(result)
+            }
+            Poll::Pending => {
+                let deadline = self
+                    .deadline
+                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_TIMEOUT)));
+                if deadline.as_mut().poll(cx).is_pending() {
+                    return Poll::Pending;
+                }
+                let error = io::Error::new(io::ErrorKind::TimedOut, "MCP output stalled");
+                self.state.io_error(&error);
+                Poll::Ready(Err(error))
+            }
+        }
+    }
+}
+impl<W: AsyncWrite + Unpin> AsyncWrite for BoundedWrite<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.write).poll_write(cx, bytes);
+        self.poll_result(cx, result)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.write).poll_flush(cx);
+        self.poll_result(cx, result)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = Pin::new(&mut self.write).poll_shutdown(cx);
+        self.poll_result(cx, result)
+    }
+}
+
 /// Measure serialization without allocating an unbounded output buffer.
 pub(super) fn fits<T: Serialize>(value: &T, limit: usize) -> bool {
     struct Budget(usize);
@@ -120,8 +174,8 @@ pub(super) fn fits<T: Serialize>(value: &T, limit: usize) -> bool {
     serde_json::to_writer(Budget(limit), value).is_ok()
 }
 
-pub(super) struct BoundedTransport<R: AsyncRead + Unpin, W: AsyncWrite> {
-    inner: AsyncRwTransport<RoleServer, BoundedRead<R>, W>,
+pub(super) struct BoundedTransport<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> {
+    inner: AsyncRwTransport<RoleServer, BoundedRead<R>, BoundedWrite<W>>,
     state: Arc<State>,
 }
 impl<R, W> BoundedTransport<R, W>
@@ -137,7 +191,11 @@ where
                     line_bytes: 0,
                     state: state.clone(),
                 },
-                write,
+                BoundedWrite {
+                    write,
+                    deadline: None,
+                    state: state.clone(),
+                },
             ),
             state,
         }
@@ -240,5 +298,107 @@ where
             self.state.io_error(error);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncWriteExt;
+
+    #[derive(Clone, Copy)]
+    enum Stall {
+        Write,
+        Flush,
+        Shutdown,
+    }
+    struct StalledWriter(Stall);
+    impl AsyncWrite for StalledWriter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if matches!(self.0, Stall::Write) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(bytes.len()))
+            }
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if matches!(self.0, Stall::Flush) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if matches!(self.0, Stall::Shutdown) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+
+    async fn internal_error_stall(stall: Stall) {
+        let state = Arc::new(State::default());
+        // Valid JSON with an invalid MCP shape causes rmcp to reply in receive().
+        let mut transport =
+            BoundedTransport::new(&b"{}\n"[..], StalledWriter(stall), state.clone());
+        assert!(
+            tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(1), transport.receive())
+                .await
+                .expect("internal protocol-error write deadline")
+                .is_none()
+        );
+        assert!(matches!(
+            state.take_error(),
+            Some(Error::Io {
+                kind: io::ErrorKind::TimedOut,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn sdk_internal_error_writes_are_bounded_without_timing_out_idle_reads() {
+        let idle = async {
+            let (_peer, wire) = tokio::io::duplex(64);
+            let (read, write) = tokio::io::split(wire);
+            let state = Arc::new(State::default());
+            let mut transport = BoundedTransport::new(read, write, state.clone());
+            assert!(
+                tokio::time::timeout(
+                    WRITE_TIMEOUT + Duration::from_millis(100),
+                    transport.receive()
+                )
+                .await
+                .is_err()
+            );
+            assert!(state.take_error().is_none());
+            assert!(!state.closed.load(Ordering::Acquire));
+        };
+        let shutdown = async {
+            let state = Arc::new(State::default());
+            let mut writer = BoundedWrite {
+                write: StalledWriter(Stall::Shutdown),
+                deadline: None,
+                state: state.clone(),
+            };
+            let error =
+                tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(1), writer.shutdown())
+                    .await
+                    .expect("writer shutdown deadline")
+                    .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert!(state.closed.load(Ordering::Acquire));
+        };
+        tokio::join!(
+            internal_error_stall(Stall::Write),
+            internal_error_stall(Stall::Flush),
+            idle,
+            shutdown,
+        );
     }
 }

@@ -1,0 +1,1285 @@
+//! Native management projection; the Service retains work and original outcomes.
+use super::*;
+use crate::client::{ConfigurationTarget, ModelReference, SettingChange, SourceQuery};
+use std::{net::SocketAddr, path::PathBuf};
+
+pub const MAX_MANAGEMENT_PAGE: usize = 64;
+pub const MAX_MANAGEMENT_TEXT_BYTES: usize = 16 * 1024;
+pub const MAX_MANAGEMENT_METADATA_BYTES: usize = 256 * 1024;
+
+/// Trusted host context. Wire requests cannot select configuration or cache roots.
+#[derive(Clone, Debug, Default)]
+pub struct ManagementContext {
+    pub configuration: Option<ConfigurationTarget>,
+    pub cache_root: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub enum ManagementCommand {
+    LoadModel {
+        source: String,
+    },
+    UnloadModel {
+        reference: ModelReference,
+    },
+    ReadSources,
+    BrowseSources {
+        query: SourceBrowseRequest,
+    },
+    ReplaceSources {
+        observed: OperationId,
+        entries: Vec<SourceDefinition>,
+    },
+    ReadSettings,
+    UpdateSettings {
+        observed: OperationId,
+        change: SettingsChange,
+    },
+    #[cfg(feature = "serve")]
+    StartListener {
+        reference: ModelReference,
+        address: SocketAddr,
+    },
+    #[cfg(feature = "serve")]
+    StopListener {
+        reference: ListenerReference,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    InspectCache {
+        selector: String,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    VerifyCache {
+        selector: String,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    AliasCache {
+        digest: String,
+        name: String,
+    },
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    ReclaimCache {
+        digest: String,
+        apply: bool,
+    },
+}
+impl ManagementCommand {
+    pub fn kind_allowed(kind: &str, grants: Grants) -> bool {
+        match kind {
+            "load_model" | "unload_model" => grants.manage_models,
+            "read_sources" | "browse_sources" | "replace_sources" => grants.manage_sources,
+            "read_settings" | "update_settings" => grants.manage_settings,
+            #[cfg(feature = "serve")]
+            "start_listener" | "stop_listener" => grants.manage_listeners,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache" => {
+                grants.maintain_cache
+            }
+            _ => false,
+        }
+    }
+    pub fn is_allowed(&self, grants: Grants) -> bool {
+        match self {
+            Self::LoadModel { .. } | Self::UnloadModel { .. } => grants.manage_models,
+            Self::ReadSources | Self::ReplaceSources { .. } => grants.manage_sources,
+            Self::BrowseSources { query } => {
+                grants.manage_sources && (!query.online || grants.online_sources)
+            }
+            Self::ReadSettings | Self::UpdateSettings { .. } => grants.manage_settings,
+            #[cfg(feature = "serve")]
+            Self::StartListener { .. } | Self::StopListener { .. } => grants.manage_listeners,
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            Self::InspectCache { .. }
+            | Self::VerifyCache { .. }
+            | Self::AliasCache { .. }
+            | Self::ReclaimCache { .. } => grants.maintain_cache,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub enum SettingsChange {
+    Set { path: String, yaml: String },
+    Unset { path: String },
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub enum SourceKind {
+    HuggingFace,
+    Github,
+    Local,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub struct SourceDefinition {
+    pub name: String,
+    pub kind: SourceKind,
+    pub scope: Option<String>,
+    pub enabled: bool,
+}
+impl From<crate::discovery::Source> for SourceDefinition {
+    fn from(source: crate::discovery::Source) -> Self {
+        Self {
+            name: source.name,
+            kind: match source.kind {
+                crate::discovery::Kind::HuggingFace => SourceKind::HuggingFace,
+                crate::discovery::Kind::Github => SourceKind::Github,
+                crate::discovery::Kind::Local => SourceKind::Local,
+            },
+            scope: source.scope,
+            enabled: source.enabled,
+        }
+    }
+}
+impl From<SourceDefinition> for crate::discovery::Source {
+    fn from(source: SourceDefinition) -> Self {
+        Self {
+            name: source.name,
+            kind: match source.kind {
+                SourceKind::HuggingFace => crate::discovery::Kind::HuggingFace,
+                SourceKind::Github => crate::discovery::Kind::Github,
+                SourceKind::Local => crate::discovery::Kind::Local,
+            },
+            scope: source.scope,
+            enabled: source.enabled,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub struct SourceBrowseRequest {
+    pub source: String,
+    #[serde(default)]
+    pub query: String,
+    #[serde(default)]
+    pub page: usize,
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub offline: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub struct ListenerReference {
+    pub service_id: u64,
+    pub generation: u64,
+    pub address: SocketAddr,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ListenerView {
+    pub state: String,
+    pub reference: Option<ListenerReference>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelView {
+    pub references: Vec<ModelReference>,
+    pub ready: bool,
+    pub admitted_requests: usize,
+    pub independent_retirement: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelPage {
+    pub models: Vec<ModelView>,
+    pub next: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SourceEntry {
+    pub name: String,
+    pub locator: Option<String>,
+    pub curated: Option<String>,
+    pub payload_hold: bool,
+    pub bytes: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum ManagementOutcome {
+    Done,
+    Models(Vec<ModelReference>),
+    Listener {
+        reference: ListenerReference,
+        model: Option<ModelReference>,
+    },
+    Settings {
+        exists: bool,
+        contents: Option<String>,
+    },
+    Sources(Vec<SourceDefinition>),
+    Browse {
+        source: SourceDefinition,
+        query: SourceBrowseRequest,
+        entries: Vec<SourceEntry>,
+        more: bool,
+        next_cursor: Option<String>,
+    },
+    Cached {
+        snapshot: String,
+        bytes: u64,
+        files: usize,
+        payload_verified: bool,
+    },
+    CacheAlias {
+        name: String,
+        snapshot: Option<String>,
+        changed: bool,
+        projection_warning: bool,
+    },
+    Reclaimed {
+        status: String,
+        report: Option<ReclaimView>,
+        references: Option<usize>,
+    },
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReclaimView {
+    pub snapshot: String,
+    pub retired: bool,
+    pub used_before_bytes: u64,
+    pub used_after_bytes: Option<u64>,
+    pub candidate_files: usize,
+    pub candidate_directories: usize,
+    pub removed_files: usize,
+    pub removed_directories: usize,
+    pub retained_blobs: usize,
+    pub projection_warning: bool,
+}
+
+impl AdapterClient {
+    /// A trusted application supplies the Service host's fixed configuration/cache context.
+    pub fn with_management(mut self, context: ManagementContext) -> Self {
+        self.management = context;
+        self
+    }
+    fn invalid_management(&self, message: &'static str) -> ErrorInfo {
+        self.error(
+            ServiceError::new(400, "invalid_management_request", message).into(),
+            None,
+        )
+    }
+    fn management_text(&self, text: &str, empty: bool) -> Result<()> {
+        if (!empty && text.is_empty())
+            || text.len() > MAX_MANAGEMENT_TEXT_BYTES
+            || text.chars().any(|c| c == '\0')
+        {
+            return Err(self.invalid_management(
+                "management text is empty, invalid or exceeds its byte limit",
+            ));
+        }
+        Ok(())
+    }
+    fn bounded_management<T: Serialize>(&self, value: T) -> Result<T> {
+        let bytes = serde_json::to_vec(&value)
+            .map_err(|_| self.invalid_management("management result cannot be encoded"))?;
+        if bytes.len() > MAX_MANAGEMENT_METADATA_BYTES {
+            return Err(self.invalid_management("management metadata exceeds its byte limit"));
+        }
+        Ok(value)
+    }
+    pub(super) fn models_page(&self, after: Option<u64>, limit: usize) -> Result<ModelPage> {
+        if !(1..=MAX_MANAGEMENT_PAGE).contains(&limit) {
+            return Err(self.invalid_management("model page limit must be between 1 and 64"));
+        }
+        self.client
+            .shared
+            .require_open()
+            .map_err(|e| self.error(e, None))?;
+        let mut snapshots = self
+            .client
+            .runtime()
+            .models()
+            .snapshot()
+            .map_err(|e| self.error(e.into(), None))?;
+        snapshots.sort_by_key(|s| s.registration_id);
+        let mut snapshots = snapshots
+            .into_iter()
+            .filter(|s| after.is_none_or(|id| s.registration_id > id));
+        let models: Vec<_> = snapshots
+            .by_ref()
+            .take(limit)
+            .map(|s| self.model_view(s))
+            .collect();
+        let next = snapshots.next().and_then(|_| {
+            models
+                .last()
+                .and_then(|m| m.references.first())
+                .map(|r| r.registration_id)
+        });
+        self.bounded_management(ModelPage { models, next })
+    }
+    fn model_view(&self, snapshot: crate::models::ModelSnapshot) -> ModelView {
+        ModelView {
+            references: snapshot
+                .aliases
+                .into_iter()
+                .map(|alias| ModelReference {
+                    alias,
+                    registration_id: snapshot.registration_id,
+                    service_id: self.client.shared.id,
+                })
+                .collect(),
+            ready: snapshot.capabilities.is_some(),
+            admitted_requests: snapshot.admitted_requests,
+            independent_retirement: snapshot.independent_retirement,
+        }
+    }
+    pub(super) fn inspect_model(&self, reference: ModelReference) -> Result<ModelView> {
+        self.management_text(&reference.alias, false)?;
+        let model = self
+            .client
+            .model(reference)
+            .and_then(|m| m.inspect())
+            .map_err(|e| self.error(e, None))?;
+        self.bounded_management(self.model_view(model))
+    }
+    #[cfg(feature = "serve")]
+    pub(super) fn listener_view(&self) -> Result<ListenerView> {
+        use crate::control::ServeSummary;
+        let summary = self
+            .client
+            .runtime()
+            .control()
+            .serving()
+            .map_err(|e| self.error(e.into(), None))?;
+        let (state, binding) = match summary {
+            ServeSummary::Unavailable => ("unavailable", None),
+            ServeSummary::Idle => ("idle", None),
+            ServeSummary::Transitioning => ("transitioning", None),
+            ServeSummary::Listening { binding, .. } => ("listening", Some(binding)),
+            ServeSummary::Finished { binding } => ("finished", Some(binding)),
+        };
+        Ok(ListenerView {
+            state: state.into(),
+            reference: binding.map(|b| self.listener_reference(b)),
+        })
+    }
+    fn listener_reference(&self, binding: crate::control::ServeBinding) -> ListenerReference {
+        ListenerReference {
+            service_id: self.client.shared.id,
+            generation: binding.generation,
+            address: binding.address,
+        }
+    }
+    fn configuration_target(&self) -> Result<ConfigurationTarget> {
+        self.management
+            .configuration
+            .clone()
+            .ok_or_else(|| self.invalid_management("host has not configured a management document"))
+    }
+    fn require_existing_local_roots(
+        &self,
+        previous: &[crate::discovery::Source],
+        proposed: &[crate::discovery::Source],
+    ) -> Result<()> {
+        if proposed.len() > MAX_MANAGEMENT_PAGE {
+            return Err(self.invalid_management("too many discovery sources"));
+        }
+        crate::discovery::validate(proposed).map_err(|error| self.error(error.into(), None))?;
+        if proposed.iter().any(|source| {
+            source.kind == crate::discovery::Kind::Local
+                && !previous
+                    .iter()
+                    .any(|old| old.kind == source.kind && old.scope == source.scope)
+        }) {
+            return Err(self.error(
+                ServiceError::new(
+                    403,
+                    "local_source_root_denied",
+                    "Configure new local discovery roots through trusted native configuration",
+                )
+                .into(),
+                None,
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    fn cache_root(&self) -> Result<PathBuf> {
+        self.management
+            .cache_root
+            .clone()
+            .ok_or_else(|| self.invalid_management("host has not configured a management cache"))
+    }
+    fn observed_value(
+        &self,
+        id: OperationId,
+    ) -> Result<std::sync::Arc<crate::service::RetainedValue>> {
+        let snapshot = self
+            .client
+            .operations()
+            .get(id)
+            .map_err(|e| self.error(e, Some(id)))?;
+        match snapshot.state {
+            OperationState::Completed(value) => match value.as_ref() {
+                Ok(value) => Ok(std::sync::Arc::new(value.clone())),
+                Err(error) => Err(self.error(ControlError::Shared(error.clone()), Some(id))),
+            },
+            _ => Err(self
+                .invalid_management("observed operation must have a retained successful terminal")),
+        }
+    }
+    pub(super) fn management_command(&self, command: ManagementCommand) -> Result<CommandResult> {
+        self.require(command.is_allowed(self.grants))?;
+        match command {
+            ManagementCommand::LoadModel { source } => {
+                self.management_text(&source, false)?;
+                let selector = crate::run_policy::SourceSelector::parse(&source)
+                    .map_err(|e| self.error(e.into(), None))?;
+                if matches!(selector, crate::run_policy::SourceSelector::Http(_)) {
+                    return Err(self.invalid_management("model loading requires existing local or cached bytes; acquisition is explicit"));
+                }
+                self.accept_task_operation(self.client.load(source).start())
+            }
+            ManagementCommand::UnloadModel { reference } => {
+                self.management_text(&reference.alias, false)?;
+                self.accept_task_operation(self.client.unload(reference))
+            }
+            ManagementCommand::ReadSources => {
+                self.accept_task_operation(self.client.sources(self.configuration_target()?).list())
+            }
+            ManagementCommand::BrowseSources { query } => {
+                self.management_text(&query.source, false)?;
+                self.management_text(&query.query, true)?;
+                if let Some(cursor) = &query.cursor {
+                    self.management_text(cursor, false)?;
+                }
+                if query.page > 1_000_000 {
+                    return Err(self.invalid_management("discovery page exceeds its limit"));
+                }
+                self.accept_task_operation(
+                    self.client
+                        .sources(self.configuration_target()?)
+                        .browse(SourceQuery {
+                            source: query.source,
+                            query: query.query,
+                            page: query.page,
+                            cursor: query.cursor,
+                            online: query.online,
+                            offline: query.offline,
+                        }),
+                )
+            }
+            ManagementCommand::ReplaceSources { observed, entries } => {
+                if entries.len() > MAX_MANAGEMENT_PAGE {
+                    return Err(self.invalid_management("too many discovery sources"));
+                }
+                for entry in &entries {
+                    self.management_text(&entry.name, false)?;
+                    if let Some(scope) = &entry.scope {
+                        self.management_text(scope, false)?;
+                    }
+                }
+                let value = self.observed_value(observed)?;
+                let RetainedValue::Sources(snapshot) = value.as_ref() else {
+                    return Err(
+                        self.invalid_management("source edits require an observed source snapshot")
+                    );
+                };
+                let entries: Vec<_> = entries.into_iter().map(Into::into).collect();
+                self.require_existing_local_roots(snapshot.entries(), &entries)?;
+                self.accept_task_operation(
+                    self.client
+                        .sources(self.configuration_target()?)
+                        .replace(snapshot.as_ref().clone(), entries),
+                )
+            }
+            ManagementCommand::ReadSettings => self
+                .accept_task_operation(self.client.settings(self.configuration_target()?).read()),
+            ManagementCommand::UpdateSettings { observed, change } => {
+                let change = match change {
+                    SettingsChange::Set { path, yaml } => {
+                        self.management_text(&path, false)?;
+                        self.management_text(&yaml, true)?;
+                        SettingChange::Set { path, yaml }
+                    }
+                    SettingsChange::Unset { path } => {
+                        self.management_text(&path, false)?;
+                        SettingChange::Unset { path }
+                    }
+                };
+                let value = self.observed_value(observed)?;
+                let RetainedValue::Settings(snapshot) = value.as_ref() else {
+                    return Err(self.invalid_management(
+                        "settings edits require an observed configuration snapshot",
+                    ));
+                };
+                let edit = match &change {
+                    SettingChange::Set { path, yaml } => {
+                        crate::configuration::Change::Set { path, yaml }
+                    }
+                    SettingChange::Unset { path } => crate::configuration::Change::Unset { path },
+                    _ => unreachable!("adapter exposes set and unset only"),
+                };
+                let proposed =
+                    crate::configuration::changed(snapshot.path(), snapshot.bytes(), edit)
+                        .and_then(|bytes| crate::pipelines::parse_document(&bytes))
+                        .map_err(|error| self.error(error.into(), None))?;
+                let previous = snapshot
+                    .document()
+                    .map_err(|error| self.error(error.into(), None))?;
+                self.require_existing_local_roots(
+                    &crate::discovery::sources(&previous),
+                    &crate::discovery::sources(&proposed),
+                )?;
+                self.accept_task_operation(
+                    self.client
+                        .settings(self.configuration_target()?)
+                        .update(snapshot.as_ref().clone(), change),
+                )
+            }
+            #[cfg(feature = "serve")]
+            ManagementCommand::StartListener { reference, address } => {
+                if !address.ip().is_loopback() {
+                    return Err(
+                        self.invalid_management("adapter listeners require a loopback address")
+                    );
+                }
+                let model = self
+                    .client
+                    .model(reference)
+                    .map_err(|e| self.error(e, None))?;
+                self.accept_task_operation(self.client.serve(&model).bind(address).start())
+            }
+            #[cfg(feature = "serve")]
+            ManagementCommand::StopListener { reference } => {
+                self.require(reference.service_id == self.client.shared.id)?;
+                if self.listener_view()?.reference != Some(reference) {
+                    return Err(self.error(
+                        ServiceError::new(
+                            409,
+                            "stale_listener",
+                            "listener reference no longer names the current listener",
+                        )
+                        .into(),
+                        None,
+                    ));
+                }
+                self.accept_task_operation(self.client.stop_serving(reference.generation))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            ManagementCommand::InspectCache { selector } => {
+                let selector = self.cache_selector(&selector)?;
+                self.accept_task_operation(self.client.inspect_cached(
+                    self.cache_root()?,
+                    selector,
+                    None,
+                ))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            ManagementCommand::VerifyCache { selector } => {
+                let selector = self.cache_selector(&selector)?;
+                self.accept_task_operation(self.client.verify_cached(
+                    self.cache_root()?,
+                    selector,
+                    None,
+                ))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            ManagementCommand::AliasCache { digest, name } => {
+                self.cache_digest(&digest)?;
+                self.management_text(&name, false)?;
+                self.accept_task_operation(self.client.alias_cached(
+                    self.cache_root()?,
+                    digest,
+                    name,
+                ))
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            ManagementCommand::ReclaimCache { digest, apply } => {
+                self.cache_digest(&digest)?;
+                self.accept_task_operation(self.client.reclaim_cached(
+                    self.cache_root()?,
+                    digest,
+                    if apply {
+                        crate::cache::ReclaimMode::Apply
+                    } else {
+                        crate::cache::ReclaimMode::DryRun
+                    },
+                ))
+            }
+        }
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    fn cache_digest(&self, digest: &str) -> Result<()> {
+        if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(self.invalid_management("cache target requires an exact SHA256 digest"));
+        }
+        Ok(())
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    fn cache_selector(&self, selector: &str) -> Result<crate::run_policy::SourceSelector> {
+        self.management_text(selector, false)?;
+        let selector = crate::run_policy::SourceSelector::parse(selector)
+            .map_err(|e| self.error(e.into(), None))?;
+        if matches!(selector, crate::run_policy::SourceSelector::Local(_)) {
+            return Err(self.invalid_management("cache maintenance requires a cache selector"));
+        }
+        Ok(selector)
+    }
+    pub(super) fn management_permission(&self, kind: OperationKind) -> Option<bool> {
+        Some(match kind {
+            OperationKind::Load | OperationKind::Unload | OperationKind::LoadCheck => {
+                self.grants.manage_models
+            }
+            OperationKind::Settings => self.grants.manage_settings,
+            OperationKind::Sources | OperationKind::Browse => self.grants.manage_sources,
+            OperationKind::Serve | OperationKind::StopServing => self.grants.manage_listeners,
+            OperationKind::CacheInspection
+            | OperationKind::CacheVerification
+            | OperationKind::CacheAlias
+            | OperationKind::CacheReclamation => self.grants.maintain_cache,
+            _ => return None,
+        })
+    }
+    pub(super) fn management_outcome(
+        &self,
+        value: &RetainedValue,
+    ) -> Result<Option<ManagementOutcome>> {
+        let outcome = match value {
+            RetainedValue::Done => ManagementOutcome::Done,
+            RetainedValue::Models(models) => {
+                if models.len() > MAX_MANAGEMENT_PAGE {
+                    return Err(
+                        self.invalid_management("loaded model result exceeds its entry limit")
+                    );
+                }
+                ManagementOutcome::Models(models.clone())
+            }
+            RetainedValue::Serving(binding) => ManagementOutcome::Listener {
+                reference: self.listener_reference(*binding),
+                model: None,
+            },
+            RetainedValue::Listener { binding, model } => ManagementOutcome::Listener {
+                reference: self.listener_reference(*binding),
+                model: Some(model.clone()),
+            },
+            RetainedValue::Settings(snapshot) => ManagementOutcome::Settings {
+                exists: snapshot.exists(),
+                contents: if self.grants.private_details {
+                    Some(
+                        String::from_utf8(snapshot.bytes().to_vec())
+                            .map_err(|_| self.invalid_management("configuration is not UTF-8"))?,
+                    )
+                } else {
+                    None
+                },
+            },
+            RetainedValue::Sources(snapshot) => {
+                if snapshot.entries().len() > MAX_MANAGEMENT_PAGE {
+                    return Err(self.invalid_management("source inventory exceeds its entry limit"));
+                }
+                ManagementOutcome::Sources(
+                    snapshot
+                        .entries()
+                        .iter()
+                        .cloned()
+                        .map(|s| {
+                            let mut source: SourceDefinition = s.into();
+                            if !self.grants.private_details {
+                                source.scope = None;
+                            }
+                            source
+                        })
+                        .collect(),
+                )
+            }
+            RetainedValue::Browse(page) => {
+                if page.result.entries.len() > MAX_MANAGEMENT_PAGE {
+                    return Err(self.invalid_management("discovery page exceeds its entry limit"));
+                }
+                let mut source: SourceDefinition = page.source.clone().into();
+                if !self.grants.private_details {
+                    source.scope = None;
+                }
+                ManagementOutcome::Browse {
+                    source,
+                    query: SourceBrowseRequest {
+                        source: page.query.source.clone(),
+                        query: page.query.query.clone(),
+                        page: page.query.page,
+                        cursor: page.query.cursor.clone(),
+                        online: page.query.online,
+                        offline: page.query.offline,
+                    },
+                    entries: page
+                        .result
+                        .entries
+                        .iter()
+                        .map(|e| SourceEntry {
+                            name: e.name.clone(),
+                            locator: self.grants.private_details.then(|| e.locator.clone()),
+                            curated: e.curated.clone(),
+                            payload_hold: e.payload_hold,
+                            bytes: e.bytes,
+                        })
+                        .collect(),
+                    more: page.result.more,
+                    next_cursor: page.result.next_cursor.clone(),
+                }
+            }
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            RetainedValue::Cached(detail) => ManagementOutcome::Cached {
+                snapshot: detail.snapshot.clone(),
+                bytes: detail.manifest.total_bytes(),
+                files: detail.manifest.entries().len(),
+                payload_verified: detail.payload_verified,
+            },
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            RetainedValue::CacheAlias(alias) => ManagementOutcome::CacheAlias {
+                name: alias.name().into(),
+                snapshot: alias.snapshot().map(Into::into),
+                changed: alias.changed(),
+                projection_warning: alias.projection_warning().is_some(),
+            },
+            #[cfg(all(feature = "cache", target_os = "linux"))]
+            RetainedValue::Reclaimed(outcome) => {
+                use crate::cache::ReclaimOutcome;
+                let (status, report, references) = match outcome.as_ref() {
+                    ReclaimOutcome::DryRun(report) => ("dry_run", Some(report), None),
+                    ReclaimOutcome::Durable(report) => ("durable", Some(report), None),
+                    ReclaimOutcome::Incomplete { report, .. } => ("incomplete", Some(report), None),
+                    ReclaimOutcome::Busy => ("busy", None, None),
+                    ReclaimOutcome::Referenced { references } => {
+                        ("referenced", None, Some(*references))
+                    }
+                };
+                ManagementOutcome::Reclaimed {
+                    status: status.into(),
+                    report: report.map(|r| ReclaimView {
+                        snapshot: r.snapshot().into(),
+                        retired: r.retired(),
+                        used_before_bytes: r.used_before_bytes(),
+                        used_after_bytes: r.used_after_bytes(),
+                        candidate_files: r.candidate_files(),
+                        candidate_directories: r.candidate_directories(),
+                        removed_files: r.removed_files(),
+                        removed_directories: r.removed_directories(),
+                        retained_blobs: r.retained_blobs(),
+                        projection_warning: r.by_name_warning().is_some(),
+                    }),
+                    references,
+                }
+            }
+            _ => return Ok(None),
+        };
+        self.bounded_management(outcome).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    fn accepted(adapter: &AdapterClient, command: ManagementCommand) -> OperationId {
+        match adapter.command(Command::Management { command }).unwrap() {
+            CommandResult::Accepted(id) => id,
+            _ => panic!("management command did not retain an operation"),
+        }
+    }
+    fn terminal(adapter: &AdapterClient, id: OperationId) -> TaskOperationState {
+        for _ in 0..1000 {
+            match adapter.query(Query::Operation { id }).unwrap() {
+                QueryResult::Operation(operation) => match operation.state {
+                    TaskOperationState::Queued | TaskOperationState::Running => {
+                        std::thread::sleep(std::time::Duration::from_millis(2))
+                    }
+                    state => return state,
+                },
+                _ => panic!("wrong operation result"),
+            }
+        }
+        panic!("management operation did not complete");
+    }
+    fn context() -> (PathBuf, ManagementContext) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "zg-adapter-management-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let target = ConfigurationTarget::new(root.join("config.yaml"), true).unwrap();
+        (
+            root,
+            ManagementContext {
+                configuration: Some(target),
+                cache_root: None,
+            },
+        )
+    }
+    #[test]
+    fn original_settings_and_source_outcomes_preserve_staleness_and_redaction() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, context) = context();
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.yaml");
+        std::fs::write(&path, crate::configuration::INITIAL).unwrap();
+        crate::discovery::replace(
+            &crate::configuration::ConfigFile::open(path.clone()).unwrap(),
+            &[crate::discovery::Source {
+                name: "private".into(),
+                kind: crate::discovery::Kind::Local,
+                scope: Some(root.to_string_lossy().into()),
+                enabled: true,
+            }],
+        )
+        .unwrap();
+        let grants = Grants {
+            observe: true,
+            manage_settings: true,
+            manage_sources: true,
+            ..Default::default()
+        };
+        let adapter = client.restricted(grants).with_management(context.clone());
+        let observed = accepted(&adapter, ManagementCommand::ReadSettings);
+        assert!(matches!(
+            terminal(&adapter, observed),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Settings {
+                exists: true,
+                contents: None
+            })
+        ));
+        let update = accepted(
+            &adapter,
+            ManagementCommand::UpdateSettings {
+                observed,
+                change: SettingsChange::Set {
+                    path: "ui.theme".into(),
+                    yaml: "dark".into(),
+                },
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, update),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Settings { .. })
+        ));
+        let stale = accepted(
+            &adapter,
+            ManagementCommand::UpdateSettings {
+                observed,
+                change: SettingsChange::Set {
+                    path: "ui.theme".into(),
+                    yaml: "light".into(),
+                },
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, stale),
+            TaskOperationState::Failed(_)
+        ));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("dark"));
+        let observed = accepted(&adapter, ManagementCommand::ReadSources);
+        assert!(matches!(
+            terminal(&adapter, observed),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Sources(_))
+        ));
+        let settings = accepted(&adapter, ManagementCommand::ReadSettings);
+        terminal(&adapter, settings);
+        let before = std::fs::read(&path).unwrap();
+        let forbidden = vec![SourceDefinition {
+            name: "ungranted".into(),
+            kind: SourceKind::Local,
+            scope: Some(root.join("ungranted").to_string_lossy().into()),
+            enabled: true,
+        }];
+        for command in [
+            ManagementCommand::ReplaceSources {
+                observed,
+                entries: forbidden.clone(),
+            },
+            ManagementCommand::UpdateSettings {
+                observed: settings,
+                change: SettingsChange::Set {
+                    path: "sources".into(),
+                    yaml: serde_yaml::to_string(&forbidden).unwrap(),
+                },
+            },
+        ] {
+            let error = adapter
+                .command(Command::Management { command })
+                .unwrap_err();
+            assert_eq!(error.status, 403);
+            assert_eq!(error.code.as_ref(), "local_source_root_denied");
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+        let replace = accepted(
+            &adapter,
+            ManagementCommand::ReplaceSources {
+                observed,
+                entries: vec![SourceDefinition {
+                    name: "private-renamed".into(),
+                    kind: SourceKind::Local,
+                    scope: Some(root.to_string_lossy().into()),
+                    enabled: true,
+                }],
+            },
+        );
+        let TaskOperationState::ManagementSucceeded(ManagementOutcome::Sources(entries)) =
+            terminal(&adapter, replace)
+        else {
+            panic!("sources not published")
+        };
+        assert!(entries[0].scope.is_none());
+        let detailed = client
+            .restricted(Grants {
+                private_details: true,
+                ..grants
+            })
+            .with_management(context);
+        let TaskOperationState::ManagementSucceeded(ManagementOutcome::Sources(entries)) =
+            terminal(&detailed, replace)
+        else {
+            panic!("sources not retained")
+        };
+        assert_eq!(entries[0].scope.as_deref(), root.to_str());
+        let stale = accepted(
+            &adapter,
+            ManagementCommand::ReplaceSources {
+                observed,
+                entries: vec![],
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, stale),
+            TaskOperationState::Failed(_)
+        ));
+        service.shutdown_blocking().unwrap();
+        assert!(matches!(
+            terminal(&adapter, replace),
+            TaskOperationState::ManagementSucceeded(_)
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn fixed_grants_and_context_reject_before_native_dispatch() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let adapter = client.restricted(Grants {
+            observe: true,
+            author: true,
+            prepare: true,
+            ..Default::default()
+        });
+        let denied = adapter
+            .command(Command::Management {
+                command: ManagementCommand::ReadSettings,
+            })
+            .unwrap_err();
+        assert_eq!(denied.status, 403);
+        assert!(
+            adapter
+                .query(Query::Models {
+                    after: None,
+                    limit: 0
+                })
+                .is_err()
+        );
+        assert!(
+            adapter
+                .query(Query::Models {
+                    after: None,
+                    limit: MAX_MANAGEMENT_PAGE + 1
+                })
+                .is_err()
+        );
+        assert!(
+            matches!(adapter.query(Query::Models { after: None, limit: 1 }).unwrap(), QueryResult::Models(ModelPage { models, next: None }) if models.is_empty())
+        );
+        let managed = client.restricted(Grants {
+            manage_settings: true,
+            manage_models: true,
+            manage_sources: true,
+            ..Default::default()
+        });
+        assert!(
+            managed
+                .command(Command::Management {
+                    command: ManagementCommand::ReadSettings
+                })
+                .is_err()
+        );
+        assert!(
+            managed
+                .command(Command::Management {
+                    command: ManagementCommand::LoadModel {
+                        source: "x".repeat(MAX_MANAGEMENT_TEXT_BYTES + 1)
+                    }
+                })
+                .is_err()
+        );
+        assert_eq!(
+            managed
+                .command(Command::Management {
+                    command: ManagementCommand::BrowseSources {
+                        query: SourceBrowseRequest {
+                            source: "hf".into(),
+                            online: true,
+                            ..Default::default()
+                        }
+                    }
+                })
+                .unwrap_err()
+                .status,
+            403
+        );
+        let operation = client.settings(context().1.configuration.unwrap()).read();
+        let id = operation.id().unwrap();
+        operation.wait().unwrap();
+        assert_eq!(
+            adapter
+                .command(Command::CancelOperation { id })
+                .unwrap_err()
+                .status,
+            403
+        );
+        assert_eq!(
+            adapter.query(Query::Operation { id }).unwrap_err().status,
+            403
+        );
+        service.shutdown_blocking().unwrap();
+    }
+    #[test]
+    fn observed_snapshot_cannot_target_a_different_configuration() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (first_root, first) = context();
+        let (second_root, second) = context();
+        let grants = Grants {
+            observe: true,
+            manage_settings: true,
+            ..Default::default()
+        };
+        let first_adapter = client.restricted(grants).with_management(first);
+        let observed = accepted(&first_adapter, ManagementCommand::ReadSettings);
+        terminal(&first_adapter, observed);
+        let second_adapter = client.restricted(grants).with_management(second);
+        let operation = accepted(
+            &second_adapter,
+            ManagementCommand::UpdateSettings {
+                observed,
+                change: SettingsChange::Set {
+                    path: "ui.theme".into(),
+                    yaml: "dark".into(),
+                },
+            },
+        );
+        assert!(matches!(
+            terminal(&second_adapter, operation),
+            TaskOperationState::Failed(_)
+        ));
+        assert!(!first_root.exists());
+        assert!(!second_root.exists());
+        service.shutdown_blocking().unwrap();
+    }
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[test]
+    fn maintenance_projects_original_verification_alias_and_reclamation() {
+        use crate::cache::{
+            CacheOptions, CacheStore, CommitOutcome, FileRole, Manifest, ManifestEntry,
+            ManifestSource, TransferAdmission,
+        };
+        use crate::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
+        use sha2::{Digest, Sha256};
+        use std::{
+            os::unix::fs::DirBuilderExt,
+            sync::{Arc, atomic::AtomicBool},
+        };
+        let (root, _) = context();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let cache_root = root.join("cache");
+        let store =
+            CacheStore::open(CacheOptions::new(Some(cache_root.clone()), 8 * 1024 * 1024)).unwrap();
+        let bytes = b"{}\n";
+        let manifest = Manifest::new(
+            ManifestSource::new("local", "adapter-fixture", "immutable-v1").unwrap(),
+            vec![
+                ManifestEntry::new(
+                    "config.json",
+                    format!("{:x}", Sha256::digest(bytes)),
+                    bytes.len() as u64,
+                    FileRole::Config,
+                )
+                .unwrap(),
+            ],
+            &Default::default(),
+        )
+        .unwrap();
+        let digest = manifest.digest().unwrap();
+        let arbiter = ResourceArbiter::new();
+        let resource = PhysicalDeviceKey::new("test-host", "adapter-maintenance").unwrap();
+        arbiter
+            .register(resource.clone(), 128 * 1024 * 1024)
+            .unwrap();
+        let admission = TransferAdmission {
+            arbiter,
+            resource,
+            owner: ResourceOwner::new("fixture", "adapter-maintenance").unwrap(),
+        };
+        let mut transaction = store
+            .begin(manifest, &admission, Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        transaction
+            .import_object("config.json", &mut bytes.as_slice())
+            .unwrap();
+        assert!(matches!(
+            transaction.commit(None).unwrap(),
+            CommitOutcome::Durable(_)
+        ));
+        let service = crate::Service::embedded_blocking().unwrap();
+        let adapter = service
+            .client()
+            .restricted(Grants {
+                observe: true,
+                maintain_cache: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                configuration: None,
+                cache_root: Some(cache_root),
+            });
+        let inspect = accepted(
+            &adapter,
+            ManagementCommand::InspectCache {
+                selector: format!("sha256:{digest}"),
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, inspect),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Cached {
+                payload_verified: false,
+                bytes: 3,
+                files: 1,
+                ..
+            })
+        ));
+        let verify = accepted(
+            &adapter,
+            ManagementCommand::VerifyCache {
+                selector: format!("sha256:{digest}"),
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, verify),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Cached {
+                payload_verified: true,
+                ..
+            })
+        ));
+        let alias = accepted(
+            &adapter,
+            ManagementCommand::AliasCache {
+                digest: digest.clone(),
+                name: "adapter-fixture".into(),
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, alias),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::CacheAlias {
+                changed: true,
+                ..
+            })
+        ));
+        let dry = accepted(
+            &adapter,
+            ManagementCommand::ReclaimCache {
+                digest: digest.clone(),
+                apply: false,
+            },
+        );
+        assert!(
+            matches!(terminal(&adapter, dry), TaskOperationState::ManagementSucceeded(ManagementOutcome::Reclaimed { status, report: Some(_), .. }) if status == "dry_run")
+        );
+        let apply = accepted(
+            &adapter,
+            ManagementCommand::ReclaimCache {
+                digest,
+                apply: true,
+            },
+        );
+        assert!(
+            matches!(terminal(&adapter, apply), TaskOperationState::ManagementSucceeded(ManagementOutcome::Reclaimed { status, report: Some(_), .. }) if status == "durable")
+        );
+        service.shutdown_blocking().unwrap();
+        assert!(matches!(
+            terminal(&adapter, verify),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Cached {
+                payload_verified: true,
+                ..
+            })
+        ));
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[cfg(feature = "serve")]
+    #[test]
+    fn listener_boundary_rejects_remote_and_cross_service_references() {
+        let first = crate::Service::embedded_blocking().unwrap();
+        let second = crate::Service::embedded_blocking().unwrap();
+        let adapter = first.client().restricted(Grants {
+            observe: true,
+            manage_listeners: true,
+            ..Default::default()
+        });
+        let reference = ModelReference {
+            alias: "missing".into(),
+            registration_id: 1,
+            service_id: first.client().shared.id,
+        };
+        assert!(
+            adapter
+                .command(Command::Management {
+                    command: ManagementCommand::StartListener {
+                        reference,
+                        address: "0.0.0.0:0".parse().unwrap()
+                    }
+                })
+                .is_err()
+        );
+        let foreign = ListenerReference {
+            service_id: second.client().shared.id,
+            generation: 1,
+            address: "127.0.0.1:0".parse().unwrap(),
+        };
+        assert_eq!(
+            adapter
+                .command(Command::Management {
+                    command: ManagementCommand::StopListener { reference: foreign }
+                })
+                .unwrap_err()
+                .status,
+            403
+        );
+        let local = ListenerReference {
+            service_id: first.client().shared.id,
+            ..foreign
+        };
+        assert_eq!(
+            adapter
+                .command(Command::Management {
+                    command: ManagementCommand::StopListener { reference: local }
+                })
+                .unwrap_err()
+                .status,
+            409
+        );
+        assert!(matches!(
+            adapter.query(Query::Listener {}).unwrap(),
+            QueryResult::Listener(ListenerView {
+                reference: None,
+                ..
+            })
+        ));
+        first.shutdown_blocking().unwrap();
+        second.shutdown_blocking().unwrap();
+    }
+}

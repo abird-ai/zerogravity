@@ -15,12 +15,13 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum UsageScope {
     Model,
     FinalStage,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Usage {
     pub prompt_tokens: usize,
     pub cached_prompt_tokens: usize,
@@ -41,6 +42,11 @@ pub struct RunResult {
     usage: Usage,
 }
 impl RunResult {
+    pub(crate) fn accounted_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            .saturating_add(self.output.capacity())
+            .saturating_add(self.model.alias.capacity())
+    }
     pub fn text(&self) -> &str {
         &self.output
     }
@@ -182,6 +188,61 @@ impl RunBuilder {
             terminal: None,
         })
     }
+    /// Accept bounded Service-owned inference on the existing result collector.
+    /// The returned operation survives observer/adapter disconnect; explicit
+    /// cancellation or Service shutdown drains the original receipt. Results
+    /// have the Service's ephemeral operation retention, not restart durability.
+    pub fn start_background(mut self) -> crate::service::Result<crate::service::OperationId> {
+        let shared = self
+            .target
+            .as_ref()
+            .expect("run builder consumed once")
+            .client()
+            .shared
+            .clone();
+        shared.require_open()?;
+        let reservation = shared.collector.reserve()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let id = shared
+            .operations
+            .reserve(crate::service::OperationKind::Run, cancel.clone())?;
+        match self.submit(false) {
+            Ok(stream) => {
+                shared.operations.started(id);
+                if let Err(error) = reservation.start_recorded(
+                    stream,
+                    shared.operations.clone(),
+                    id,
+                    cancel,
+                    Arc::downgrade(&shared),
+                ) {
+                    shared
+                        .operations
+                        .finish(id, Err(Arc::new(ControlError::Service(error))));
+                    shared.runtime.control().emit(
+                        crate::control::ControlEventKind::OperationFinished {
+                            id,
+                            kind: crate::service::OperationKind::Run,
+                            success: false,
+                        },
+                    );
+                }
+            }
+            Err(error) => {
+                shared
+                    .operations
+                    .finish(id, Err(Arc::new(ControlError::Service(error))));
+                shared.runtime.control().emit(
+                    crate::control::ControlEventKind::OperationFinished {
+                        id,
+                        kind: crate::service::OperationKind::Run,
+                        success: false,
+                    },
+                );
+            }
+        }
+        Ok(id)
+    }
     /// Starts a foreground collector on the Service's shared driver.
     /// Dropping the public handle requests cancellation; collection continues.
     pub async fn start(mut self) -> std::result::Result<RunHandle, ServiceError> {
@@ -234,6 +295,21 @@ pub struct RunStream {
     terminal: Option<std::result::Result<RunResult, ServiceError>>,
 }
 impl RunStream {
+    #[cfg(test)]
+    pub(crate) fn test_receipt(original: Box<dyn OutputStream>) -> Self {
+        Self {
+            original: Some(original),
+            model: ModelReference {
+                alias: "test".into(),
+                registration_id: 5,
+                service_id: 1,
+            },
+            task: None,
+            request_id: Some(41),
+            max_result_bytes: 1024 * 1024,
+            terminal: None,
+        }
+    }
     pub fn cancel(&mut self) -> crate::Result<()> {
         self.original
             .as_mut()
@@ -408,10 +484,34 @@ struct CompletionState {
 pub(crate) struct RunCompletion {
     state: Mutex<CompletionState>,
     ready: Condvar,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
     wake: Waker,
+    recorded: Option<(
+        Arc<crate::service::operations::Registry>,
+        crate::service::OperationId,
+        std::sync::Weak<crate::service::Shared>,
+    )>,
 }
 impl RunCompletion {
+    pub(crate) fn recorded(
+        wake: Waker,
+        registry: Arc<crate::service::operations::Registry>,
+        id: crate::service::OperationId,
+        cancel: Arc<AtomicBool>,
+        owner: std::sync::Weak<crate::service::Shared>,
+    ) -> Arc<Self> {
+        registry.set_cancel_waker(id, wake.clone());
+        Arc::new(Self {
+            state: Mutex::new(CompletionState {
+                result: None,
+                waker: None,
+            }),
+            ready: Condvar::new(),
+            cancel,
+            wake,
+            recorded: Some((registry, id, owner)),
+        })
+    }
     pub(crate) fn waker(&self) -> Waker {
         self.wake.clone()
     }
@@ -419,15 +519,35 @@ impl RunCompletion {
         self.cancel.load(Ordering::Acquire)
     }
     pub(crate) fn publish(&self, result: RunOutcome) {
+        let success = result.is_ok();
         let wake = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.result.is_some() {
                 return;
             }
+            if let Some((registry, id, _)) = &self.recorded {
+                let retained = match &result {
+                    Ok(result) => Ok(crate::service::RetainedValue::Run(Arc::new(result.clone()))),
+                    Err(error) => Err(Arc::new(ControlError::Service(error.clone()))),
+                };
+                registry.finish(*id, retained);
+            }
             state.result = Some(result);
             state.waker.take()
         };
         self.ready.notify_all();
+        if let Some((_, id, owner)) = &self.recorded
+            && let Some(owner) = owner.upgrade()
+        {
+            owner
+                .runtime
+                .control()
+                .emit(crate::control::ControlEventKind::OperationFinished {
+                    id: *id,
+                    kind: crate::service::OperationKind::Run,
+                    success,
+                });
+        }
         if let Some(wake) = wake {
             wake.wake();
         }
@@ -451,8 +571,9 @@ impl RunHandle {
                 waker: None,
             }),
             ready: Condvar::new(),
-            cancel: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
             wake,
+            recorded: None,
         });
         (
             Self {

@@ -1,7 +1,7 @@
 Author: Project owner
 Co-authors: GPT-6 Astra Pro; GPT-6.1 Sol (independent architecture, SDK and MCP review)
 Owner: @pvl
-Status: Accepted design direction; UX-11D accepted and provider discovery landed; foundation API/protocol contracts specified
+Status: PS-F1/F2/F3 accepted on qualified native scope; optional MCP projects authoring, supported management and bounded inference; remaining lanes follow the live TODO
 Date: 28 November 2026 (Asia/Singapore)
 
 # ZeroGravity — programmable service and execution stack
@@ -18,7 +18,7 @@ The principal redesign is to make the existing application host reusable outside
 
 **28 Nov composition extension:** task pipelines, model definitions and deep execution mappings are first-class authoring surfaces in both SDK and MCP. Agents can build supported models from reusable primitives, inspect semantic-to-kernel provenance, derive chain/fusion candidates and tune finite execution policies from actual workloads. See [composition and adaptive execution](COMPOSITION_AND_ADAPTIVE_EXECUTION.md) for the complete authoring contracts and examples; this extends the lifecycle design below without another inference runtime or canonical IR.
 
-This document records the accepted design direction; implementation has not started for this plan. [API and protocol contracts](API_AND_PROTOCOLS.md) is the authoritative target surface for SDK operations, typed authoring, native attachment and MCP. It also records Rust performance/reuse and proportionate validation rules. API names and examples below are target interfaces, not claims that they compile today. No new numerical, performance, model, backend, persistence or isolation support follows from this proposal.
+This document records the accepted design direction and original starting audit. PS-F1/F2/F3 and the native MCP projections have since landed; the live TODO and current API implementation notes distinguish accepted scope from remaining target interfaces. [API and protocol contracts](API_AND_PROTOCOLS.md) is the authoritative target surface for SDK operations, typed authoring, native attachment and MCP. It also records Rust performance/reuse and proportionate validation rules. API names and examples below are target interfaces, not claims that they compile today. No new numerical, performance, model, backend, persistence or isolation support follows from this proposal.
 
 ## 2. Source audit and starting point
 
