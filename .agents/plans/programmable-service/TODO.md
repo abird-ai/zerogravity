@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. Public OAuth/remote TLS and M2 attachment remain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. Initial M2 control attachment now hosts native queries/commands over private authenticated Unix HTTP, with portable inspection/download metadata and original live identity/retained operations. Full attached Client/MCP, native SSE, run/artifact transport and process bootstrap remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -849,7 +849,7 @@ Other resource invalidations require their original owners' publication coverage
 The native ring is not complete operation/task/resource activity. HTTP hosting and
 M2 remain independent; unchanged acquisition and physical-owner evidence is reused.
 
-### Private loopback MCP HTTP — 29 Nov implementation
+### `dacefedc` — Private loopback MCP HTTP
 
 - [x] Add optional `mcp-http` and `Server::serve_http` over caller-bound loopback
   TCP using official rmcp Streamable HTTP and Hyper. Share the original native
@@ -895,6 +895,66 @@ issuer/audience enforcement and remote TLS remain separate actual-consumer work;
 no interoperable OAuth service is claimed. M2 native attachment and broader owner
 invalidations remain independent. No model download, native execution authority,
 additional run store or new physical backend qualification is introduced.
+
+### Native local control attachment — 29 Nov implementation
+
+- [x] Add optional Linux `native` hosting over authenticated Unix HTTP/1.1 JSON,
+  independently of MCP. Expose the existing restricted adapter through three
+  versioned info/query/command routes; preserve fixed grants and host-relative
+  management/acquisition context.
+- [x] Publish explicit or private XDG endpoints with component-wise no-follow
+  traversal, pinned parent ownership, owner-only modes and OS peer credentials.
+  Hold the checked instance lock throughout host lifetime. Probe existing private
+  sockets under that lock; only established absence/refusal permits stale cleanup.
+  Preserve live/unresponsive owners and replacement socket inodes.
+- [x] Pin `Connection` to the original live Service namespace. Use existing typed
+  Query/Command inputs and canonical owned JSON results; operation/cancel wrap
+  original adapter operations. No replacement Runtime, Shared, run/event store,
+  stable durable identity or automatic mutation retry is introduced.
+- [x] Share the accepted schema-directed exact-integer codec and stalled-write
+  primitive with MCP. Preserve original serde formats, strict request fields,
+  additive response metadata, native safe errors and accepted/completed statuses.
+- [x] Bound connections/requests, headers, bodies, read/write and exchange time.
+  Keep request leases through native dispatch and response IO; refuse unsafe
+  protocol metadata and stale contexts before effects. Join admitted dispatch/IO
+  on closure while accepted operations retain original collectors, receipts,
+  cancellation, retention and reconnect ownership.
+- [x] Expose pure inspection and download-status/observation metadata without
+  cache/acquisition execution features. Move native inspection providers unchanged
+  under their original capability gates; retain original provider tests.
+- [x] Pass 29 focused executions across six suites (59.09 s including compilation):
+  portable metadata 6/6, native-only socket integration 4/4, combined acquisition/
+  MCP/native stdio 11/11, private HTTP 4/4 and native 4/4. Verify endpoint/live-owner
+  refusal, stale recovery, replacement cleanup, fixed grants, version/context/
+  integer/body/header/capacity bounds, native result/error parity, lost acceptance
+  receipts, independent cursors, reconnect and joined shutdown/Drop.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (738.97 s): 2,925 Rust test executions, zero failures and 123 explicit skips
+  across 349 suites. Strict Clippy, architecture/feature boundaries, portable
+  release CLI, actual TUI/Web, operational logs, installer and script checks pass.
+  The complete log, semantic outcomes and successful joined completion were
+  inspected; no failed or interrupted final-gate scope remains.
+
+Inspected qualification failures: missing Rustix `std` dependency support, then
+a strict nonminimal-boolean lint both stopped before tests. The next scope reached
+portable metadata 2/3 and exposed fixture `StateSlot` spelling (`Kv` → `kv`).
+Its retry passed metadata 6/6 and native 3/4; a narrow backtrace identified the
+oversized-header refusal closing with unread bytes and a complete 431 response.
+The test reader now accepts reset only after an exact Content-Length-framed 4xx/5xx
+response; incomplete/successful resets still fail. Combined acquisition/MCP scopes
+were not reached in those failed attempts. The successful focused run also exposed
+two test-only MCP imports; they were gated before the strict assembled check.
+The first assembled gate (158.66 s) passed feature-boundary checks, then stopped
+at CPU all-target Clippy: a test-only Serialize import and an old writer struct
+literal had not followed their shared-code extraction. Restored the test import
+and used the existing bounded writer constructor; runtime assertions are unchanged.
+The complete successful final gate follows both test-compilation corrections.
+
+This accepts the initial owned control transport only. High-level attached
+Client/ModelHandle and MCP, native SSE, request-scoped run/artifact streams,
+additional unlike-feature result DTOs and headless/attach-or-embed bootstrap remain
+open. Reuse unchanged acquisition/source/model/CPU and physical-owner evidence from
+the accepted foundations and M1 units. No model weights or new backend capability.
 
 ## Uncommitted
 
@@ -1091,13 +1151,19 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native
   operation polling needs no optional Tasks/Events. Add extensions only with an
   actual consumer; no legacy compatibility is advertised by this host.
-- [ ] M2: implement authenticated versioned native endpoint/Client transport,
-  exact service epoch/identity and bounded subscriptions. Keep decoded event
-  schemas independent of the receiving build's execution features: move pure
-  DownloadStatus metadata out of the acquisition gate before connecting unlike
-  builds, while native publication remains capability-bound. Apply the same
-  separation to model/region inspection DTOs currently gated by cache/Linux;
-  unsupported native execution stays capability-bound.
+- [x] M2 initial control transport: authenticated private Unix HTTP/JSON endpoint,
+  fixed native grants, original live service identity and bounded query/command
+  projection. `Connection` accepts typed native inputs and returns canonical owned
+  JSON values. Retain native operations across reconnect and host shutdown.
+- [x] Separate pure `DownloadStatus`/observation and model/region inspection DTOs
+  from acquisition/cache execution gates. Keep original native publication and
+  provider methods capability-bound; minimal-build decode fixtures qualify metadata.
+- [ ] M2: add bounded native SSE over the original observation ring, with cursor/gap
+  and joined subscription ownership. Current attachment provides bounded polling.
+- [ ] M2: integrate the high-level attached Client/adapter facade and typed results;
+  move remaining feature-specific wire variants with that concrete consumer.
+  Current low-level `Connection` does not implement `Client::connect` or an
+  attached Runtime/ModelHandle. Add request-scoped run/artifact streams separately.
 - [ ] M2: add foreground headless service and serialized attach-or-embed;
   auth/version/busy/live-owner errors cannot trigger a second Runtime.
 - [ ] M2: preserve explicit embedded/connect modes, service-relative paths and

@@ -13,9 +13,12 @@ default = ["cpu", "model-qwen35", "text"]
 # Cold embedded server API; protocol execution migrates in Fabric F2.
 serve = ["dep:zerogravity-serving"]
 # SDK-hosted MCP projects the native restricted Client; execution stays independent.
-mcp = ["dep:rmcp", "dep:schemars", "dep:tokio", "zerogravity-core/schemars"]
+schema = ["dep:schemars", "zerogravity-core/schemars"]
+mcp = ["schema", "dep:rmcp", "dep:tokio"]
 # Explicit private loopback HTTP host; ordinary MCP/SDK builds stay independent.
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "tokio/net"]
+# Authenticated native control attachment, independent of MCP.
+native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio-util", "dep:tokio", "tokio/net", "dep:rustix", "rustix/process", "rustix/std"]
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
 cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]

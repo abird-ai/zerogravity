@@ -8,7 +8,7 @@ use crate::{Error, Result, run_policy::Entrypoint};
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ChatContextPatch {
     pub from_model: Option<String>,
     pub enabled: Option<bool>,
@@ -20,7 +20,7 @@ pub struct ChatContextPatch {
 /// Structural configuration only, never context access or model execution.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PipelinePatch {
     pub name: Option<String>,
     pub input: Option<ValueKind>,

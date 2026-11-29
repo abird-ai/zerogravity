@@ -23,7 +23,7 @@ use std::{
 pub type StoreId = [u8; 16];
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RecipeRef {
     pub store_id: StoreId,
     pub id: u64,

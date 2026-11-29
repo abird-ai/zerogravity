@@ -1123,6 +1123,78 @@ Keep three contracts distinct: loss-tolerant observations, reliable inference/ta
 
 Use HTTP/1.1 JSON plus SSE over a private Unix-domain socket initially, with the existing HTTP/async/serde libraries. The same application protocol can support explicit remote HTTPS later. This is ZeroGravity's management protocol, separate from MCP and OpenAI inference. No custom frame format or generic remote-code executor is needed.
 
+### Current local control transport
+
+Optional Linux `native` exports `native::{Endpoint, Server, RunningServer,
+Connection, Info, Limits, Error}`, independently of MCP. It uses Hyper/Tokio
+HTTP/1.1 JSON over an authenticated Unix socket. `Server::new(client)` is
+observation-only; `Server::from_adapter(adapter)` preserves its immutable native
+grants and trusted management/acquisition context. Paths refer to the service host.
+
+`Endpoint::for_instance(name)` uses an absolute private `XDG_RUNTIME_DIR` under
+`abird/zerogravity`; `Endpoint::new(path)` accepts an explicit private absolute
+path. Component-by-component no-follow traversal, pinned parent descriptors,
+owner-only directories/socket/lock and OS peer UID checks protect both ends.
+The host holds a named-inode-checked exclusive instance lock for its lifetime.
+An existing private socket is probed under that lock: live, timed-out and uncertain
+owners refuse. Only established absence/refusal permits stale recovery, after
+rechecking parent, lock and socket identity. Cleanup removes only its original
+socket inode; replacement sockets and the lock inode survive.
+
+`Connection::connect(&endpoint)` authenticates the peer, reads `Info`, requires
+wire version 1 and pins the original native `AdapterClient::service_id()` namespace.
+That restart-random live ID is the current epoch boundary; no separate persistent
+Service identity is invented. Each request carries the observed ID and rejects
+a different Service before native dispatch. Rehosting the same Service preserves
+its identity and original retained outcomes.
+
+Implemented routes:
+
+| Route | Current result |
+| --- | --- |
+| `GET /zg/v1/info` | Wire version, original live service ID, native capabilities and transport limits. |
+| `POST /zg/v1/queries` | Existing owned `adapter::Query` through the original restricted adapter. |
+| `POST /zg/v1/commands` | Existing owned `adapter::Command`; accepted native operations return 202, completed results 200. |
+
+POST bodies are closed `{"context":{"service_id":"…"},"request":{…}}`
+envelopes. Replies are `{"result":<tagged native value>,"error":null}` or
+`{"result":null,"error":<ErrorInfo>}`; native error status is preserved.
+`Connection::query`/`command` take the existing typed inputs and return canonical
+owned JSON values. `operation(id)` and `cancel(id)` wrap the existing native query
+and command; they add no operation store or endpoint-specific execution semantics.
+Queries already expose original bounded observation pages and independent cursors.
+
+This is an owned transport primitive. The borrowed high-level `Client`,
+`ModelHandle` and MCP adapter do not yet accept an attached backend.
+No replacement Runtime/Shared owner is constructed. Full typed attached results,
+SSE, request-scoped run streams, artifact transfer and process bootstrap remain
+subsequent M2 consumers. No mutation is automatically retried. Disconnect ends
+the request/wait scope; accepted work remains with its original Service, collector,
+receipt, cancellation and bounded retention owners.
+
+MCP and native transports share the existing schema-driven exact-integer codec and
+stalled-write primitive. Full-width IDs/counters use decimal strings; bounded
+input options and version/status fields remain JSON numbers. Unknown mutation
+fields refuse; additive optional response metadata is accepted. Pure inspection
+DTOs and `DownloadStatus`/download observation metadata now decode without
+cache/acquisition execution features. Native providers/publication remain gated;
+other feature-specific result variants still require their concrete attached consumer.
+
+Limits: 32 connections, 16 admitted requests, 32 headers and 8 KiB parser buffer;
+request/response bodies at most 4 MiB + 64 KiB; header/body reads 15 s, stalled
+writes 5 s, graceful connection close 6 s, client exchange 30 s. Request leases
+cover actual native dispatch and response IO. Exact `Host: zerogravity.local`,
+origin-form paths, supported methods and every-Origin rejection precede dispatch.
+Peer failure does not close host admission. Shutdown closes admission, joins IO
+and admitted dispatch, then releases discovery ownership; Service shutdown remains
+the caller's independent responsibility.
+
+### Remaining route and lifecycle targets
+
+The broader table below is target vocabulary; only the three routes above exist.
+Stable durable identity/reconciliation, run/SSE/artifact routes and automatic
+process bootstrap retain their original capability prerequisites.
+
 | Route family, under `/zg/v1` | Contract |
 | --- | --- |
 | `GET /info` | Stable service identity, live epoch, API compatibility, actual capabilities, limits and retention. |
@@ -1139,7 +1211,7 @@ A run SSE response begins with acceptance containing its exact RunRef before out
 
 Routes expose the same typed handlers as direct Client. Do not hand-maintain an API per frontend. Native streaming disconnect requests cancellation only for its request-scoped run; disconnecting a command wait/observer does not cancel accepted service-owned work. Explicit background inference is a command with a supervised collector. A client run handle identifies the original request even when its output is collected asynchronously.
 
-Target command example, after the native identity/compatibility check; native attachment is not implemented by the initial F1 slice:
+Target durable command example, after the identity/compatibility check; this broader envelope is not the current three-route control transport:
 
 ```json
 {

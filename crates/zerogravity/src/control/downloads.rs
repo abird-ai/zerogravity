@@ -1,6 +1,6 @@
 //! One control-owned operation view, not another transfer/cache executor.
 //! The caller runs the original synchronous transaction on its chosen worker.
-use super::{ControlEventKind, ControlPlane};
+use super::{ControlEventKind, ControlPlane, DownloadStatus};
 use crate::{
     Error, Result,
     acquisition::{
@@ -27,26 +27,6 @@ pub enum DownloadPhase {
     Transferring,
     Verifying,
     Publishing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadStatus {
-    Running,
-    PauseRequested,
-    Paused,
-    Durable,
-    DurabilityUnknown,
-    Cancelled,
-    Failed,
-}
-impl DownloadStatus {
-    pub fn terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Durable | Self::DurabilityUnknown | Self::Cancelled | Self::Failed
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

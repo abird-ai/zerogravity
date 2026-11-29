@@ -21,7 +21,13 @@ pub mod control;
 pub mod loading;
 #[cfg(feature = "mcp")]
 pub mod mcp;
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub mod native;
 pub mod service;
+#[cfg(any(feature = "mcp", all(feature = "native", target_os = "linux")))]
+mod transport;
+#[cfg(any(feature = "mcp", all(feature = "native", target_os = "linux")))]
+mod wire;
 pub use client::{Client, ModelHandle, ModelReference, RunHandle, RunResult};
 pub use service::{Service, ServiceBuilder};
 pub mod devices;

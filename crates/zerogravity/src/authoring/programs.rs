@@ -19,7 +19,7 @@ pub(super) type ImportedModel = ModelProgram<VerifiedTensorSource>;
 /// A cold choice scoped to an immutable original model recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MappingDefinition {
     pub model: RevisionRef,
     pub nodes: Range<usize>,
@@ -32,7 +32,7 @@ pub struct MappingDefinition {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum MappingEdit {
     Replace(MappingDefinition),
 }

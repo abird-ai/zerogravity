@@ -231,7 +231,7 @@ async fn connection(socket: TcpStream, host: Arc<Host>, stop: CancellationToken)
         async move { Ok::<_, Infallible>(handle(host, request).await) }
     });
     // A peer IO failure belongs to its own transport, never the host-wide State.
-    let socket = BoundedWrite::new(socket, Arc::new(State::default()));
+    let socket = BoundedWrite::new(socket, Duration::from_secs(5), Arc::new(State::default()));
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())

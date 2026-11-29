@@ -5,7 +5,6 @@ use rmcp::{
     model::{ClientJsonRpcMessage, JsonRpcMessage, RequestId, ServerJsonRpcMessage},
     transport::{Transport, async_rw::AsyncRwTransport},
 };
-use serde::Serialize;
 use std::{
     collections::HashMap,
     io,
@@ -117,93 +116,17 @@ impl<R: AsyncRead + Unpin> AsyncRead for BoundedRead<R> {
     }
 }
 
-// rmcp can write protocol errors from receive(), bypassing Transport::send.
-// Keep stalled IO bounded at the writer without imposing an idle-read deadline.
-pub(super) struct BoundedWrite<W> {
-    write: W,
-    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
-    state: Arc<State>,
-}
-impl<W> BoundedWrite<W> {
-    pub fn new(write: W, state: Arc<State>) -> Self {
-        Self {
-            write,
-            deadline: None,
-            state,
-        }
+// SDK writes issued inside receive use the same progress-bound IO owner.
+pub(super) type BoundedWrite<W> = crate::transport::BoundedIo<W, Arc<State>>;
+impl crate::transport::IoFailure for Arc<State> {
+    fn io_error(&self, error: &io::Error) {
+        self.as_ref().io_error(error);
     }
-    fn poll_result<T>(
-        &mut self,
-        cx: &mut Context<'_>,
-        result: Poll<io::Result<T>>,
-    ) -> Poll<io::Result<T>> {
-        match result {
-            Poll::Ready(result) => {
-                self.deadline = None;
-                if let Err(error) = &result {
-                    self.state.io_error(error);
-                }
-                Poll::Ready(result)
-            }
-            Poll::Pending => {
-                let deadline = self
-                    .deadline
-                    .get_or_insert_with(|| Box::pin(tokio::time::sleep(WRITE_TIMEOUT)));
-                if deadline.as_mut().poll(cx).is_pending() {
-                    return Poll::Pending;
-                }
-                let error = io::Error::new(io::ErrorKind::TimedOut, "MCP output stalled");
-                self.state.io_error(&error);
-                Poll::Ready(Err(error))
-            }
-        }
+    fn timeout_message(&self) -> &'static str {
+        "MCP output stalled"
     }
 }
-impl<W: AsyncRead + Unpin> AsyncRead for BoundedWrite<W> {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        target: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.write).poll_read(cx, target)
-    }
-}
-impl<W: AsyncWrite + Unpin> AsyncWrite for BoundedWrite<W> {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        bytes: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.write).poll_write(cx, bytes);
-        self.poll_result(cx, result)
-    }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let result = Pin::new(&mut self.write).poll_flush(cx);
-        self.poll_result(cx, result)
-    }
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let result = Pin::new(&mut self.write).poll_shutdown(cx);
-        self.poll_result(cx, result)
-    }
-}
-
-/// Measure serialization without allocating an unbounded output buffer.
-pub(super) fn fits<T: Serialize>(value: &T, limit: usize) -> bool {
-    struct Budget(usize);
-    impl io::Write for Budget {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or_else(|| io::Error::other("MCP output exceeds limit"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    serde_json::to_writer(Budget(limit), value).is_ok()
-}
+pub(super) use crate::wire::fits_native as fits;
 
 pub(super) struct BoundedTransport<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> {
     inner: AsyncRwTransport<RoleServer, BoundedRead<R>, BoundedWrite<W>>,
@@ -222,7 +145,7 @@ where
                     line_bytes: 0,
                     state: state.clone(),
                 },
-                BoundedWrite::new(write, state.clone()),
+                BoundedWrite::new(write, WRITE_TIMEOUT, state.clone()),
             ),
             state,
         }
@@ -408,11 +331,8 @@ mod tests {
         };
         let shutdown = async {
             let state = Arc::new(State::default());
-            let mut writer = BoundedWrite {
-                write: StalledWriter(Stall::Shutdown),
-                deadline: None,
-                state: state.clone(),
-            };
+            let mut writer =
+                BoundedWrite::new(StalledWriter(Stall::Shutdown), WRITE_TIMEOUT, state.clone());
             let error =
                 tokio::time::timeout(WRITE_TIMEOUT + Duration::from_secs(1), writer.shutdown())
                     .await

@@ -82,7 +82,7 @@ pub struct ControlEvent {
 /// Opaque position in one Service's transient control stream. It names no owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObservationCursor {
     pub service_id: u64,
     pub next_sequence: u64,

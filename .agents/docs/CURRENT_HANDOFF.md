@@ -39,9 +39,20 @@ body/read/write limits and joined SDK/native cleanup preserve accepted Service w
 across request loss and reconnect. Public OAuth interoperability and remote TLS
 remain separate actual-consumer work; this private host does not claim them.
 
-Next PS-M unit: authenticated native attachment (M2), starting with feature-independent
-wire metadata and the original Client transport/identity ownership. M1 extensions
-and broader resource invalidations retain their actual consumers.
+Initial M2 control attachment now provides optional Linux `native` HTTP/JSON over
+private Unix sockets. Fixed native grants, peer UID checks, lifetime instance lock,
+bounded stale-owner probing and inode-safe cleanup preserve endpoint ownership.
+`Connection` sends typed native queries/commands and returns canonical owned JSON;
+it pins the original live Service namespace and preserves retained operations
+across peer loss and rehosting. Portable inspection/download metadata, exact integer
+encoding and bounded IO reuse existing contracts; no Runtime or run/event store
+is added.
+
+Next PS-M unit: bounded native event streaming and the attached Client/adapter
+consumer, followed by foreground headless and serialized attach-or-embed modes.
+High-level `Client::connect`, attached MCP equivalence, native run/artifact streams
+and broader unlike-feature result DTOs remain open. M1 extensions and broader
+resource invalidations retain their actual consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.
 

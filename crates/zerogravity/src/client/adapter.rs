@@ -288,7 +288,7 @@ pub enum DurableCommand {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
     Models {
         after: Option<u64>,
@@ -531,7 +531,7 @@ pub enum QueryResult {
 /// Recipe-save and keyed mapping preparation commands replay scoped keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Command {
     Management {
         command: ManagementCommand,
@@ -708,6 +708,7 @@ pub enum TaskOperationState {
 
 /// An owned safe projection. Native causes stay behind the trusted grant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ErrorInfo {
     pub status: u16,
     pub code: Box<str>,

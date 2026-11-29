@@ -1,0 +1,22 @@
+//! Portable transfer state metadata; native publication remains acquisition-bound.
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    Running,
+    PauseRequested,
+    Paused,
+    Durable,
+    DurabilityUnknown,
+    Cancelled,
+    Failed,
+}
+impl DownloadStatus {
+    pub fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Durable | Self::DurabilityUnknown | Self::Cancelled | Self::Failed
+        )
+    }
+}

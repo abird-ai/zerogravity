@@ -331,7 +331,8 @@ invalidate only the existing native control-observation ring, with URI-only hint
 original cursor/gap semantics and joined listener cleanup. Optional `mcp-http`
 adds authenticated private loopback HTTP with fixed endpoint credentials, immutable
 native grants, bounded request/connection lifetimes and joined cleanup. Public
-OAuth/remote TLS and M2 attachment remain separate consumers.
+OAuth/remote TLS remain separate consumers. Initial M2 local control transport is
+implemented independently; the attached high-level Client/MCP facade remains open.
 The stdio hosting API remains:
 
 ```rust
@@ -394,6 +395,21 @@ See the [memory dependency table](../memory-and-streaming/ELASTIC_CONTEXT_AND_RE
 **M1: SDK-hosted MCP.** Implement the [MCP projection](API_AND_PROTOCOLS.md#7-mcp-projection-m1) using optional rmcp with normal compatible dependency resolution. Bind an embedded Client directly. Expose capability discovery, exact model operations, supported draft/prepare/inspect operations, operation get/cancel/results and bounded observation. Implement negotiated supported protocol features; ordinary operation polling remains available without optional protocol extensions. Keep inference, browser control and privileged experiments scoped by native authorization.
 
 **M2: native attachment and process modes.** Implement the [native attachment protocol](API_AND_PROTOCOLS.md#6-native-attachment-protocol-m2): HTTP/JSON and bounded SSE over a private Unix socket, reusing existing transport libraries. Include owned wire DTOs, authenticated local endpoint, service epoch/identity and bounded subscriptions. Headless foreground mode owns Service. TUI/Web attach to the selected existing service or embed it only after serialized discovery establishes absence. Authentication/version/busy/live-owner failures do not launch a hidden second runtime. Explicit embedded/connect modes remain available.
+
+**Current M2 unit:** optional Linux `native` hosts existing owned adapter queries
+and commands over private authenticated Unix HTTP. `Connection` pins the original
+live Service namespace, accepts typed native inputs and returns canonical owned
+JSON results. Reuse shared exact-integer encoding and bounded IO; portable
+inspection/download metadata no longer requires execution features. Owner-private
+XDG/explicit endpoints, peer UID, lifetime lock, bounded stale-owner probing and
+inode-safe cleanup preserve one discoverable owner. Accepted operations retain
+their original Service collectors/receipts across reconnect and host closure.
+
+This unit does not implement the target `Client::connect`, attached MCP facade,
+native SSE, run/artifact transport or headless/attach-or-embed process modes.
+Complete the bounded event-stream/attached facade consumer next, then process
+bootstrap; feature-specific response DTOs move only with their actual consumer.
+No second Runtime, run store or event log is introduced.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

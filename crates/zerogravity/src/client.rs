@@ -56,7 +56,6 @@ mod checkpoints;
     feature = "state-checkpoint"
 ))]
 pub use checkpoints::{CheckpointRef, CheckpointSnapshot, Checkpoints};
-#[cfg(all(feature = "cache", target_os = "linux"))]
 pub mod inspection;
 #[cfg(all(feature = "cache", target_os = "linux"))]
 mod programs;
@@ -380,7 +379,7 @@ fn handles(client: &Client) -> Result<Vec<ModelHandle>> {
 }
 /// Exact process-local registration; an alias alone is never an execution permit.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelReference {
     pub alias: String,

@@ -42,7 +42,6 @@ pub enum ObservationKind {
         kind: crate::service::OperationKind,
         success: bool,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
     DownloadChanged {
         id: u64,
         status: crate::control::DownloadStatus,

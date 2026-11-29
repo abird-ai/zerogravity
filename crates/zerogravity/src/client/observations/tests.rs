@@ -5,6 +5,47 @@ use crate::{
 };
 use std::time::Duration;
 
+#[test]
+fn download_events_decode_all_native_states_without_acquisition_support() {
+    use crate::control::DownloadStatus;
+    for (wire, status, terminal) in [
+        ("running", DownloadStatus::Running, false),
+        ("pause_requested", DownloadStatus::PauseRequested, false),
+        ("paused", DownloadStatus::Paused, false),
+        ("durable", DownloadStatus::Durable, true),
+        (
+            "durability_unknown",
+            DownloadStatus::DurabilityUnknown,
+            true,
+        ),
+        ("cancelled", DownloadStatus::Cancelled, true),
+        ("failed", DownloadStatus::Failed, true),
+    ] {
+        let encoded = serde_json::json!({
+            "sequence": 9,
+            "timestamp_unix_ms": 123,
+            "kind": "download_changed",
+            "id": 7,
+            "status": wire,
+        });
+        let event: ObservationEvent = serde_json::from_value(encoded.clone()).unwrap();
+        assert_eq!(event.sequence, 9);
+        assert_eq!(event.timestamp_unix_ms, 123);
+        assert_eq!(
+            event.kind,
+            ObservationKind::DownloadChanged { id: 7, status }
+        );
+        assert_eq!(status.terminal(), terminal);
+        assert_eq!(serde_json::to_value(event).unwrap(), encoded);
+    }
+    assert!(
+        serde_json::from_value::<ObservationKind>(serde_json::json!({
+            "kind": "download_changed", "id": 7, "status": "completed",
+        }))
+        .is_err()
+    );
+}
+
 fn code<T>(result: Result<T>) -> &'static str {
     match result {
         Err(error) => error.into_service().code,
