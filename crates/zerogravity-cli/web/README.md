@@ -42,8 +42,18 @@ Load needs observe and manage_models, plus an advertised configured-load capabil
 with fixed host configuration/cache context. Load-and-run additionally checks run
 and private_details before loading. Native run output needs run and private_details;
 unload needs manage_models; settings need manage_settings, private_details and a
-host configuration context. Full profile, source/cache/device inventory, listener
-and acquisition controls remain unavailable. The host remains the policy authority.
+host configuration context. Models also lists the host's cached snapshots when
+observe and maintain_cache are granted with a fixed cache context. It keeps one
+32-row page with Next/First controls; select a snapshot to load its exact digest.
+Listing is metadata only, with private source labels filtered and no payload
+verification. Devices displays the host's read-only physical observations with
+unknown values preserved. Neither view reads the browser process's local cache
+or device inventory.
+
+Cache/model owner changes and observation gaps refresh the relevant visible
+shelf; token activity does not scan it. Full profiles, provider/catalog/partial
+inventories, cache maintenance, listener/acquisition controls and device placement
+actions remain unavailable. The host remains the policy authority.
 
 Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management

@@ -7,6 +7,7 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
   const [values, setValues] = createSignal({});
   const [state, setState] = createSignal("idle");
   const [notice, setNotice] = createSignal("");
+  let page = () => {};
 
   createEffect(() => {
     key();
@@ -24,6 +25,12 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
     if (kind === "config") setValues(previous => ({...previous, config:undefined}));
     let inFlight = false;
     let pending = false;
+    let after = null;
+    page = cursor => {
+      if (kind !== "models" || inFlight || abort.signal.aborted) return;
+      after = cursor;
+      void refresh();
+    };
     async function refresh() {
       if (abort.signal.aborted) return;
       if (inFlight) { pending = true; return; }
@@ -34,7 +41,7 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
         // The host bounds concurrent cold reads. A previous shelf's aborted
         // connection may still be retiring; retry only a refused read, never
         // an action. Keep retries finite and scoped to the visible shelf.
-        const read = () => kind === "config" ? api.config(credential, abort.signal, target) : api.inventory(credential, abort.signal, kind);
+        const read = () => kind === "config" ? api.config(credential, abort.signal, target) : api.inventory(credential, abort.signal, kind, after);
         let data;
         for (let attempt = 0; ; attempt++) {
           try { data = await read(); break; }
@@ -66,9 +73,10 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
     }
     createEffect(() => {
       control.inventoryRevision(kind);
+      after = null;
       void refresh();
     });
-    onCleanup(() => abort.abort());
+    onCleanup(() => { abort.abort(); page = () => {}; });
   });
-  return { value: kind => values()[kind], state, notice };
+  return { value: kind => values()[kind], state, notice, page: cursor => page(cursor) };
 }

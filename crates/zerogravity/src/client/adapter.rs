@@ -46,6 +46,8 @@ pub use control_snapshot::{
     ControlModel, ControlModelCapabilities, ControlPerformance, ControlRequestPerformance,
     ControlRuntime, ControlSnapshot, ControlStatus,
 };
+mod inventory;
+pub use inventory::{CacheEntry, CachePage, CacheSourceLayout, DeviceInventory, DeviceObservation};
 mod management;
 pub use management::{
     ListenerReference, ListenerView, MAX_MANAGEMENT_METADATA_BYTES, MAX_MANAGEMENT_PAGE,
@@ -153,6 +155,10 @@ pub struct Capabilities {
     /// Portable live runtime and registration observations without source authority.
     #[serde(default)]
     pub control_snapshot: bool,
+    #[serde(default)]
+    pub cache_inventory: bool,
+    #[serde(default)]
+    pub device_inventory: bool,
     pub bounded_run: bool,
     pub run_max_input_bytes: usize,
     pub run_max_result_bytes: usize,
@@ -312,6 +318,11 @@ pub enum DurableCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
     ControlSnapshot {},
+    CacheInventory {
+        after: Option<String>,
+        limit: usize,
+    },
+    DeviceInventory {},
     Models {
         after: Option<u64>,
         limit: usize,
@@ -465,6 +476,8 @@ pub enum Query {
 /// Capability vocabulary describes the host independently of local execution support.
 pub enum QueryResult {
     ControlSnapshot(Box<ControlSnapshot>),
+    CacheInventory(CachePage),
+    DeviceInventory(DeviceInventory),
     Models(ModelPage),
     Model(ModelView),
     #[cfg(feature = "serve")]
@@ -890,6 +903,8 @@ impl AdapterClient {
                 )),
                 listener_inspection: cfg!(feature = "serve"),
                 control_snapshot: self.grants.observe,
+                cache_inventory: self.cache_inventory_available(),
+                device_inventory: self.grants.observe,
                 bounded_run: self.grants.run,
                 run_max_input_bytes: MAX_RUN_INPUT_BYTES,
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
@@ -968,6 +983,10 @@ impl AdapterClient {
             Query::ControlSnapshot {} => self
                 .control_snapshot()
                 .map(|value| QueryResult::ControlSnapshot(Box::new(value))),
+            Query::CacheInventory { after, limit } => self
+                .cache_inventory(after, limit)
+                .map(QueryResult::CacheInventory),
+            Query::DeviceInventory {} => self.device_inventory().map(QueryResult::DeviceInventory),
             Query::Models { after, limit } => {
                 self.models_page(after, limit).map(QueryResult::Models)
             }

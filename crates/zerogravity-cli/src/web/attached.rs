@@ -10,7 +10,10 @@ use std::{
 };
 use zerogravity::{
     Error, Result,
-    client::adapter::{Query, QueryResult},
+    client::{
+        ObservationKind,
+        adapter::{Query, QueryResult},
+    },
 };
 
 pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
@@ -62,12 +65,44 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         "schema":"zerogravity.control.v1","attached":true,"service_id":owner.service_id.to_string(),
         "capabilities":{"serve":false,"cache":false,"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
-            "load":load,"profiles":false,"devices":false,"model_inventory":false},
+            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory)},
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},
         "execution_default":"Host policy",
         "runtime":{"status":owner.runtime.status,"models":models,"scheduler":scheduler},
         "serving":serving,"download":null,"action":action,"web_action":web_action,
     }))
+}
+
+pub(super) fn models(control: &Attached, after: Option<&str>) -> Result<Value> {
+    let QueryResult::CacheInventory(page) = control
+        .block_on(control.client.query(Query::CacheInventory {
+            after: after.map(str::to_owned),
+            limit: 32,
+        }))
+        .map_err(|_| Error::State("Original host cache inventory unavailable".into()))?
+    else {
+        return Err(Error::State(
+            "Original host returned an unexpected cache inventory".into(),
+        ));
+    };
+    Ok(
+        json!({"cached":page.entries,"after":after,"next":page.next,"catalog":[],"partial":[],
+        "sources":[],"curated":{},"sources_available":false,"warning":null}),
+    )
+}
+
+pub(super) fn devices(control: &Attached) -> Result<Value> {
+    let QueryResult::DeviceInventory(inventory) = control
+        .block_on(control.client.query(Query::DeviceInventory {}))
+        .map_err(|_| Error::State("Original host device inventory unavailable".into()))?
+    else {
+        return Err(Error::State(
+            "Original host returned an unexpected device inventory".into(),
+        ));
+    };
+    Ok(
+        json!({"observed_unix_ms":inventory.observed_unix_ms.to_string(),"devices":inventory.devices}),
+    )
 }
 
 pub(super) fn events(
@@ -108,6 +143,23 @@ pub(super) fn events(
         let observed_configuration = shared.selection.configuration_revision();
         let observed_logs = shared.actions.with_logs(|ring| ring.revision());
         let configuration_changed = observed_configuration != configuration;
+        let models_changed = page.events.iter().any(|event| match &event.kind {
+            ObservationKind::CacheAliasFinished { success } => *success,
+            ObservationKind::CacheReclamationFinished { outcome } => matches!(
+                outcome,
+                zerogravity::control::ReclaimStatus::Durable
+                    | zerogravity::control::ReclaimStatus::Incomplete
+            ),
+            ObservationKind::DownloadChanged { status, .. } => status.terminal(),
+            _ => false,
+        });
+        let devices_changed = page.events.iter().any(|event| {
+            matches!(
+                event.kind,
+                ObservationKind::ModelLoadFinished { .. }
+                    | ObservationKind::ModelUnloadFinished { .. }
+            )
+        });
         let logs_changed = observed_logs != logs;
         if !page.events.is_empty()
             || page.missed != 0
@@ -125,6 +177,14 @@ pub(super) fn events(
             }
             if logs_changed {
                 socket.write_all(b"event: logs\ndata: {}\n\n")?;
+            }
+            if page.missed == 0 {
+                if models_changed {
+                    socket.write_all(b"event: models\ndata: {}\n\n")?;
+                }
+                if devices_changed {
+                    socket.write_all(b"event: devices\ndata: {}\n\n")?;
+                }
             }
             heartbeat = Instant::now();
         } else if heartbeat.elapsed() >= Duration::from_secs(5) {

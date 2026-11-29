@@ -22,6 +22,7 @@ pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonOb
         query_supported(kind, remote)
             && (kind == "capabilities"
                 || (grants.observe
+                    && (kind != "cache_inventory" || grants.maintain_cache)
                     && (grants.private_details
                         || !matches!(
                             kind,
@@ -154,6 +155,8 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "saved_mapping_recipe" => caps.recipe_store.is_some() && domain(DefinitionDomain::Mapping),
         "listener" => caps.listener_inspection,
         "control_snapshot" => caps.control_snapshot,
+        "cache_inventory" => caps.cache_inventory,
+        "device_inventory" => caps.device_inventory,
         _ => true,
     }
 }

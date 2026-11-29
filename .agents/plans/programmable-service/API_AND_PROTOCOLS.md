@@ -1413,9 +1413,9 @@ private_details), exact unload (manage_models), and fixed-host allowlisted setti
 (manage_settings plus private_details and an advertised configuration context). Settings keep the original retained operation
 ID as their optimistic observation; the UI neither reads local configuration nor
 reconstructs a ConfigFile authority. Host YAML is filtered through the existing
-safe policy-field projection. Full profiles, raw replace, source/cache/device
-inventory, listeners and acquisition remain unavailable in this bounded attached
-consumer.
+safe policy-field projection. Attached Models and Devices use the cold queries
+below. Full profiles, raw replace, provider/catalog/partial inventories, cache
+maintenance, listeners and acquisition remain unavailable in this bounded consumer.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1443,6 +1443,34 @@ registration without alias lookup. Per-request backend/device changes refuse;
 this consumer applies host policy. Explicit cancel forwards to the original native
 operation; UI exit detaches accepted load observation and skips a following run.
 A completed load remains with the Service across Web exit/reconnect.
+
+`Query::CacheInventory { after, limit }` requires observe plus maintain_cache and
+an absolute fixed host cache root. Its portable `CachePage` contains safe cache
+entries and an exclusive digest continuation. Validate the canonical 64-character
+lowercase hex cursor and limit 1–64 before IO. Each read uses the original cold
+metadata owner, preserving its total 64-snapshot/16 MiB inventory refusal and the
+shared 256 KiB response bound. Missing roots return the original empty observation;
+missing context never selects a process or client default. Listings verify no
+payload and retain no model, source lease or operation. Host `cached_route` supplies
+candidate/refusal facts; actual loading revalidates source, policy and admission.
+Provider/repository/revision labels remain sanitized even with private_details.
+
+`Query::DeviceInventory {}` requires observe and returns the original cold host
+observation time, device IDs, class/vendor/backend facts, capacity/availability and
+provenance/exclusion. Unknown values remain absent; no allocation or execution
+permit is implied. Device counts and response bytes are bounded; timestamps use
+checked u64 conversion and the existing exact wire codec. Both inventory DTOs
+remain decodable without local cache/model execution features. Defaulted
+`cache_inventory` and `device_inventory` capabilities report actual host support
+and gate attached MCP discovery and browser views.
+
+Attached Models requests 32 rows at a time and retains one page, with Next/First
+controls. Browser requests accept only an optional `after` digest, never a root or
+page limit. Its selected digest goes through existing LoadConfigured/run grants.
+Devices is read-only. Shelf entry, explicit refresh, relevant original cache/model
+owner events and observation gaps refresh cold views; generic request/token
+activity does not. Page changes and invalidations retain the original bounded
+cold-read slot and abort superseded client reads. No cache or device store is added.
 
 Browser disconnect leaves the shared action worker running. Explicit action cancel
 requests native cancellation. UI shutdown detaches management observers without

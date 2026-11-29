@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { takeKey, eventDecoder } from "./api.js";
+import { takeKey, eventDecoder, inventory } from "./api.js";
 
 test("private fragment consumed without query or persistent local authority", () => {
   const data = new Map();
@@ -34,4 +34,30 @@ test("action identity ordering never coerces u64 to Number", () => {
   assert.equal(newerId("9007199254740992","9007199254740993"),"9007199254740993");
   assert.equal(newerId("999","1000"),"1000");
   assert.equal(newerId(null,"18446744073709551615"),"18446744073709551615");
+});
+
+test("cache pages accept only exact model cursors and retain one bounded request", async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, options) => {
+    calls.push({path, options});
+    return {ok:true, json:async () => ({cached:[], next:null})};
+  };
+  try {
+    const credential = "a".repeat(64);
+    const cursor = "b".repeat(64);
+    await inventory(credential, undefined, "models");
+    await inventory(credential, undefined, "models", cursor);
+    await inventory(credential, undefined, "devices");
+    assert.deepEqual(calls.map(call => call.path), [
+      "/zg/control/inventory/models",
+      "/zg/control/inventory/models?after=" + cursor,
+      "/zg/control/inventory/devices",
+    ]);
+    for (const [kind, after] of [["models","../host-cache"],["models","B".repeat(64)],["devices",cursor]]) {
+      await assert.rejects(inventory(credential, undefined, kind, after), /Invalid inventory cursor/);
+    }
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(call => call.options.method === "GET" && call.options.credentials === "omit"));
+  } finally { globalThis.fetch = original; }
 });

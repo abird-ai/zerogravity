@@ -547,11 +547,13 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             "unload",
             "load",
             "profiles",
-            "devices",
             "model_inventory",
         ] {
             assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
         }
+        assert_eq!(snapshot["capabilities"]["devices"], true);
+        assert_eq!(browser.get("/zg/control/inventory/devices").status, 200);
+        assert_eq!(browser.get("/zg/control/inventory/models").status, 403);
         assert_eq!(browser.get("/zg/control/config/@active").status, 403);
         assert_eq!(
             browser.post(&set(&json!("0".repeat(32)), "dark")).status,
@@ -881,12 +883,7 @@ fn learned_attached_web_preserves_original_registration_output_and_retirement() 
     });
 }
 
-#[cfg(all(
-    feature = "cpu",
-    feature = "text",
-    feature = "cache",
-    feature = "model-qwen35"
-))]
+#[cfg(feature = "cache")]
 #[path = "support/cache_fixture.rs"]
 mod cache_fixture;
 
@@ -959,7 +956,7 @@ fn learned_configured_web_load_uses_host_policy_cache_and_exact_returned_owner()
         let service = Service::embedded().await.unwrap();
         let client = service.client();
         let adapter = client.restricted(Grants {
-            observe: true, manage_models: true, run: true, private_details: true, ..Default::default()
+            observe: true, manage_models: true, maintain_cache: true, run: true, private_details: true, ..Default::default()
         }).with_management(ManagementContext {
             configuration: Some(ConfigurationTarget::new(fixture.config.clone(), false).unwrap()),
             cache_root: Some(cache_root),
@@ -1021,7 +1018,14 @@ fn learned_configured_web_load_uses_host_policy_cache_and_exact_returned_owner()
             assert_eq!(receipt.status, 202);
             assert_eq!(browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE)["state"], "completed");
             assert!(test_client.model(reference).is_err());
-            let receipt = browser.post(&json!({"kind":"load","source":format!("picked=by-name:{alias}")}));
+            let inventory = browser.get("/zg/control/inventory/models");
+            assert_eq!(inventory.status, 200);
+            let inventory = inventory.json();
+            assert_eq!(inventory["cached"].as_array().unwrap().len(), 1);
+            assert_eq!(inventory["cached"][0]["digest"], digest);
+            assert_eq!(inventory["cached"][0]["payload_verified"], false);
+            let source = format!("picked=sha256:{}", inventory["cached"][0]["digest"].as_str().unwrap());
+            let receipt = browser.post(&json!({"kind":"load","source":source}));
             assert_eq!(receipt.status, 202);
             assert_eq!(browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE)["state"], "completed");
             let selected = test_client.resolve("picked").unwrap().reference();
@@ -1136,6 +1140,211 @@ fn configured_load_permission_does_not_grant_web_run() {
                     .entries
                     .is_empty()
             );
+            test_fixture.local_untouched();
+        })
+        .await;
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(LIMIT, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(
+            service_cleanup.unwrap().is_ok(),
+            "original Service cleanup failed"
+        );
+        exercise.unwrap();
+    });
+}
+
+#[cfg(feature = "cache")]
+#[test]
+fn attached_inventory_pages_host_cache_and_preserves_read_only_authority() {
+    use zerogravity::{
+        Service,
+        client::adapter::{Grants, ManagementContext, Query, QueryResult},
+        native::{Endpoint, Server},
+    };
+    const PRIVATE_REPOSITORY: &str = "/private/host-only-model-source";
+    const PRIVATE_REVISION: &str = "/private/host-only-revision";
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let input = fixture.root.join("controlled-input");
+    std::fs::create_dir(&input).unwrap();
+    for (name, bytes) in [
+        (
+            "model.gguf",
+            b"controlled metadata fixture, no executable model".as_slice(),
+        ),
+        ("config.json", b"{}".as_slice()),
+        ("tokenizer.json", b"{}".as_slice()),
+    ] {
+        std::fs::write(input.join(name), bytes).unwrap();
+    }
+    let (store, memory) = cache_fixture::cache_store(&fixture.root);
+    let mut digests = Vec::new();
+    for index in 0..34 {
+        let source = if index == 0 {
+            zerogravity::cache::ManifestSource::new("local", PRIVATE_REPOSITORY, PRIVATE_REVISION)
+                .unwrap()
+        } else {
+            zerogravity::cache::ManifestSource::new(
+                "huggingface",
+                "fixture/host-inventory",
+                format!("v{index}"),
+            )
+            .unwrap()
+        };
+        digests.push(cache_fixture::commit_snapshot(
+            &input,
+            &store,
+            &memory,
+            source,
+            &[],
+            None,
+        ));
+    }
+    digests.sort();
+    assert_eq!(digests.len(), 34);
+    drop(store);
+    drop(memory);
+    let cache_root = fixture.root.join("cache/abird/zerogravity/models");
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                maintain_cache: true,
+                private_details: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                cache_root: Some(cache_root),
+                configuration: None,
+            });
+        let QueryResult::CacheInventory(expected) = adapter
+            .query(Query::CacheInventory {
+                after: None,
+                limit: 32,
+            })
+            .unwrap()
+        else {
+            panic!("cache page");
+        };
+        let expected = serde_json::to_value(expected.entries).unwrap();
+        let host = Server::from_adapter(adapter)
+            .serve(Endpoint::new(fixture.endpoint.clone()).unwrap())
+            .await
+            .unwrap();
+        let test_fixture = std::sync::Arc::clone(&fixture);
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["model_inventory"], true);
+            assert_eq!(snapshot["capabilities"]["devices"], true);
+            assert_eq!(snapshot["capabilities"]["cache"], false);
+            assert_eq!(snapshot["capabilities"]["load"], false);
+            assert_eq!(snapshot["capabilities"]["invoke"], false);
+            let first = browser.get("/zg/control/inventory/models");
+            assert_eq!(first.status, 200);
+            let first = first.json();
+            assert_eq!(first["cached"], expected);
+            assert_eq!(first["cached"].as_array().unwrap().len(), 32);
+            let after = first["next"].as_str().expect("second page");
+            assert_eq!(after, digests[31]);
+            let second = browser.get(&format!("/zg/control/inventory/models?after={after}"));
+            assert_eq!(second.status, 200);
+            let second = second.json();
+            assert_eq!(second["cached"].as_array().unwrap().len(), 2);
+            assert!(second["next"].is_null());
+            let actual: Vec<_> = first["cached"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .chain(second["cached"].as_array().unwrap())
+                .map(|entry| {
+                    assert_eq!(entry["payload_verified"], false);
+                    assert_eq!(entry["files"], 3);
+                    assert_eq!(entry["source_layout"]["weights"], 1);
+                    entry["digest"].as_str().unwrap().to_owned()
+                })
+                .collect();
+            assert_eq!(actual, digests);
+            for page in [&first, &second] {
+                let rendered = page.to_string();
+                assert!(!rendered.contains(PRIVATE_REPOSITORY));
+                assert!(!rendered.contains(PRIVATE_REVISION));
+                assert!(!rendered.contains(test_fixture.client.to_str().unwrap()));
+                assert!(!rendered.contains(test_fixture.host.to_str().unwrap()));
+                assert_eq!(page["catalog"], json!([]));
+                assert_eq!(page["partial"], json!([]));
+            }
+            let devices = browser.get("/zg/control/inventory/devices");
+            assert_eq!(devices.status, 200);
+            let devices = devices.json();
+            assert!(
+                devices["observed_unix_ms"]
+                    .as_str()
+                    .unwrap()
+                    .parse::<u64>()
+                    .unwrap()
+                    > 0
+            );
+            assert!(!devices["devices"].as_array().unwrap().is_empty());
+            for device in devices["devices"].as_array().unwrap() {
+                assert!(device["id"].is_string());
+                assert!(device.get("ordinal").is_none());
+                assert!(device.get("compute_capability").is_none());
+            }
+            for route in [
+                "/zg/control/inventory/models?after=../private",
+                "/zg/control/inventory/models?after=",
+                "/zg/control/inventory/models?limit=999",
+            ] {
+                assert_eq!(browser.get(route).status, 400);
+            }
+            for route in [
+                "/zg/control/inventory/models",
+                "/zg/control/inventory/devices",
+            ] {
+                assert_eq!(browser.request(route, None, false, "").status, 401);
+                assert_eq!(
+                    browser
+                        .request(route, None, true, "http://127.0.0.1:1")
+                        .status,
+                    403
+                );
+            }
+            for request in [
+                json!({"kind":"inspect","digest":digests[0]}),
+                json!({"kind":"verify","digest":digests[0]}),
+                json!({"kind":"alias","digest":digests[0],"name":"not-authorized-here"}),
+                json!({"kind":"removal_preview","digest":digests[0]}),
+                json!({"kind":"remove","digest":digests[0],"confirm":true}),
+                json!({"kind":"check_fit","digest":digests[0],"device":"cpu:0"}),
+                json!({"kind":"load_on_device","digest":digests[0],"device":"cpu:0"}),
+            ] {
+                assert_eq!(browser.post(&request).status, 403);
+            }
+            assert!(
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+            assert_eq!(
+                test_client.inspect().unwrap().runtime.status.loaded_models,
+                0
+            );
+            test_fixture.local_untouched();
+            web.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
             test_fixture.local_untouched();
         })
         .await;

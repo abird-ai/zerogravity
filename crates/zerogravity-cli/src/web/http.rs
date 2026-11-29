@@ -145,7 +145,21 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
     if used - end > length {
         return error(&mut socket, "400 Bad Request");
     }
-    let path = request.path.unwrap_or("");
+    let target = request.path.unwrap_or("");
+    let (path, inventory_after) = match target.split_once('?') {
+        Some(("/zg/control/inventory/models", query)) => {
+            let Some(after) = query.strip_prefix("after=").filter(|after| {
+                after.len() == 64
+                    && after
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            }) else {
+                return error(&mut socket, "400 Bad Request");
+            };
+            ("/zg/control/inventory/models", Some(after))
+        }
+        _ => (target, None),
+    };
     let post = request.method == Some("POST");
     if post {
         if path != "/zg/control/actions" {
@@ -311,6 +325,39 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                 }
             }
             "/zg/control/inventory/models" | "/zg/control/inventory/devices" => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let super::Backend::Attached(control) = &shared.backend {
+                    let models = path.ends_with("/models");
+                    let allowed =
+                        control
+                            .client
+                            .remote_capabilities()
+                            .is_some_and(|capabilities| {
+                                if models {
+                                    capabilities.cache_inventory
+                                } else {
+                                    capabilities.device_inventory
+                                }
+                            });
+                    if !allowed {
+                        return error(&mut socket, "403 Forbidden");
+                    }
+                    let Ok(_read) = shared.inventory_read.try_lock() else {
+                        return error(&mut socket, "503 Service Unavailable");
+                    };
+                    let value = if models {
+                        super::attached::models(control, inventory_after)
+                    } else {
+                        super::attached::devices(control)
+                    };
+                    return match value {
+                        Ok(value) => json_response(&mut socket, "200 OK", &value),
+                        Err(_) => error(&mut socket, "503 Service Unavailable"),
+                    };
+                }
+                if inventory_after.is_some() {
+                    return error(&mut socket, "400 Bad Request");
+                }
                 let Some(runtime) = runtime else {
                     return error(&mut socket, "403 Forbidden");
                 };

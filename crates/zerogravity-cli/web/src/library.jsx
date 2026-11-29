@@ -42,6 +42,7 @@ function CachedActions(props) {
   const request = kind => ({kind, digest:digest()});
   const preview = () => props.work.result()?.id === previewId() && props.work.result()?.state === "completed" && !props.work.result()?.cancel_requested;
   return <>
+    <Show when={!props.value.attached}>
     <div class="execution-field">
       <label for="model-execution">Execution</label>
       <select id="model-execution" disabled={!ready() || !runnable()} value={current()} onChange={event => {
@@ -51,18 +52,25 @@ function CachedActions(props) {
         <For each={choices()}>{choice => <option value={choiceKey(choice)} disabled={!!choice.refusal}>{choice.label}{choice.refusal ? " · " + choice.refusal : ""}</option>}</For>
       </select>
     </div>
+    </Show>
+    <Show when={props.value.attached}><p class="field-hint">Host policy selects execution. The original loader revalidates source and admission when loading.</p></Show>
     <div class="form-actions">
+      <Show when={!props.value.attached}>
       <button disabled={!ready()} onClick={() => props.work.dispatch(request("inspect"))}>Inspect</button>
       <button disabled={!ready()} onClick={() => props.work.dispatch(request("verify"))}>Verify payloads</button>
-      <button disabled={!ready() || !runnable()} onClick={() => props.work.dispatch({kind:"load",source:source(),...placement()})}>Load</button>
+      </Show>
+      <button disabled={!ready() || !runnable() || props.value.capabilities.load === false} onClick={() => props.work.dispatch({kind:"load",source:source(),...placement()})}>Load</button>
+      <Show when={!props.value.attached}>
       <button disabled={!ready() || !runnable() || !props.value.capabilities.serve} onClick={async () => {
         const receipt = await props.work.dispatch({kind:"load",source:source(),...placement()});
         if (receipt) props.navigate("Serve");
       }}>Load for serving</button>
+      </Show>
     </div>
     <Show when={props.refusal}><p class="notice">{props.refusal}</p></Show>
     <Show when={!empty()}><p class="field-hint">Retire the current route set or invoke its exact owner from Running.</p></Show>
-    <PromptField id="cached-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={!props.ready || !runnable()} submit={(prompt,chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat,...placement()})}/>
+    <PromptField id="cached-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={!props.ready || !runnable() || props.value.capabilities.load === false || props.value.capabilities.invoke === false} submit={(prompt,chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat,...placement()})}/>
+    <Show when={!props.value.attached}>
     <label class="field-label" for="cache-alias">Add a by-name alias</label>
     <input id="cache-alias" placeholder="my-model" value={alias()} onInput={event => setAlias(event.currentTarget.value)}/>
     <div class="form-actions">
@@ -80,6 +88,7 @@ function CachedActions(props) {
       <p class="field-hint">Preview completed. Removal must revalidate this exact digest and its original cache readers/references.</p>
       <ConfirmButton work={props.work} disabled={!props.ready || !preview()} request={() => ({...request("remove"),confirm:true})}
         label={"Remove exact cached snapshot sha256:" + digest() + "? Active readers and references refuse removal. No references are deleted."}>Remove snapshot</ConfirmButton>
+    </Show>
     </Show>
   </>;
 }
@@ -273,12 +282,21 @@ export function Models(props) {
   return <>
     <InventoryNotice inventory={props.inventory}/>
     <Show when={inventory()?.warning}><p class="notice">{inventory().warning}</p></Show>
+    <Show when={!props.value.attached}>
     <div class="shelves" role="group" aria-label="Model shelf"><For each={["cached","catalog","partial"]}>{name => <button classList={{selected:shelf() === name}} aria-pressed={shelf() === name} onClick={() => { setShelf(name); setSelected(""); setQuery(""); }}>{({cached:"Local",catalog:"Discover",partial:"Transfers"})[name]}</button>}</For></div>
     <div hidden={shelf()!=="catalog"}><Discover value={props.value} work={props.work} inventory={inventory} choose={choose}/></div>
+    </Show>
     <Show when={shelf()!=="catalog"}>
     <div class="split">
       <section class="panel entries">
-        <div class="panel-title"><h2>Model inventory</h2></div>
+        <div class="panel-title"><h2>{props.value.attached ? "Host cache" : "Model inventory"}</h2></div>
+        <Show when={props.value.attached}>
+          <div class="form-actions">
+            <button disabled={!observed() || inventory()?.after == null} onClick={() => props.inventory.page(null)}>First page</button>
+            <button disabled={!observed() || !inventory()?.next} onClick={() => props.inventory.page(inventory().next)}>Next page</button>
+          </div>
+          <p class="field-hint">One page of host metadata. Listing does not authenticate payloads or grant execution.</p>
+        </Show>
         <label class="field-label" for="model-search">Search sources</label>
         <input id="model-search" value={query()} onInput={event => setQuery(event.currentTarget.value)} placeholder="Name or exact identity"/>
         <Show when={rows().length} fallback={<p class="field-hint">{inventory() ? "No matching observations." : "Waiting for cold model inventory."}</p>}>
@@ -316,7 +334,7 @@ export function Models(props) {
       }</Show>
     </div>
     </Show>
-    <PullForm value={props.value} work={props.work} source={source} recipeRevision={recipeRevision} selectionDraft={selectionDraft} navigate={props.navigate}/>
+    <Show when={!props.value.attached}><PullForm value={props.value} work={props.work} source={source} recipeRevision={recipeRevision} selectionDraft={selectionDraft} navigate={props.navigate}/></Show>
   </>;
 }
 export function Devices(props) {
@@ -346,6 +364,8 @@ export function Devices(props) {
         <section class="panel">
           <h2>{row().id}</h2>
           <Facts items={[["Class",row().class],["Vendor",row().vendor],["Backend observations",row().backends.join(", ") || "None"],["Capacity",amount(row().ceiling)],["Available",amount(row().available)],["Provenance",row().provenance],["Exclusion",row().exclusion ?? "No observed hardware exclusion; not a source-qualified capability"]]}/>
+          <Show when={props.value.attached}><p class="field-hint">Read-only host observations. Capacity and backend metadata do not qualify a source for execution.</p></Show>
+          <Show when={!props.value.attached}>
           <label class="field-label" for="device-source">Exact cached snapshot digest</label>
           <input id="device-source" placeholder="sha256:…" value={source()} onInput={event=>setSource(event.currentTarget.value)}/>
           <p class="field-hint">Choose a cached model from Models or enter its full digest. The selected profile and original resident planner determine eligibility; no implicit fallback or persistent device change.</p>
@@ -354,6 +374,7 @@ export function Devices(props) {
             <button disabled={!ready()} onClick={()=>props.work.dispatch(request("check_fit"))}>Check source / device</button>
             <button disabled={!ready() || props.value.runtime.status.phase !== "empty"} onClick={()=>props.work.dispatch(request("load_on_device"))}>Load on device</button>
           </div>
+          </Show>
         </section>
       }</Show>
     </div>

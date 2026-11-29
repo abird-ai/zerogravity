@@ -441,14 +441,19 @@ captures one host document inside the original supervised Load operation, retain
 its policy and fixed cache namespace, and uses the original planner/loaders. Quick
 run preflights a single route and invokes its exact returned registration. No
 acquisition or per-request backend/device overrides are implied. One process
-reactor drives the existing synchronous Web/action workers.
+reactor drives the existing synchronous Web/action workers. Portable bounded
+cache/device queries now expose original cold observations. Attached Models keeps
+one 32-row cache page, sanitizes source labels and loads exact observed digests;
+Devices displays host facts without placement actions. Relevant owner events or
+an observation gap refresh cold views; token activity does not scan them.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Cold inventories, full profile/listener/acquisition controls, execution overrides,
+Provider/catalog/partial inventories, full profile/listener/acquisition controls,
+cache maintenance, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 
