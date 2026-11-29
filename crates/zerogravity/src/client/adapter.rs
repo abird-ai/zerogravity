@@ -746,6 +746,10 @@ impl AdapterClient {
     pub fn grants(&self) -> Grants {
         self.grants
     }
+    /// Identity of the original Service; does not query storage or confer access.
+    pub fn service_id(&self) -> u64 {
+        self.client.shared.id
+    }
     pub fn query(&self, query: Query) -> Result<QueryResult> {
         if matches!(query, Query::Capabilities) {
             let authoring = self.client.shared.authoring.limits();

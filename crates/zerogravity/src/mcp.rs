@@ -10,8 +10,13 @@
 //! takes a tagged [`Query`], and `command` takes a tagged
 //! [`Command`](crate::client::adapter::Command). Discovery
 //! is deterministic and filters tools/schema variants by the fixed grants.
-//! Results preserve native tagged outcomes; domain failures return
-//! `{"error": ErrorInfo}` with `isError: true`. Invalid arguments and unknown
+//! Service-bound `zg://` resources project the same native queries with fixed
+//! catalogues and typed reference templates. Discovery respects grants and build
+//! features; reading a URI rechecks native permissions, redaction and retention.
+//! JSON resources preserve the same tagged query result and exact integers.
+//! Tool results preserve native tagged outcomes; domain failures return
+//! `{"error": ErrorInfo}` with `isError: true`. Resource failures carry bounded
+//! native `ErrorInfo` in JSON-RPC error data. Invalid arguments and unknown
 //! tool names are JSON-RPC errors. Full-width unsigned IDs use decimal strings;
 //! bounded input sizes and indices remain JSON numbers as specified by schemas.
 //!
@@ -51,17 +56,19 @@
 //! This module exposes no MCP HTTP listener, transport authorization protocol,
 //! MCP Tasks, subscriptions or additional scheduler/store.
 
+mod resources;
 mod schema;
 mod transport;
 
 use crate::Client;
-use crate::client::adapter::{AdapterClient, ErrorInfo, Grants, Query};
+use crate::client::adapter::{AdapterClient, CommandResult, ErrorInfo, Grants, Query};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, Implementation,
-        ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
-        Tool, ToolAnnotations,
+        ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
+        ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities,
+        ServerConfig, Tool, ToolAnnotations,
     },
     service::{RequestContext, RunningService, ServerInitializeError},
 };
@@ -79,8 +86,10 @@ use transport::{BoundedTransport, State};
 pub const MAX_ARGUMENT_BYTES: usize = 4 * 1024 * 1024;
 /// One input JSON-RPC line, including bounded metadata overhead.
 pub const MAX_FRAME_BYTES: usize = MAX_ARGUMENT_BYTES + 64 * 1024;
-/// Structured native tool result before the standard text fallback is added.
+/// Serialized native tool/resource result before its envelope or text fallback.
 pub const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
+/// One canonical Service-bound resource URI, including its namespace and reference.
+pub const MAX_RESOURCE_URI_BYTES: usize = 256;
 /// Structured result plus escaped text fallback and protocol overhead.
 pub const MAX_OUTPUT_FRAME_BYTES: usize = 3 * MAX_RESULT_BYTES + 64 * 1024;
 /// Outstanding protocol requests; sending a response releases capacity.
@@ -259,7 +268,7 @@ impl ServerHandler for Handler {
         Cow::Borrowed(&SUPPORTED)
     }
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("zerogravity", env!("CARGO_PKG_VERSION")))
             .with_instructions("Native service IDs and full-width unsigned fields use decimal strings. Inspect capabilities before commands. The Service owns accepted operations; closing MCP does not cancel them.")
     }
@@ -278,6 +287,44 @@ impl ServerHandler for Handler {
             ));
         }
         Ok(ListToolsResult::with_all_items(self.tools.clone()))
+    }
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, ErrorData> {
+        resource_cursor(request)?;
+        Ok(ListResourcesResult::with_all_items(resources::list(
+            &self.adapter,
+        )))
+    }
+    async fn list_resource_templates(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        resource_cursor(request)?;
+        Ok(ListResourceTemplatesResult::with_all_items(
+            resources::templates(&self.adapter),
+        ))
+    }
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let _scope = self
+            .dispatch
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if self.state.closed.load(Ordering::Acquire) || context.ct.is_cancelled() {
+            return Err(resources::error(host_error(
+                503,
+                "mcp_closed",
+                "MCP request scope is closed",
+            )));
+        }
+        resources::read(&self.adapter, &request.uri)
     }
     async fn call_tool(
         &self,
@@ -316,7 +363,18 @@ impl ServerHandler for Handler {
             "command" => {
                 let command = schema::decode_command(arguments)
                     .map_err(|error| ErrorData::invalid_params(error, None))?;
-                outcome(self.adapter.command(command))
+                let result = self.adapter.command(command);
+                let link = match &result {
+                    Ok(CommandResult::Accepted(id)) if self.adapter.grants().observe => {
+                        Some(resources::operation_link(*id))
+                    }
+                    _ => None,
+                };
+                let mut response = outcome(result)?;
+                if let (Some(link), CallToolResponse::Complete(result)) = (link, &mut response) {
+                    result.content.push(link);
+                }
+                Ok(response)
             }
             _ => Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
@@ -325,6 +383,15 @@ impl ServerHandler for Handler {
             )),
         }
     }
+}
+fn resource_cursor(request: Option<PaginatedRequestParams>) -> Result<(), ErrorData> {
+    if request.is_some_and(|request| request.cursor.is_some()) {
+        return Err(ErrorData::invalid_params(
+            "This bounded resource catalogue has no continuation cursor",
+            None,
+        ));
+    }
+    Ok(())
 }
 fn host_error(status: u16, code: &str, message: &str) -> ErrorInfo {
     ErrorInfo {

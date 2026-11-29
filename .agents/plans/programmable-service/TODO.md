@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference and explicit acquisition preview/pull; resources/notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull and authorized MCP resource views; notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -726,7 +726,7 @@ policy/tiers and new backend/model capabilities remain separate real consumers.
 Only ordinary retained ephemeral results are added; background runs and new
 management commands have no durable command-key/restart/exactly-once guarantee.
 
-### Explicit acquisition preview/pull — 29 Nov implementation
+### `bb28abdc` — Explicit acquisition preview/pull
 
 - [x] Project native `Client::preview_pull` and `pull` through bounded owned
   commands; support explicit HF/GitHub files and compiled exact catalog recipes.
@@ -777,6 +777,37 @@ admission, capacity, richer failure diagnostics and every assertion. The final
 complete gate follows both fixture corrections. Unchanged source/model/CPU
 inference and GPU ownership evidence is reused from `f9368ec1` and its foundation predecessors;
 no new model payload, inference capability or performance claim is added.
+
+### Authorized MCP resource views — 29 Nov implementation
+
+- [x] Implement deterministic resource/template discovery and reads as thin native
+  query projections. Fixed capabilities, model/task/binding/resource pages and
+  compiled model/mapping revision lists add no inventory or execution owner.
+- [x] Bind canonical `zg://` URIs to the original native Service and exact operation
+  or revision IDs; retain full-width decimal encoding, grant/feature discovery,
+  native redaction, operation-kind permissions and original lifetime/refusal rules.
+- [x] Bound URIs to 256 bytes and query contents to the existing 4 MiB result cap.
+  Preserve native page continuations; refuse malformed/foreign references and
+  oversized results without truncation. Native errors retain bounded owned data
+  under current rmcp protocol error codes. No raw artifact/endpoint/file access.
+- [x] Link accepted tool operations to their original resource when observation is
+  granted. Reads share joined native dispatch; private cache scope and zero TTL
+  preserve fresh reads. Reconnect and shutdown do not revoke retained outcomes.
+- [x] Pass actual rmcp integration in minimal MCP (5/5, 5.50 s) and acquisition+MCP
+  (7/7, 5.51 s): deterministic discovery, native query/result/error equivalence,
+  exact full-width IDs, grants/redaction, canonical/foreign/stale URIs, URI/result
+  bounds, accepted links, reconnect, count-based eviction and retained outcome
+  reads after joined shutdown. Existing acquisition assertions remain intact.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (583.73 s): 2,851 Rust test executions, zero failures and 123 explicit skips
+  across 340 suites. Strict Clippy, feature boundaries, portable release CLI,
+  actual TUI/Web, operational logs, installer and script checks pass. Full log,
+  semantic outcomes and successful joined completion were inspected.
+
+Notifications, HTTP hosting and M2 attachment remain separate units. Unchanged
+acquisition/source/model/inference and physical-owner evidence is reused from
+`bb28abdc`, `f9368ec1` and the accepted foundations. No model weights are acquired
+and no new backend, mathematical or performance support is claimed.
 
 ## Uncommitted
 
@@ -956,8 +987,13 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [ ] Project other native acquisition selections when needed; quant/filter/release
   selections remain native-only. Live policy and missing memory/tier capabilities
   retain their actual consumers.
-- [ ] M1: add authorized MCP resources and supported notifications/HTTP hosting
-  with their actual access/lifetime contracts; stdio needs no HTTP auth framework.
+- [x] M1: add authorized MCP resource discovery/read over existing native queries,
+  exact Service/reference identities, original grants/redaction and bounded retained
+  outcomes. Resource links preserve accepted operation identity across reconnects.
+- [ ] M1: add supported notifications with bounded native invalidation/lifetime
+  contracts; resource discovery currently advertises no subscription/change events.
+- [ ] M1: add supported HTTP hosting with its actual authorization contract;
+  stdio needs no HTTP auth framework.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native
   operation polling needs no optional Tasks/Events. Add extensions only with an
   actual consumer; no legacy compatibility is advertised by this host.

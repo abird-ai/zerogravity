@@ -67,9 +67,9 @@ Capabilities report actual limits and keep the general command surface
 and ordinary managed outcomes remain process-local; callers discard those references
 across host restarts. Explicit recipe saves, keyed CPU preparation and keyed task activation/deactivation
 advertise their own durable capabilities; retained records do not recreate live references.
-The SDK-hosted MCP transport, bounded adapter inference and explicit acquisition
-preview/pull are implemented on the supported native scope described in §7.
-Authorized resources/notifications/HTTP, native attachment, broader unsupported
+The SDK-hosted MCP transport, bounded adapter inference, explicit acquisition
+preview/pull and authorized resource reads are implemented on the supported native
+scope described in §7. Notifications/HTTP, native attachment, broader unsupported
 program/resource commands and durable physical command/epoch reconciliation remain
 later work.
 
@@ -1292,7 +1292,46 @@ survives adapter disconnection; explicit cancel and Service shutdown use the
 original shared cancellation flag and joined worker. Publication durability,
 retention expiry and native failures remain explicit. There is no new operation
 store, durable replay guarantee or automatic resubmission after a lost receipt.
-MCP resources/subscriptions and HTTP remain separate consumers.
+### Authorized resource views
+
+`resources/list`, `resources/templates/list` and `resources/read` project existing
+`AdapterClient::query` views. Every URI starts with `zg://<service_id>/`, using the
+original native Service namespace across MCP reconnects. A URI grants no access,
+retains no owner and cannot reopen an expired outcome or a restarted Service.
+Joined Service shutdown does not itself revoke retained operation outcomes; native
+retention and per-query lifecycle rules remain authoritative.
+
+The fixed catalogue contains `capabilities`; with `observe`, it also contains
+`models`, `tasks`, `task-bindings` and `resources`. The cache/Linux build adds
+`model-revisions` and `mapping-revisions`. Models and resource inspection are the
+first bounded native page, including original continuation fields; use the native
+query tool for later pages. Catalogue/template lists are small, deterministic and
+complete; continuation cursors are rejected.
+
+Templates expose `operations/{sequence}` with observation authority,
+`task-revisions/{id}` with observation plus private details, and compiled
+`model-revisions/{id}` / `mapping-revisions/{id}` metadata with observation.
+Every read rechecks native grants, including the original operation-kind and
+completed-run private-detail rules. Accepted command replies add at most one
+operation resource link when the caller can observe; structured outcomes and
+existing text fallback remain unchanged.
+
+Resource contents are one `application/json` text item containing the same tagged
+native query result and exact decimal full-width integers as the query tool.
+Responses declare private cache scope and zero TTL so reads refresh native facts.
+Canonical URIs are bounded to 256 bytes; decimal components reject signs, leading
+zeros and overflow. Escaping, query/fragment components and extra separators are
+not alternative names. Native query/result limits still apply, including the
+4 MiB MCP result ceiling; oversized results refuse rather than truncate.
+
+Resource failures use JSON-RPC errors with bounded `{error: ErrorInfo}` data.
+Malformed/unknown resources and native statuses 400/404/410 use the current core's
+`INVALID_PARAMS` code; original native statuses remain in the owned error data.
+Other native statuses use server error `-32000`. Reads share the original bounded dispatch, cancellation and
+joined transport scope. No resource read submits a management operation.
+
+Subscriptions, change notifications, HTTP hosting and raw artifact transfer remain
+separate consumers; no unsupported capability is advertised.
 
 `RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
 adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;
