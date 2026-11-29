@@ -69,9 +69,15 @@ startup failure, transport failure and joined Service cleanup; idle/blocked stdi
 uses bounded nonblocking transport and joined MCP scopes. Host-creation grants and
 configuration cannot silently alter an attached Service.
 
-Next PS-M unit: foreground run/artifact transport and actual TUI/Web attachment.
-Borrowed `Client::connect`/ModelHandle parity and broader unlike-feature result DTOs
-remain open. M1 extensions and broader resource invalidations retain their actual
+Owned foreground `ControlClient::run` now projects the original request receipt
+through direct dispatch or native SSE. Exact initial acceptance precedes ordered
+text and the complete native terminal. Fixed output grants, shared bounded IO and
+cancellation on owner loss preserve the original foreground stream contract; no
+run store or retained operation is added. Reconnect never resubmits a lost run.
+
+Next PS-M unit: actual TUI/Web attachment and its remaining native data needs.
+Borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
+cancellation, artifact transport and broader unlike-feature result DTOs remain open. M1 extensions and broader resource invalidations retain their actual
 consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.

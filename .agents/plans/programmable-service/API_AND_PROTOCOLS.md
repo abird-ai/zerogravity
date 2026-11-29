@@ -1190,8 +1190,9 @@ collector, receipt, cancellation and bounded retention owners.
 
 Borrowed `Client::runtime()`, direct `ModelHandle` and foreground run builders keep
 their original owners. No replacement Runtime/Shared is constructed.
-`Client::connect` with foreground handles, request-scoped run/artifact transport
-and TUI/Web attachment remain subsequent consumers. Feature-specific region,
+Owned foreground streaming now uses `ControlClient::run`, described below.
+`Client::connect` with borrowed handle parity, collected foreground handles,
+artifact transport and TUI/Web attachment remain subsequent consumers. Feature-specific region,
 preparation, checkpoint and authoring result variants still require their local
 DTO features; fully feature-independent result metadata remains open. Minimal
 attachment can decode richer host capability vocabulary without claiming those
@@ -1259,12 +1260,49 @@ reads allow 15 seconds per complete frame, with no 30-second stream lifetime.
 Existing five-second stalled writes, joined native dispatch and six-second
 connection shutdown remain authoritative. No additional producer queue is added.
 
+### Current request-scoped foreground runs
+
+`ControlClient::run(RunRequest).await` returns a non-cloneable `ControlRunStream`
+through a direct adapter or authenticated native attachment. It shares the original
+bounded request validation and model/task resolution with `Command::Run`, then
+consumes the original foreground `RunStream`. The existing `run` and
+`private_details` grants are both required before submission because this reader
+returns inference text. No operation record, collector, replay queue or run store
+is added; explicit `Command::Run` keeps its Service-owned retained lifetime.
+
+`POST /zg/v1/runs` uses the existing closed context/request envelope and checks
+pinned Service identity and immutable grants before admission. Optional `Info.runs`
+advertises support; an older version-1 host remains usable for control requests
+without implying foreground support. The first SSE frame is `accepted`, containing
+an exact `RunRef`: original Service and initial request identity, final output model
+and optional task. The reference is captured before a serial task can advance to
+another stage. Subsequent `text` frames carry ordered native text deltas; `done`
+carries the original complete `RunOutput`, including usage and finish reason.
+`error` ends the stream with the existing safe native error. EOF without a native
+terminal is an interruption. Heartbeats carry no output or replay position.
+
+The stream exposes `reference()`, `next()`, `result()` and `close(self)`. Its complete
+terminal result remains caller-owned. Cancelling a pending read preserves parser
+progress. Closing or dropping the owning stream requests cancellation through the
+original receipt; it does not prove physical retirement. This is the existing
+foreground stream contract. Drainable attached cancellation, collected `.start()`
+and `/runs/{id}/cancel` are not advertised by this unit. There is no automatic
+reconnect or resubmission after a lost acceptance or interrupted stream.
+
+Admission retains the existing 1 MiB input/result and 65,536-token adapter maxima.
+Run frames are bounded at 8 MiB to accommodate JSON escaping of a complete native
+result; observation frames retain their independent 64 KiB limit. Both reuse the
+same bounded SSE parser and caller-owned HTTP driver. Opening, heartbeat, idle,
+stalled-write and shared request/connection limits remain bounded. The server pulls
+from the original receipt only as response IO advances; host closure and peer loss
+release that request owner while the original Service remains independently owned.
+
 ### Remaining route and lifecycle targets
 
-The broader table below is target vocabulary; only the four routes above exist.
-Stable durable identity/reconciliation and run/artifact routes retain their
-original capability prerequisites. Foreground control bootstrap uses these four
-existing routes.
+The broader table below includes target vocabulary. Current routes are `/info`,
+`/queries`, `/commands`, `/events` and SSE `/runs`; JSON terminal-only runs,
+independent run cancellation, durable reconciliation and artifact routes retain
+their actual consumer prerequisites.
 
 | Route family, under `/zg/v1` | Contract |
 | --- | --- |
@@ -1352,8 +1390,8 @@ then releases endpoint ownership. A peer closing an attached MCP connection leav
 its foreign Service alive. Native task failure and failed startup retain the lock
 until owned Service cleanup completes. No detached daemon is created.
 
-TUI/Web attachment, borrowed Client/ModelHandle parity and native foreground
-run/artifact streams remain separate consumers; their current embedded behavior
+TUI/Web attachment, borrowed Client/ModelHandle parity, collected foreground
+handles and artifact streams remain separate consumers; their current embedded behavior
 is unchanged.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.

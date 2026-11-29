@@ -5,6 +5,8 @@
 mod event_support;
 #[path = "native/events.rs"]
 mod events;
+#[path = "native/runs.rs"]
+mod runs;
 #[path = "support/native.rs"]
 mod support;
 

@@ -57,7 +57,8 @@ pub use acquisition::{
 };
 mod inference;
 pub use inference::{
-    MAX_RUN_INPUT_BYTES, MAX_RUN_RESULT_BYTES, MAX_RUN_TOKENS, RunOutput, RunRequest, RunTarget,
+    ControlRunEvent, MAX_RUN_INPUT_BYTES, MAX_RUN_RESULT_BYTES, MAX_RUN_TOKENS, RunOutput, RunRef,
+    RunRequest, RunTarget,
 };
 
 /// Service-wide permissions, fixed when the trusted Client creates a view.

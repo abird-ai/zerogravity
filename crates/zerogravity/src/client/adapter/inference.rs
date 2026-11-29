@@ -1,6 +1,6 @@
 //! Bounded inference uses the original Service collector and retained operations.
 use super::{AdapterClient, CommandResult, Result};
-use crate::client::{ModelReference, TaskReference, Usage};
+use crate::client::{ModelReference, RunBuilder, RunStream, TaskReference, Usage};
 use crate::runtime::text::ServiceError;
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,24 @@ pub struct RunOutput {
     pub finish_reason: String,
     pub usage: Usage,
 }
+/// Identity captured once from the original foreground submission receipt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RunRef {
+    pub service_id: u64,
+    pub request_id: u64,
+    pub model: ModelReference,
+    pub task: Option<TaskReference>,
+}
+/// Owned foreground projection. RunRequest does not request token telemetry.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ControlRunEvent {
+    Text(String),
+    Done(RunOutput),
+}
 impl From<&crate::client::RunResult> for RunOutput {
     fn from(result: &crate::client::RunResult) -> Self {
         Self {
@@ -50,6 +68,40 @@ impl From<&crate::client::RunResult> for RunOutput {
 }
 impl AdapterClient {
     pub(super) fn run_request(&self, request: RunRequest) -> Result<CommandResult> {
+        self.run_builder(request)?
+            .start_background()
+            .map(CommandResult::Accepted)
+            .map_err(|error| self.error(error, None))
+    }
+    pub(crate) fn foreground_receipt(&self, request: RunRequest) -> Result<(RunRef, RunStream)> {
+        self.require(self.grants.run && self.grants.private_details)?;
+        let stream = self
+            .run_builder(request)?
+            .stream_blocking()
+            .map_err(|error| self.error(error.into(), None))?;
+        let request_id = stream.request_id().ok_or_else(|| {
+            self.error(
+                ServiceError::new(
+                    500,
+                    "missing_run_identity",
+                    "Original run identity is unavailable",
+                )
+                .into(),
+                None,
+            )
+        })?;
+        let reference = RunRef {
+            service_id: self.service_id(),
+            request_id,
+            model: stream.model().clone(),
+            task: stream.task(),
+        };
+        Ok((reference, stream))
+    }
+    pub(crate) fn run_error(&self, error: ServiceError) -> super::ErrorInfo {
+        self.error(error.into(), None)
+    }
+    fn run_builder(&self, request: RunRequest) -> Result<RunBuilder> {
         self.require(self.grants.run)?;
         if request.input.len() > MAX_RUN_INPUT_BYTES
             || request.max_result_bytes == 0
@@ -78,12 +130,9 @@ impl AdapterClient {
                 .map(|task| task.run(request.input)),
         }
         .map_err(|error| self.error(error, None))?;
-        builder
+        Ok(builder
             .chat(request.chat)
             .max_tokens(request.max_tokens)
-            .max_result_bytes(request.max_result_bytes)
-            .start_background()
-            .map(CommandResult::Accepted)
-            .map_err(|error| self.error(error, None))
+            .max_result_bytes(request.max_result_bytes))
     }
 }

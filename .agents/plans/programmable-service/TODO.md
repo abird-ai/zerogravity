@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Borrowed Client/ModelHandle parity, feature-independent result metadata, run/artifact transport and TUI/Web attachment remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata, artifact transport and TUI/Web attachment remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -1075,7 +1075,7 @@ control surface. Borrowed Client/ModelHandle, foreground run/artifact transport 
 fully unlike-feature metadata remain open. Reuse unchanged inference, acquisition,
 source/state/resource and physical-owner evidence; no model weights acquired.
 
-### Foreground control process ownership — 29 Nov implementation
+### `81dbbce0` — Foreground control process ownership
 
 - [x] Expose the original bound native endpoint before Service construction,
   delayed-publication identity checks and an opaque hold on the same file lock.
@@ -1122,6 +1122,63 @@ is claimed.
 Next: native foreground run/artifact transport and actual TUI/Web attachment;
 borrowed Client/ModelHandle parity and broader unlike-feature result metadata
 remain open. Backend/resource owners retain their independent lanes.
+
+### Owned foreground run streams — 29 Nov implementation
+
+- [x] Share bounded adapter request validation and original target resolution with
+  background inference, then consume the original foreground receipt directly.
+  Preserve the existing run/private-detail output grants before submission.
+- [x] Expose `ControlClient::run` with one non-cloneable direct/attached stream,
+  exact original Service/initial request identity and final model/task metadata.
+  Preserve ordered text, complete native output/usage/finish and terminal failures.
+- [x] Add native SSE `/runs`, pinned Service/grant context, acceptance before output,
+  bounded pull backpressure and original cancellation on peer/host/owner loss.
+  Reuse the existing SSE parser/HTTP driver with independent 8 MiB run frames and
+  64 KiB observation frames. No new run store, operation record, collector or retry.
+- [x] Retain parser progress across cancelled reads and cache native/transport
+  terminal failures distinctly. Refuse malformed identities, resume headers, lost
+  terminals and unsupported advertised timing bounds without inventing success.
+
+Focused qualification passed: strict minimal-native all-target Clippy; 7/7 native
+parser/server unit tests, 1/1 typed-control integration and 11/11 native transport
+scenarios. Cover worst-case escaping of a complete 1 MiB output, separate frame
+limits, fixed grants/bounds/context, malformed or repeated acceptance, mismatched
+terminals, cancelled partial UTF-8 reads and existing observer/host ownership.
+The assembled library initially compiled in 7.160 s.
+
+The single existing-source Qwen 0.8B lifecycle passed in 146.87 s (156.058 s with
+build). Original, direct-owned and attached model outputs/usage/finish match; a
+two-stage task preserves its original acceptance and final-stage result. Active
+close/drop cancellation and host shutdown reach original retirement, foreign
+Service ownership remains live, an explicit later request succeeds, and task/model
+retirement plus Service cleanup join. No foreground run becomes a retained
+background operation. No new model weights were acquired.
+
+Inspected focused failure: the first driver passed all 19 source-free tests and
+strict Clippy, then the learned fixture failed to compile because it selected
+Tokio's multi-thread test runtime without that optional feature (99.387 s driver).
+Changed only that fixture to the already-supported default test runtime; its
+explicit retry passed as above. No production/dependency change or validation
+scope was hidden by this correction. Independent source review found no remaining
+blocking issue before the final assembled gate.
+
+The required final isolated assembled `scripts/check.sh` gate passed in
+1,014.125 s: 2,979 Rust test executions passed, zero failed and 124 explicitly
+ignored across 363 suites. Formatting, architecture/dependency and feature
+boundaries, strict Clippy, portable CPU release, actual TUI/Web/operational smoke,
+offline installer, shell/Nix lint and qualification-script self-tests all passed.
+The learned-source fixture remains explicitly ignored in the general matrix and
+was executed separately above. No final scope failed or remained interrupted.
+The gate used the private user/network namespace through `scripts/native-gpu.py`,
+with `CARGO_BUILD_JOBS=8` and `RAYON_NUM_THREADS=4`; retained log:
+`tmp/ps-m2-runs-20261129-2090/gate.log`. Applicable unchanged engine, scheduler,
+source/cache, state, collector and physical-owner evidence is reused; this unit
+adds no backend qualification or new model weights.
+
+Next: actual TUI/Web attachment and its remaining native data needs. Borrowed
+Client/ModelHandle parity, collected `.start()`/drainable cancellation, artifact
+transport and broader unlike-feature result metadata remain open. Original backend,
+state, source and resource owners retain their independent lanes and evidence.
 
 ## Uncommitted
 
@@ -1339,8 +1396,12 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [ ] Complete unlike-feature region/preparation/checkpoint/authoring result metadata
   portability. Current typed responses require the local DTO feature intersection;
   unavailable result variants refuse without inventing an outcome.
-- [ ] M2 foreground handle parity: `Client::connect`, attached ModelHandle and
-  request-scoped native run/artifact transport. Borrowed direct owners stay direct.
+- [x] M2 owned foreground streams: `ControlClient::run` uses the original receipt,
+  exact initial request identity and complete native terminal over direct/attached
+  SSE, with fixed output grants, bounded framing and cancellation on owner loss.
+- [ ] M2 foreground handle parity: `Client::connect`, attached ModelHandle,
+  collected `.start()`/drainable cancellation and artifact transport. Borrowed
+  direct owners stay direct.
 - [x] M2 control process modes: foreground daemon and MCP stdio with serialized
   attach-or-embed; auth/version/busy/live-owner errors cannot trigger another Runtime.
   Reserve the original endpoint before Service construction and retain its lock

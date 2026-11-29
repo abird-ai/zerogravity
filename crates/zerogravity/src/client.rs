@@ -30,7 +30,7 @@ pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
 pub mod adapter;
 mod control;
-pub use control::{ControlClient, ControlError};
+pub use control::{ControlClient, ControlError, ControlRunEvent, ControlRunStream, RunRef};
 mod observations;
 pub use observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationEvent,

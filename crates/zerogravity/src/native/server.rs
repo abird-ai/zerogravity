@@ -31,6 +31,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 mod events;
+mod runs;
 
 const MAX_HEADERS: usize = 32;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
@@ -244,8 +245,18 @@ async fn handle(
     let query = path == "/zg/v1/queries";
     let command = path == "/zg/v1/commands";
     let events = path == "/zg/v1/events";
-    if (!info && !query && !command && !events) || (!events && request.uri().query().is_some()) {
+    let run = path == "/zg/v1/runs";
+    if (!info && !query && !command && !events && !run)
+        || (!events && request.uri().query().is_some())
+    {
         return refusal(404, "unknown_route", "Unknown native route");
+    }
+    if run && request.headers().contains_key("last-event-id") {
+        return refusal(
+            400,
+            "unsupported_run_headers",
+            "Foreground runs cannot resume",
+        );
     }
     let get = info || events;
     if (get && request.method() != Method::GET) || (!get && request.method() != Method::POST) {
@@ -353,6 +364,9 @@ async fn handle(
             "stale_grant_context",
             "Native grant context changed; reconnect explicitly",
         );
+    }
+    if run {
+        return runs::open(host, lease, request.request).await;
     }
     let request = if query {
         wire::decode_query(request.request).map(Dispatch::Query)

@@ -101,7 +101,7 @@ impl Connection {
         crate::wire::decode_response(value)
             .map_err(|_| Error::Protocol("unsupported_native_result"))
     }
-    fn pinned_grants(&self) -> Result<Grants, Error> {
+    pub(super) fn pinned_grants(&self) -> Result<Grants, Error> {
         if !self.info.grant_context {
             return Err(Error::Protocol("native_grant_context_unavailable"));
         }

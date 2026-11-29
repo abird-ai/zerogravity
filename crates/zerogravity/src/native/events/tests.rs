@@ -206,3 +206,52 @@ fn older_info_remains_connectable_without_claiming_event_support() {
     assert!(info.events.is_none());
     assert!(!info.grant_context);
 }
+
+#[tokio::test]
+async fn run_frame_budget_is_independent_and_accepts_worst_case_escaped_result() {
+    let value = "\0".repeat(crate::client::adapter::MAX_RUN_RESULT_BYTES);
+    let raw = format!(
+        "event: text\r\ndata: {}\r\n\r\n",
+        serde_json::to_string(&value).unwrap()
+    );
+    assert!(raw.len() > 6 * 1024 * 1024);
+    assert!(FrameBudget::default().observe(raw.as_bytes()).is_err());
+    let chunks = raw
+        .as_bytes()
+        .chunks(37 * 1024)
+        .map(Bytes::copy_from_slice)
+        .collect();
+    let mut parser = SseStream::new(BoundedBody::with_limit(
+        Chunks(chunks),
+        crate::native::MAX_RUN_FRAME_BYTES,
+    ));
+    let event = poll_fn(|cx| Pin::new(&mut parser).poll_next(cx))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<String>(event.data.as_deref().unwrap()).unwrap(),
+        value
+    );
+    assert!(
+        poll_fn(|cx| Pin::new(&mut parser).poll_next(cx))
+            .await
+            .is_none()
+    );
+}
+
+#[test]
+fn configured_frame_budget_retains_split_boundary_and_following_frame_bytes() {
+    let mut budget = FrameBudget {
+        limit: 12,
+        ..FrameBudget::default()
+    };
+    budget.observe(b"data: x\r\n\r").unwrap();
+    budget.observe(b"\ndata: y").unwrap();
+    assert!(budget.observe(b"yyyyyy").is_err());
+    let mut budget = FrameBudget {
+        limit: 12,
+        ..FrameBudget::default()
+    };
+    budget.observe(b"data: x\n\ndata: y\n\n").unwrap();
+}

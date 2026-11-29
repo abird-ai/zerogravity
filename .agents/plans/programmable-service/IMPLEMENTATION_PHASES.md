@@ -427,9 +427,15 @@ through joined Service cleanup. Signals close the bounded nonblocking stdio pump
 join MCP handlers, then retire owned Service/native hosting. Fixed host grants and
 configuration remain native; attaching cannot apply local host-creation policy.
 
-Next: foreground run/artifact transport and actual TUI/Web attachment. Borrowed
-`Client::connect`/ModelHandle parity and fully feature-independent result metadata
-remain open. No second Runtime or run store is introduced.
+Owned foreground `ControlClient::run` now opens the same original request receipt
+through a direct adapter or native SSE. Exact acceptance precedes reliable text and
+the complete original terminal; fixed output grants, bounded framing, cancellation
+on owner loss and explicit transport uncertainty preserve request ownership.
+No operation record, collector, Runtime or run store is added.
+
+Next: actual TUI/Web attachment and its remaining native data needs. Borrowed
+`Client::connect`/ModelHandle parity, collected `.start()`/drainable cancellation,
+artifact transport and fully feature-independent result metadata remain open.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

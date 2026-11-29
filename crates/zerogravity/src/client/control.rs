@@ -8,14 +8,17 @@ use super::{
     },
 };
 use std::fmt;
+mod runs;
+pub use super::adapter::{ControlRunEvent, RunRef};
+pub use runs::ControlRunStream;
 
 /// Native failures and transport uncertainty remain distinct. Never retry a
 /// mutation merely because its reply was lost; inspect its original outcome.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ControlError {
     Native(ErrorInfo),
     #[cfg(all(feature = "native", target_os = "linux"))]
-    Transport(crate::native::Error),
+    Transport(std::sync::Arc<crate::native::Error>),
 }
 impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -31,7 +34,7 @@ impl std::error::Error for ControlError {
         match self {
             Self::Native(error) => Some(error),
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Self::Transport(error) => Some(error),
+            Self::Transport(error) => Some(error.as_ref()),
         }
     }
 }
@@ -45,7 +48,7 @@ impl From<crate::native::Error> for ControlError {
     fn from(error: crate::native::Error) -> Self {
         match error {
             crate::native::Error::Remote(error) => Self::Native(error),
-            error => Self::Transport(error),
+            error => Self::Transport(std::sync::Arc::new(error)),
         }
     }
 }
@@ -56,7 +59,7 @@ impl ControlError {
             Self::Native(error) => error,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Self::Transport(error) => {
-                let protocol = matches!(error, crate::native::Error::Protocol(_));
+                let protocol = matches!(error.as_ref(), crate::native::Error::Protocol(_));
                 ErrorInfo {
                     status: if protocol { 502 } else { 503 },
                     code: if protocol {

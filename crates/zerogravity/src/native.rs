@@ -11,11 +11,13 @@ use std::{fmt, io, time::Duration};
 mod connection;
 mod endpoint;
 mod events;
+mod runs;
 mod server;
 mod wire;
 pub use connection::Connection;
 pub use endpoint::{BoundEndpoint, Endpoint, EndpointOwnership};
 pub use events::ObservationStream;
+pub use runs::RunStream;
 pub use server::{RunningServer, Server};
 
 pub const VERSION: u32 = 1;
@@ -25,6 +27,8 @@ pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub const MAX_CONNECTIONS: usize = 32;
 pub const MAX_REQUESTS: usize = 16;
 pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+/// Includes worst-case JSON escaping of the complete 1 MiB native output.
+pub const MAX_RUN_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub(super) const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const EVENT_HEARTBEAT: Duration = Duration::from_secs(5);
 pub(super) const EVENT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -42,6 +46,25 @@ impl Default for EventLimits {
         Self {
             max_frame_bytes: MAX_EVENT_BYTES as u32,
             max_page: crate::client::MAX_OBSERVATION_PAGE as u32,
+            heartbeat_millis: EVENT_HEARTBEAT.as_millis() as u32,
+            idle_timeout_millis: EVENT_IDLE_TIMEOUT.as_millis() as u32,
+        }
+    }
+}
+
+/// Request-scoped foreground transport bounds; absent on older control hosts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLimits {
+    pub max_frame_bytes: u32,
+    pub max_result_bytes: u32,
+    pub heartbeat_millis: u32,
+    pub idle_timeout_millis: u32,
+}
+impl Default for RunLimits {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: MAX_RUN_FRAME_BYTES as u32,
+            max_result_bytes: crate::client::adapter::MAX_RUN_RESULT_BYTES as u32,
             heartbeat_millis: EVENT_HEARTBEAT.as_millis() as u32,
             idle_timeout_millis: EVENT_IDLE_TIMEOUT.as_millis() as u32,
         }
@@ -83,6 +106,8 @@ pub struct Info {
     /// Absent on older version-1 control hosts; connecting never implies SSE support.
     #[serde(default)]
     pub events: Option<EventLimits>,
+    #[serde(default)]
+    pub runs: Option<RunLimits>,
     /// Typed attached control pins these grants on every request.
     #[serde(default)]
     pub grant_context: bool,
@@ -104,6 +129,7 @@ impl Info {
                 .map_err(|_| Error::Protocol("invalid_native_capabilities"))?,
             limits: Limits::default(),
             events: Some(EventLimits::default()),
+            runs: Some(RunLimits::default()),
             grant_context: true,
         })
     }

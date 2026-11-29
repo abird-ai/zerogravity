@@ -297,6 +297,16 @@ pub struct RunStream {
     terminal: Option<std::result::Result<RunResult, ServiceError>>,
 }
 impl RunStream {
+    /// Initial original submission identity, retained across serial task stages.
+    pub fn request_id(&self) -> Option<u64> {
+        self.request_id
+    }
+    pub fn model(&self) -> &ModelReference {
+        &self.model
+    }
+    pub fn task(&self) -> Option<TaskReference> {
+        self.task
+    }
     #[cfg(test)]
     pub(crate) fn test_receipt(original: Box<dyn OutputStream>) -> Self {
         Self {

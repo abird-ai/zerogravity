@@ -76,7 +76,14 @@ impl Connection {
             return Err(Error::Protocol("wrong_service"));
         }
         tokio::time::timeout(OPEN_TIMEOUT, async {
-            let mut session = Session::open(self.endpoint(), cursor).await?;
+            let mut session = Session::open(
+                self.endpoint(),
+                Method::GET,
+                format!("/zg/v1/events?after={}", cursor_token(cursor)),
+                Vec::new(),
+                MAX_EVENT_BYTES,
+            )
+            .await?;
             // Include the initial page in the opening deadline, but deliver its
             // cursor only when the caller actually receives that complete page.
             let first = page(session.read().await?, cursor)?;
@@ -144,13 +151,19 @@ impl ObservationStream {
     pub fn close(self) {}
 }
 
-struct Session {
+pub(super) struct Session {
     parser: SseStream<BoundedBody<Incoming>>,
     driver: Option<Pin<Box<Driver>>>,
     driver_error: Option<hyper::Error>,
 }
 impl Session {
-    async fn open(endpoint: &Endpoint, cursor: ObservationCursor) -> Result<Self, Error> {
+    pub(super) async fn open(
+        endpoint: &Endpoint,
+        method: Method,
+        path: String,
+        bytes: Vec<u8>,
+        max_frame_bytes: usize,
+    ) -> Result<Self, Error> {
         let socket = endpoint.connect().await?;
         let io = crate::transport::BoundedIo::new(socket, Duration::from_secs(5), ());
         let mut builder = http1::Builder::new();
@@ -161,13 +174,17 @@ impl Session {
             .map_err(http_error)?;
         let mut driver = Some(Box::pin(connection));
         let mut driver_error = None;
-        let request = http::Request::builder()
-            .method(Method::GET)
-            .uri(format!("/zg/v1/events?after={}", cursor_token(cursor)))
+        let mut request = http::Request::builder()
+            .method(method.clone())
+            .uri(path)
             .header(header::HOST, HOST)
             .header(header::ACCEPT, "text/event-stream")
-            .header(header::CONNECTION, "close")
-            .body(Full::new(Bytes::new()))
+            .header(header::CONNECTION, "close");
+        if method == Method::POST {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+        }
+        let request = request
+            .body(Full::new(Bytes::from(bytes)))
             .map_err(|_| Error::Protocol("invalid_event_request"))?;
         let response = {
             let send = sender.send_request(request);
@@ -215,13 +232,13 @@ impl Session {
             return Err(Error::Protocol("invalid_response_content_type"));
         }
         Ok(Self {
-            parser: SseStream::new(BoundedBody::new(body)),
+            parser: SseStream::new(BoundedBody::with_limit(body, max_frame_bytes)),
             driver,
             driver_error,
         })
     }
 
-    async fn read(&mut self) -> Result<Sse, Error> {
+    pub(super) async fn read(&mut self) -> Result<Sse, Error> {
         let event = poll_fn(|cx| {
             drive(&mut self.driver, &mut self.driver_error, cx);
             Pin::new(&mut self.parser).poll_next(cx)
@@ -352,12 +369,23 @@ fn page(event: Sse, cursor: ObservationCursor) -> Result<(Value, ObservationCurs
 
 /// Raw frame byte accounting only. SSE field parsing remains in sse-stream.
 /// Keep boundary state across raw chunks, including an unfinished following frame.
-#[derive(Default)]
 struct FrameBudget {
+    limit: usize,
     bytes: usize,
     line: usize,
     cr: bool,
     boundary: bool,
+}
+impl Default for FrameBudget {
+    fn default() -> Self {
+        Self {
+            limit: MAX_EVENT_BYTES,
+            bytes: 0,
+            line: 0,
+            cr: false,
+            boundary: false,
+        }
+    }
 }
 impl FrameBudget {
     fn observe(&mut self, chunk: &[u8]) -> io::Result<()> {
@@ -397,7 +425,7 @@ impl FrameBudget {
     }
     fn charge(&mut self) -> io::Result<()> {
         self.bytes += 1;
-        if self.bytes > MAX_EVENT_BYTES {
+        if self.bytes > self.limit {
             return Err(io::Error::other("native observation frame exceeds limit"));
         }
         Ok(())
@@ -409,10 +437,17 @@ struct BoundedBody<B> {
     failed: bool,
 }
 impl<B> BoundedBody<B> {
+    #[cfg(test)]
     fn new(inner: B) -> Self {
+        Self::with_limit(inner, MAX_EVENT_BYTES)
+    }
+    fn with_limit(inner: B, limit: usize) -> Self {
         Self {
             inner,
-            budget: FrameBudget::default(),
+            budget: FrameBudget {
+                limit,
+                ..FrameBudget::default()
+            },
             failed: false,
         }
     }
