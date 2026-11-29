@@ -1191,7 +1191,7 @@ collector, receipt, cancellation and bounded retention owners.
 Borrowed `Client::runtime()`, direct `ModelHandle` and foreground run builders keep
 their original owners. No replacement Runtime/Shared is constructed.
 `Client::connect` with foreground handles, request-scoped run/artifact transport
-and process bootstrap remain subsequent consumers. Feature-specific region,
+and TUI/Web attachment remain subsequent consumers. Feature-specific region,
 preparation, checkpoint and authoring result variants still require their local
 DTO features; fully feature-independent result metadata remains open. Minimal
 attachment can decode richer host capability vocabulary without claiming those
@@ -1262,8 +1262,9 @@ connection shutdown remain authoritative. No additional producer queue is added.
 ### Remaining route and lifecycle targets
 
 The broader table below is target vocabulary; only the four routes above exist.
-Stable durable identity/reconciliation, run/artifact routes and automatic process
-bootstrap retain their original capability prerequisites.
+Stable durable identity/reconciliation and run/artifact routes retain their
+original capability prerequisites. Foreground control bootstrap uses these four
+existing routes.
 
 | Route family, under `/zg/v1` | Contract |
 | --- | --- |
@@ -1310,6 +1311,50 @@ Bound message/body/page depth and size, outstanding requests, wait deadlines, st
 Use the existing private XDG runtime namespace, owner-only socket/directory permissions and OS peer credentials. Verify the expected owner; authenticated service descriptions are not proof by display name. Restricted adapters receive native grant contexts, not authority from submitted principal strings. Attached filesystem paths name the service host; importing local client data is explicit.
 
 Hold one instance lock throughout discoverable host lifetime. Bootstrap probes/creates under this ownership protocol. Only established absence allows embedding; starting, busy, unresponsive, unauthorized or incompatible owners return their actual state. Clean a stale socket only while holding the lock and verifying its ownership. Embedded Service construction itself opens no socket: only a process host explicitly publishes discovery/attachment.
+
+`Endpoint::bind()` reserves the original checked listener and lifetime lock before
+Service construction. The opaque `BoundEndpoint` is consumed by
+`Server::serve_bound`; publication rechecks its pinned directory, named lock and
+socket identity. A process takes `BoundEndpoint::ownership()` before constructing
+Service and retains that `EndpointOwnership` through joined Service cleanup,
+including failed publication. `RunningServer` also retains the original lock after
+its transport task ends. Its borrowed `stopped()` wait is cancellation-safe;
+`request_shutdown()` closes transport admission without releasing ownership.
+These are views of the same file lock, not another discovery authority.
+
+### Foreground control process modes
+
+On Linux, CLI `native` adds `zerogravity daemon`; CLI `mcp` adds
+`zerogravity mcp --stdio` and includes native attachment. The product `all` feature
+includes both. A daemon always reserves its endpoint before building Service and
+stays in the foreground. Select `--endpoint PATH` or `--instance NAME`; the default
+instance is `default` in the existing private XDG runtime namespace.
+
+MCP defaults to attach-or-embed over that selected endpoint. Only an initial
+`NotFound` or `ConnectionRefused` permits trying the original endpoint binding;
+that binding repeats live-owner checks under the exclusive lock. A concurrent
+startup may return `endpoint_busy`. Authentication, version, protocol, unsafe path,
+capacity and unresponsive-owner failures never construct another Service.
+`--connect PATH` only attaches; `--embedded` constructs a private Service without
+resolving or publishing an endpoint. Neither mode changes another host's authority.
+
+New hosts observe by default. `--allow` explicitly selects supported original
+Grants fields; `--config`/`--profile` selects their fixed native management context.
+Host-creation policy flags, including `--offline`, refuse attachment rather than
+silently configuring or attenuating a foreign host. No acquisition or unrestricted
+local-path grant is added. Startup loads no model or model weights.
+
+MCP stdout carries protocol data only; process diagnostics use the existing
+Service stderr policy. Nonblocking stdio and a bounded input pump turn process
+cancellation into EOF, then join the existing MCP handler/subscription owner.
+The process closes native admission, joins the original Service and native host,
+then releases endpoint ownership. A peer closing an attached MCP connection leaves
+its foreign Service alive. Native task failure and failed startup retain the lock
+until owned Service cleanup completes. No detached daemon is created.
+
+TUI/Web attachment, borrowed Client/ModelHandle parity and native foreground
+run/artifact streams remain separate consumers; their current embedded behavior
+is unchanged.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
 

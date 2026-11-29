@@ -172,6 +172,8 @@ impl Globals {
 pub(super) enum Topic {
     Run,
     Serve,
+    Daemon,
+    Mcp,
     Model,
     Device,
     Pipeline,
@@ -193,6 +195,18 @@ pub(super) struct Node {
 }
 
 pub(super) const TREE: &[Node] = &[
+    Node {
+        topic: Topic::Daemon,
+        name: "daemon",
+        description: "Own a foreground native control service",
+        children: &[],
+    },
+    Node {
+        topic: Topic::Mcp,
+        name: "mcp",
+        description: "Host MCP over standard input/output",
+        children: &[],
+    },
     Node {
         topic: Topic::Run,
         name: "run",
@@ -359,6 +373,12 @@ pub(super) enum Command {
         format: Format,
     },
     Serve(Vec<String>),
+    Process {
+        mcp: bool,
+        args: Vec<String>,
+        selection: Option<(&'static str, String)>,
+        offline: bool,
+    },
     Web {
         args: Vec<String>,
         selection: Option<(&'static str, String)>,
@@ -467,6 +487,30 @@ fn parse_command(args: &[String], g: &mut Globals) -> Result<Command, &'static s
                 args,
                 alias: (name != "run").then(|| name.into()),
                 format: g.format,
+            }
+        }
+        "daemon" | "mcp" => {
+            let args = g.flat(
+                rest,
+                |raw| matches!(raw, "--endpoint" | "--instance" | "--connect" | "--allow"),
+                true,
+            )?;
+            if help(&args) {
+                Command::HelpTopic(
+                    if name == "mcp" {
+                        Topic::Mcp
+                    } else {
+                        Topic::Daemon
+                    },
+                    None,
+                )
+            } else {
+                Command::Process {
+                    mcp: name == "mcp",
+                    args,
+                    selection: g.document.take(),
+                    offline: g.offline,
+                }
             }
         }
         "serve" => {

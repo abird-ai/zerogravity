@@ -19,6 +19,8 @@ web = ["dep:httparse", "dep:getrandom", "dep:signal-hook"]
 # Protocol/frontend capability only. Models and execution backends are selected
 # independently and contribute the routes this server can actually load.
 serve = ["zerogravity/serve", "dep:signal-hook"]
+native = ["zerogravity/native", "dep:tokio", "dep:tokio-util", "dep:signal-hook", "dep:rustix"]
+mcp = ["native", "zerogravity/mcp"]
 cpu = ["zerogravity/cpu"]
 # Model contribution: task/cache/source support is additive, while device
 # implementations still require an independently selected backend feature.
@@ -46,12 +48,14 @@ hip = ["zerogravity/hip"]
 all-models = ["model-qwen35", "model-gemma4"]
 all-backends = ["cpu", "vulkan", "cuda", "hip"]
 # Normal production superset. Diagnostics/qualification remain explicit.
-all = ["all-models", "all-backends", "acquisition", "serve", "tui", "web"]
+all = ["all-models", "all-backends", "acquisition", "serve", "tui", "web", "mcp"]
 diagnostic-gdn-trace = ["zerogravity/diagnostic-gdn-trace"]
 diagnostic-cpu-checkpoint = ["zerogravity/diagnostic-cpu-checkpoint"]
 
 [dependencies]
 zerogravity = { path = "../zerogravity", default-features = false }
+tokio = { version = "1", default-features = false, features = ["rt", "io-util", "net", "sync", "time", "macros"], optional = true }
+tokio-util = { version = "0.7", default-features = false, features = ["rt"], optional = true }
 serde_json = "=1.0.151"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_yaml = "=0.9.34"

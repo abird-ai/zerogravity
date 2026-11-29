@@ -12,7 +12,8 @@ mod control_host;
 mod doctor;
 mod model_cli;
 mod output;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+mod process_host;
+#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
 mod signals;
 use args::Command;
 #[cfg(test)]

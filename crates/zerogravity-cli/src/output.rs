@@ -38,6 +38,8 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                 "USAGE: zerogravity serve MODEL... | --model ID=MODEL | --config FILE | --profile NAME\nRequires the optional serve feature."
             );
         }
+        Topic::Daemon => crate::process_host::help(false),
+        Topic::Mcp => crate::process_host::help(true),
         Topic::Config | Topic::Profile => crate::config_cli::help(topic, child),
         Topic::Model => match child {
             Some("pull") => {

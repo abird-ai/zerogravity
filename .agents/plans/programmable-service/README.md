@@ -101,6 +101,14 @@ Service owns lifecycle policy, not every lower-layer cleanup mechanism. Each exi
 
 A `zerogravityd` executable may later be a thin alternative entry point. A second implementation or packaging split is unnecessary to establish the boundary.
 
+Implemented control process scope: Linux CLI `native` provides foreground
+`daemon`; CLI `mcp` provides stdio auto/`--connect PATH`/`--embedded` over the owned
+control SDK. Both are included by the product `all` feature. `--endpoint PATH`
+or `--instance NAME` selects discovery; new hosts observe by default and `--allow`
+explicitly grants native mutations. The process reserves the existing endpoint
+before constructing Service and holds that original lock through joined cleanup.
+TUI/Web and foreground run attachment in the table remain targets.
+
 Auto bootstrap discovers a service by a user/instance-scoped endpoint and identity under the existing XDG namespace. It serializes probe-and-create using an ownership lock. Only verified absence permits embedded fallback. Authentication failure, version mismatch, a busy endpoint or an unresponsive live owner does not cause a hidden second runtime. Explicit isolated instances have distinct names and budgets. Names/caps do not coordinate physical capacity: concurrent ZeroGravity hosts sharing a device require parent-authoritative resource envelopes, or disjoint devices. This cross-process mechanism is new work; until it exists, overlapping independently owned instances must refuse coordinated sharing rather than each count the whole device.
 
 Use HTTP/JSON and bounded SSE over a private Unix-domain socket for native local attachment, with the existing transport libraries. Keep authenticated HTTP projections for Web/MCP/remote clients; the [protocol contract](API_AND_PROTOCOLS.md#6-native-attachment-protocol-m2) defines their distinct responsibilities. A remote path refers to the service machine. Local inputs use explicit artifact upload/import rather than accidentally interpreting a laptop path on another host.

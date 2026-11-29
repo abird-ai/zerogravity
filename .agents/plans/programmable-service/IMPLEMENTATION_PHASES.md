@@ -419,8 +419,15 @@ pinned grant context. MCP stdio/private HTTP consume that same boundary, interse
 remote support for discovery and join complete async handlers. Response schemas
 reuse original DTOs; locally unavailable feature variants refuse explicitly.
 
-Next: foreground headless ownership and serialized attach-or-embed for this control
-surface, alongside the actual foreground run/artifact consumer. Borrowed
+Foreground `daemon` now reserves the original native endpoint before constructing
+Service. MCP stdio uses explicit connect/embedded modes or serialized attach-or-embed;
+only initial established absence can reach binding and then Service construction.
+The original endpoint lock survives failed publication and transport termination
+through joined Service cleanup. Signals close the bounded nonblocking stdio pump,
+join MCP handlers, then retire owned Service/native hosting. Fixed host grants and
+configuration remain native; attaching cannot apply local host-creation policy.
+
+Next: foreground run/artifact transport and actual TUI/Web attachment. Borrowed
 `Client::connect`/ModelHandle parity and fully feature-independent result metadata
 remain open. No second Runtime or run store is introduced.
 

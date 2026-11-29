@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch; borrowed Client/ModelHandle parity, feature-independent result metadata, run/artifact transport and process bootstrap remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Borrowed Client/ModelHandle parity, feature-independent result metadata, run/artifact transport and TUI/Web attachment remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -1004,7 +1004,7 @@ Attached MCP, request-scoped run/artifact streams and process bootstrap remain
 separate open units. Reuse unchanged physical/source/acquisition and initial native
 endpoint evidence; controlled settings fixtures require no model-weight download.
 
-### Typed attached control SDK and MCP — 29 Nov implementation
+### `5ed41ae4` — Typed attached control SDK and MCP
 
 - [x] Add owned async `ControlClient` over the original direct adapter or native
   attachment. Return existing typed query/command/operation/cancellation and
@@ -1074,6 +1074,54 @@ Next: foreground headless ownership and serialized attach-or-embed for this owne
 control surface. Borrowed Client/ModelHandle, foreground run/artifact transport and
 fully unlike-feature metadata remain open. Reuse unchanged inference, acquisition,
 source/state/resource and physical-owner evidence; no model weights acquired.
+
+### Foreground control process ownership — 29 Nov implementation
+
+- [x] Expose the original bound native endpoint before Service construction,
+  delayed-publication identity checks and an opaque hold on the same file lock.
+  Borrowed native completion waits retain ownership and are cancellation-safe.
+- [x] Add foreground daemon and MCP stdio with explicit connect/embedded modes;
+  auto attempts binding only after initial absence/refusal, never after an
+  authenticated protocol/version/error response or busy/uncertain owner.
+- [x] Reuse original Service, adapter grants, settings/cache context, operations,
+  collectors and receipts. New hosts observe by default; --allow is explicit.
+  Host-creation policy cannot silently configure an attached host. No new store.
+- [x] Keep MCP stdout protocol-only and use the existing Service log policy.
+  Nonblocking stdio and a bounded input pump permit signal cancellation without
+  a blocked stdio thread. Join MCP scopes, Service and native hosting before
+  releasing the original endpoint lock, including failed startup/host failure.
+
+Focused qualification: 2/2 SDK ownership tests and 3/3 actual CLI process tests
+pass. Cover delayed replacement/stale recovery, cancelled borrowed waits, lock
+retention through cleanup, daemon settings outcomes/restart, concurrent auto with
+one owner, explicit attached/embedded modes, version/live-error/unsafe-path refusal,
+startup/idle signal handling and an actually full stdout pipe. Strict all-target
+Clippy passes for native SDK, native-only CLI and MCP/cache CLI. Initial assembled
+compilation passed (21.00 s); no new dependency versions were resolved.
+
+Inspected focused failure: the first run passed all three Clippy scopes and both
+SDK tests, plus two CLI tests, then the simulated 503 host was rejected as
+`invalid_reply` because its fixture omitted the required `result: null` envelope.
+It never created an owner (94.115 s total). Corrected the controlled response to
+the actual native contract; all three CLI tests then passed in 6.821 s including build.
+No production retry/fallback rule changed. All scopes are complete and inspected.
+
+The required final isolated assembled `scripts/check.sh` gate passed in
+865.818 s: 2,967 Rust test executions passed, zero failed and 123 ignored across
+363 suites. Formatting, architecture/dependency and feature boundaries, strict
+Clippy, portable CPU release, TUI/Web/operational-log smoke, offline installer,
+shell/Nix lint and qualification-script self-tests passed. Both CPU-integrated and
+minimal MCP process suites pass; no final scope failed or remained interrupted.
+The gate used the private user/network namespace through `scripts/native-gpu.py`,
+with `CARGO_BUILD_JOBS=8` and `RAYON_NUM_THREADS=4`; retained log:
+`tmp/ps-m2-process-20261129-9771/gate.log`.
+Reuse accepted unchanged source/acquisition, model execution, state/resource and
+physical-owner evidence. No model weights acquired and no new backend qualification
+is claimed.
+
+Next: native foreground run/artifact transport and actual TUI/Web attachment;
+borrowed Client/ModelHandle parity and broader unlike-feature result metadata
+remain open. Backend/resource owners retain their independent lanes.
 
 ## Uncommitted
 
@@ -1293,10 +1341,14 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   unavailable result variants refuse without inventing an outcome.
 - [ ] M2 foreground handle parity: `Client::connect`, attached ModelHandle and
   request-scoped native run/artifact transport. Borrowed direct owners stay direct.
-- [ ] M2: add foreground headless service and serialized attach-or-embed;
-  auth/version/busy/live-owner errors cannot trigger a second Runtime.
-- [ ] M2: preserve explicit embedded/connect modes, service-relative paths and
-  explicit upload/import when client-local data must cross the boundary.
+- [x] M2 control process modes: foreground daemon and MCP stdio with serialized
+  attach-or-embed; auth/version/busy/live-owner errors cannot trigger another Runtime.
+  Reserve the original endpoint before Service construction and retain its lock
+  through failed startup, native transport failure and joined owner cleanup.
+- [x] Preserve explicit embedded/connect modes and fixed host-relative native
+  configuration/grants in the owned control process consumer.
+- [ ] Extend process attachment to actual TUI/Web and foreground run consumers;
+  add explicit upload/import when client-local data must cross the boundary.
 - [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;
   owned control SDK/MCP operations, reconnect and host shutdown are implemented.
 - [ ] Keep public inference, browser-safe control and privileged experiments

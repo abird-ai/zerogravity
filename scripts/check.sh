@@ -28,7 +28,7 @@ cpu_packages=(
 )
 cpu_features='zerogravity/mcp-http,zerogravity-cli/cpu,zerogravity-cli/model-qwen35,zerogravity-cli/text,zerogravity-cli/tui,zerogravity-cli/web,zerogravity-cli/diagnostic-cpu-checkpoint,zerogravity/state-checkpoint,zerogravity-cli/diagnostic-gdn-trace,zerogravity-model-qwen35/source-binding,zerogravity/model-gemma4-text-reference,zerogravity-model-gemma4/text-tokenizer,zerogravity-model-gemma4/audio-reference,zerogravity-model-bert/source-binding,zerogravity/model-bert-cpu-candidate,zerogravity/model-gemma4-audio-candidate,zerogravity-cli/gemma4-cpu-candidate'
 if [[ "$(uname -s)" == Linux ]]; then
-  cpu_features+=",zerogravity/native"
+  cpu_features+=",zerogravity/native,zerogravity-cli/mcp"
 fi
 cpu_args=(--locked --offline --no-default-features "${cpu_packages[@]}" --features "$cpu_features")
 
@@ -163,9 +163,12 @@ if [[ "$(uname -s)" == Linux ]]; then
   cargo clippy --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition --all-targets -- -D warnings
   cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features acquisition --all-targets -- -D warnings
   cargo clippy --locked --offline -p zerogravity --no-default-features --features native --all-targets -- -D warnings
-  cargo test --locked --offline -p zerogravity --no-default-features --features native --test native --test control
+  cargo test --locked --offline -p zerogravity --no-default-features --features native --test native --test control --test process
   cargo clippy --locked --offline -p zerogravity --no-default-features --features acquisition,mcp-http,native --all-targets -- -D warnings
-  cargo test --locked --offline -p zerogravity --no-default-features --features acquisition,mcp-http,native --test mcp --test mcp_http --test native --test control
+  cargo test --locked --offline -p zerogravity --no-default-features --features acquisition,mcp-http,native --test mcp --test mcp_http --test native --test control --test process
+  cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features native --all-targets -- -D warnings
+  cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features mcp --all-targets -- -D warnings
+  cargo test --locked --offline -p zerogravity-cli --no-default-features --features mcp --test process
   cargo check --locked --offline -p zerogravity-cli --no-default-features --features cpu,model-qwen35,text,tui,web,acquisition
   cargo clippy --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets -- -D warnings
   cargo test --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets

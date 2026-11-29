@@ -35,7 +35,7 @@ pub(super) fn run(command: Command) -> ExitCode {
     };
     if !matches!(
         &command,
-        Command::Home { .. } | Command::Web { .. } | Command::Serve(_)
+        Command::Home { .. } | Command::Web { .. } | Command::Serve(_) | Command::Process { .. }
     ) {
         super::output::operational::start(super::output::operational::Mode::Command);
     }
@@ -81,6 +81,15 @@ pub(super) fn run(command: Command) -> ExitCode {
             println!("zerogravity v{VERSION}");
             ExitCode::SUCCESS
         }
+        Command::Process {
+            mcp,
+            args,
+            selection,
+            offline,
+        } => finish(
+            if mcp { "mcp" } else { "daemon" },
+            crate::process_host::run(mcp, args, selection, offline),
+        ),
         Command::CacheManage(args) => finish("cache", execute_cache_manage(args)),
         Command::CacheRun(args) => finish("run-cache", execute_cache(args)),
         Command::Run {

@@ -62,10 +62,17 @@ reopening. MCP stdio/private HTTP use that same control SDK, intersect remote
 support for discovery and join complete handlers/subscriptions. Original response
 schemas decode exact integers without changing persistence or execution owners.
 
-Next PS-M unit: foreground headless ownership and serialized attach-or-embed for
-the control surface. Foreground `Client::connect`/ModelHandle parity, native
-run/artifact streams and broader unlike-feature result DTOs remain open. M1 extensions and broader
-resource invalidations retain their actual consumers.
+Foreground `daemon` now owns the original Service after reserving its native
+endpoint. MCP stdio explicitly connects, embeds privately or attaches/embeds only
+after serialized absence checks. Original lock ownership remains held through
+startup failure, transport failure and joined Service cleanup; idle/blocked stdio
+uses bounded nonblocking transport and joined MCP scopes. Host-creation grants and
+configuration cannot silently alter an attached Service.
+
+Next PS-M unit: foreground run/artifact transport and actual TUI/Web attachment.
+Borrowed `Client::connect`/ModelHandle parity and broader unlike-feature result DTOs
+remain open. M1 extensions and broader resource invalidations retain their actual
+consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.
 

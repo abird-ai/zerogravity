@@ -35,7 +35,7 @@ pub(super) fn selected_path(document: Option<(&str, &str)>) -> Result<PathBuf> {
     };
     path(selection)
 }
-fn target(document: Option<(&str, &str)>, create: bool) -> Result<ConfigurationTarget> {
+pub(crate) fn target(document: Option<(&str, &str)>, create: bool) -> Result<ConfigurationTarget> {
     let path = selected_path(document)?;
     if create {
         return ConfigurationTarget::new(path, true);

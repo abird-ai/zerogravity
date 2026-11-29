@@ -2,7 +2,7 @@
 use super::{
     Endpoint, Error, HOST, Info, MAX_BODY_BYTES, MAX_CONNECTIONS, MAX_REQUESTS, MAX_RESPONSE_BYTES,
     Reply, Request as NativeRequest,
-    endpoint::{BoundEndpoint, authenticate},
+    endpoint::{BoundEndpoint, EndpointOwnership, authenticate},
     io_error, wire,
 };
 use crate::{
@@ -59,11 +59,18 @@ impl Server {
 
     /// Publish the endpoint while holding its exclusive original lifetime lock.
     pub async fn serve(self, endpoint: Endpoint) -> Result<RunningServer, Error> {
+        self.serve_bound(endpoint.bind().await?).await
+    }
+
+    /// Consume a reserved listener after revalidating its original named owners.
+    pub async fn serve_bound(self, mut bound: BoundEndpoint) -> Result<RunningServer, Error> {
+        let listener = bound.take_listener()?;
+        let endpoint = bound.endpoint().clone();
+        let ownership = bound.ownership();
         let info = wire::info(&Info::new(&self.adapter)?)?;
         if info.len() > MAX_RESPONSE_BYTES {
             return Err(Error::Protocol("response_too_large"));
         }
-        let (listener, bound) = endpoint.bind().await?;
         let stop = CancellationToken::new();
         let host = Arc::new(Host {
             service_id: self.adapter.service_id().to_string(),
@@ -77,6 +84,7 @@ impl Server {
         });
         let task = tokio::spawn(serve(listener, bound, host, stop.clone()));
         Ok(RunningServer {
+            _ownership: ownership,
             endpoint,
             stop,
             task: Some(task),
@@ -87,6 +95,7 @@ impl Server {
 /// Owns native attachment admission independently of the original Service.
 /// Drop requests cleanup; shutdown/waiting join the original IO/native scopes.
 pub struct RunningServer {
+    _ownership: EndpointOwnership,
     endpoint: Endpoint,
     stop: CancellationToken,
     task: Option<JoinHandle<Result<(), Error>>>,
@@ -95,19 +104,28 @@ impl RunningServer {
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
     }
-    pub async fn shutdown(mut self) -> Result<(), Error> {
+    /// Close admission while retaining endpoint ownership until this handle drops.
+    pub fn request_shutdown(&self) {
         self.stop.cancel();
+    }
+    pub async fn shutdown(mut self) -> Result<(), Error> {
+        self.request_shutdown();
+        self.join().await
+    }
+    /// Cancellation-safe borrowed wait; endpoint ownership stays with this handle.
+    pub async fn stopped(&mut self) -> Result<(), Error> {
         self.join().await
     }
     pub async fn waiting(mut self) -> Result<(), Error> {
         self.join().await
     }
     async fn join(&mut self) -> Result<(), Error> {
-        self.task
-            .take()
-            .expect("running native host")
-            .await
-            .map_err(Error::Join)?
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let result = task.await.map_err(Error::Join);
+        self.task.take();
+        result?
     }
 }
 impl Drop for RunningServer {

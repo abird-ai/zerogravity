@@ -14,7 +14,7 @@ mod events;
 mod server;
 mod wire;
 pub use connection::Connection;
-pub use endpoint::Endpoint;
+pub use endpoint::{BoundEndpoint, Endpoint, EndpointOwnership};
 pub use events::ObservationStream;
 pub use server::{RunningServer, Server};
 

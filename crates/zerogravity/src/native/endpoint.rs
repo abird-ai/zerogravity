@@ -9,6 +9,7 @@ use std::{
         unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Component, Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::net::{UnixListener, UnixStream};
@@ -114,7 +115,8 @@ impl Endpoint {
         Ok(socket)
     }
 
-    pub(super) async fn bind(&self) -> Result<(UnixListener, BoundEndpoint), Error> {
+    /// Reserve the original listener and exclusive lifetime lock before Service construction.
+    pub async fn bind(&self) -> Result<BoundEndpoint, Error> {
         let directory = self.directory()?;
         let mut lock_name = OsString::from(self.name());
         lock_name.push(".lock");
@@ -176,7 +178,9 @@ impl Endpoint {
         let mut bound = BoundEndpoint {
             endpoint: self.clone(),
             directory,
-            _lock: lock,
+            lock: Arc::new(lock),
+            lock_name,
+            listener: None,
             socket: None,
         };
         // Record the newly bound inode before any fallible setup, for cleanup.
@@ -190,18 +194,46 @@ impl Endpoint {
         socket_stat(&bound.directory, self.name(), true)?;
         self.verify_directory(&bound.directory)?;
         listener.set_nonblocking(true).map_err(io_error)?;
-        Ok((UnixListener::from_std(listener).map_err(io_error)?, bound))
+        bound.listener = Some(UnixListener::from_std(listener).map_err(io_error)?);
+        Ok(bound)
     }
 }
 
 /// Kept in the host task until all accepted IO and native dispatch have joined.
-pub(super) struct BoundEndpoint {
+pub struct BoundEndpoint {
     endpoint: Endpoint,
     directory: File,
-    _lock: File,
+    lock: Arc<File>,
+    lock_name: OsString,
+    listener: Option<UnixListener>,
     socket: Option<(u64, u64)>,
 }
+/// Retains exclusive endpoint ownership independently of listener/task lifetime.
+/// Hold this through application cleanup after a failed host startup.
+pub struct EndpointOwnership {
+    _lock: Arc<File>,
+}
 impl BoundEndpoint {
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+    pub fn ownership(&self) -> EndpointOwnership {
+        EndpointOwnership {
+            _lock: self.lock.clone(),
+        }
+    }
+    pub(super) fn take_listener(&mut self) -> Result<UnixListener, Error> {
+        self.endpoint.verify_directory(&self.directory)?;
+        private_directory(&self.directory)?;
+        private_lock(&self.lock)?;
+        bound_file(&self.directory, &self.lock_name, &self.lock)?;
+        if Some(socket_stat(&self.directory, self.endpoint.name(), true)?) != self.socket {
+            return Err(Error::Protocol("endpoint_socket_replaced"));
+        }
+        self.listener
+            .take()
+            .ok_or(Error::Protocol("endpoint_already_consumed"))
+    }
     pub(super) fn cleanup(&mut self) -> Result<(), Error> {
         let Some(original) = self.socket.take() else {
             return Ok(());
