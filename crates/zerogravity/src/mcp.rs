@@ -47,8 +47,8 @@
 //! The supported MCP revision is 2026-07-28; rmcp handles discovery, per-request
 //! version/capability validation and framing. Legacy compatibility is disabled.
 //!
-//! Input frames, arguments, structured results and concurrent requests have the
-//! public limits below. Oversized frames, duplicate IDs and excess concurrent
+//! Byte-stream input frames, arguments, structured results and concurrent requests
+//! have the public limits below. Oversized frames, duplicate IDs and excess concurrent
 //! requests close the adapter. Capacity is released after a response is sent.
 //! Cancelled requests without a response retain their slot and cannot reuse their
 //! ID until connection closure; reconnecting clears those slots. Oversized tool
@@ -58,8 +58,16 @@
 //!
 //! Bounded runs and management commands reuse the original Service owners and
 //! retained operation results. Result text requires the private-detail grant.
-//! This module exposes no MCP HTTP listener, transport authorization protocol,
-//! MCP Tasks or additional scheduler/store.
+//! Optional `mcp-http` adds `Server::serve_http` on a caller-bound loopback
+//! listener. `HttpConfig` fixes one private bearer credential; the native grants
+//! remain immutable. Browser Origins, sessions and replay are rejected. Joined
+//! HTTP shutdown drains the adapter without closing the original Service.
+//! No OAuth service, MCP Tasks or additional scheduler/store is supplied.
+
+#[cfg(feature = "mcp-http")]
+mod http;
+#[cfg(feature = "mcp-http")]
+pub use http::{HttpConfig, MAX_HTTP_CONNECTIONS, RunningHttpServer};
 
 mod resources;
 mod schema;
@@ -98,7 +106,7 @@ pub const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_RESOURCE_URI_BYTES: usize = 256;
 /// Structured result plus escaped text fallback and protocol overhead.
 pub const MAX_OUTPUT_FRAME_BYTES: usize = 3 * MAX_RESULT_BYTES + 64 * 1024;
-/// Outstanding protocol requests; sending a response releases capacity.
+/// Maximum outstanding protocol requests across one adapter host.
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 16;
 /// Raw resource URI entries per listen filter, before SDK intersection.
 pub const MAX_SUBSCRIPTION_RESOURCES: usize = 1;
@@ -165,6 +173,8 @@ impl Server {
             adapter: self.adapter,
             state: state.clone(),
             dispatch: dispatch.clone(),
+            #[cfg(feature = "mcp-http")]
+            _http_scope: None,
         };
         let transport = BoundedTransport::new(read, write, state.clone());
         let result = tokio::time::timeout(INITIALIZATION_TIMEOUT, handler.serve(transport)).await;
@@ -262,6 +272,8 @@ struct Handler {
     tools: Vec<Tool>,
     state: Arc<State>,
     dispatch: Arc<Mutex<()>>,
+    #[cfg(feature = "mcp-http")]
+    _http_scope: Option<http::HandlerScope>,
 }
 fn tools(grants: Grants) -> Vec<Tool> {
     let mut tools = vec![

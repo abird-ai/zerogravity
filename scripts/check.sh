@@ -26,7 +26,7 @@ cpu_packages=(
   -p zerogravity-model-qwen35 -p zerogravity-model-gemma4 -p zerogravity-model-bert
   -p zerogravity-engine -p zerogravity-serving -p zerogravity -p zerogravity-cli
 )
-cpu_features='zerogravity/mcp,zerogravity-cli/cpu,zerogravity-cli/model-qwen35,zerogravity-cli/text,zerogravity-cli/tui,zerogravity-cli/web,zerogravity-cli/diagnostic-cpu-checkpoint,zerogravity/state-checkpoint,zerogravity-cli/diagnostic-gdn-trace,zerogravity-model-qwen35/source-binding,zerogravity/model-gemma4-text-reference,zerogravity-model-gemma4/text-tokenizer,zerogravity-model-gemma4/audio-reference,zerogravity-model-bert/source-binding,zerogravity/model-bert-cpu-candidate,zerogravity/model-gemma4-audio-candidate,zerogravity-cli/gemma4-cpu-candidate'
+cpu_features='zerogravity/mcp-http,zerogravity-cli/cpu,zerogravity-cli/model-qwen35,zerogravity-cli/text,zerogravity-cli/tui,zerogravity-cli/web,zerogravity-cli/diagnostic-cpu-checkpoint,zerogravity/state-checkpoint,zerogravity-cli/diagnostic-gdn-trace,zerogravity-model-qwen35/source-binding,zerogravity/model-gemma4-text-reference,zerogravity-model-gemma4/text-tokenizer,zerogravity-model-gemma4/audio-reference,zerogravity-model-bert/source-binding,zerogravity/model-bert-cpu-candidate,zerogravity/model-gemma4-audio-candidate,zerogravity-cli/gemma4-cpu-candidate'
 cpu_args=(--locked --offline --no-default-features "${cpu_packages[@]}" --features "$cpu_features")
 
 echo "Checking workspace owners and explicit CPU dependency isolation..."
@@ -109,6 +109,8 @@ cargo test --locked --offline -p zerogravity --no-default-features --test fabric
 cargo test --locked --offline -p zerogravity --no-default-features --features serve --test fabric_sdk
 cargo clippy --locked --offline -p zerogravity --no-default-features --features mcp --all-targets -- -D warnings
 cargo test --locked --offline -p zerogravity --no-default-features --features mcp --test mcp
+cargo clippy --locked --offline -p zerogravity --no-default-features --features mcp-http --all-targets -- -D warnings
+cargo test --locked --offline -p zerogravity --no-default-features --features mcp-http --test mcp_http
 cargo check --locked --offline -p zerogravity-engine -p zerogravity-serving --no-default-features
 cargo check --locked --offline -p zerogravity-core --no-default-features
 cargo check --locked --offline -p zerogravity-model-qwen35 --no-default-features --features diagnostic-cpu-checkpoint
@@ -156,8 +158,8 @@ if [[ "$(uname -s)" == Linux ]]; then
 
   cargo clippy --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition --all-targets -- -D warnings
   cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features acquisition --all-targets -- -D warnings
-  cargo clippy --locked --offline -p zerogravity --no-default-features --features acquisition,mcp --all-targets -- -D warnings
-  cargo test --locked --offline -p zerogravity --no-default-features --features acquisition,mcp --test mcp
+  cargo clippy --locked --offline -p zerogravity --no-default-features --features acquisition,mcp-http --all-targets -- -D warnings
+  cargo test --locked --offline -p zerogravity --no-default-features --features acquisition,mcp-http --test mcp --test mcp_http
   cargo check --locked --offline -p zerogravity-cli --no-default-features --features cpu,model-qwen35,text,tui,web,acquisition
   cargo clippy --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets -- -D warnings
   cargo test --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets

@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations; HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. Public OAuth/remote TLS and M2 attachment remain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -809,7 +809,7 @@ acquisition/source/model/inference and physical-owner evidence is reused from
 `bb28abdc`, `f9368ec1` and the accepted foundations. No model weights are acquired
 and no new backend, mathematical or performance support is claimed.
 
-### Bounded MCP control notifications — 29 Nov implementation
+### `f08e9148` — Bounded MCP control notifications
 
 - [x] Expose `control-observations` as the original native cursor query. Accept
   current-core `subscriptions/listen` only for that canonical Service URI with
@@ -848,6 +848,53 @@ The two deliberate hard-peer-EOF sites accept only success or exact `BrokenPipe`
 Other resource invalidations require their original owners' publication coverage.
 The native ring is not complete operation/task/resource activity. HTTP hosting and
 M2 remain independent; unchanged acquisition and physical-owner evidence is reused.
+
+### Private loopback MCP HTTP — 29 Nov implementation
+
+- [x] Add optional `mcp-http` and `Server::serve_http` over caller-bound loopback
+  TCP using official rmcp Streamable HTTP and Hyper. Share the original native
+  handlers, immutable grants, Service identities, resources and subscription ring.
+- [x] Require one explicitly configured endpoint bearer before body collection or
+  native dispatch. Redact configuration debugging and remove Authorization before
+  SDK dispatch. Enforce exact numeric Host, reject every Origin, ambiguous metadata,
+  legacy sessions/replay and paths/methods outside origin-form `POST /mcp`.
+- [x] Use current-core request metadata, JSON responses and request-scoped SSE.
+  The SDK's NeverSessionManager adds no event/session store; responses are no-store.
+  Native and inference credentials are not implicitly MCP credentials.
+- [x] Bound accepted connections to 32 and admitted requests to sixteen globally.
+  Retain each lease through both body and actual SDK handler ownership; disconnected
+  protocol workers cannot reopen capacity early. Limit headers/body/frame sizes,
+  header/body reads and stalled writes, without expiring valid idle subscriptions.
+- [x] Isolate peer IO failures and join connections, dispatch, native listeners and
+  SDK handlers on host shutdown. Drop requests cleanup. Accepted native operations
+  retain original cancellation, outcomes, expiry and reconnect ownership; closing
+  the adapter does not shut down the independently owned Service.
+- [x] Pass strict minimal HTTP Clippy and actual HTTP integration with minimal
+  features (stdio 9/9, HTTP 4/4) and acquisition (stdio 11/11, HTTP 4/4), 113.43 s
+  including compilation. Verify auth/protocol refusals before native effects,
+  native/resource/schema parity, declared and streamed body bounds, read deadlines,
+  independent SSE cancellation, lost acceptance receipts, reconnect, global capacity
+  and joined shutdown/Drop. Reuse accepted unchanged acquisition/physical evidence.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (807.73 s): 2,875 Rust test executions, zero failures and 123 explicit skips
+  across 344 suites. Strict Clippy, architecture/feature boundaries, portable
+  release CLI, actual TUI/Web, operational logs, installer and script checks pass.
+  The complete log was scanned; semantic outcomes and joined completion were
+  inspected. No failed or interrupted final-gate scope remains.
+
+Qualification probes: the first focused run stopped before tests on strict
+Clippy's nonminimal boolean lint; its equivalent Host check was simplified.
+The second passed Clippy and stdio 9/9, then HTTP 3/4: the duplicate-Host fixture
+expected 400 while the deliberate Host/Origin refusal returns 403. Corrected that
+assertion only; the remaining bounds scope and both feature configurations pass.
+The acquisition scope was not reached in either failed attempt. Every failed scope
+and its available output was inspected before the successful retry.
+
+This accepts private preconfigured loopback hosting only. Public OAuth discovery,
+issuer/audience enforcement and remote TLS remain separate actual-consumer work;
+no interoperable OAuth service is claimed. M2 native attachment and broader owner
+invalidations remain independent. No model download, native execution authority,
+additional run store or new physical backend qualification is introduced.
 
 ## Uncommitted
 
@@ -1035,8 +1082,12 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   bounded filters/output and joined listener lifetime retain original owners.
 - [ ] Project other resource invalidations when their actual consumers require
   them; extend original owner publication coverage before promising full changes.
-- [ ] M1: add supported HTTP hosting with its actual authorization contract;
-  stdio needs no HTTP auth framework.
+- [x] M1: add authenticated private loopback HTTP hosting with an explicit endpoint
+  bearer, immutable native grants, current JSON/SSE protocol and bounded joined
+  lifetimes. Stdio retains its host-process credential policy.
+- [ ] Add public OAuth interoperability and remote TLS when an actual deployment
+  consumes them; the preconfigured private host does not claim that authorization
+  contract or native M2 attachment.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native
   operation polling needs no optional Tasks/Events. Add extensions only with an
   actual consumer; no legacy compatibility is advertised by this host.

@@ -119,12 +119,19 @@ impl<R: AsyncRead + Unpin> AsyncRead for BoundedRead<R> {
 
 // rmcp can write protocol errors from receive(), bypassing Transport::send.
 // Keep stalled IO bounded at the writer without imposing an idle-read deadline.
-struct BoundedWrite<W> {
+pub(super) struct BoundedWrite<W> {
     write: W,
     deadline: Option<Pin<Box<tokio::time::Sleep>>>,
     state: Arc<State>,
 }
 impl<W> BoundedWrite<W> {
+    pub fn new(write: W, state: Arc<State>) -> Self {
+        Self {
+            write,
+            deadline: None,
+            state,
+        }
+    }
     fn poll_result<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -150,6 +157,15 @@ impl<W> BoundedWrite<W> {
                 Poll::Ready(Err(error))
             }
         }
+    }
+}
+impl<W: AsyncRead + Unpin> AsyncRead for BoundedWrite<W> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        target: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.write).poll_read(cx, target)
     }
 }
 impl<W: AsyncWrite + Unpin> AsyncWrite for BoundedWrite<W> {
@@ -206,11 +222,7 @@ where
                     line_bytes: 0,
                     state: state.clone(),
                 },
-                BoundedWrite {
-                    write,
-                    deadline: None,
-                    state: state.clone(),
-                },
+                BoundedWrite::new(write, state.clone()),
             ),
             state,
         }

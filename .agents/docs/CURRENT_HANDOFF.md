@@ -32,8 +32,16 @@ native cursor/gap semantics, fixed grants and joined listener cleanup. Consumers
 resnapshot after gaps/reconnect; other resource changes need their owners' actual
 publication coverage. No additional event or operation store is introduced.
 
-Next PS-M1 unit: HTTP hosting with its actual authorization contract.
-M2 authenticated native attachment remains independent.
+Optional `mcp-http` now hosts the same native projections through official rmcp
+Streamable HTTP on caller-bound loopback, with an explicit endpoint bearer and
+immutable grants. Exact Host/all-Origin rejection, bounded connections/requests,
+body/read/write limits and joined SDK/native cleanup preserve accepted Service work
+across request loss and reconnect. Public OAuth interoperability and remote TLS
+remain separate actual-consumer work; this private host does not claim them.
+
+Next PS-M unit: authenticated native attachment (M2), starting with feature-independent
+wire metadata and the original Client transport/identity ownership. M1 extensions
+and broader resource invalidations retain their actual consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.
 

@@ -328,9 +328,11 @@ listener/settings/cache management, bounded Service-owned inference and explicit
 acquisition preview/pull over original Client operations. Authorized MCP resource
 reads project those same queries and Service identities. Bounded subscriptions
 invalidate only the existing native control-observation ring, with URI-only hints,
-original cursor/gap semantics and joined listener cleanup. HTTP and M2 attachment
-remain separate.
-The hosting API remains:
+original cursor/gap semantics and joined listener cleanup. Optional `mcp-http`
+adds authenticated private loopback HTTP with fixed endpoint credentials, immutable
+native grants, bounded request/connection lifetimes and joined cleanup. Public
+OAuth/remote TLS and M2 attachment remain separate consumers.
+The stdio hosting API remains:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;
@@ -360,8 +362,10 @@ Real applications also join shutdown on error paths; the `mcp_stdio` example doe
 so. MCP host closure releases its transport/request scopes without unloading
 Service-owned models or stopping the independently owned Service. The current
 host uses rmcp's 2026-07-28 core, typed operation polling, authorized resource
-views and bounded control-ring invalidations. Broader resource invalidations,
-HTTP and optional extensions retain their actual consumers.
+views and bounded control-ring invalidations. The [private HTTP host](API_AND_PROTOCOLS.md#private-loopback-http-host)
+reuses the same handlers through official rmcp Streamable HTTP and Hyper, with
+JSON responses and request-scoped SSE. Broader resource invalidations, public HTTP
+authorization and optional extensions retain their actual consumers.
 
 PS-F2 establishes the adapter-facing contracts; PS-F3 completes and qualifies their supported lifecycle behavior. PS-M implements protocol/transport behavior afterward. SDK-hostability is an architectural requirement from the start, not a requirement to finish MCP before backend work.
 

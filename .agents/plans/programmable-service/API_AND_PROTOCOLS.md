@@ -67,11 +67,12 @@ Capabilities report actual limits and keep the general command surface
 and ordinary managed outcomes remain process-local; callers discard those references
 across host restarts. Explicit recipe saves, keyed CPU preparation and keyed task activation/deactivation
 advertise their own durable capabilities; retained records do not recreate live references.
-The SDK-hosted MCP transport, bounded adapter inference, explicit acquisition
-preview/pull and authorized resource reads are implemented on the supported native
-scope described in §7. Notifications/HTTP, native attachment, broader unsupported
-program/resource commands and durable physical command/epoch reconciliation remain
-later work.
+The SDK-hosted MCP transports, bounded adapter inference, explicit acquisition
+preview/pull, authorized resource reads and bounded control-ring invalidations are
+implemented on the supported native scope described in §7. HTTP hosting is private
+preconfigured loopback only. Public OAuth/remote TLS, native attachment, broader
+unsupported program/resource commands and durable physical command/epoch
+reconciliation remain later work.
 
 Task results contain the exact TaskReference and final model registration.
 Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
@@ -1189,7 +1190,8 @@ supplies an explicitly restricted/scoped Client to enable authoring, preparation
 activation, bounded inference, model/source/settings/listener/cache management or
 private details. Requests cannot change their grants or scope.
 The host uses the caller's Tokio runtime and advertises only MCP 2026-07-28;
-rmcp owns protocol discovery, version handling and standard newline framing.
+rmcp owns protocol discovery, version handling and standard newline framing for
+byte streams. The separate `mcp-http` feature adds the private loopback host below.
 
 Current hosting API; always join the original Service after the host finishes:
 
@@ -1370,8 +1372,9 @@ connection closure and native observation failure end the listener; native failu
 preserve bounded `ErrorInfo` in the final protocol error. Neither path cancels
 accepted Service work. Joined adapter shutdown/EOF waits for admitted
 listener scopes as well as synchronous native dispatch. Drop requests cleanup;
-already-written bytes cannot be withdrawn. HTTP hosting, raw artifact transfer,
-optional Tasks/Events and broader owner invalidations remain separate consumers.
+already-written bytes cannot be withdrawn. The HTTP host below shares these native
+listener scopes. Raw artifact transfer, optional Tasks/Events and broader owner
+invalidations remain separate consumers.
 
 `RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
 adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;
@@ -1384,9 +1387,70 @@ five-second deadline, including SDK error writes performed inside receive; idle
 reads remain unbounded by that write deadline. Negotiation has a fifteen-second deadline. Limits are public
 constants, not inference or physical-memory admission guarantees.
 
-The same Server can accept an attached Client once M2 implements it. HTTP hosting,
-authorization and optional protocol extensions remain separate. The domain table
-below is the target vocabulary for those broader native capabilities.
+### Private loopback HTTP host
+
+The optional `mcp-http` feature includes `mcp` and adds
+`Server::serve_http(TcpListener, HttpConfig)`. The caller binds a loopback listener
+and supplies one explicit endpoint credential through `HttpConfig::new(bearer)`.
+The credential is 1–1024 ASCII bytes using RFC 6750's `b64token` grammar; configuration
+debug output redacts it. Supply the token separately to trusted local clients.
+Native/inference credentials are not inherited, and authenticated requests retain
+the Server's immutable native grants. This is preconfigured private authentication;
+it supplies no OAuth discovery/issuer/audience validation or remote TLS service.
+
+```rust
+let service = zerogravity::Service::embedded().await?;
+let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+let config = zerogravity::mcp::HttpConfig::new(host_supplied_mcp_bearer)?;
+let host = zerogravity::mcp::Server::new(service.client())
+    .serve_http(listener, config)
+    .await?;
+let address = host.local_addr();
+// Supply the endpoint and bearer to the intended private client.
+let result = host.shutdown().await;
+let shutdown = service.shutdown().await;
+result?;
+shutdown?;
+```
+
+Only origin-form `POST /mcp` is supported. The exact numeric listener authority is
+required in one Host header; every present Origin is rejected and no CORS access
+is granted. Authentication runs before body collection or native dispatch, rejects
+duplicate Authorization headers and removes the credential before SDK dispatch.
+Missing/invalid credentials return 401 with a Bearer challenge. Session/replay
+headers and duplicate protocol/method/name metadata refuse. Official rmcp validates
+current per-request protocol metadata and its matching HTTP headers. Ordinary
+responses use JSON; subscriptions use request-scoped SSE. The SDK's
+`NeverSessionManager` creates neither a session store nor an event store.
+Responses use `Cache-Control: no-store`.
+
+The host accepts at most 32 connections, including partial header readers, and
+admits at most sixteen requests across all connections. Each connection carries
+one request. Admission remains held by both the response body and the actual SDK
+handler lifetime, so disconnect churn cannot release capacity before detached
+protocol work retires. Excess admitted-request demand returns 429. Headers are
+limited to 32 fields and an 8 KiB parser buffer. Body collection is bounded by
+`MAX_FRAME_BYTES` (4 MiB plus 64 KiB); declared oversize requests refuse before
+body reads and streamed overflow also refuses. Header/body reads have fifteen-second
+deadlines. Socket writes reuse the five-second stalled-write bound, while valid
+idle subscriptions have no lifetime deadline. Complete SDK JSON/SSE frames retain
+`MAX_OUTPUT_FRAME_BYTES` (12 MiB plus 64 KiB), including protocol/text overhead.
+These are control transport bounds, not physical resource admission guarantees.
+
+`RunningHttpServer::shutdown()` closes admission and joins connections, native
+dispatch/listeners and SDK handler ownership. Connections receive up to six seconds
+for graceful closure before their local future is dropped; native scopes are still
+joined. `waiting()` joins host termination; Drop requests asynchronous cleanup.
+One failed peer cannot close another peer or the host. Request/SSE disconnect ends
+its local protocol scope without cancelling accepted native work or closing the
+original Service. Reconnect uses the same retained native operation/reference
+identities and original expiry rules; a lost receipt is not permission to resubmit.
+Explicit native cancellation remains separate. No new run/result store is added.
+
+The same Server can accept an attached Client once M2 implements it. Public OAuth
+interoperability, remote TLS and optional protocol extensions remain separate
+consumers. The domain table below is the target vocabulary for broader native
+capabilities.
 
 | MCP projection | Native surface |
 | --- | --- |
@@ -1413,7 +1477,7 @@ Official [current core](https://modelcontextprotocol.io/specification/2026-07-28
 - Long work always supports a normal tool result carrying OperationId plus get/cancel tools. Optional [Tasks](https://tasks.extensions.modelcontextprotocol.io/specification/2026-07-28/tasks) maps that same durably accepted work, without another scheduler/store. Never return a Tasks result to a request lacking support.
 - Current HTTP stream closure cancels its MCP request; stdio uses cancellation notifications. Stop request-local output and preserve already accepted service-owned work. Reconcile a lost acceptance receipt by the original CommandKey only when that capability advertises durable command continuity. Ordinary management/background operations are ephemeral: inspect retained operation/native state and avoid blind resubmission; a disconnected caller may not recover a lost OperationId. Explicit operation cancellation remains separate.
 - [Tool failures](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) use structured domain results with isError; malformed/unknown protocol requests use protocol errors. Native codes and authorized context remain available.
-- Service grants are authoritative. MCP HTTP validates Origin and uses its supported [authorization contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization/index); a native local credential is not automatically interoperable MCP HTTP authorization. stdio follows host process credential policy.
+- Service grants are authoritative. The current private loopback HTTP host rejects every Origin and requires its explicitly configured bearer. Public HTTP authorization remains a separate consumer of the supported [OAuth authorization contract](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization); the private token host does not claim OAuth interoperability. A native local credential is not automatically an MCP HTTP credential. stdio follows host process credential policy.
 
 Implement optional protocol features only for an actual supported workflow. Sampling, elicitation, Apps, Events and Tasks are not generic foundation requirements.
 
