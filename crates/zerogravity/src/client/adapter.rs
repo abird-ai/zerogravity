@@ -49,7 +49,7 @@ pub use control_snapshot::{
 mod inventory;
 pub use inventory::{
     CacheEntry, CachePage, CacheSourceLayout, CatalogEntry, DeviceInventory, DeviceObservation,
-    DiscoverySource, SourceInventory,
+    DiscoverySource, PartialEntry, PartialPage, SourceInventory,
 };
 mod management;
 pub use management::{
@@ -160,6 +160,9 @@ pub struct Capabilities {
     pub control_snapshot: bool,
     #[serde(default)]
     pub cache_inventory: bool,
+    /// Cold checkpoint records; no active-transfer, recovery or acquisition authority.
+    #[serde(default)]
+    pub partial_inventory: bool,
     #[serde(default)]
     pub device_inventory: bool,
     #[serde(default)]
@@ -330,6 +333,10 @@ pub enum Query {
         after: Option<String>,
         limit: usize,
     },
+    PartialInventory {
+        offset: usize,
+        limit: usize,
+    },
     DeviceInventory {},
     SourceInventory {},
     Models {
@@ -486,6 +493,7 @@ pub enum Query {
 pub enum QueryResult {
     ControlSnapshot(Box<ControlSnapshot>),
     CacheInventory(CachePage),
+    PartialInventory(PartialPage),
     DeviceInventory(DeviceInventory),
     SourceInventory(SourceInventory),
     Models(ModelPage),
@@ -914,6 +922,7 @@ impl AdapterClient {
                 listener_inspection: cfg!(feature = "serve"),
                 control_snapshot: self.grants.observe,
                 cache_inventory: self.cache_inventory_available(),
+                partial_inventory: self.cache_inventory_available(),
                 device_inventory: self.grants.observe,
                 source_inventory: self.source_inventory_available(),
                 source_browse_online: self.source_inventory_available()
@@ -1017,6 +1026,9 @@ impl AdapterClient {
             Query::CacheInventory { after, limit } => self
                 .cache_inventory(after, limit)
                 .map(QueryResult::CacheInventory),
+            Query::PartialInventory { offset, limit } => self
+                .partial_inventory(offset, limit)
+                .map(QueryResult::PartialInventory),
             Query::DeviceInventory {} => self.device_inventory().map(QueryResult::DeviceInventory),
             Query::SourceInventory {} => self.source_inventory().map(QueryResult::SourceInventory),
             Query::Models { after, limit } => {

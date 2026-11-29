@@ -1511,7 +1511,7 @@ listener/acquisition controls and broader TUI/Web attachment with serialized
 UI attach-or-embed. Execution overrides, borrowed/collected handles and artifact
 streams remain separate consumers.
 
-### Attached repository inspection — 30 Nov implementation
+### d989e01e — attached repository inspection
 
 - [x] Add portable InspectRepository request and original File/Repository metadata
   to the owned control boundary. Execute only on acquisition/Linux hosts with
@@ -1558,6 +1558,60 @@ Evidence directory: `tmp/ps-m2-repository-inspection-20261130-9943/`.
 Next: partial inventories, full profiles, listener/acquisition controls and broader
 TUI/Web attachment with serialized UI attach-or-embed. Execution overrides,
 borrowed/collected handles and artifact streams remain separate consumers.
+
+### Attached partial checkpoint inventory — 30 Nov implementation
+
+- [x] Add portable PartialInventory/PartialPage/PartialEntry over original
+  ControlPlane::cached_partials, with defaulted actual-host capability and
+  observe/maintain_cache plus a fixed absolute management root. Minimal clients
+  retain exact DTO/wire support; MCP discovery intersects host support and grants.
+- [x] Validate offset 0–4096, limit 1–64 and checked arithmetic before IO. Preserve
+  original whole-scan record/path/byte bounds, explicit failures, duplicate order
+  and missing-root absence; retain the 256 KiB response bound. Each positional
+  page is a fresh sample, with no retained snapshot, new operation or store.
+- [x] Add attached read-only Transfers with independent cache/partial cursors,
+  explicit First/Next/Refresh, duplicate selection by prefilter position and exact
+  decimal strings/BigInt sizes. A checkpoint key grants no live-transfer,
+  snapshot, resume, load, deletion or acquisition authority.
+- [x] Keep partial errors separate from valid cached/source observations. Original
+  cold invalidations reset both cursors; captured request revisions suppress
+  superseded responses, and shelf/credential changes abort and discard old reads.
+- [x] Exercise controlled duplicate and wide-size records alongside a genuine
+  active checkpoint and canonical snapshot. Retain original admission/writer
+  owners, private-error filtering, unchanged cache bytes/bindings, no operation
+  publication and independent Web detach/reconnect. No model-weight download.
+
+Focused qualification passed: strict plain-Web, minimal-TUI and Web/native/TUI
+all-target Clippy; three minimal and five cache-enabled SDK/MCP tests; eight
+top-level frontend tests (the controller wrapper executes three browser-runtime
+cases) and the offline production build. Actual Web/native processes passed five minimal tests and ten
+cache/acquisition-enabled tests, with two existing learned lifecycle tests skipped.
+The latter suite took 1.93 s (10.145 s including the focused rebuild).
+
+Inspected the initial process-suite failure: nine passed, one fixture failed and
+two were skipped. The filesystem comparison helper refused an original disposable
+by-name symlink before host construction. Corrected only that helper to record
+link targets without following them; the complete affected process suite then
+passed. Keep the failed web-process.log separate from web-process-final.log.
+Controller tests establish independent cursors, reset/coalescing and stale-response
+suppression; process assertions establish real native/browser HTTP behavior, not
+rendered-browser interaction. Reuse unchanged physical inference/checkpoint and
+original acquisition recovery evidence; no backend, model or recovery path changed.
+
+The complete final isolated `scripts/check.sh` gate passed in 1,130.573 s:
+3,051 passed, zero failed and 126 explicitly ignored across 369 Rust scopes.
+Portable release CLI, TUI/Web process fixtures, installer integrity, shell/Nix and
+qualification-script checks all passed. No further source correction was needed.
+Evidence directory: `tmp/ps-m2-partial-inventory-20261130-3148/`.
+
+Next: attached profile inventory/lifecycle through original Settings operations
+and the existing action slot. A trusted named-profile namespace must not be
+inferred from a portable --config document's sibling directory. Original activate
+only validates; future-action selection needs an explicit consumer contract and
+cannot silently replace immutable host policy or admitted owners. Listener/
+acquisition controls and broader TUI/Web attachment with serialized UI
+attach-or-embed remain open. Execution overrides, borrowed/collected handles,
+unlike-feature metadata and artifact streams remain separate consumers.
 
 ## Uncommitted
 
@@ -1807,9 +1861,12 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] Add portable original repository inspection and attached read-only file
   observations, with exact provider/pin/size facts, payload holds, bounded native
   retention, private-error filtering and explicit metadata-only intent.
+- [x] Add portable original partial checkpoint inventory and attached read-only
+  Transfers, preserving whole-scan bounds/failures, duplicate positions, exact
+  sizes, independent cursors, cold invalidations and original active owners.
 - [ ] Extend broader TUI/Web attachment and serialized UI attach-or-embed with
-  native data/action parity: partial inventories,
-  full profiles, listeners and acquisition. Add explicit upload/import only when an actual
+  native data/action parity: full profiles, listeners and acquisition.
+  Add explicit upload/import only when an actual
   client-local data consumer needs that boundary.
 - [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;
   owned control SDK/MCP operations, reconnect and host shutdown are implemented.

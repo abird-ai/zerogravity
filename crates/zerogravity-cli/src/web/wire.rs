@@ -168,7 +168,7 @@ pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selecti
         .iter()
         .map(|source| (source.name.clone(), zerogravity::discovery::curated(source)))
         .collect::<std::collections::BTreeMap<_, _>>();
-    let mut result = json!({"cached": [], "catalog": catalog, "partial": [], "warning": null,
+    let mut result = json!({"cached": [], "catalog": catalog, "partial": [], "warning": null,"partial_warning":null,
         "sources": sources, "curated": curated, "sources_available": configured.is_ok()});
     #[cfg(all(feature = "cache", target_os = "linux"))]
     let observation = crate::control_host::inventory::cache(runtime.control());
@@ -218,9 +218,11 @@ pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selecti
                     })
                 }).collect::<Vec<_>>());
                 match observation.partial {
-                    Ok(partial) => result["partial"] = json!(partial),
+                    Ok(partial) => result["partial"] = json!(partial.into_iter().map(|entry| json!({
+                        "key":entry.key,"bytes":entry.bytes.to_string(),"total":entry.total.to_string(),
+                    })).collect::<Vec<_>>()),
                     Err(_) => {
-                        result["warning"] = json!(
+                        result["partial_warning"] = json!(
                             "Partial inventory unavailable; cached snapshot metadata remains visible."
                         )
                     }

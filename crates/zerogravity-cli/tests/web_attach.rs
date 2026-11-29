@@ -28,6 +28,10 @@ const PRIVATE: &str = "PRIVATE_HOST_PROMPT_NOT_IN_BROWSER";
 #[path = "support/web_repository.rs"]
 mod repository;
 
+#[cfg(feature = "cache")]
+#[path = "support/web_partials.rs"]
+mod partials;
+
 struct Fixture {
     root: PathBuf,
     host: PathBuf,
@@ -559,6 +563,7 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             "source_management",
             "source_browse_online",
             "source_repository",
+            "partial_inventory",
         ] {
             assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
         }

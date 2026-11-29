@@ -22,7 +22,8 @@ pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonOb
         query_supported(kind, remote)
             && (kind == "capabilities"
                 || (grants.observe
-                    && (kind != "cache_inventory" || grants.maintain_cache)
+                    && (!matches!(kind, "cache_inventory" | "partial_inventory")
+                        || grants.maintain_cache)
                     && (kind != "source_inventory" || grants.manage_sources)
                     && (grants.private_details
                         || !matches!(
@@ -160,6 +161,7 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "listener" => caps.listener_inspection,
         "control_snapshot" => caps.control_snapshot,
         "cache_inventory" => caps.cache_inventory,
+        "partial_inventory" => caps.partial_inventory,
         "device_inventory" => caps.device_inventory,
         "source_inventory" => caps.source_inventory,
         _ => true,
@@ -295,6 +297,89 @@ mod tests {
             .filter_map(kind)
             .collect()
     }
+    #[tokio::test]
+    async fn partial_inventory_schema_intersects_actual_host_support_and_original_grants() {
+        let service = crate::Service::embedded().await.unwrap();
+        let grants = Grants {
+            observe: true,
+            maintain_cache: true,
+            ..Default::default()
+        };
+        let adapter = service.client().restricted(grants);
+        let crate::client::adapter::QueryResult::Capabilities(mut remote) =
+            adapter.query(Query::Capabilities).unwrap()
+        else {
+            panic!("capabilities")
+        };
+        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"partial_inventory"));
+        let direct = super::super::Server::from_adapter(adapter)
+            .tool_catalogue()
+            .await
+            .unwrap();
+        assert!(
+            !serde_json::to_string(&direct)
+                .unwrap()
+                .contains("partial_inventory")
+        );
+        let fixed = service.client().restricted(grants).with_management(
+            crate::client::adapter::ManagementContext {
+                configuration: None,
+                cache_root: Some(std::env::temp_dir().join("zg-partial-schema-not-opened")),
+            },
+        );
+        let fixed = super::super::Server::from_adapter(fixed)
+            .tool_catalogue()
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_string(&fixed)
+                .unwrap()
+                .contains("partial_inventory"),
+            cfg!(all(feature = "cache", target_os = "linux"))
+        );
+        // Portable local DTOs may advertise a capable unlike-build remote host.
+        remote.partial_inventory = true;
+        assert!(variants(&query_for(grants, Some(&remote))).contains(&"partial_inventory"));
+        for denied in [
+            Grants {
+                observe: false,
+                ..grants
+            },
+            Grants {
+                maintain_cache: false,
+                ..grants
+            },
+        ] {
+            assert!(!variants(&query_for(denied, Some(&remote))).contains(&"partial_inventory"));
+        }
+        remote.partial_inventory = false;
+        assert!(!query_supported("partial_inventory", Some(&remote)));
+        let Query::PartialInventory { offset, limit } = decode_query(arguments(
+            serde_json::json!({"kind":"partial_inventory","offset":4096,"limit":64}),
+        ))
+        .unwrap() else {
+            panic!("partial query")
+        };
+        assert_eq!((offset, limit), (4096, 64));
+        for invalid in [
+            serde_json::json!({"kind":"partial_inventory","offset":"0","limit":1}),
+            serde_json::json!({"kind":"partial_inventory","offset":0,"limit":1,"root":"/private"}),
+            serde_json::json!({"kind":"partial_inventory","offset":-1,"limit":1}),
+        ] {
+            assert!(decode_query(arguments(invalid)).is_err());
+        }
+        assert!(
+            service
+                .client()
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn maintenance_schema_uses_host_support_even_without_local_cache_execution() {
         let service = crate::Service::embedded().await.unwrap();

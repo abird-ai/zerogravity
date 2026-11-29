@@ -375,14 +375,16 @@ export function Models(props) {
   const choose = (locator,selection) => { source[1](locator); setSelectionDraft(selection); bumpRecipe(n=>n+1); document.getElementById("pull-source")?.focus(); };
   const inventory = () => props.inventory.value("models");
   const shelves = () => props.value.attached
-    ? [...(props.value.capabilities.cache_inventory?["cached"]:[]),...(props.value.capabilities.source_inventory?["catalog"]:[])]
+    ? [...(props.value.capabilities.cache_inventory?["cached"]:[]),...(props.value.capabilities.source_inventory?["catalog"]:[]),...(props.value.capabilities.partial_inventory?["partial"]:[])]
     : ["cached","catalog","partial"];
   createEffect(() => { if (!shelves().includes(shelf())) setShelf(shelves()[0]??"cached"); });
-  const key = row => row.digest ?? row.slug ?? row.key;
+  const key = row => row.digest ?? row.slug ?? row.observation_position ?? row.key;
   const title = row => row.slug ?? row.repository ?? "Partial checkpoint";
-  const rows = createMemo(() => (inventory()?.[shelf()] ?? []).filter(row => {
+  const rows = createMemo(() => (inventory()?.[shelf()] ?? []).map((row, index) => shelf() === "partial"
+    ? {...row, observation_position:(BigInt(inventory()?.partial_offset ?? "0") + BigInt(index)).toString()}
+    : row).filter(row => {
     const needle = query().trim().toLowerCase();
-    return !needle || (title(row) + " " + key(row) + " " + (row.repository ?? "")).toLowerCase().includes(needle);
+    return !needle || (title(row) + " " + (row.key ?? key(row)) + " " + (row.repository ?? "")).toLowerCase().includes(needle);
   }));
   const chosen = createMemo(() => rows().find(row => key(row) === selected()));
   createEffect(() => {
@@ -392,18 +394,27 @@ export function Models(props) {
   return <>
     <InventoryNotice inventory={props.inventory}/>
     <Show when={inventory()?.warning}><p class="notice">{inventory().warning}</p></Show>
+    <Show when={inventory()?.partial_warning}><p class="notice" role="alert">{inventory().partial_warning}</p></Show>
     <div class="shelves" role="group" aria-label="Model shelf"><For each={shelves()}>{name => <button classList={{selected:shelf() === name}} aria-pressed={shelf() === name} onClick={() => { setShelf(name); setSelected(""); setQuery(""); }}>{({cached:"Local",catalog:"Discover",partial:"Transfers"})[name]}</button>}</For></div>
     <div hidden={shelf()!=="catalog"}><Discover value={props.value} work={props.work} inventory={inventory} choose={choose}/></div>
     <Show when={shelf()!=="catalog"}>
     <div class="split">
       <section class="panel entries">
-        <div class="panel-title"><h2>{props.value.attached ? "Host cache" : "Model inventory"}</h2></div>
+        <div class="panel-title"><h2>{props.value.attached ? shelf() === "partial" ? "Host transfer checkpoints" : "Host cache" : "Model inventory"}</h2></div>
         <Show when={props.value.attached}>
+          <Show when={shelf() === "partial"} fallback={<>
           <div class="form-actions">
             <button disabled={!observed() || inventory()?.after == null} onClick={() => props.inventory.page(null)}>First page</button>
             <button disabled={!observed() || !inventory()?.next} onClick={() => props.inventory.page(inventory().next)}>Next page</button>
           </div>
           <p class="field-hint">One page of host metadata. Listing does not authenticate payloads or grant execution.</p>
+          </>}>
+            <div class="form-actions">
+              <button disabled={!observed() || inventory()?.partial_offset === "0"} onClick={() => props.inventory.partialPage("0")}>First page</button>
+              <button disabled={!observed() || inventory()?.partial_next == null} onClick={() => props.inventory.partialPage(inventory().partial_next)}>Next page</button>
+            </div>
+            <p class="field-hint">Read-only cold metadata. Each page rereads the host; changes may repeat or omit observations. Refresh starts at the first page.</p>
+          </Show>
         </Show>
         <label class="field-label" for="model-search">Search sources</label>
         <input id="model-search" value={query()} onInput={event => setQuery(event.currentTarget.value)} placeholder="Name or exact identity"/>
@@ -412,7 +423,7 @@ export function Models(props) {
             <button classList={{row:true,selected:selected() === key(row)}} onClick={() => setSelected(key(row))} aria-pressed={selected() === key(row)}>
               <span class="row-main">{title(row)}</span>
               <span class="subtle mono wrap">{row.digest ?? row.key ?? row.source_status}</span>
-              <Show when={row.bytes != null}><span class="subtle">{amount(row.bytes)}{row.total != null ? " / " + amount(row.total) : ""}</span></Show>
+              <Show when={row.bytes != null}><span class="subtle">{shelf() === "partial" ? repositoryAmount(row.bytes) : amount(row.bytes)}{row.total != null ? " / " + (shelf() === "partial" ? repositoryAmount(row.total) : amount(row.total)) : ""}</span></Show>
             </button>
           }</For>
         </Show>
@@ -434,8 +445,10 @@ export function Models(props) {
               }</Show>
             </Match>
             <Match when={shelf() === "partial"}>
-              <Facts items={[["Checkpoint key",identity],["Observed prefix",amount(chosen().bytes)],["Expected",amount(chosen().total)]]}/>
-              <p class="note">Checkpoint metadata is not a verified or inactive attempt. Repeat the original pinned pull intent below to revalidate and resume; the key itself cannot authorize a transfer.</p>
+              <Facts items={[["Checkpoint key",chosen().key],["Observed prefix",repositoryAmount(chosen().bytes)],["Expected",repositoryAmount(chosen().total)]]}/>
+              <Show when={props.value.attached} fallback={<p class="note">Checkpoint metadata is not a verified or inactive attempt. Repeat the original pinned pull intent below to revalidate and resume; the key itself cannot authorize a transfer.</p>}>
+                <p class="note">Recorded sizes do not verify payloads or establish whether an attempt is active or resumable. This observation grants no transfer or checkpoint control.</p>
+              </Show>
             </Match>
           </Switch>
         </section>

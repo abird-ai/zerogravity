@@ -111,10 +111,12 @@ export async function actionResult(key, signal, id) {
 }
 
 // An authenticated cold read, deliberately separate from hot runtime snapshots.
-export async function inventory(key, signal, kind, after = null) {
+export async function inventory(key, signal, kind, after = null, partialOffset = null) {
   if (!["models", "devices", "profiles", "logs"].includes(kind)) throw new Error("Unknown inventory.");
   if (after != null && (kind !== "models" || !/^[0-9a-f]{64}$/.test(after))) throw new Error("Invalid inventory cursor.");
-  const response = await request("/zg/control/inventory/" + kind + (after == null ? "" : "?after=" + after), key, signal);
+  if (partialOffset != null && (kind !== "models" || typeof partialOffset !== "string" || !/^(0|[1-9][0-9]{0,3})$/.test(partialOffset) || BigInt(partialOffset) > 4096n)) throw new Error("Invalid partial inventory cursor.");
+  const query = [after == null ? null : "after=" + after, partialOffset == null ? null : "partial_offset=" + partialOffset].filter(value => value != null).join("&");
+  const response = await request("/zg/control/inventory/" + kind + (query ? "?" + query : ""), key, signal);
   return response.json();
 }
 

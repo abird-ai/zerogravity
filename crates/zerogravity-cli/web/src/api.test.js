@@ -61,3 +61,30 @@ test("cache pages accept only exact model cursors and retain one bounded request
     assert.ok(calls.every(call => call.options.method === "GET" && call.options.credentials === "omit"));
   } finally { globalThis.fetch = original; }
 });
+
+test("partial pages carry an independent bounded position without number coercion", async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, options) => {
+    calls.push({path, options});
+    return {ok:true, json:async () => ({partial:[], partial_next:null})};
+  };
+  try {
+    const credential = "a".repeat(64);
+    const digest = "b".repeat(64);
+    await inventory(credential, undefined, "models", null, "0");
+    await inventory(credential, undefined, "models", digest, "32");
+    await inventory(credential, undefined, "models", digest, "4096");
+    assert.deepEqual(calls.map(call => call.path), [
+      "/zg/control/inventory/models?partial_offset=0",
+      "/zg/control/inventory/models?after=" + digest + "&partial_offset=32",
+      "/zg/control/inventory/models?after=" + digest + "&partial_offset=4096",
+    ]);
+    for (const cursor of [0, "", "00", "01", "-1", "+1", "1.0", "1e2", "4097", "18446744073709551615", "32&limit=64", "../cache"]) {
+      await assert.rejects(inventory(credential, undefined, "models", null, cursor), /Invalid partial inventory cursor/);
+    }
+    await assert.rejects(inventory(credential, undefined, "devices", null, "0"), /Invalid partial inventory cursor/);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(call => call.options.method === "GET" && call.options.cache === "no-store"));
+  } finally { globalThis.fetch = original; }
+});

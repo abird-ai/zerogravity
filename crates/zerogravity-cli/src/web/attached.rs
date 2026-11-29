@@ -73,8 +73,9 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         "capabilities":{"serve":false,"cache":cache_actions.iter().any(|available| *available),
             "cache_actions":{"inspect":cache_actions[0],"verify":cache_actions[1],"alias":cache_actions[2],"reclaim":cache_actions[3]},"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
-            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory),
+            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory || caps.partial_inventory),
             "cache_inventory":capabilities.is_some_and(|caps| caps.cache_inventory),
+            "partial_inventory":capabilities.is_some_and(|caps| caps.partial_inventory),
             "source_inventory":capabilities.is_some_and(|caps| caps.source_inventory),
             "browse_sources":control.source_browse_available(false),
             "source_management":control.source_management_available(),
@@ -87,11 +88,17 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
     }))
 }
 
-pub(super) fn models(control: &Attached, after: Option<&str>) -> Result<Value> {
+pub(super) fn models(
+    control: &Attached,
+    after: Option<&str>,
+    partial_offset: usize,
+) -> Result<Value> {
     let caps = control.client.remote_capabilities();
     let cache_available = caps.is_some_and(|caps| caps.cache_inventory);
     let sources_available = caps.is_some_and(|caps| caps.source_inventory);
+    let partial_available = caps.is_some_and(|caps| caps.partial_inventory);
     let mut result = json!({"cached":[],"after":after,"next":null,"catalog":[],"partial":[],
+        "partial_available":partial_available,"partial_offset":partial_offset.to_string(),"partial_next":null,"partial_warning":null,
         "sources":[],"curated":{},"sources_available":sources_available,"cache_available":cache_available,"warning":null});
     if cache_available {
         let QueryResult::CacheInventory(page) = control
@@ -136,6 +143,24 @@ pub(super) fn models(control: &Attached, after: Option<&str>) -> Result<Value> {
             "source_layout":target.source_layout,"source_status":target.source_status,
             "execution_status":target.execution_status,"payload_hold":target.payload_hold,"note":target.note,
         })).collect::<Vec<_>>());
+    }
+    if partial_available {
+        match control.block_on(control.client.query(Query::PartialInventory {
+            offset: partial_offset,
+            limit: 32,
+        })) {
+            Ok(QueryResult::PartialInventory(page)) => {
+                result["partial"] = json!(page.entries.into_iter().map(|entry| json!({
+                    "key":entry.key,"bytes":entry.bytes.to_string(),"total":entry.total.to_string(),
+                })).collect::<Vec<_>>());
+                result["partial_next"] = json!(page.next.map(|next| next.to_string()));
+            }
+            _ => {
+                result["partial_warning"] = json!(
+                    "Partial inventory unavailable; other host metadata remains visible. Refresh to observe again."
+                );
+            }
+        }
     }
     Ok(result)
 }

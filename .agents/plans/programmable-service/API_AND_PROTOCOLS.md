@@ -1416,8 +1416,9 @@ reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
-Full profiles, raw configuration replacement, partial inventories, listeners and
-acquisition remain unavailable in this bounded consumer.
+Full profiles, raw configuration replacement, listeners and acquisition remain
+unavailable in this bounded consumer. Cold partial checkpoint inventory uses the
+same fixed-host boundary described below.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1457,22 +1458,58 @@ payload and retain no model, source lease or operation. Host `cached_route` supp
 candidate/refusal facts; actual loading revalidates source, policy and admission.
 Provider/repository/revision labels remain sanitized even with private_details.
 
+`Query::PartialInventory { offset, limit }` also requires observe/maintain_cache
+and the fixed absolute host root. Portable `PartialPage { entries, next }` contains
+only `PartialEntry { key, bytes, total }`; exact u64 values retain the existing
+native wire codec. Defaulted `partial_inventory` advertises actual cache/Linux
+host support and participates in the same MCP grant/capability intersection.
+Offset 0–4096, limit 1–64 and checked arithmetic are validated before IO. Each page
+calls the original `ControlPlane::cached_partials`; its entire canonical walk,
+4,096-record cap, 4,096-byte per-record bound, ordering and any read/parse refusal
+remain authoritative. The shared 256 KiB management response limit still applies.
+Missing roots produce the original empty observation without creating a cache.
+
+These are cold records, not authenticated payload prefixes, inactive attempts or
+recovery permission. Keys can repeat across attempts and are neither snapshot
+selectors nor live download IDs. Preserve every duplicate in original key/byte
+order; `next` is a positional offset into a fresh observation, not a retained
+snapshot token. Concurrent changes can repeat or omit records between pages.
+No operation, store, owner-lock probe/creation, payload revalidation, repair or
+source admission is added; original secure file reads retain their own binding
+and nonblocking shared-file-lock checks. Actual recovery still requires explicit
+original acquisition intent and original binding, validator, ownership, admission
+and prefix revalidation.
+
 `Query::DeviceInventory {}` requires observe and returns the original cold host
 observation time, device IDs, class/vendor/backend facts, capacity/availability and
 provenance/exclusion. Unknown values remain absent; no allocation or execution
 permit is implied. Device counts and response bytes are bounded; timestamps use
-checked u64 conversion and the existing exact wire codec. Both inventory DTOs
-remain decodable without local cache/model execution features. Defaulted
-`cache_inventory` and `device_inventory` capabilities report actual host support
-and gate attached MCP discovery and browser views.
+checked u64 conversion and the existing exact wire codec. Cache, partial and
+device inventory DTOs remain decodable without local cache/model execution
+features. Defaulted inventory capabilities report actual host support and gate
+attached MCP discovery and browser views.
 
-Attached Models requests 32 rows at a time and retains one page, with Next/First
-controls. Browser requests accept only an optional `after` digest, never a root or
-page limit. Its selected digest goes through existing LoadConfigured/run grants.
-Devices is read-only. Shelf entry, explicit refresh, relevant original cache/model
+Attached Models requests 32 rows per native page. Its existing inventory endpoint
+accepts independent optional `after` (canonical digest) and `partial_offset`
+(canonical decimal 0–4096), never a root or page limit. Duplicate, unknown and
+malformed parameters refuse. The response retains `partial` and adds
+`partial_available`, `partial_offset`, `partial_next` and `partial_warning`.
+Offsets and byte counts are decimal strings; absent continuation is null. A
+partial-specific native failure returns an empty partial page and a separate safe
+warning while already observed cache/source rows remain visible; it never
+silently drops malformed records. Unsafe canonical tree failures retain the
+original cache reader's own refusal.
+
+Local cache and attached Transfers have independent Next/First controls. Cache
+selection goes through existing LoadConfigured/run grants. Transfers uses each
+row's position before filtering to distinguish duplicate keys, renders exact sizes
+with BigInt and exposes no resume, cancel, remove, load or acquisition action.
+The view describes fresh sampling and unverified metadata. Devices is read-only. Shelf entry, explicit refresh, relevant original cache/model
 owner events and observation gaps refresh cold views; generic request/token
 activity does not. Page changes and invalidations retain the original bounded
-cold-read slot and abort superseded client reads. No cache or device store is added.
+cold-read slot. Owner invalidations reset both cursors; captured request revisions
+prevent a page result superseded by refresh from being published. Shelf/credential
+changes abort old reads and discard late responses. No inventory store is added.
 
 Attached cache maintenance uses the existing portable InspectCache, VerifyCache,
 AliasCache and ReclaimCache commands and Cached/CacheAlias/Reclaimed outcomes.

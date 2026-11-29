@@ -468,13 +468,21 @@ protect a read-only table; optional byte sizes remain exact across browser JSON.
 Metadata-only trusted transport reuse introduces no acquisition, cache publication
 or new owner. Dedicated pending/results survive cold refresh and reconnect never
 replays inspection.
+Attached Transfers now projects original cold checkpoint records through portable
+PartialInventory pages: fixed host root, observe/maintain_cache, original full-scan
+bounds and failures, duplicate-preserving positional continuation and no operation
+or acquisition intent. Each page is a fresh sample; sizes remain exact through
+browser strings/BigInt. Cache and partial cursors stay independent, partial failures
+have a separate safe warning, and original invalidations reset both. Read-only
+rows distinguish duplicate keys without treating them as snapshot/live-transfer
+identities. Original payload, admission and owner checks remain with actual recovery.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Partial inventories, full profile/listener/acquisition controls, execution overrides,
+Full profile/listener/acquisition controls, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

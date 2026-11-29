@@ -65,6 +65,22 @@ pub struct CacheSourceLayout {
     pub configs: usize,
     pub tokenizers: usize,
 }
+/// Fresh positional observation of the original bounded checkpoint records.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PartialPage {
+    pub entries: Vec<PartialEntry>,
+    /// Position only; concurrent changes may repeat or omit rows across pages.
+    pub next: Option<usize>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PartialEntry {
+    /// Transfer checkpoint key; may repeat across attempts. Never a snapshot digest.
+    pub key: String,
+    pub bytes: u64,
+    pub total: u64,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct DeviceInventory {
@@ -217,6 +233,67 @@ impl AdapterClient {
                     400,
                     "cache_not_compiled",
                     "cache inventory is not compiled",
+                )
+                .into(),
+                None,
+            ))
+        }
+    }
+
+    pub(super) fn partial_inventory(&self, offset: usize, limit: usize) -> Result<PartialPage> {
+        self.require(self.grants.maintain_cache)?;
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        let max_offset = crate::cache::CacheLimits::default().max_files;
+        // Preserve the host reader's bound in clients without its execution feature.
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        let max_offset = 4096;
+        if !(1..=MAX_MANAGEMENT_PAGE).contains(&limit)
+            || offset > max_offset
+            || offset.checked_add(limit).is_none()
+        {
+            return Err(self.invalid_management(
+                "partial page requires offset at most 4096 and limit between 1 and 64",
+            ));
+        }
+        let root =
+            self.management.cache_root.as_ref().ok_or_else(|| {
+                self.invalid_management("host has not configured a management cache")
+            })?;
+        if !root.is_absolute() {
+            return Err(self.invalid_management("explicit cache root must be absolute"));
+        }
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        {
+            // Keep original bounds, order and duplicate records; keys are not cursors.
+            let rows = self
+                .client
+                .runtime()
+                .control()
+                .cached_partials(root)
+                .map_err(|error| self.error(error.into(), None))?;
+            let total = rows.len();
+            let entries: Vec<_> = rows
+                .into_iter()
+                .skip(offset)
+                .take(limit)
+                .map(|row| PartialEntry {
+                    key: row.key,
+                    bytes: row.bytes,
+                    total: row.total,
+                })
+                .collect();
+            let next_offset = offset + entries.len();
+            let next = (next_offset < total).then_some(next_offset);
+            self.bounded_management(PartialPage { entries, next })
+        }
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        {
+            let _ = root;
+            Err(self.error(
+                crate::runtime::text::ServiceError::new(
+                    400,
+                    "cache_not_compiled",
+                    "partial inventory is not compiled",
                 )
                 .into(),
                 None,
@@ -619,6 +696,362 @@ mod tests {
             encoded["value"]["curated"]["local"][0]["bytes"],
             u64::MAX.to_string()
         );
+        let restored: QueryResult = crate::wire::decode_response(encoded).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(original).unwrap()
+        );
+    }
+
+    #[test]
+    fn partial_inventory_requires_original_grants_context_and_bounds_before_io() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let root = root();
+        let context = ManagementContext {
+            configuration: None,
+            cache_root: Some(root.clone()),
+        };
+        let grants = Grants {
+            observe: true,
+            maintain_cache: true,
+            ..Default::default()
+        };
+        for denied in [
+            Grants::default(),
+            Grants {
+                maintain_cache: false,
+                ..grants
+            },
+            Grants {
+                observe: false,
+                ..grants
+            },
+        ] {
+            let adapter = client.restricted(denied).with_management(context.clone());
+            assert!(!capabilities(&adapter).partial_inventory);
+            assert_eq!(
+                adapter
+                    .query(Query::PartialInventory {
+                        offset: 0,
+                        limit: 1
+                    })
+                    .unwrap_err()
+                    .status,
+                403
+            );
+        }
+        for context in [
+            ManagementContext::default(),
+            ManagementContext {
+                configuration: None,
+                cache_root: Some("relative-cache".into()),
+            },
+        ] {
+            let adapter = client.restricted(grants).with_management(context);
+            assert!(!capabilities(&adapter).partial_inventory);
+            assert_eq!(
+                adapter
+                    .query(Query::PartialInventory {
+                        offset: 0,
+                        limit: 1
+                    })
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "invalid_management_request"
+            );
+        }
+        let adapter = client.restricted(grants).with_management(context);
+        assert_eq!(
+            capabilities(&adapter).partial_inventory,
+            cfg!(all(feature = "cache", target_os = "linux"))
+        );
+        for (offset, limit) in [(0, 0), (0, 65), (4097, 1), (usize::MAX, 1)] {
+            assert_eq!(
+                adapter
+                    .query(Query::PartialInventory { offset, limit })
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "invalid_management_request"
+            );
+        }
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        {
+            let QueryResult::PartialInventory(page) = adapter
+                .query(Query::PartialInventory {
+                    offset: 4096,
+                    limit: 64,
+                })
+                .unwrap()
+            else {
+                panic!("partial inventory result")
+            };
+            assert!(page.entries.is_empty() && page.next.is_none());
+        }
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        assert_eq!(
+            adapter
+                .query(Query::PartialInventory {
+                    offset: 0,
+                    limit: 1
+                })
+                .unwrap_err()
+                .code
+                .as_ref(),
+            "cache_not_compiled"
+        );
+        let mut old_host = serde_json::to_value(capabilities(&adapter)).unwrap();
+        old_host
+            .as_object_mut()
+            .unwrap()
+            .remove("partial_inventory");
+        let old_host: super::super::Capabilities = serde_json::from_value(old_host).unwrap();
+        assert!(!old_host.partial_inventory);
+        assert!(!root.exists());
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert_eq!(client.runtime().status().loaded_models, 0);
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    fn checkpoint(
+        root: &std::path::Path,
+        attempt: &str,
+        key: char,
+        bytes: u64,
+        total: u64,
+    ) -> PathBuf {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let directory = root.join("staging").join(attempt);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)
+            .unwrap();
+        let path = directory.join("partial-0.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({
+                "schema": "zerogravity.cache.partial.v1",
+                "key": key.to_string().repeat(64),
+                "ordinal": 0,
+                "total": total,
+                "bytes": bytes,
+                "sha256": "f".repeat(64),
+                "validator": r#""private-validator""#,
+                "device": 0,
+                "inode": 0,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[test]
+    fn partial_inventory_pages_original_duplicate_records_and_refreshes_without_payload_owners() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let root = root();
+        checkpoint(&root, "attempt-b", 'b', 8, 20);
+        checkpoint(&root, "attempt-a", 'a', 4, 20);
+        checkpoint(&root, "attempt-wide", 'a', 2, u64::MAX);
+        checkpoint(&root, "attempt-duplicate", 'a', 2, u64::MAX);
+        let original = client.runtime().control().cached_partials(&root).unwrap();
+        assert_eq!(original.len(), 4);
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                maintain_cache: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                configuration: None,
+                cache_root: Some(root.clone()),
+            });
+        assert!(capabilities(&adapter).partial_inventory);
+        let mut offset = 0;
+        let mut observed = Vec::new();
+        loop {
+            let QueryResult::PartialInventory(page) = adapter
+                .query(Query::PartialInventory { offset, limit: 1 })
+                .unwrap()
+            else {
+                panic!("partial inventory result")
+            };
+            assert_eq!(page.entries.len(), 1);
+            let row = page.entries.into_iter().next().unwrap();
+            observed.push((row.key, row.bytes, row.total));
+            if let Some(next) = page.next {
+                assert_eq!(next, offset + 1);
+                offset = next;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(
+            observed,
+            original
+                .into_iter()
+                .map(|row| (row.key, row.bytes, row.total))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(observed[0], observed[1]);
+        for offset in [4, 4096] {
+            let QueryResult::PartialInventory(page) = adapter
+                .query(Query::PartialInventory { offset, limit: 64 })
+                .unwrap()
+            else {
+                panic!("partial inventory result")
+            };
+            assert!(page.entries.is_empty() && page.next.is_none());
+        }
+        checkpoint(&root, "attempt-new", '0', 1, 2);
+        let QueryResult::PartialInventory(page) = adapter
+            .query(Query::PartialInventory {
+                offset: 0,
+                limit: 64,
+            })
+            .unwrap()
+        else {
+            panic!("partial inventory result")
+        };
+        assert_eq!(page.entries.len(), 5);
+        assert_eq!(page.entries[0].key, "0".repeat(64));
+        let text = serde_json::to_string(&page).unwrap();
+        assert!(!text.contains("attempt-") && !text.contains("private-validator"));
+        // Only fixture records exist: no payload, cache locks, leases or snapshots.
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        for attempt in std::fs::read_dir(root.join("staging")).unwrap() {
+            assert_eq!(
+                std::fs::read_dir(attempt.unwrap().path()).unwrap().count(),
+                1
+            );
+        }
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert_eq!(client.runtime().status().loaded_models, 0);
+        service.shutdown_blocking().unwrap();
+        assert!(
+            adapter
+                .query(Query::PartialInventory {
+                    offset: 0,
+                    limit: 1
+                })
+                .is_err()
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[test]
+    fn partial_inventory_retains_original_malformed_size_and_path_refusals() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let root = root();
+        checkpoint(&root, "first", 'a', 1, 2);
+        let invalid = checkpoint(&root, "last", 'f', 1, 2);
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                maintain_cache: true,
+                private_details: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                configuration: None,
+                cache_root: Some(root.clone()),
+            });
+        for raw in [b"malformed".to_vec(), vec![b' '; 4097]] {
+            std::fs::write(&invalid, raw).unwrap();
+            // Even an empty or earlier page retains the whole original scan's refusal.
+            for offset in [0, 4096] {
+                assert!(
+                    adapter
+                        .query(Query::PartialInventory { offset, limit: 1 })
+                        .is_err()
+                );
+            }
+            assert_eq!(
+                adapter
+                    .query(Query::PartialInventory {
+                        offset: 4097,
+                        limit: 1
+                    })
+                    .unwrap_err()
+                    .code
+                    .as_ref(),
+                "invalid_management_request"
+            );
+        }
+        std::fs::remove_file(&invalid).unwrap();
+        std::os::unix::fs::symlink("partial-0.json", invalid.parent().unwrap().join("link"))
+            .unwrap();
+        assert!(
+            adapter
+                .query(Query::PartialInventory {
+                    offset: 0,
+                    limit: 1
+                })
+                .is_err()
+        );
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown_blocking().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn portable_partial_inventory_preserves_duplicate_records_and_full_width_sizes() {
+        let original = QueryResult::PartialInventory(PartialPage {
+            entries: vec![
+                PartialEntry {
+                    key: "a".repeat(64),
+                    bytes: u64::MAX - 1,
+                    total: u64::MAX,
+                },
+                PartialEntry {
+                    key: "a".repeat(64),
+                    bytes: u64::MAX - 1,
+                    total: u64::MAX,
+                },
+            ],
+            next: Some(4096),
+        });
+        let encoded = crate::wire::encode(&original).unwrap();
+        assert_eq!(
+            encoded["value"]["entries"][0]["bytes"],
+            (u64::MAX - 1).to_string()
+        );
+        assert_eq!(
+            encoded["value"]["entries"][0]["total"],
+            u64::MAX.to_string()
+        );
+        assert_eq!(encoded["value"]["next"], "4096");
         let restored: QueryResult = crate::wire::decode_response(encoded).unwrap();
         assert_eq!(
             serde_json::to_value(restored).unwrap(),

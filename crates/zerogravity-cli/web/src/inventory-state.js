@@ -8,6 +8,7 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
   const [state, setState] = createSignal("idle");
   const [notice, setNotice] = createSignal("");
   let page = () => {};
+  let partialPage = () => {};
 
   createEffect(() => {
     key();
@@ -26,22 +27,34 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
     let inFlight = false;
     let pending = false;
     let after = null;
+    let partialOffset = null;
+    let revision = 0;
     page = cursor => {
       if (kind !== "models" || inFlight || abort.signal.aborted) return;
       after = cursor;
+      revision++;
+      void refresh();
+    };
+    partialPage = cursor => {
+      if (kind !== "models" || inFlight || abort.signal.aborted) return;
+      partialOffset = cursor;
+      revision++;
       void refresh();
     };
     async function refresh() {
       if (abort.signal.aborted) return;
       if (inFlight) { pending = true; return; }
       inFlight = true;
+      const requestedRevision = revision;
+      const requestedAfter = after;
+      const requestedPartialOffset = partialOffset;
       setState("loading");
       setNotice("");
       try {
         // The host bounds concurrent cold reads. A previous shelf's aborted
         // connection may still be retiring; retry only a refused read, never
         // an action. Keep retries finite and scoped to the visible shelf.
-        const read = () => kind === "config" ? api.config(credential, abort.signal, target) : api.inventory(credential, abort.signal, kind, after);
+        const read = () => kind === "config" ? api.config(credential, abort.signal, target) : api.inventory(credential, abort.signal, kind, requestedAfter, requestedPartialOffset);
         let data;
         for (let attempt = 0; ; attempt++) {
           try { data = await read(); break; }
@@ -51,12 +64,12 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
             if (abort.signal.aborted) return;
           }
         }
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && requestedRevision === revision) {
           setValues(previous => ({...previous, [kind]:data}));
           setState("ready");
         }
       } catch (error) {
-        if (!abort.signal.aborted) {
+        if (!abort.signal.aborted && requestedRevision === revision) {
           if (error.status === 401) unauthorized();
           else {
             setState("failed");
@@ -74,9 +87,11 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
     createEffect(() => {
       control.inventoryRevision(kind);
       after = null;
+      partialOffset = null;
+      revision++;
       void refresh();
     });
-    onCleanup(() => { abort.abort(); page = () => {}; });
+    onCleanup(() => { abort.abort(); page = () => {}; partialPage = () => {}; });
   });
-  return { value: kind => values()[kind], state, notice, page: cursor => page(cursor) };
+  return { value: kind => values()[kind], state, notice, page: cursor => page(cursor), partialPage: cursor => partialPage(cursor) };
 }

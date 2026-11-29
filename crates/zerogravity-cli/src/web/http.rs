@@ -82,6 +82,35 @@ fn bearer(value: Option<&[u8]>, key: &str) -> bool {
             == 0
 }
 
+fn model_inventory_cursors(query: &str) -> Result<(Option<&str>, Option<usize>), ()> {
+    let mut after = None;
+    let mut partial_offset = None;
+    for parameter in query.split('&') {
+        let (name, value) = parameter.split_once('=').ok_or(())?;
+        match name {
+            "after" if after.is_none() => {
+                if value.len() != 64
+                    || !value
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                {
+                    return Err(());
+                }
+                after = Some(value);
+            }
+            "partial_offset" if partial_offset.is_none() => {
+                let offset = value.parse::<usize>().map_err(|_| ())?;
+                if offset > 4096 || offset.to_string() != value {
+                    return Err(());
+                }
+                partial_offset = Some(offset);
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok((after, partial_offset))
+}
+
 pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<()> {
     let runtime = shared.backend.runtime();
     socket.set_write_timeout(Some(IO_BOUND))?;
@@ -146,19 +175,14 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
         return error(&mut socket, "400 Bad Request");
     }
     let target = request.path.unwrap_or("");
-    let (path, inventory_after) = match target.split_once('?') {
+    let (path, inventory_after, inventory_partial_offset) = match target.split_once('?') {
         Some(("/zg/control/inventory/models", query)) => {
-            let Some(after) = query.strip_prefix("after=").filter(|after| {
-                after.len() == 64
-                    && after
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            }) else {
+            let Ok((after, partial_offset)) = model_inventory_cursors(query) else {
                 return error(&mut socket, "400 Bad Request");
             };
-            ("/zg/control/inventory/models", Some(after))
+            ("/zg/control/inventory/models", after, partial_offset)
         }
-        _ => (target, None),
+        _ => (target, None, None),
     };
     let post = request.method == Some("POST");
     if post {
@@ -334,7 +358,9 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                             .remote_capabilities()
                             .is_some_and(|capabilities| {
                                 if models {
-                                    capabilities.cache_inventory || capabilities.source_inventory
+                                    capabilities.cache_inventory
+                                        || capabilities.source_inventory
+                                        || capabilities.partial_inventory
                                 } else {
                                     capabilities.device_inventory
                                 }
@@ -346,7 +372,11 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                         return error(&mut socket, "503 Service Unavailable");
                     };
                     let value = if models {
-                        super::attached::models(control, inventory_after)
+                        super::attached::models(
+                            control,
+                            inventory_after,
+                            inventory_partial_offset.unwrap_or(0),
+                        )
                     } else {
                         super::attached::devices(control)
                     };
@@ -355,7 +385,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                         Err(_) => error(&mut socket, "503 Service Unavailable"),
                     };
                 }
-                if inventory_after.is_some() {
+                if inventory_after.is_some() || inventory_partial_offset.is_some() {
                     return error(&mut socket, "400 Bad Request");
                 }
                 let Some(runtime) = runtime else {
