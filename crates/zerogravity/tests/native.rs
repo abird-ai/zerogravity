@@ -1,6 +1,10 @@
 //! Restricted native attachment over actual Unix HTTP; no models or downloads.
 #![cfg(all(feature = "native", target_os = "linux"))]
 
+#[path = "support/native_events.rs"]
+mod event_support;
+#[path = "native/events.rs"]
+mod events;
 #[path = "support/native.rs"]
 mod support;
 

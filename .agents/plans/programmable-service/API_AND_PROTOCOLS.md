@@ -1126,8 +1126,9 @@ Use HTTP/1.1 JSON plus SSE over a private Unix-domain socket initially, with the
 ### Current local control transport
 
 Optional Linux `native` exports `native::{Endpoint, Server, RunningServer,
-Connection, Info, Limits, Error}`, independently of MCP. It uses Hyper/Tokio
-HTTP/1.1 JSON over an authenticated Unix socket. `Server::new(client)` is
+Connection, ObservationStream, Info, Limits, EventLimits, Error}`, independently
+of MCP. It uses Hyper/Tokio HTTP/1.1 JSON and library-framed SSE over an
+authenticated Unix socket. `Server::new(client)` is
 observation-only; `Server::from_adapter(adapter)` preserves its immutable native
 grants and trusted management/acquisition context. Paths refer to the service host.
 
@@ -1155,6 +1156,7 @@ Implemented routes:
 | `GET /zg/v1/info` | Wire version, original live service ID, native capabilities and transport limits. |
 | `POST /zg/v1/queries` | Existing owned `adapter::Query` through the original restricted adapter. |
 | `POST /zg/v1/commands` | Existing owned `adapter::Command`; accepted native operations return 202, completed results 200. |
+| `GET /zg/v1/events?after=<service>.<next>` | Original bounded `ObservationPage` SSE, using an explicitly registered native cursor. |
 
 POST bodies are closed `{"context":{"service_id":"…"},"request":{…}}`
 envelopes. Replies are `{"result":<tagged native value>,"error":null}` or
@@ -1167,7 +1169,7 @@ Queries already expose original bounded observation pages and independent cursor
 This is an owned transport primitive. The borrowed high-level `Client`,
 `ModelHandle` and MCP adapter do not yet accept an attached backend.
 No replacement Runtime/Shared owner is constructed. Full typed attached results,
-SSE, request-scoped run streams, artifact transfer and process bootstrap remain
+request-scoped run streams, artifact transfer and process bootstrap remain
 subsequent M2 consumers. No mutation is automatically retried. Disconnect ends
 the request/wait scope; accepted work remains with its original Service, collector,
 receipt, cancellation and bounded retention owners.
@@ -1189,11 +1191,55 @@ Peer failure does not close host admission. Shutdown closes admission, joins IO
 and admitted dispatch, then releases discovery ownership; Service shutdown remains
 the caller's independent responsibility.
 
+### Current bounded control events
+
+Register `connection.observation_start().await?` before reading authoritative
+owner snapshots, then call `connection.events(cursor).await?`. Both use the
+original restricted adapter and Service ring. `Info.events` advertises frame/page
+and heartbeat/idle limits; a version-1 peer without that optional field remains
+connectable for JSON, while the stream helper refuses unavailable event support.
+
+The `after` token is the canonical decimal Service ID, a dot and canonical next
+sequence. Missing, malformed, duplicate or unknown query fields, percent encoding,
+`Last-Event-ID` and request bodies refuse. The original adapter validates cursor
+identity, future positions, grants and Service state before a 200 response.
+Opening refusals use the same JSON `ErrorInfo` envelope and native status.
+
+Each `event: observations` carries the exact original `ObservationPage` as JSON
+`data`, with its `next` token as SSE `id`. An initial page is always delivered;
+thereafter original pages with events/gaps and empty five-second heartbeat pages
+advance only their native cursor. Full-width counters/identities remain decimal
+strings. `missed` is the original ring gap and requires owner resnapshots; streams
+add neither publication coverage nor an event/replay store. Register before fresh
+snapshots again when recovering coverage after gaps or reconnects.
+
+`ObservationStream::next()` returns canonical owned page JSON. `cursor()` advances
+only after delivery of a complete validated page, including the buffered first
+page. Cancelling a pending `next()` preserves parser progress and that cursor.
+Drop or `close(self)` releases only that caller's socket/body/HTTP driver; there
+is no detached client driver and no cancellation of accepted operations. Reconnect
+is explicit from the last delivered cursor and never resubmits a command.
+
+Terminal `event: error` contains the original safe `ErrorInfo` without an ID,
+then closes; host closure uses `host_closed`, while Service closure retains its
+native refusal. The consumer returns a terminal error once, then `None`.
+Unexpected EOF and an idle deadline are interruptions, not successful completion.
+
+Each encoded frame is at most 64 KiB, with at most 64 events per original page.
+The raw-byte guard bounds incomplete/multiline frames before the SSE library
+parser. Streams share the existing 16 request leases and 32 connection slots:
+16 streams exhaust request admission until one closes. The host polls at 100 ms,
+drains available pages promptly and writes empty heartbeat pages every five
+seconds. Opening has a 30-second deadline through the first page; established
+reads allow 15 seconds per complete frame, with no 30-second stream lifetime.
+Existing five-second stalled writes, joined native dispatch and six-second
+connection shutdown remain authoritative. No additional producer queue is added.
+
 ### Remaining route and lifecycle targets
 
-The broader table below is target vocabulary; only the three routes above exist.
-Stable durable identity/reconciliation, run/SSE/artifact routes and automatic
-process bootstrap retain their original capability prerequisites.
+The broader table below is target vocabulary; only the four routes above exist.
+Stable durable identity/reconciliation, run/artifact routes and automatic process
+bootstrap retain their original capability prerequisites.
 
 | Route family, under `/zg/v1` | Contract |
 | --- | --- |
@@ -1211,7 +1257,7 @@ A run SSE response begins with acceptance containing its exact RunRef before out
 
 Routes expose the same typed handlers as direct Client. Do not hand-maintain an API per frontend. Native streaming disconnect requests cancellation only for its request-scoped run; disconnecting a command wait/observer does not cancel accepted service-owned work. Explicit background inference is a command with a supervised collector. A client run handle identifies the original request even when its output is collected asynchronously.
 
-Target durable command example, after the identity/compatibility check; this broader envelope is not the current three-route control transport:
+Target durable command example, after the identity/compatibility check; this broader envelope is not the current four-route control transport:
 
 ```json
 {

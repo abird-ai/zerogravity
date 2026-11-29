@@ -6379,6 +6379,7 @@ dependencies = [
 name = "zerogravity"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "base64 0.22.1",
  "bytes",
  "cubecl-runtime",
@@ -6398,6 +6399,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "sse-stream",
  "tokio",
  "tokio-util",
  "zerogravity-artifacts",

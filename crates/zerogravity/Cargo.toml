@@ -18,7 +18,7 @@ mcp = ["schema", "dep:rmcp", "dep:tokio"]
 # Explicit private loopback HTTP host; ordinary MCP/SDK builds stay independent.
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "tokio/net"]
 # Authenticated native control attachment, independent of MCP.
-native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio-util", "dep:tokio", "tokio/net", "dep:rustix", "rustix/process", "rustix/std"]
+native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio-util", "dep:tokio", "tokio/net", "dep:rustix", "rustix/process", "rustix/std", "dep:sse-stream", "dep:async-stream"]
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
 cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]
@@ -110,6 +110,8 @@ bytes = { version = "1", optional = true }
 http = { version = "1", optional = true }
 http-body = { version = "1", optional = true }
 http-body-util = { version = "0.1", optional = true }
+sse-stream = { version = "0.2", optional = true }
+async-stream = { version = "0.3", optional = true }
 hyper = { version = "1", default-features = false, features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"], optional = true }

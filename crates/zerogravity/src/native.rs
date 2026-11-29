@@ -6,14 +6,16 @@
 //! handles remain direct; attached high-level handles are a separate consumer.
 use crate::client::adapter::{AdapterClient, ErrorInfo, Query, QueryResult};
 use serde::{Deserialize, Serialize};
-use std::{fmt, io};
+use std::{fmt, io, time::Duration};
 
 mod connection;
 mod endpoint;
+mod events;
 mod server;
 mod wire;
 pub use connection::Connection;
 pub use endpoint::Endpoint;
+pub use events::ObservationStream;
 pub use server::{RunningServer, Server};
 
 pub const VERSION: u32 = 1;
@@ -22,6 +24,29 @@ pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
 pub const MAX_CONNECTIONS: usize = 32;
 pub const MAX_REQUESTS: usize = 16;
+pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+pub(super) const EVENT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+pub(super) const EVENT_HEARTBEAT: Duration = Duration::from_secs(5);
+pub(super) const EVENT_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Bounds for the original control-observation stream, independently of runs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventLimits {
+    pub max_frame_bytes: u32,
+    pub max_page: u32,
+    pub heartbeat_millis: u32,
+    pub idle_timeout_millis: u32,
+}
+impl Default for EventLimits {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: MAX_EVENT_BYTES as u32,
+            max_page: crate::client::MAX_OBSERVATION_PAGE as u32,
+            heartbeat_millis: EVENT_HEARTBEAT.as_millis() as u32,
+            idle_timeout_millis: EVENT_IDLE_TIMEOUT.as_millis() as u32,
+        }
+    }
+}
 
 /// Configured control limits, not native physical resource admission.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +80,9 @@ pub struct Info {
     /// Original capabilities in the exact integer wire representation.
     pub capabilities: serde_json::Value,
     pub limits: Limits,
+    /// Absent on older version-1 control hosts; connecting never implies SSE support.
+    #[serde(default)]
+    pub events: Option<EventLimits>,
 }
 impl Info {
     fn new(adapter: &AdapterClient) -> Result<Self, Error> {
@@ -72,6 +100,7 @@ impl Info {
             capabilities: crate::wire::encode(&capabilities)
                 .map_err(|_| Error::Protocol("invalid_native_capabilities"))?,
             limits: Limits::default(),
+            events: Some(EventLimits::default()),
         })
     }
 }

@@ -48,8 +48,15 @@ across peer loss and rehosting. Portable inspection/download metadata, exact int
 encoding and bounded IO reuse existing contracts; no Runtime or run/event store
 is added.
 
-Next PS-M unit: bounded native event streaming and the attached Client/adapter
-consumer, followed by foreground headless and serialized attach-or-embed modes.
+Bounded native control SSE now projects exact pages from the original Service
+ring, with explicit cursor registration, gap handoff and five-second heartbeat
+pages. Caller-owned streams retain only bounded IO/parser state and advance their
+cursor after complete delivery. Cancelled reads, explicit reconnect, shared request
+admission and joined host shutdown preserve original accepted operation ownership.
+No new event store, detached client driver or automatic mutation retry is added.
+
+Next PS-M unit: the high-level attached Client/adapter and typed-result consumer,
+followed by foreground headless and serialized attach-or-embed modes.
 High-level `Client::connect`, attached MCP equivalence, native run/artifact streams
 and broader unlike-feature result DTOs remain open. M1 extensions and broader
 resource invalidations retain their actual consumers.

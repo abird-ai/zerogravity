@@ -405,11 +405,18 @@ XDG/explicit endpoints, peer UID, lifetime lock, bounded stale-owner probing and
 inode-safe cleanup preserve one discoverable owner. Accepted operations retain
 their original Service collectors/receipts across reconnect and host closure.
 
-This unit does not implement the target `Client::connect`, attached MCP facade,
-native SSE, run/artifact transport or headless/attach-or-embed process modes.
-Complete the bounded event-stream/attached facade consumer next, then process
-bootstrap; feature-specific response DTOs move only with their actual consumer.
-No second Runtime, run store or event log is introduced.
+Bounded control SSE now projects the original observation ring with explicit
+cursor registration, exact original pages/gaps, five-second heartbeat pages and
+shared request admission. A caller-owned `ObservationStream` retains the last
+fully delivered cursor across cancelled reads, supports explicit reconnect and
+drops only its own IO. Opening/idle/frame bounds and joined host cleanup retain
+native operation ownership; no additional event/replay store is introduced.
+
+The next unit is the high-level attached Client/adapter facade and its typed
+results, followed by process bootstrap. The target `Client::connect`, attached
+MCP equivalence, request-scoped run/artifact transport and headless/attach-or-embed
+modes remain open; feature-specific response DTOs move with that actual consumer.
+No second Runtime or run store is introduced.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

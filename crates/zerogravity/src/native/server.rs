@@ -12,7 +12,7 @@ use crate::{
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, Version, header};
 use http_body::Body;
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited, combinators::UnsyncBoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
@@ -30,12 +30,14 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod events;
+
 const MAX_HEADERS: usize = 32;
 const MAX_HEADER_BYTES: usize = 8 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(15);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(6);
-type ResponseBody = Full<Bytes>;
+type ResponseBody = UnsyncBoxBody<Bytes, Infallible>;
 type Lease = Arc<OnceLock<OwnedSemaphorePermit>>;
 
 /// An explicit native host with immutable adapter grants.
@@ -71,6 +73,7 @@ impl Server {
             dispatch: Mutex::new(()),
             workers: Arc::new(RwLock::new(())),
             requests: Arc::new(Semaphore::new(MAX_REQUESTS)),
+            stop: stop.clone(),
         });
         let task = tokio::spawn(serve(listener, bound, host, stop.clone()));
         Ok(RunningServer {
@@ -122,6 +125,7 @@ struct Host {
     // Read guards belong to blocking native scopes, even after HTTP cancellation.
     workers: Arc<RwLock<()>>,
     requests: Arc<Semaphore>,
+    stop: CancellationToken,
 }
 
 async fn serve(
@@ -214,24 +218,23 @@ async fn handle(
     {
         return refusal(403, "forbidden_host_or_origin", "Forbidden host or origin");
     }
-    if request.uri().query().is_some()
-        || request.uri().authority().is_some()
-        || request.uri().scheme().is_some()
-    {
+    if request.uri().authority().is_some() || request.uri().scheme().is_some() {
         return refusal(404, "unknown_route", "Unknown native route");
     }
     let path = request.uri().path();
     let info = path == "/zg/v1/info";
     let query = path == "/zg/v1/queries";
     let command = path == "/zg/v1/commands";
-    if !info && !query && !command {
+    let events = path == "/zg/v1/events";
+    if (!info && !query && !command && !events) || (!events && request.uri().query().is_some()) {
         return refusal(404, "unknown_route", "Unknown native route");
     }
-    if (info && request.method() != Method::GET) || (!info && request.method() != Method::POST) {
+    let get = info || events;
+    if (get && request.method() != Method::GET) || (!get && request.method() != Method::POST) {
         let mut response = refusal(405, "unsupported_method", "Unsupported native method");
         response.headers_mut().insert(
             header::ALLOW,
-            http::HeaderValue::from_static(if info { "GET" } else { "POST" }),
+            http::HeaderValue::from_static(if get { "GET" } else { "POST" }),
         );
         return response;
     }
@@ -265,6 +268,9 @@ async fn handle(
             "multiple_requests",
             "One request per connection is required",
         );
+    }
+    if events {
+        return events::open(host, lease, request).await;
     }
     if info {
         if request.body().size_hint().upper() != Some(0) {
@@ -329,39 +335,57 @@ async fn handle(
         Err(Error::Remote(error)) => return native_error(error),
         Err(_) => return refusal(400, "invalid_request", "Invalid native request"),
     };
-    let worker = host.workers.clone().read_owned().await;
-    let dispatched = tokio::task::spawn_blocking(move || {
-        let _worker = worker;
-        let _lease = lease;
-        let Ok(_serialized) = host.dispatch.lock() else {
-            return refusal(500, "dispatch_failed", "Native dispatch is unavailable");
-        };
-        if host.closed.load(Ordering::Acquire) {
-            return refusal(503, "host_closed", "Native host is closing");
-        }
-        match request {
-            Dispatch::Query(query) => match host.adapter.query(query) {
-                Ok(result) => native_result(StatusCode::OK, result),
-                Err(error) => native_error(error),
-            },
-            Dispatch::Command(command) => match host.adapter.command(command) {
-                Ok(result) => {
-                    let status = if matches!(result, CommandResult::Accepted(_)) {
-                        StatusCode::ACCEPTED
-                    } else {
-                        StatusCode::OK
-                    };
-                    native_result(status, result)
-                }
-                Err(error) => native_error(error),
-            },
-        }
+    let dispatched = native_scope(host, lease, move |adapter| match request {
+        Dispatch::Query(query) => adapter
+            .query(query)
+            .map(|result| native_result(StatusCode::OK, result)),
+        Dispatch::Command(command) => adapter.command(command).map(|result| {
+            let status = if matches!(result, CommandResult::Accepted(_)) {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            native_result(status, result)
+        }),
     })
     .await;
     match dispatched {
         Ok(response) => response,
-        Err(_) => refusal(500, "dispatch_failed", "Native dispatch failed"),
+        Err(error) => native_error(error),
     }
+}
+
+// Every blocking scope owns its native-worker guard and request lease even when
+// the HTTP future is cancelled. Host shutdown joins these guards after IO ends.
+async fn native_scope<T, F>(host: Arc<Host>, lease: Lease, dispatch: F) -> Result<T, ErrorInfo>
+where
+    T: Send + 'static,
+    F: FnOnce(&AdapterClient) -> Result<T, ErrorInfo> + Send + 'static,
+{
+    let worker = host.workers.clone().read_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _worker = worker;
+        let _lease = lease;
+        let Ok(_serialized) = host.dispatch.lock() else {
+            return Err(local_error(
+                500,
+                "dispatch_failed",
+                "Native dispatch is unavailable",
+            ));
+        };
+        if host.closed.load(Ordering::Acquire) {
+            return Err(local_error(503, "host_closed", "Native host is closing"));
+        }
+        dispatch(&host.adapter)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(local_error(
+            500,
+            "dispatch_failed",
+            "Native dispatch failed",
+        ))
+    })
 }
 
 enum Dispatch {
@@ -390,8 +414,8 @@ fn native_error(error: ErrorInfo) -> Response<ResponseBody> {
         _ => refusal(500, "response_too_large", "Native response exceeds limit"),
     }
 }
-fn refusal(status: u16, code: &'static str, message: &'static str) -> Response<ResponseBody> {
-    let error = ErrorInfo {
+fn local_error(status: u16, code: &'static str, message: &'static str) -> ErrorInfo {
+    ErrorInfo {
         status,
         code: code.into(),
         message: message.into(),
@@ -399,7 +423,10 @@ fn refusal(status: u16, code: &'static str, message: &'static str) -> Response<R
         requested_bytes: None,
         available_bytes: None,
         private_detail: None,
-    };
+    }
+}
+fn refusal(status: u16, code: &'static str, message: &'static str) -> Response<ResponseBody> {
+    let error = local_error(status, code, message);
     // These fixed small fields have no integer precision or serialization failure.
     let bytes = serde_json::to_vec(&Reply::<serde_json::Value> {
         result: None,
@@ -412,7 +439,7 @@ fn refusal(status: u16, code: &'static str, message: &'static str) -> Response<R
     )
 }
 fn response(status: StatusCode, bytes: Vec<u8>) -> Response<ResponseBody> {
-    let mut response = Response::new(Full::new(Bytes::from(bytes)));
+    let mut response = Response::new(Full::new(Bytes::from(bytes)).boxed_unsync());
     *response.status_mut() = status;
     response.headers_mut().insert(
         header::CONTENT_TYPE,

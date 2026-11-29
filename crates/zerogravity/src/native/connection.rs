@@ -114,7 +114,7 @@ impl Connection {
     }
 }
 
-fn remote_error(status: StatusCode, mut value: Value) -> Result<Error, Error> {
+pub(super) fn remote_error(status: StatusCode, mut value: Value) -> Result<Error, Error> {
     let object = value
         .as_object_mut()
         .ok_or(Error::Protocol("invalid_reply"))?;
@@ -192,6 +192,6 @@ async fn exchange(
     .await
     .map_err(|_| Error::Protocol("request_timeout"))?
 }
-fn http_error(error: hyper::Error) -> Error {
+pub(super) fn http_error(error: hyper::Error) -> Error {
     io_error(io::Error::other(error))
 }
