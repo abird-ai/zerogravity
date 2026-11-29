@@ -90,7 +90,14 @@ async fn sdk_mcp_resource_discovery_grants_features_and_native_views() {
         let service_id = capabilities["value"]["service_id"].as_str().unwrap();
         let prefix = format!("zg://{service_id}/");
         let peer = serde_json::to_value(remote.peer_info().unwrap()).unwrap();
-        assert_eq!(peer["capabilities"]["resources"], json!({}));
+        assert_eq!(
+            peer["capabilities"]["resources"],
+            if grants.observe {
+                json!({"subscribe":true})
+            } else {
+                json!({})
+            }
+        );
         assert!(peer["capabilities"].get("tasks").is_none());
 
         let listed = remote.list_resources(None).await.unwrap();
@@ -101,7 +108,13 @@ async fn sdk_mcp_resource_discovery_grants_features_and_native_views() {
         assert!(listed.next_cursor.is_none());
         let mut paths = vec!["capabilities"];
         if grants.observe {
-            paths.extend(["models", "tasks", "task-bindings", "resources"]);
+            paths.extend([
+                "models",
+                "tasks",
+                "task-bindings",
+                "resources",
+                "control-observations",
+            ]);
             #[cfg(all(feature = "cache", target_os = "linux"))]
             paths.extend(["model-revisions", "mapping-revisions"]);
         }

@@ -18,18 +18,33 @@ use std::{
     time::Duration,
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::sync::{Notify, RwLock};
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct State {
     pub closed: AtomicBool,
+    pub listeners: RwLock<()>,
+    closed_notify: Notify,
     fault: Mutex<Option<Error>>,
     pending: Mutex<(u64, HashMap<RequestId, u64>)>,
 }
 impl State {
-    pub fn fail(&self, error: Error) {
+    pub fn close(&self) {
         self.closed.store(true, Ordering::Release);
+        self.closed_notify.notify_waiters();
+    }
+    pub async fn wait_closed(&self) {
+        let notified = self.closed_notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !self.closed.load(Ordering::Acquire) {
+            notified.await;
+        }
+    }
+    pub fn fail(&self, error: Error) {
+        self.close();
         let mut fault = self.fault.lock().unwrap_or_else(|error| error.into_inner());
         if fault.is_none() {
             *fault = Some(error);
@@ -264,7 +279,7 @@ where
         }
         let message = self.inner.receive().await;
         let Some(message) = message else {
-            self.state.closed.store(true, Ordering::Release);
+            self.state.close();
             return None;
         };
         if let JsonRpcMessage::Request(request) = &message {
@@ -289,7 +304,7 @@ where
         Some(message)
     }
     async fn close(&mut self) -> io::Result<()> {
-        self.state.closed.store(true, Ordering::Release);
+        self.state.close();
         let result = match tokio::time::timeout(WRITE_TIMEOUT, self.inner.close()).await {
             Ok(result) => result,
             Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "MCP close stalled")),

@@ -6,6 +6,8 @@ use std::time::Duration;
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
 #[path = "support/mcp_acquisition.rs"]
 mod acquisition;
+#[path = "support/mcp_notifications.rs"]
+mod notifications;
 #[path = "support/mcp_resources.rs"]
 mod resources;
 

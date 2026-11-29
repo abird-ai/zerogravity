@@ -1302,7 +1302,9 @@ Joined Service shutdown does not itself revoke retained operation outcomes; nati
 retention and per-query lifecycle rules remain authoritative.
 
 The fixed catalogue contains `capabilities`; with `observe`, it also contains
-`models`, `tasks`, `task-bindings` and `resources`. The cache/Linux build adds
+`models`, `tasks`, `task-bindings`, `resources` and `control-observations`.
+The last projects the original `Query::ObservationStart` cursor, without consuming
+any other reader's position. The cache/Linux build adds
 `model-revisions` and `mapping-revisions`. Models and resource inspection are the
 first bounded native page, including original continuation fields; use the native
 query tool for later pages. Catalogue/template lists are small, deterministic and
@@ -1330,8 +1332,46 @@ Malformed/unknown resources and native statuses 400/404/410 use the current core
 Other native statuses use server error `-32000`. Reads share the original bounded dispatch, cancellation and
 joined transport scope. No resource read submits a management operation.
 
-Subscriptions, change notifications, HTTP hosting and raw artifact transfer remain
-separate consumers; no unsupported capability is advertised.
+### Bounded control invalidations
+
+With immutable `observe`, the host advertises `resources.subscribe` and accepts
+current-core `subscriptions/listen` for exactly
+`zg://<service_id>/control-observations`. The requested
+`notifications.resourceSubscriptions` list is bounded to one URI before rmcp's
+filter intersection; extra entries, including duplicates, accept no subscription.
+Other URIs, foreign Service namespaces, list-change categories and absent
+observation authority also accept no subscription. Empty accepted filters finish
+immediately. No legacy `resources/subscribe`/`unsubscribe` support is advertised.
+
+rmcp acknowledges the accepted filter and correlates hints with the original
+listen request ID. The listener then obtains its own original native cursor and
+sends one initial URI invalidation, covering the acknowledgement-to-cursor race.
+While admitted, it polls bounded native observation pages every 100 ms and
+coalesces events or a native gap into `notifications/resources/updated` for that
+URI. Hints contain no event or operation payload. Listeners retain only their
+cursor; the original bounded control ring remains the sole event store.
+
+Consumers obtain their own `ObservationStart` cursor before reading authoritative
+owner views, then page `Query::Observations` after hints. Preserve the native
+`missed` count: any gap requires fresh owner observations. Reconnect requires a
+new subscription and snapshot; request-local hints have no replay or delivery
+acknowledgement guarantee. Native operation results remain independently retained.
+
+The ring covers its existing typed control publications. It does not cover every
+native/direct/HTTP action, task/revision mutation, queued/running/cancel transition,
+retention eviction or sampled resource-counter change. Even operation completion
+has native refusal/drop paths without a ring event. Thus other resource URIs do
+not advertise subscriptions; a hint is never proof of complete activity history,
+new readiness or physical completion.
+
+Each listen occupies one of the existing sixteen pending request slots. Sends are
+sequential and retain the bounded transport write deadline. Request cancellation,
+connection closure and native observation failure end the listener; native failures
+preserve bounded `ErrorInfo` in the final protocol error. Neither path cancels
+accepted Service work. Joined adapter shutdown/EOF waits for admitted
+listener scopes as well as synchronous native dispatch. Drop requests cleanup;
+already-written bytes cannot be withdrawn. HTTP hosting, raw artifact transfer,
+optional Tasks/Events and broader owner invalidations remain separate consumers.
 
 `RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
 adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;

@@ -326,8 +326,10 @@ surface; `Server::new` is observation-only and `from_adapter` preserves explicit
 grants. The operational M1 continuation now projects supported model/source/
 listener/settings/cache management, bounded Service-owned inference and explicit
 acquisition preview/pull over original Client operations. Authorized MCP resource
-reads project those same queries and Service identities. Notifications/HTTP and
-M2 attachment remain separate.
+reads project those same queries and Service identities. Bounded subscriptions
+invalidate only the existing native control-observation ring, with URI-only hints,
+original cursor/gap semantics and joined listener cleanup. HTTP and M2 attachment
+remain separate.
 The hosting API remains:
 
 ```rust
@@ -357,8 +359,9 @@ Embedded hosting is implemented; the attached example remains an M2 target.
 Real applications also join shutdown on error paths; the `mcp_stdio` example does
 so. MCP host closure releases its transport/request scopes without unloading
 Service-owned models or stopping the independently owned Service. The current
-host uses rmcp's 2026-07-28 core, typed operation polling and authorized resource
-views; HTTP, subscriptions and optional extensions retain their actual consumers.
+host uses rmcp's 2026-07-28 core, typed operation polling, authorized resource
+views and bounded control-ring invalidations. Broader resource invalidations,
+HTTP and optional extensions retain their actual consumers.
 
 PS-F2 establishes the adapter-facing contracts; PS-F3 completes and qualifies their supported lifecycle behavior. PS-M implements protocol/transport behavior afterward. SDK-hostability is an architectural requirement from the start, not a requirement to finish MCP before backend work.
 

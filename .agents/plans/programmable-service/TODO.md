@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull and authorized MCP resource views; notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations; HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -778,7 +778,7 @@ complete gate follows both fixture corrections. Unchanged source/model/CPU
 inference and GPU ownership evidence is reused from `f9368ec1` and its foundation predecessors;
 no new model payload, inference capability or performance claim is added.
 
-### Authorized MCP resource views — 29 Nov implementation
+### `06ca3c16` — Authorized MCP resource views
 
 - [x] Implement deterministic resource/template discovery and reads as thin native
   query projections. Fixed capabilities, model/task/binding/resource pages and
@@ -808,6 +808,46 @@ Notifications, HTTP hosting and M2 attachment remain separate units. Unchanged
 acquisition/source/model/inference and physical-owner evidence is reused from
 `bb28abdc`, `f9368ec1` and the accepted foundations. No model weights are acquired
 and no new backend, mathematical or performance support is claimed.
+
+### Bounded MCP control notifications — 29 Nov implementation
+
+- [x] Expose `control-observations` as the original native cursor query. Accept
+  current-core `subscriptions/listen` only for that canonical Service URI with
+  immutable observation authority; advertise no list-change or legacy methods.
+- [x] Bound the raw filter to one URI before rmcp intersection, including
+  duplicates. Empty/excluded filters complete without a retained listener.
+- [x] Register the original cursor before the initial URI-only hint. Poll the
+  existing bounded ring at 100 ms, coalesce publications/gaps and preserve each
+  consumer's independent native cursor. No event, operation or result store added.
+- [x] Keep sends sequential under the original sixteen-request and five-second
+  write limits. Preserve bounded native observation errors. Cancellation/EOF/Drop
+  close request-local listeners without cancelling accepted Service work.
+- [x] Join admitted listener scopes on adapter shutdown/EOF through a connection
+  read/write guard and closure wake; release synchronous native dispatch before
+  awaiting listeners. Late detached SDK handlers cannot reopen native admission.
+- [x] Pass actual rmcp integration in minimal MCP (9/9, 5.52 s) and
+  acquisition+MCP (11/11, 5.52 s): ACK/request correlation, initial hints, native
+  cursor/resource equivalence and gaps, grants/privacy, raw filter bounds,
+  cancellation isolation/reconnect, Service closure, EOF/Drop/joined shutdown,
+  sixteen pending listens and stalled-writer cleanup. Existing acquisition and
+  resource assertions remain intact.
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (309.79 s): 2,863 Rust test executions, zero failures and 123 explicit skips
+  across 340 suites. Strict Clippy, architecture/feature boundaries, portable
+  release CLI, actual TUI/Web, operational logs, installer and script checks pass.
+  Full log, semantic outcomes and successful joined completion were inspected.
+
+Qualification probes: initial minimal MCP scope reached 7 passed / 2 failed;
+retry reached 8 passed / 1 failed. Acquisition scopes were not reached. Inspected
+failures were fixture wire spelling (bounded page limits and u16 error statuses
+must remain numeric) and hard-peer-EOF expectations: the peer can reject rmcp's
+final listen response with `BrokenPipe`. Corrected only those test assumptions;
+preserved native schema/error rules and explicit joined cleanup/Service usability.
+The two deliberate hard-peer-EOF sites accept only success or exact `BrokenPipe`.
+
+Other resource invalidations require their original owners' publication coverage.
+The native ring is not complete operation/task/resource activity. HTTP hosting and
+M2 remain independent; unchanged acquisition and physical-owner evidence is reused.
 
 ## Uncommitted
 
@@ -990,8 +1030,11 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] M1: add authorized MCP resource discovery/read over existing native queries,
   exact Service/reference identities, original grants/redaction and bounded retained
   outcomes. Resource links preserve accepted operation identity across reconnects.
-- [ ] M1: add supported notifications with bounded native invalidation/lifetime
-  contracts; resource discovery currently advertises no subscription/change events.
+- [x] M1: project bounded native control-ring invalidations through current-core
+  subscriptions; immutable observe, exact Service URI, independent cursors/gaps,
+  bounded filters/output and joined listener lifetime retain original owners.
+- [ ] Project other resource invalidations when their actual consumers require
+  them; extend original owner publication coverage before promising full changes.
 - [ ] M1: add supported HTTP hosting with its actual authorization contract;
   stdio needs no HTTP auth framework.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native

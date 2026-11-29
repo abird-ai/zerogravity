@@ -31,6 +31,7 @@ pub(super) fn list(adapter: &AdapterClient) -> Vec<Resource> {
             resource(service, "tasks", "Current bounded native prepared-task inventory."),
             resource(service, "task-bindings", "Current bounded native task bindings."),
             resource(service, "resources", "First page of original native resource inspection; retains native continuation metadata."),
+            resource(service, "control-observations", "Original native control observation cursor. Start before inspecting views; consume native observation pages and resnapshot on gaps. Subscription updates are URI-only invalidation hints, not complete activity or resource-counter updates."),
         ]);
         #[cfg(all(feature = "cache", target_os = "linux"))]
         resources.extend([
@@ -71,6 +72,9 @@ fn resource(service: u64, path: &str, description: &str) -> Resource {
     Resource::new(format!("zg://{service}/{path}"), path)
         .with_description(description)
         .with_mime_type(MIME_TYPE)
+}
+pub(super) fn control_observations_uri(service: u64) -> String {
+    format!("zg://{service}/control-observations")
 }
 fn template(service: u64, path: &str, name: &str, description: &str) -> ResourceTemplate {
     ResourceTemplate::new(format!("zg://{service}/{path}"), name)
@@ -137,6 +141,7 @@ fn query(service_id: u64, uri: &str) -> Result<Query, ErrorInfo> {
         }),
         ("tasks", None) => Ok(Query::Tasks),
         ("task-bindings", None) => Ok(Query::TaskBindings),
+        ("control-observations", None) => Ok(Query::ObservationStart),
         ("resources", None) => Ok(Query::ResourceInspection {
             query: ResourceQuery::default(),
         }),

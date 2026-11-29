@@ -4,7 +4,7 @@ Current comprehensive context: [programmable-stack recovery handoff](FULL_COMPRE
 Recovery starting prompt: [29 Nov prompt](NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md).
 Accepted operational base: `f9368ec1be366cc2453eeadacb6e0005a84786a4`.
 Its validation and exact scope are in the comprehensive handoff §0; subsequent
-acquisition/resource projections and assembled evidence are in the
+acquisition/resource/notification projections and assembled evidence are in the
 [current programmable-service TODO](../plans/programmable-service/TODO.md).
 
 PS-F1/F2/F3 common foundations are accepted on their qualified native scope.
@@ -26,7 +26,13 @@ Service-bound `zg://` URIs, retaining original grants, redaction, bounds and eph
 reference lifetimes. Accepted operation links survive MCP reconnects to that Service.
 Resource views add no native inventory, ownership or retained-operation store.
 
-Next PS-M1 work: supported notifications and HTTP hosting, scoped as separate units;
+Bounded current-core subscriptions now invalidate only the original native
+control-observation ring through its Service-bound resource. URI-only hints retain
+native cursor/gap semantics, fixed grants and joined listener cleanup. Consumers
+resnapshot after gaps/reconnect; other resource changes need their owners' actual
+publication coverage. No additional event or operation store is introduced.
+
+Next PS-M1 unit: HTTP hosting with its actual authorization contract.
 M2 authenticated native attachment remains independent.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.

@@ -14,6 +14,11 @@
 //! catalogues and typed reference templates. Discovery respects grants and build
 //! features; reading a URI rechecks native permissions, redaction and retention.
 //! JSON resources preserve the same tagged query result and exact integers.
+//! With observation authority, `subscriptions/listen` accepts only the canonical
+//! `control-observations` resource. URI-only hints coalesce original native control
+//! invalidations; keep a native cursor and resnapshot on native observation gaps.
+//! Each listen sends an initial hint after acknowledgment, then polls at 100 ms.
+//! These hints are not a complete activity stream or resource-counter updates.
 //! Tool results preserve native tagged outcomes; domain failures return
 //! `{"error": ErrorInfo}` with `isError: true`. Resource failures carry bounded
 //! native `ErrorInfo` in JSON-RPC error data. Invalid arguments and unknown
@@ -54,10 +59,11 @@
 //! Bounded runs and management commands reuse the original Service owners and
 //! retained operation results. Result text requires the private-detail grant.
 //! This module exposes no MCP HTTP listener, transport authorization protocol,
-//! MCP Tasks, subscriptions or additional scheduler/store.
+//! MCP Tasks or additional scheduler/store.
 
 mod resources;
 mod schema;
+mod subscriptions;
 mod transport;
 
 use crate::Client;
@@ -68,9 +74,9 @@ use rmcp::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ErrorCode, Implementation,
         ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams,
         ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities,
-        ServerConfig, Tool, ToolAnnotations,
+        ServerConfig, SubscriptionFilter, Tool, ToolAnnotations,
     },
-    service::{RequestContext, RunningService, ServerInitializeError},
+    service::{RequestContext, RunningService, ServerInitializeError, SubscriptionContext},
 };
 use serde::Serialize;
 use std::{
@@ -94,6 +100,8 @@ pub const MAX_RESOURCE_URI_BYTES: usize = 256;
 pub const MAX_OUTPUT_FRAME_BYTES: usize = 3 * MAX_RESULT_BYTES + 64 * 1024;
 /// Outstanding protocol requests; sending a response releases capacity.
 pub const MAX_IN_FLIGHT_REQUESTS: usize = 16;
+/// Raw resource URI entries per listen filter, before SDK intersection.
+pub const MAX_SUBSCRIPTION_RESOURCES: usize = 1;
 const INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Adapter hosting failures; native tool failures remain structured results.
@@ -163,11 +171,19 @@ impl Server {
         let running = match result {
             Ok(Ok(running)) => running,
             Ok(Err(error)) => {
-                return Err(state
+                let error = state
                     .take_error()
-                    .unwrap_or_else(|| Error::Initialize(Box::new(error))));
+                    .unwrap_or_else(|| Error::Initialize(Box::new(error)));
+                return finish(&state, &dispatch, Err(error)).await;
             }
-            Err(_) => return Err(Error::Protocol("initialization_timeout")),
+            Err(_) => {
+                return finish(
+                    &state,
+                    &dispatch,
+                    Err(Error::Protocol("initialization_timeout")),
+                )
+                .await;
+            }
         };
         Ok(RunningServer {
             running: Some(running),
@@ -201,10 +217,12 @@ impl RunningServer {
             .await
             .map_err(Error::Join);
         finish(&self.state, &self.dispatch, result)
+            .await
+            .map(|_| ())
     }
     /// Close only this adapter and join its original protocol/native scopes.
     pub async fn shutdown(mut self) -> Result<(), Error> {
-        self.state.closed.store(true, Ordering::Release);
+        self.state.close();
         let result = self
             .running
             .take()
@@ -213,20 +231,30 @@ impl RunningServer {
             .await
             .map_err(Error::Join);
         finish(&self.state, &self.dispatch, result)
+            .await
+            .map(|_| ())
     }
 }
 impl Drop for RunningServer {
     fn drop(&mut self) {
-        self.state.closed.store(true, Ordering::Release);
+        self.state.close();
     }
 }
-fn finish<T>(state: &State, dispatch: &Mutex<()>, result: Result<T, Error>) -> Result<(), Error> {
-    state.closed.store(true, Ordering::Release);
-    let _joined = dispatch.lock().unwrap_or_else(|error| error.into_inner());
+async fn finish<T>(
+    state: &State,
+    dispatch: &Mutex<()>,
+    result: Result<T, Error>,
+) -> Result<T, Error> {
+    state.close();
+    {
+        let _joined = dispatch.lock().unwrap_or_else(|error| error.into_inner());
+    }
+    // rmcp detaches request handlers; drain their entire native listen scopes.
+    let _joined = state.listeners.write().await;
     if let Some(error) = state.take_error() {
         return Err(error);
     }
-    result.map(|_| ())
+    result
 }
 
 struct Handler {
@@ -268,12 +296,29 @@ impl ServerHandler for Handler {
         Cow::Borrowed(&SUPPORTED)
     }
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
+        let capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources();
+        let capabilities = if self.adapter.grants().observe {
+            capabilities.enable_resources_subscribe()
+        } else {
+            capabilities
+        };
+        ServerConfig::new(capabilities.build())
             .with_server_info(Implementation::new("zerogravity", env!("CARGO_PKG_VERSION")))
             .with_instructions("Native service IDs and full-width unsigned fields use decimal strings. Inspect capabilities before commands. The Service owns accepted operations; closing MCP does not cancel them.")
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.tools.iter().find(|tool| tool.name == name).cloned()
+    }
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        Some(subscriptions::accepted(&self.adapter, requested))
+    }
+    async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
+        subscriptions::listen(self, context).await
     }
     async fn list_tools(
         &self,
