@@ -507,6 +507,8 @@ impl App {
             }
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
             Ok(Completed::Cache { message, .. }) => message,
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Ok(Completed::Acquisition { .. }) => "Original acquisition outcome ready".into(),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Ok(Completed::ConfirmPull { intent, message }) => {
                 self.navigation

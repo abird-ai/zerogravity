@@ -1,16 +1,19 @@
 //! Explicit acquisition over native source, transfer and retained-operation owners.
 use super::*;
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
 use crate::{
     acquisition::{self, PullLimits, http::HttpTransport},
     cache::CacheOptions,
     loading::pull::{AcquiredSource, PullPreview, PullRequest},
 };
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
 use std::{sync::Arc, time::Duration};
 
 /// Bounds native provider inventory and selected closure, as well as wire paths.
 pub const MAX_ACQUISITION_FILES: usize = 64;
 
 /// Fixed trusted host policy; never deserialized from an adapter request.
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
 #[derive(Clone)]
 pub struct AcquisitionContext {
     pub cache: CacheOptions,
@@ -19,6 +22,7 @@ pub struct AcquisitionContext {
     pub timeout: Option<Duration>,
     pub transport: Option<Arc<dyn HttpTransport>>,
 }
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
 impl AcquisitionContext {
     pub fn new(cache: CacheOptions) -> Self {
         let limits = PullLimits {
@@ -34,19 +38,20 @@ impl AcquisitionContext {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AcquisitionProvider {
     HuggingFace,
     Github,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AcquisitionRequest {
-    #[cfg(feature = "model-qwen35")]
-    Catalog { target: String },
+    Catalog {
+        target: String,
+    },
     Files {
         provider: AcquisitionProvider,
         repository: String,
@@ -85,6 +90,7 @@ pub struct AcquisitionView {
     pub total_bytes: u64,
     pub files: usize,
 }
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
 impl AdapterClient {
     /// Fix native cache, limits and transport policy in the trusted embedding host.
     pub fn with_acquisition(mut self, context: AcquisitionContext) -> Self {
@@ -107,6 +113,18 @@ impl AdapterClient {
             AcquisitionRequest::Catalog { target } => {
                 self.management_text(&target, false)?;
                 PullRequest::catalog(target).map_err(|e| self.error(e.into(), None))?
+            }
+            #[cfg(not(feature = "model-qwen35"))]
+            AcquisitionRequest::Catalog { .. } => {
+                return Err(self.error(
+                    ServiceError::new(
+                        400,
+                        "catalog_acquisition_not_compiled",
+                        "catalog acquisition is not compiled on this host",
+                    )
+                    .into(),
+                    None,
+                ));
             }
             AcquisitionRequest::Files {
                 provider,
@@ -253,5 +271,171 @@ impl AdapterClient {
             total_bytes: manifest.total_bytes(),
             files: manifest.entries().len(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog() -> AcquisitionRequest {
+        AcquisitionRequest::Catalog {
+            target: "qwen35/0.8b".into(),
+        }
+    }
+
+    #[test]
+    fn acquisition_commands_require_independent_grants_before_admission() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let preview = ManagementCommand::PreviewPull {
+            request: catalog(),
+            offline: true,
+        };
+        let online = ManagementCommand::PreviewPull {
+            request: catalog(),
+            offline: false,
+        };
+        let pull = ManagementCommand::Pull {
+            request: catalog(),
+            consent: true,
+        };
+        let grants = Grants {
+            observe: true,
+            preview_acquisition: true,
+            ..Default::default()
+        };
+        assert!(preview.is_allowed(grants));
+        assert!(!online.is_allowed(grants));
+        assert!(!pull.is_allowed(grants));
+        assert!(online.is_allowed(Grants {
+            online_sources: true,
+            ..grants
+        }));
+        assert!(pull.is_allowed(Grants {
+            acquire: true,
+            ..Default::default()
+        }));
+        let denied = client.restricted(Grants::default());
+        for command in [preview.clone(), pull.clone()] {
+            let error = denied.command(Command::Management { command }).unwrap_err();
+            assert_eq!(error.status, 403);
+            assert!(error.operation.is_none());
+        }
+        let adapter = client.restricted(Grants {
+            acquire: true,
+            manage_models: true,
+            ..grants
+        });
+        for command in [preview, pull] {
+            let error = adapter
+                .command(Command::Management { command })
+                .unwrap_err();
+            assert!(error.operation.is_none());
+            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            assert_eq!(error.code.as_ref(), "acquisition_not_compiled");
+        }
+        let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap() else {
+            panic!("capabilities")
+        };
+        assert!(
+            !caps
+                .management_commands
+                .iter()
+                .any(|kind| matches!(kind.as_str(), "preview_pull" | "pull"))
+        );
+        assert_eq!(
+            caps.management_commands
+                .iter()
+                .any(|kind| kind == "load_acquired"),
+            cfg!(all(feature = "acquisition", target_os = "linux"))
+        );
+        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        {
+            let configured = adapter
+                .clone()
+                .with_acquisition(AcquisitionContext::new(CacheOptions::new(None, 1024)));
+            let QueryResult::Capabilities(caps) = configured.query(Query::Capabilities).unwrap()
+            else {
+                panic!("capabilities")
+            };
+            for command in ["preview_pull", "pull", "load_acquired"] {
+                assert!(caps.management_commands.iter().any(|kind| kind == command));
+            }
+        }
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn acquisition_wire_is_portable_and_preserves_exact_sizes_and_selection() {
+        let files = AcquisitionRequest::Files {
+            provider: AcquisitionProvider::Github,
+            repository: "owner/repository".into(),
+            revision: "a".repeat(40),
+            paths: vec!["LICENSE".into()],
+            subfolder: Some("assets".into()),
+        };
+        for request in [catalog(), files] {
+            for command in [
+                ManagementCommand::PreviewPull {
+                    request: request.clone(),
+                    offline: true,
+                },
+                ManagementCommand::Pull {
+                    request,
+                    consent: true,
+                },
+            ] {
+                let command = Command::Management { command };
+                let encoded = crate::wire::request_command(&command).unwrap();
+                let decoded =
+                    crate::wire::decode_command(encoded.as_object().unwrap().clone()).unwrap();
+                assert_eq!(
+                    serde_json::to_value(decoded).unwrap(),
+                    serde_json::to_value(command).unwrap()
+                );
+            }
+        }
+        for outcome in [
+            ManagementOutcome::PullPreview(AcquisitionPreview::Resolved {
+                revision: "a".repeat(40),
+                total_bytes: Some(u64::MAX),
+                maximum_bytes: u64::MAX,
+                file_count: 1,
+                files: None,
+            }),
+            ManagementOutcome::Acquired(AcquisitionView {
+                snapshot: "b".repeat(64),
+                selector: format!("sha256:{}", "b".repeat(64)),
+                provider: None,
+                repository: None,
+                revision: "a".repeat(40),
+                total_bytes: u64::MAX,
+                files: 1,
+            }),
+        ] {
+            let encoded = crate::wire::encode(&outcome).unwrap();
+            assert_eq!(encoded["value"]["total_bytes"], u64::MAX.to_string());
+            let decoded: ManagementOutcome = crate::wire::decode_response(encoded).unwrap();
+            assert_eq!(
+                serde_json::to_value(decoded).unwrap(),
+                serde_json::to_value(outcome).unwrap()
+            );
+        }
+        assert!(
+            serde_json::from_value::<AcquisitionRequest>(serde_json::json!({
+                "kind":"catalog", "target":"qwen35/0.8b", "cache_root":"/tmp"
+            }))
+            .is_err()
+        );
     }
 }

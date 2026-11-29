@@ -377,19 +377,18 @@ impl Library {
             DiscoveryResult::Repository { result } => {
                 self.discovery_repository = Some(result.locator.clone());
                 let mut rows = vec![back_row("Repositories")];
-                if let Some(target) = &result.curated {
-                    #[cfg(feature = "model-qwen35")]
-                    if !result.payload_hold
-                        && zerogravity::models::QwenPullRecipe::for_target(target).is_ok()
-                    {
-                        rows.push(Row {
-                            key: Key::Target(target.clone()),
-                            title: "Approved original model".into(),
-                            annotation: Some("Exact recipe".into()),
-                            details: vec![target.clone()],
-                            technical: vec![],
-                        });
-                    }
+                #[cfg(feature = "model-qwen35")]
+                if let Some(target) = &result.curated
+                    && !result.payload_hold
+                    && zerogravity::models::QwenPullRecipe::for_target(target).is_ok()
+                {
+                    rows.push(Row {
+                        key: Key::Target(target.clone()),
+                        title: "Approved original model".into(),
+                        annotation: Some("Exact recipe".into()),
+                        details: vec![target.clone()],
+                        technical: vec![],
+                    });
                 }
                 for file in result.files {
                     rows.push(Row {

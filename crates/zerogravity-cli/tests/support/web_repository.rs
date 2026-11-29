@@ -160,6 +160,9 @@ impl HttpTransport for Metadata {
 
 #[test]
 fn attached_repository_inspection_retains_pinned_metadata_without_payload_effects() {
+    let _staging = ACQUISITION_STAGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fixture = Arc::new(Fixture::new());
     let configured = std::fs::read(&fixture.config).unwrap();
     let cache = fixture.host.join("PRIVATE_UNUSED_CACHE");
@@ -290,7 +293,11 @@ fn attached_repository_inspection_retains_pinned_metadata_without_payload_effect
             browser.lose_receipt(&request("hf:fixture/model"));
             let receipt = browser.snapshot()["web_action"].as_str().unwrap().to_owned();
             let recovered = browser.terminal(&receipt);
-            assert_eq!(recovered["state"], "completed", "{recovered}");
+            if recovered["state"] != "completed" {
+                let current = test_client.operations().list(None, 64).unwrap().entries;
+                let admitted = current.iter().filter(|row| !before.iter().any(|old| old.id == row.id)).collect::<Vec<_>>();
+                panic!("repository receipt recovery: {recovered}; original new operations: {admitted:?}");
+            }
             safe(&recovered);
             assert_eq!(metadata.count(), calls + 2);
             assert_eq!(test_client.operations().list(None, 64).unwrap().entries.len(), before.len() + 1);

@@ -40,6 +40,91 @@ fn failure(error: ControlError) -> ServiceError {
         ),
     }
 }
+fn acquisition_matches(
+    request: &zerogravity::client::adapter::AcquisitionRequest,
+    outcome: &ManagementOutcome,
+    offline: bool,
+) -> bool {
+    use zerogravity::client::adapter::{
+        AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, MAX_ACQUISITION_FILES,
+        MAX_MANAGEMENT_TEXT_BYTES,
+    };
+    let hex = |value: &str, digits: usize| {
+        value.len() == digits && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    let path = |value: &str| {
+        !value.is_empty()
+            && value.len() <= MAX_MANAGEMENT_TEXT_BYTES
+            && !value.chars().any(char::is_control)
+            && !value.contains(['\\', ':'])
+            && value
+                .split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+    };
+    match (request, outcome) {
+        (
+            AcquisitionRequest::Files { .. },
+            ManagementOutcome::PullPreview(AcquisitionPreview::UnresolvedOffline),
+        ) => offline,
+        (
+            AcquisitionRequest::Catalog { .. },
+            ManagementOutcome::PullPreview(AcquisitionPreview::Catalog {
+                revision, snapshot, ..
+            }),
+        ) => hex(revision, 40) && hex(snapshot, 64),
+        (
+            AcquisitionRequest::Files {
+                revision: selected, ..
+            },
+            ManagementOutcome::PullPreview(AcquisitionPreview::Resolved {
+                revision,
+                total_bytes,
+                maximum_bytes,
+                file_count,
+                files,
+            }),
+        ) => {
+            !offline
+                && hex(revision, 40)
+                && (!hex(selected, 40) || selected.eq_ignore_ascii_case(revision))
+                && (1..=MAX_ACQUISITION_FILES).contains(file_count)
+                && total_bytes.is_none_or(|bytes| bytes <= *maximum_bytes)
+                && files.as_ref().is_none_or(|files| {
+                    files.len() == *file_count && files.iter().all(|file| path(file))
+                })
+        }
+        (request, ManagementOutcome::Acquired(view)) => {
+            hex(&view.snapshot, 64)
+                && view.selector == format!("sha256:{}", view.snapshot)
+                && hex(&view.revision, 40)
+                && (1..=MAX_ACQUISITION_FILES).contains(&view.files)
+                && match request {
+                    AcquisitionRequest::Files {
+                        provider,
+                        repository,
+                        revision,
+                        ..
+                    } => {
+                        revision.eq_ignore_ascii_case(&view.revision)
+                            && view
+                                .repository
+                                .as_ref()
+                                .is_none_or(|value| value == repository)
+                            && view.provider.as_deref().is_none_or(|value| {
+                                value
+                                    == match provider {
+                                        AcquisitionProvider::HuggingFace => "huggingface",
+                                        AcquisitionProvider::Github => "github",
+                                    }
+                            })
+                    }
+                    AcquisitionRequest::Catalog { .. } => true,
+                }
+        }
+        _ => false,
+    }
+}
+
 impl Attached {
     pub fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         self.handle.block_on(future)
@@ -131,6 +216,84 @@ impl Attached {
                             .iter()
                             .any(|command| command == "load_configured")
                 })
+    }
+    pub fn acquisition_available(&self, pull: bool, online: bool) -> bool {
+        let grants = self.client.grants();
+        let command = if pull { "pull" } else { "preview_pull" };
+        grants.observe
+            && (if pull {
+                grants.acquire
+            } else {
+                grants.preview_acquisition && (!online || grants.online_sources)
+            })
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|caps| caps.management_commands.iter().any(|kind| kind == command))
+    }
+    async fn acquisition(
+        &self,
+        request: Request,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        let (command, pull) = match request {
+            Request::PreviewAcquisition { request, offline }
+                if self.acquisition_available(false, !offline) =>
+            {
+                (ManagementCommand::PreviewPull { request, offline }, false)
+            }
+            Request::Acquire {
+                request,
+                consent: true,
+            } if self.acquisition_available(true, false) => (
+                ManagementCommand::Pull {
+                    request,
+                    consent: true,
+                },
+                true,
+            ),
+            _ => return Err(Error::Unsupported("Acquisition action is unavailable".into()).into()),
+        };
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before acquisition admission".into(),
+            ));
+        }
+        let (submitted, offline) = match &command {
+            ManagementCommand::PreviewPull { request, offline } => (request.clone(), *offline),
+            ManagementCommand::Pull { request, .. } => (request.clone(), false),
+            _ => unreachable!("acquisition dispatch"),
+        };
+        let operation_id = self.management(command).await?;
+        let outcome = self
+            .outcome(
+                operation_id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?;
+        match outcome {
+            Some(outcome @ ManagementOutcome::PullPreview(_))
+                if !pull && acquisition_matches(&submitted, &outcome, offline) =>
+            {
+                Ok(Completed::Acquisition {
+                    operation_id,
+                    outcome: Box::new(outcome),
+                })
+            }
+            Some(outcome @ ManagementOutcome::Acquired(_))
+                if pull && acquisition_matches(&submitted, &outcome, offline) =>
+            {
+                Ok(Completed::Acquisition {
+                    operation_id,
+                    outcome: Box::new(outcome),
+                })
+            }
+            None => Ok(Completed::Message(
+                "Detached; accepted acquisition remains with the original Service".into(),
+            )),
+            _ => Err(Error::State("Unexpected original acquisition outcome".into()).into()),
+        }
     }
     pub fn listener_command_available(&self, command: &str) -> bool {
         let grants = self.client.grants();
@@ -790,6 +953,13 @@ impl Attached {
                 return Ok(Completed::Message("Stopped before request admission".into()));
             }
             match request {
+                request @ (Request::PreviewAcquisition { .. } | Request::Acquire { .. }) =>
+                    self.acquisition(request, cancellation).await.map_err(|error| {
+                        if error.code == "native_transport" { error } else {
+                            ServiceError::new(error.status, "native_acquisition",
+                                "Acquisition failed or its outcome was not observed; refresh the original host before any further action.")
+                        }
+                    }),
                 request @ (Request::StartListener { .. } | Request::StopListener(_)) =>
                     self.listener(request, cancellation).await.map_err(|error| {
                         if error.code == "native_transport" { error } else {

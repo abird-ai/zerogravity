@@ -13,7 +13,7 @@ pub(crate) fn help(mcp: bool) {
     }
     println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
     println!(
-        "--allow: author,prepare,activate,run,manage_models,manage_sources,manage_settings,manage_listeners,maintain_cache,online_sources,private_details"
+        "--allow: author,prepare,activate,run,manage_models,manage_sources,manage_settings,manage_listeners,maintain_cache,preview_acquisition,acquire,online_sources,private_details"
     );
     println!(
         "Observation is enabled by default. Host creation options refuse attachment to an existing host."
@@ -208,6 +208,8 @@ mod host {
                                 "manage_settings" => value.grants.manage_settings = true,
                                 "manage_listeners" => value.grants.manage_listeners = true,
                                 "maintain_cache" => value.grants.maintain_cache = true,
+                                "preview_acquisition" => value.grants.preview_acquisition = true,
+                                "acquire" => value.grants.acquire = true,
                                 "online_sources" => value.grants.online_sources = true,
                                 "private_details" => value.grants.private_details = true,
                                 _ => return Err(bad("unknown --allow grant; see command help")),
@@ -223,8 +225,15 @@ mod host {
             if value.connect && value.host_policy {
                 return Err(bad("--connect cannot apply host creation options"));
             }
-            if offline && value.grants.online_sources {
-                return Err(bad("--offline conflicts with online_sources"));
+            if offline && (value.grants.online_sources || value.grants.acquire) {
+                return Err(bad("--offline conflicts with online_sources or acquire"));
+            }
+            if !cfg!(feature = "acquisition")
+                && (value.grants.preview_acquisition || value.grants.acquire)
+            {
+                return Err(Error::Unsupported(
+                    "acquisition host grants require the acquisition feature".into(),
+                ));
             }
             Ok(value)
         }
@@ -272,6 +281,31 @@ mod host {
                 #[cfg(not(all(feature = "cache", target_os = "linux")))]
                 cache_root: None,
             };
+            #[cfg(feature = "acquisition")]
+            let acquisition = if options.grants.preview_acquisition || options.grants.acquire {
+                use zerogravity::{
+                    cache::{CacheMetadata, CacheOptions},
+                    client::adapter::AcquisitionContext,
+                    loading::pull::DEFAULT_DISK_BYTES,
+                };
+                let root = context
+                    .cache_root
+                    .as_ref()
+                    .expect("resolved host cache root");
+                let disk = match CacheMetadata::open(root) {
+                    Ok(metadata) => metadata.disk_limit_bytes()?,
+                    Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+                        DEFAULT_DISK_BYTES
+                    }
+                    Err(error) => return Err(error),
+                };
+                Some(AcquisitionContext::new(CacheOptions::new(
+                    Some(root.clone()),
+                    disk,
+                )))
+            } else {
+                None
+            };
             owner.service = Some(
                 Service::builder()
                     .operational(crate::output::operational::service_log())
@@ -286,6 +320,11 @@ mod host {
                 .client()
                 .restricted(options.grants)
                 .with_management(context);
+            #[cfg(feature = "acquisition")]
+            let adapter = match acquisition {
+                Some(context) => adapter.with_acquisition(context),
+                None => adapter,
+            };
             if let Some(bound) = bound {
                 match zerogravity::native::Server::from_adapter(adapter.clone())
                     .serve_bound(bound)

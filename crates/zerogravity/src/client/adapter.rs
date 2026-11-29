@@ -60,12 +60,12 @@ pub use management::{
     ModelView, ReclaimView, SettingsChange, SourceBrowseRequest, SourceDefinition, SourceEntry,
     SourceKind,
 };
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
 mod acquisition;
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
+pub use acquisition::AcquisitionContext;
 pub use acquisition::{
-    AcquisitionContext, AcquisitionPreview, AcquisitionProvider, AcquisitionRequest,
-    AcquisitionView, MAX_ACQUISITION_FILES,
+    AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, AcquisitionView,
+    MAX_ACQUISITION_FILES,
 };
 mod inference;
 pub use inference::{
@@ -978,6 +978,17 @@ impl AdapterClient {
                 ]
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
+                .filter(|kind| {
+                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    {
+                        !matches!(*kind, "preview_pull" | "pull") || self.acquisition.is_some()
+                    }
+                    #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+                    {
+                        let _ = kind;
+                        true
+                    }
+                })
                 .filter(|kind| {
                     !matches!(
                         *kind,

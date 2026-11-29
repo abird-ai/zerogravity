@@ -1379,8 +1379,14 @@ resolving or publishing an endpoint. Neither mode changes another host's authori
 New hosts observe by default. `--allow` explicitly selects supported original
 Grants fields; `--config`/`--profile` selects their fixed native management context.
 Host-creation policy flags, including `--offline`, refuse attachment rather than
-silently configuring or attenuating a foreign host. No acquisition or unrestricted
-local-path grant is added. Startup loads no model or model weights.
+silently configuring or attenuating a foreign host. Acquisition grants remain
+default-denied. With native acquisition support, explicit `--allow
+preview_acquisition,acquire` installs the trusted AcquisitionContext on the already
+resolved host cache root. Read the existing cache metadata disk limit, or use the
+existing native default only when it is absent; bootstrap creates no cache.
+`--offline` conflicts with `online_sources` or `acquire`, while offline preview
+remains available. An uncompiled acquisition host refuses those grant flags.
+No unrestricted local-path grant is added. Startup loads no model or model weights.
 
 MCP stdout carries protocol data only; process diagnostics use the existing
 Service stderr policy. Nonblocking stdio and a bounded input pump turn process
@@ -1418,8 +1424,9 @@ below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
 Named profile inventory and lifecycle use the original Settings boundary below.
 Listener inspection and exact start/stop use the original native owner below.
-Raw configuration replacement, profile selection for future actions and acquisition
-remain unavailable in this bounded consumer. Cold partial checkpoint
+Explicit acquisition preview/pull use the original native boundary below.
+Raw configuration replacement and profile selection for future actions remain
+unavailable in this bounded consumer. Cold partial checkpoint
 inventory uses the same fixed-host boundary described below.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
@@ -1485,6 +1492,33 @@ lost receipts and detach. Native failures use a safe generic message; transport
 uncertainty is explicit and never triggers mutation retry. Browser/Web retirement
 does not stop accepted listeners or the foreign Service. Service shutdown still
 joins the original single listener slot. No listener, result or run store is added.
+
+Attached acquisition uses separate `preview_acquisition { request, offline }`
+and `acquire { request, consent }` actions, leaving embedded pull and download
+controls unchanged. Both require observe and the actual advertised command;
+preview/acquire grants remain independent, and online preview additionally needs
+online_sources. The complete native request selects bounded explicit HF/GitHub
+files (optional subfolder) or an exact catalog target. Browser input cannot choose
+a transport, credentials, cache root, limits, quant/filter/release selection or load.
+File acquisition requires an immutable 40-hex revision and explicit true consent.
+
+The shared action result carries `acquisition: { operation_id, kind, value }`,
+with exact Service/sequence decimal strings, the original safe preview/acquired
+metadata and decimal byte counts. Validate result shape, pin and exposed source
+identity against the admitted request. Missing private paths or totals remain
+unavailable. An acquired selector identifies the original host cache context;
+it grants no automatic loading or observer-local cache authority.
+
+UI file/catalog selections only populate a draft. A resolved preview may supply a
+pin only while its exact request, completed receipt and current draft still match.
+Confirmation snapshots the complete request; edits and disconnection invalidate it.
+Preview is not a permit: independently complete immutable requests and explicit
+catalog targets remain confirmable without preview or inventory grants. Unresolved
+offline metadata supplies no pin and cannot make a floating revision acquirable.
+Known holds disable UI acquisition; original native checks remain authoritative.
+Exact file/subfolder bytes survive selection and submission. Native cancellation,
+retained outcomes and observer-only detach/reconnect use the existing owners.
+Live transfer pause/resume/progress and implicit load are not added to this consumer.
 
 `Query::ProfileInventory { after, limit }` requires observe/manage_settings and
 a trusted named profile namespace. Portable `ProfilePage { entries, active, next }`
@@ -1824,8 +1858,14 @@ ephemeral with the original bounded TTL/count/byte retention; they have no durab
 command-key replay or restart guarantee. Do not blindly resubmit an accepted effect
 after losing its receipt.
 
-With the Linux `acquisition` feature, `ManagementCommand::PreviewPull` and
-`Pull` project the original native acquisition operations. The bounded
+Acquisition request/result metadata and `PreviewPull`/`Pull`/`LoadAcquired`
+vocabulary are portable without local acquisition or model features. Native
+execution requires Linux `acquisition`; preview/pull command advertisement also
+requires a configured trusted acquisition context. `LoadAcquired` instead keeps
+its original retained-source authority and needs no fresh acquisition context.
+Catalog execution still requires its compiled model recipe. Unsupported execution refuses before operation admission,
+after original grants. `ManagementCommand::PreviewPull` and `Pull` project the
+original native acquisition operations. The bounded
 `AcquisitionRequest` selects explicit Hugging Face/GitHub files or an exact
 compiled catalog recipe; other native selection modes remain outside this wire
 subset. Preview permits a floating revision and returns the original resolved

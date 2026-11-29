@@ -98,6 +98,10 @@ impl FinishedTask {
             Ok(Completed::Cache {
                 message, succeeded, ..
             }) => (!*succeeded, message.clone()),
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Ok(Completed::Acquisition { .. }) => {
+                (false, "Original acquisition outcome ready".into())
+            }
             Ok(Completed::Discovery(_)) => (false, "Source observations ready".into()),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Ok(Completed::ConfirmPull { message, .. }) => (false, message.clone()),

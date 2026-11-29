@@ -147,54 +147,6 @@ mod learned {
         response(stream).unwrap()
     }
 
-    fn browser_smoke(browser: &Browser, fixture_root: &Path) {
-        use std::os::unix::process::CommandExt;
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/browser-smoke.mjs");
-        let mut child = Command::new("node")
-            .arg(script)
-            .arg(env!("CARGO_BIN_EXE_zerogravity"))
-            .arg("--attached-listeners")
-            .process_group(0)
-            .env("TMPDIR", fixture_root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-            child.stdin.take().unwrap(),
-            "http://{}/ui/#control={}",
-            browser.address,
-            browser.key
-        )
-        .unwrap();
-        let deadline = Instant::now() + INFERENCE;
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                break status;
-            }
-            if Instant::now() >= deadline {
-                // Node and Firefox share this disposable group; SIGKILL cannot
-                // run the JS finally. Fixture Drop also owns its temporary profile.
-                assert!(Command::new("python3").args([
-                    "-B", "-c",
-                    "import os,signal,sys\ntry: os.killpg(int(sys.argv[1]),signal.SIGKILL)\nexcept ProcessLookupError: pass",
-                    &child.id().to_string(),
-                ]).status().unwrap().success());
-                child.wait().unwrap();
-                panic!("rendered listener browser exceeded deadline");
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        let output = child.wait_with_output().unwrap();
-        let stdout = String::from_utf8(output.stdout).unwrap();
-        let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(!stdout.contains(&browser.key) && !stderr.contains(&browser.key));
-        assert!(status.success(), "{stdout}\n{stderr}");
-        assert!(stdout.contains("listener-browser-done"), "{stdout}");
-        println!("{stdout}");
-    }
-
     #[test]
     #[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
     fn attached_listener_retains_exact_scope_receipts_reconnect_and_joined_retirement() {
@@ -445,7 +397,12 @@ mod learned {
                 assert_eq!(perform(&browser, &stop(&second))["state"], "completed");
 
                 if std::env::var_os("ZG_LISTENER_BROWSER_SMOKE").is_some() {
-                    browser_smoke(&browser, &test_fixture.root);
+                    browser_smoke(
+                        &browser,
+                        &test_fixture.root,
+                        "--attached-listeners",
+                        "listener-browser-done",
+                    );
                     assert_eq!(browser.snapshot()["serving"]["state"], "idle");
                 }
                 assert_eq!(perform(&browser, &request)["state"], "completed");

@@ -24,6 +24,11 @@ const LIMIT: Duration = Duration::from_secs(10);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
 const PRIVATE: &str = "PRIVATE_HOST_PROMPT_NOT_IN_BROWSER";
 
+// Metadata inspection and held transfers use the same bounded native staging pool.
+// Keep these two fixtures independent without changing production admission limits.
+#[cfg(feature = "acquisition")]
+static ACQUISITION_STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(feature = "acquisition")]
 #[path = "support/web_repository.rs"]
 mod repository;
@@ -37,6 +42,9 @@ mod profiles;
 
 #[path = "support/web_listeners.rs"]
 mod listeners;
+
+#[path = "support/web_acquisition.rs"]
+mod acquisition;
 
 struct Fixture {
     root: PathBuf,
@@ -2041,4 +2049,56 @@ fn attached_source_management_preserves_roots_and_original_document_observations
         assert!(service_cleanup.unwrap().is_ok(), "original Service cleanup failed");
         exercise.unwrap();
     });
+}
+
+#[cfg(any(
+    feature = "acquisition",
+    all(feature = "cpu", feature = "model-qwen35", feature = "serve")
+))]
+fn browser_smoke(browser: &Browser, fixture_root: &Path, mode: &str, marker: &str) {
+    use std::os::unix::process::CommandExt;
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("web/src/browser-smoke.mjs");
+    let mut child = Command::new("node")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_zerogravity"))
+        .arg(mode)
+        .process_group(0)
+        .env("TMPDIR", fixture_root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(
+        child.stdin.take().unwrap(),
+        "http://{}/ui/#control={}",
+        browser.address,
+        browser.key
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            // Node and Firefox share this disposable group; SIGKILL cannot
+            // run the JS finally. Fixture Drop also owns its temporary profile.
+            assert!(Command::new("python3").args([
+                "-B", "-c",
+                "import os,signal,sys\ntry: os.killpg(int(sys.argv[1]),signal.SIGKILL)\nexcept ProcessLookupError: pass",
+                &child.id().to_string(),
+            ]).status().unwrap().success());
+            child.wait().unwrap();
+            panic!("rendered browser exceeded deadline");
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    let output = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stdout.contains(&browser.key) && !stderr.contains(&browser.key));
+    assert!(status.success(), "{stdout}\n{stderr}");
+    assert!(stdout.contains(marker), "{stdout}");
+    println!("{stdout}");
 }

@@ -88,6 +88,8 @@ pub(crate) struct WebResult {
     pub discovery: Option<Box<work::DiscoveryResult>>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub cache: Option<Box<zerogravity::client::adapter::ManagementOutcome>>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub acquisition: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
@@ -199,10 +201,27 @@ impl Slot {
                 let mut discovery = None;
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 let mut cache = None;
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                let mut acquisition = None;
                 let (state, message) = match result {
             Ok(Completed::Discovery(result)) => {
                 discovery = Some(result);
                 ("completed", "Source observations ready".into())
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Ok(Completed::Acquisition {operation_id,outcome}) => {
+                let mut value = serde_json::json!(*outcome);
+                for field in ["total_bytes", "maximum_bytes"] {
+                    if let Some(bytes) = value["value"][field].as_u64() {
+                        value["value"][field] = serde_json::json!(bytes.to_string());
+                    }
+                }
+                value["operation_id"] = serde_json::json!({
+                    "service": operation_id.service_id().to_string(),
+                    "sequence": operation_id.sequence().to_string(),
+                });
+                acquisition = Some(value);
+                ("completed", "Original acquisition outcome ready".into())
             }
             Ok(Completed::Message(message)) => ("completed", message),
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -243,6 +262,8 @@ impl Slot {
                     discovery,
                     #[cfg(all(feature = "native", target_os = "linux"))]
                     cache,
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    acquisition,
                 });
             }
         }
@@ -533,6 +554,8 @@ impl Actions {
                 discovery: None,
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 cache: None,
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                acquisition: None,
             });
         }
         slot.latest

@@ -194,7 +194,7 @@ function App() {
     ["Home","Running","Logs"].includes(name) || (name === "Config" && observation()?.capabilities.settings) ||
     (name === "Serve" && (observation()?.capabilities.listener_inspection || observation()?.capabilities.start_listener || observation()?.capabilities.stop_listener)) ||
     (name === "Profiles" && observation()?.capabilities.profiles) ||
-    (name === "Models" && observation()?.capabilities.model_inventory) || (name === "Devices" && observation()?.capabilities.devices)));
+    (name === "Models" && (observation()?.capabilities.model_inventory || observation()?.capabilities.acquisition_preview || observation()?.capabilities.acquisition_pull)) || (name === "Devices" && observation()?.capabilities.devices)));
   createEffect(() => { if (!availableViews().some(([name]) => name === view())) setView("Home"); });
   const mode = () => previewTheme() ?? observation()?.configuration.theme ?? "auto";
   const light = () => mode() === "light" || (mode() === "auto" && systemLight());

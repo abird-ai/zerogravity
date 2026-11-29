@@ -495,13 +495,23 @@ full Service/generation/address reference through confirmation. Original single-
 listener and operation owners retain cancellation, stale-ref refusal and joined
 cleanup across Web receipt loss, detach/reconnect and Service shutdown. No new
 store/runtime is introduced; embedded profile-based Start/Stop remains unchanged.
+Attached acquisition now carries portable explicit preview/pull requests and safe
+results through the existing native operation owner. Independent fixed grants,
+explicit online metadata, immutable selected files or exact catalog recipes,
+consent, payload holds and host cache context remain authoritative. Draft changes
+have no effect; matching preview receipts may derive pins but never grant transfer
+authority. The browser keeps exact operation IDs/byte counts and never loads an
+acquired digest through a different cache. Explicit daemon acquisition grants fix
+the existing cache policy without creating cache bytes at bootstrap. Original
+cancellation, observer detach/reconnect and joined Service shutdown remain intact.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
-Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Future-action profile selection, acquisition controls, execution overrides,
+Next: original-owner live transfer observation/control, broader TUI native
+data/action parity and serialized UI attach-or-embed.
+Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

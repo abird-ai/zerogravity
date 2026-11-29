@@ -85,8 +85,10 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
                             && (!matches!(kind, "start_listener" | "stop_listener")
                                 || remote.is_some()
                                 || cfg!(feature = "serve"))
-                            && (kind != "inspect_repository"
-                                || remote.is_some()
+                            && (!matches!(
+                                kind,
+                                "inspect_repository" | "preview_pull" | "pull" | "load_acquired"
+                            ) || remote.is_some()
                                 || cfg!(all(feature = "acquisition", target_os = "linux")))
                             && remote.is_none_or(|caps| {
                                 caps.management_commands
@@ -309,6 +311,85 @@ mod tests {
             .iter()
             .filter_map(kind)
             .collect()
+    }
+    #[test]
+    fn acquisition_schema_intersects_native_support_and_portable_peer_commands() {
+        let kinds = |schema: &JsonObject| {
+            let definition = &schema["$defs"]["ManagementCommand"];
+            definition
+                .get("oneOf")
+                .or_else(|| definition.get("anyOf"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(kind)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let service = crate::Service::embedded_blocking().unwrap();
+        let grants = Grants {
+            observe: true,
+            preview_acquisition: true,
+            acquire: true,
+            ..Default::default()
+        };
+        let crate::client::adapter::QueryResult::Capabilities(mut remote) = service
+            .client()
+            .restricted(grants)
+            .query(Query::Capabilities)
+            .unwrap()
+        else {
+            panic!("capabilities")
+        };
+        let direct = command_for(grants, None);
+        for command in ["preview_pull", "pull"] {
+            assert_eq!(
+                kinds(&direct).iter().any(|kind| kind == command),
+                cfg!(all(feature = "acquisition", target_os = "linux"))
+            );
+        }
+        assert!(
+            !kinds(&command_for(grants, Some(&remote)))
+                .iter()
+                .any(|kind| matches!(kind.as_str(), "preview_pull" | "pull"))
+        );
+        remote.management_commands = vec!["preview_pull".into(), "pull".into()];
+        assert_eq!(
+            kinds(&command_for(grants, Some(&remote))),
+            ["preview_pull", "pull"]
+        );
+        assert_eq!(
+            kinds(&command_for(
+                Grants {
+                    acquire: false,
+                    ..grants
+                },
+                Some(&remote)
+            )),
+            ["preview_pull"]
+        );
+        assert_eq!(
+            kinds(&command_for(
+                Grants {
+                    preview_acquisition: false,
+                    ..grants
+                },
+                Some(&remote)
+            )),
+            ["pull"]
+        );
+        assert!(
+            command_for(
+                Grants {
+                    preview_acquisition: false,
+                    acquire: false,
+                    ..grants
+                },
+                Some(&remote)
+            )
+            .contains_key("not")
+        );
+        service.shutdown_blocking().unwrap();
     }
     #[tokio::test]
     async fn listener_schema_intersects_host_support_and_grants_without_local_serving() {

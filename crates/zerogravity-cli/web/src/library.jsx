@@ -2,6 +2,7 @@
 // Selection and drafts are client-local; all effects use the shared slot.
 import { createEffect, createMemo, createSignal, on, For, Show, Switch, Match } from "solid-js";
 import { ConfirmButton, PromptField } from "./resident.jsx";
+import { AttachedAcquisition } from "./acquisition.jsx";
 
 const digestValid = value => /^[0-9a-f]{64}$/.test(value);
 const aliasValid = value => /^[a-z0-9](?:[a-z0-9.-]{0,238}[a-z0-9])?$/.test(value);
@@ -252,7 +253,8 @@ function Discover(props) {
     const result = props.work.result();
     if (!result || result.id!==repositoryPending() || result.state==="running") return;
     if (result.state==="completed" && result.discovery?.kind==="repository") {
-      setRepo({...result.discovery.result,requested:repositoryRequest()});
+      setRepo({...result.discovery.result,requested:repositoryRequest()}); setFiles([]);
+      props.observeRepository?.(result.discovery.result);
     } else setNotice(result.message??"Repository inspection did not return an observation.");
     setRepositoryPending("");
   });
@@ -264,9 +266,13 @@ function Discover(props) {
   const saveChanges = () => manage({kind:"replace_sources",observed:editor().observed,entries:editor().entries.map(row=>({
     name:row.name,kind:row.kind,enabled:row.enabled,...(row.kind!=="local"&&row.scope?{scope:row.scope}:{})
   }))});
+  const attachedSelection = () => {
+    const match=repo()?.locator?.match(/^(hf|gh):([^@]+)@([0-9a-fA-F]{40})$/);
+    return match ? {kind:"files",provider:match[1]==="hf"?"hugging_face":"github",repository:match[2],revision:match[3],paths:[...files()],subfolder:null} : null;
+  };
   const total = () => {
     const selected=repo()?.files.filter(f=>files().includes(f.path)) ?? [];
-    return selected.some(f=>f.bytes==null) ? null : selected.reduce((n,f)=>n+f.bytes,0);
+    return selected.some(f=>f.bytes==null) ? null : selected.reduce((n,f)=>n+BigInt(f.bytes),0n);
   };
   return <section class="panel">
     <div class="panel-title"><h2>Discover</h2><Show when={canManage()}><button disabled={!ready()} onClick={toggleEditor}>{edit()?"Done":"Manage sources"}</button></Show></div>
@@ -332,10 +338,11 @@ function Discover(props) {
         <div class="entries" style={{"max-height":"25rem","overflow":"auto"}}>
           <table style={{"width":"100%","border-collapse":"collapse"}}>
             <thead><tr><th scope="col" style={{"text-align":"left"}}>Repository path</th><th scope="col" style={{"text-align":"left"}}>Role</th><th scope="col" style={{"text-align":"right"}}>Observed size</th></tr></thead>
-            <tbody><For each={r().files}>{file=><tr><td class="mono wrap" style={{"padding":"0.5rem"}}>{file.path}</td><td style={{"padding":"0.5rem"}}>{file.role}</td><td style={{"padding":"0.5rem","text-align":"right"}}>{repositoryAmount(file.bytes)}</td></tr>}</For></tbody>
+            <tbody><For each={r().files}>{file=><tr><td class="mono wrap" style={{"padding":"0.5rem"}}><Show when={props.value.capabilities.acquisition_preview || props.value.capabilities.acquisition_pull}><input type="checkbox" aria-label={"Select "+file.path} disabled={r().payload_hold || !ready()} checked={files().includes(file.path)} onChange={event=>setFiles(old=>event.currentTarget.checked?[...old,file.path]:old.filter(path=>path!==file.path))}/>{" "}</Show>{file.path}</td><td style={{"padding":"0.5rem"}}>{file.role}</td><td style={{"padding":"0.5rem","text-align":"right"}}>{repositoryAmount(file.bytes)}</td></tr>}</For></tbody>
           </table>
           <Show when={!r().files.length}><p class="subtle">No repository files reported.</p></Show>
         </div>
+        <Show when={props.value.capabilities.acquisition_preview || props.value.capabilities.acquisition_pull}><div class="form-actions"><button disabled={!ready() || r().payload_hold || !files().length || files().length>64 || !attachedSelection()} onClick={()=>props.chooseAcquisition(attachedSelection())}>Use selected files</button><span class="subtle">{files().length} selected · {repositoryAmount(total())} observed</span></div></Show>
       </Show>
       <Show when={!attached()}>
 
@@ -350,7 +357,7 @@ function Discover(props) {
       <div class="entries" style={{"max-height":"25rem","overflow-y":"auto"}}>
         <For each={r().files}>{file=><label class="row"><span class="row-main wrap"><input type="checkbox" disabled={r().payload_hold||!ready()} checked={files().includes(file.path)} onChange={e=>setFiles(old=>e.currentTarget.checked?[...old,file.path]:old.filter(p=>p!==file.path))}/> {file.path}</span><span class="subtle">{file.role} · {amount(file.bytes)}</span></label>}</For>
       </div>
-      <div class="form-actions"><button disabled={!ready()||r().payload_hold||!files().length} onClick={()=>props.choose(r().locator,files().join("\n"))}>Use selected files</button><span class="subtle">{files().length} selected · {amount(total())} observed</span></div>
+      <div class="form-actions"><button disabled={!ready()||r().payload_hold||!files().length} onClick={()=>props.choose(r().locator,files().join("\n"))}>Use selected files</button><span class="subtle">{files().length} selected · {repositoryAmount(total())} observed</span></div>
       <p class="field-hint">File listing is metadata only. The original resolver validates exact selection and closure before acquisition. Select a complete model or use an approved recipe.</p>
       </Show>
     </section>}</Show>
@@ -361,6 +368,7 @@ function Discover(props) {
         <summary>{target.slug} · {target.task}{target.payload_hold?" · Payload hold":""}</summary>
         <Facts items={[["Repository",target.repository??"Unverified"],["Source layout",target.source_layout],["Source status",target.source_status],["Execution",target.execution_status]]}/>
         <p class="note">{target.note}</p>
+        <Show when={props.value.capabilities.acquisition_preview || props.value.capabilities.acquisition_pull}><button disabled={!ready() || target.payload_hold} onClick={()=>props.chooseAcquisition({kind:"catalog",target:target.slug})}>Use catalog target</button></Show>
       </details>}</For>
     </Show>
   </section>;
@@ -370,6 +378,13 @@ export function Models(props) {
   const [selected,setSelected] = createSignal("");
   const [query,setQuery] = createSignal("");
   const source = createSignal("");
+  const [acquisitionDraft,setAcquisitionDraft] = createSignal(null);
+  const [heldRepositories,setHeldRepositories] = createSignal([]);
+  const observeRepository = row => {
+    const match=row.locator?.match(/^(hf|gh):([^@]+)@([0-9a-fA-F]{40})$/);
+    if (row.payload_hold && match) setHeldRepositories(old=>[...new Set([...old,(match[1]==="hf"?"hugging_face":"github")+":"+match[2]])]);
+  };
+  const chooseAcquisition = request => setAcquisitionDraft({request});
   const [recipeRevision,bumpRecipe] = createSignal(0);
   const [selectionDraft,setSelectionDraft] = createSignal("");
   const choose = (locator,selection) => { source[1](locator); setSelectionDraft(selection); bumpRecipe(n=>n+1); document.getElementById("pull-source")?.focus(); };
@@ -396,7 +411,7 @@ export function Models(props) {
     <Show when={inventory()?.warning}><p class="notice">{inventory().warning}</p></Show>
     <Show when={inventory()?.partial_warning}><p class="notice" role="alert">{inventory().partial_warning}</p></Show>
     <div class="shelves" role="group" aria-label="Model shelf"><For each={shelves()}>{name => <button classList={{selected:shelf() === name}} aria-pressed={shelf() === name} onClick={() => { setShelf(name); setSelected(""); setQuery(""); }}>{({cached:"Local",catalog:"Discover",partial:"Transfers"})[name]}</button>}</For></div>
-    <div hidden={shelf()!=="catalog"}><Discover value={props.value} work={props.work} inventory={inventory} choose={choose}/></div>
+    <div hidden={shelf()!=="catalog"}><Discover value={props.value} work={props.work} inventory={inventory} choose={choose} chooseAcquisition={chooseAcquisition} observeRepository={observeRepository}/></div>
     <Show when={shelf()!=="catalog"}>
     <div class="split">
       <section class="panel entries">
@@ -456,6 +471,7 @@ export function Models(props) {
     </div>
     </Show>
     <Show when={!props.value.attached}><PullForm value={props.value} work={props.work} source={source} recipeRevision={recipeRevision} selectionDraft={selectionDraft} navigate={props.navigate}/></Show>
+    <Show when={props.value.attached && (props.value.capabilities.acquisition_preview || props.value.capabilities.acquisition_pull)}><AttachedAcquisition value={props.value} work={props.work} inventory={inventory} draft={acquisitionDraft} heldRepositories={heldRepositories}/></Show>
   </>;
 }
 export function Devices(props) {

@@ -104,6 +104,16 @@ enum Input {
         digest: String,
         device: String,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    PreviewAcquisition {
+        request: zerogravity::client::adapter::AcquisitionRequest,
+        offline: bool,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Acquire {
+        request: zerogravity::client::adapter::AcquisitionRequest,
+        consent: bool,
+    },
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     PullPreview {
         source: String,
@@ -263,6 +273,49 @@ fn source(value: String) -> Option<String> {
         SourceSelector::Local(_) | SourceSelector::Http(_) => false,
     };
     allowed.then(|| value.to_owned())
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn acquisition_request(
+    request: zerogravity::client::adapter::AcquisitionRequest,
+    pinned: bool,
+) -> Option<zerogravity::client::adapter::AcquisitionRequest> {
+    use zerogravity::client::adapter::{AcquisitionRequest, MAX_ACQUISITION_FILES};
+    let text = |value: &str| {
+        !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
+    };
+    let path = |value: &str| {
+        text(value)
+            && !value.contains('\\')
+            && !value.contains(':')
+            && value
+                .split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+    };
+    let valid = match &request {
+        AcquisitionRequest::Catalog { target } => text(target) && target.split('/').all(part),
+        AcquisitionRequest::Files {
+            repository,
+            revision,
+            paths,
+            subfolder,
+            ..
+        } => {
+            repository
+                .split_once('/')
+                .is_some_and(|(owner, name)| part(owner) && part(name))
+                && text(revision)
+                && path(revision)
+                && (!pinned
+                    || (revision.len() == 40
+                        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())))
+                && !paths.is_empty()
+                && paths.len() <= MAX_ACQUISITION_FILES
+                && paths.iter().all(|value| path(value))
+                && subfolder.as_deref().is_none_or(path)
+        }
+    };
+    valid.then_some(request)
 }
 
 enum Intent {
@@ -459,6 +512,19 @@ impl Input {
                 execution: Execution::on_device(device(selected)?),
                 prompt: None,
             },
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::PreviewAcquisition { request, offline } => Request::PreviewAcquisition {
+                request: acquisition_request(request, false)?,
+                offline,
+            },
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::Acquire {
+                request,
+                consent: true,
+            } => Request::Acquire {
+                request: acquisition_request(request, true)?,
+                consent: true,
+            },
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::PullPreview { source, selection } => {
                 Request::PullPreview(pull(&source, &selection)?)
@@ -525,6 +591,10 @@ pub(super) fn submit(
                         && control.configured_load_available()
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
+                    Request::PreviewAcquisition { offline, .. }
+                        if control.acquisition_available(false, !offline) => {}
+                    Request::Acquire { consent: true, .. }
+                        if control.acquisition_available(true, false) => {}
                     Request::Browse { online, .. } if control.source_browse_available(*online) => {}
                     Request::Repository { .. } if control.repository_available() => {}
                     Request::ReadSources | Request::ReplaceSources { .. }
@@ -550,6 +620,8 @@ pub(super) fn submit(
                 && matches!(
                     &request,
                     Request::ReadSources
+                        | Request::PreviewAcquisition { .. }
+                        | Request::Acquire { .. }
                         | Request::ReplaceSources { .. }
                         | Request::StartListener { .. }
                         | Request::StopListener(_)
@@ -622,6 +694,10 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
     });
     #[cfg(not(all(feature = "native", target_os = "linux")))]
     let cache: Option<Value> = None;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let acquisition = result.acquisition;
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    let acquisition: Option<Value> = None;
     let discovery = result.discovery.map(|discovery| {
         let value = json!(discovery);
         #[cfg(all(feature = "native", target_os = "linux"))]
@@ -658,12 +734,61 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
         "response": response,
         "discovery": discovery,
         "cache": cache,
+        "acquisition": acquisition,
     }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn attached_acquisition_input_is_bounded_pinned_and_explicitly_consented() {
+        let draft = json!({"kind":"files", "provider":"hugging_face", "repository":"owner/repository", "revision":"main", "paths":["LICENSE"], "subfolder":null});
+        let decode = |value| {
+            serde_json::from_value::<Input>(value)
+                .ok()
+                .and_then(Input::validate)
+        };
+        assert!(
+            decode(json!({"kind":"preview_acquisition", "request":draft, "offline":true}))
+                .is_some()
+        );
+        assert!(decode(json!({"kind":"acquire", "request":draft, "consent":true})).is_none());
+        let mut pinned = draft.clone();
+        pinned["revision"] = json!("a".repeat(40));
+        assert!(decode(json!({"kind":"acquire", "request":pinned, "consent":true})).is_some());
+        assert!(decode(json!({"kind":"acquire", "request":pinned, "consent":false})).is_none());
+        assert!(
+            decode(
+                json!({"kind":"acquire", "request":pinned, "consent":true, "cache_root":"/tmp"})
+            )
+            .is_none()
+        );
+        for field in ["repository", "revision"] {
+            let mut bad = pinned.clone();
+            bad[field] = json!("https://example.com/model");
+            assert!(
+                decode(json!({"kind":"preview_acquisition", "request":bad, "offline":false}))
+                    .is_none()
+            );
+        }
+        for paths in [
+            vec![],
+            vec!["../LICENSE"; 1],
+            vec!["LICENSE"; 65],
+            vec!["/LICENSE"; 1],
+        ] {
+            let mut bad = pinned.clone();
+            bad["paths"] = json!(paths);
+            assert!(
+                decode(json!({"kind":"preview_acquisition", "request":bad, "offline":false}))
+                    .is_none()
+            );
+        }
+        assert!(decode(json!({"kind":"preview_acquisition", "request":{"kind":"catalog","target":"qwen35/0.8b"}, "offline":true})).is_some());
+    }
+
     #[cfg(all(feature = "native", target_os = "linux"))]
     #[test]
     fn attached_listeners_preserve_exact_references_and_explicit_start_policy() {

@@ -249,6 +249,16 @@ pub(crate) enum Request {
         source: String,
         device: String,
     },
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    PreviewAcquisition {
+        request: zerogravity::client::adapter::AcquisitionRequest,
+        offline: bool,
+    },
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    Acquire {
+        request: zerogravity::client::adapter::AcquisitionRequest,
+        consent: bool,
+    },
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     Pull(crate::pull::native::Intent),
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
@@ -287,6 +297,10 @@ impl Request {
             Self::Reclaim { apply: true, .. } => "Remove snapshot",
             Self::Alias { .. } => "Create alias",
             Self::CheckFit { .. } => "Check device policy",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::PreviewAcquisition { .. } => "Acquisition preview",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::Acquire { .. } => "Acquire source",
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::Pull(_) => "Pull model",
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
@@ -370,6 +384,11 @@ pub(crate) enum DiscoveryResult {
 
 pub(crate) enum Completed {
     Message(String),
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    Acquisition {
+        operation_id: zerogravity::client::OperationId,
+        outcome: Box<zerogravity::client::adapter::ManagementOutcome>,
+    },
     #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
     Cache {
         outcome: Box<zerogravity::client::adapter::ManagementOutcome>,
@@ -767,6 +786,8 @@ fn execute(
         }
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
         Request::AttachedSettings { .. }
+        | Request::PreviewAcquisition { .. }
+        | Request::Acquire { .. }
         | Request::AttachedProfile(_)
         | Request::StartListener { .. }
         | Request::StopListener(_)

@@ -1,6 +1,7 @@
 // Original resident action grammar and exact observed IDs; the server
 // validates all source and execution policy again at admission.
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { AcquisitionResult } from "./acquisition.jsx";
 
 const textBytes = value => new TextEncoder().encode(value).length;
 const promptValid = value => !!value.trim() && textBytes(value) <= 32768 && !value.includes("\0");
@@ -162,6 +163,7 @@ export function ActionPanel(props) {
       <Show when={props.work.notice()}><p class="notice" role="alert">{props.work.notice()}</p></Show>
       <Show when={active() && result() && active().id !== result().id}><div class="eyebrow response-label">Previous Web action #{result().id}</div></Show>
       <Show when={result()?.message}><p class="action-message">{result().message}</p></Show>
+      <AcquisitionResult receipt={result()?.acquisition}/>
       <Show when={result()?.response}>{response =>
         <>
           <div class="eyebrow response-label">{response().owner ? "Response · " + response().owner.alias + " · #" + response().owner.registration_id : "Awaiting admitted output"}</div>
