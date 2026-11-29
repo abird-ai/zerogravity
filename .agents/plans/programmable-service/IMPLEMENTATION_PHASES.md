@@ -487,13 +487,21 @@ presentation or chat policy. Fixed-host @active reads/edits remain independent o
 sibling inventory, and invalid YAML keeps safe validation/removal. Paging, original
 action ownership and reconnect add no store or runtime. Future-action profile
 selection and raw replacement remain outside this unit.
+Attached Serve now exposes original listener inspection and exact start/stop with
+portable requests, actual remote support and fixed grants. Start explicitly selects
+a ready model alias/registration and numeric loopback address; its original native
+defaults are unauthenticated and do not inherit profile credentials. Stop pins the
+full Service/generation/address reference through confirmation. Original single-slot
+listener and operation owners retain cancellation, stale-ref refusal and joined
+cleanup across Web receipt loss, detach/reconnect and Service shutdown. No new
+store/runtime is introduced; embedded profile-based Start/Stop remains unchanged.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Future-action profile selection, listener/acquisition controls, execution overrides,
+Future-action profile selection, acquisition controls, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

@@ -104,6 +104,48 @@ export function ServeActions(props) {
   </Show>;
 }
 
+export function AttachedServeActions(props) {
+  const [address, setAddress] = createSignal("127.0.0.1:0");
+  const [selection, setSelection] = createSignal("");
+  const owners = createMemo(() => props.value.runtime.models
+    .filter(model => model.lifecycle === "ready")
+    .flatMap(model => model.aliases.map(alias => ({
+      alias, registration_id:model.registration_id,
+      key:JSON.stringify([props.value.service_id, model.registration_id, alias]),
+    }))));
+  const selected = createMemo(() => owners().find(owner => owner.key === selection()));
+  createEffect(() => {
+    if (selection() && !selected()) setSelection("");
+  });
+  const serving = () => props.value.serving;
+  return <>
+    <Show when={serving().state === "idle" && props.value.capabilities.start_listener}>
+      <label class="field-label" for="listener-owner">Registered owner</label>
+      <select id="listener-owner" value={selection()} onChange={event => setSelection(event.currentTarget.value)}>
+        <option value="">Select a ready owner…</option>
+        <For each={owners()}>{owner => <option value={owner.key}>{owner.alias} · #{owner.registration_id}</option>}</For>
+      </select>
+      <label class="field-label" for="listen-address">Listen address</label>
+      <input id="listen-address" value={address()} onInput={event => setAddress(event.currentTarget.value)} placeholder="127.0.0.1:0"/>
+      <p class="field-hint">Numeric loopback only. Port 0 selects a free port. This native listener uses unauthenticated defaults; host configuration and authentication are not applied.</p>
+      <div class="form-actions">
+        <button class="primary" disabled={!props.work.ready() || !selected() || !address() || textBytes(address()) > 128} onClick={() => {
+          const owner = selected();
+          if (owner) props.work.dispatch({kind:"start_listener",alias:owner.alias,registration_id:owner.registration_id,address:address()});
+        }}>Start inference API</button>
+        <Show when={!owners().length}><span class="subtle">Load a model from the native host first.</span></Show>
+      </div>
+    </Show>
+    <Show when={["listening","finished"].includes(serving().state) && props.value.capabilities.stop_listener}>
+      <ConfirmButton work={props.work} request={() => ({kind:"stop_listener",service_id:serving().service_id,generation:serving().generation,address:serving().address,confirm:true})}
+        label={"Stop listener generation " + serving().generation + " at " + serving().address + " on Service " + serving().service_id + "? Loaded models are retained."}>Stop inference API</ConfirmButton>
+    </Show>
+    <Show when={!props.value.capabilities.start_listener && !props.value.capabilities.stop_listener}>
+      <p class="note">Listener management is unavailable to this connection.</p>
+    </Show>
+  </>;
+}
+
 export function ActionPanel(props) {
   const result = props.work.result;
   const active = () => props.value.action;

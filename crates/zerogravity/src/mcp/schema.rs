@@ -52,21 +52,17 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
         command_supported(kind, remote)
             && match kind {
                 "run" => grants.run,
-                "management" => {
-                    has_management(grants)
-                        && remote.is_none_or(|caps| {
-                            caps.management_commands
-                                .iter()
-                                .any(|kind| ManagementCommand::kind_allowed(kind, grants))
-                        })
-                }
+                "management" => has_management_for(grants, remote),
                 "activate_task"
                 | "deactivate_task"
                 | "activate_task_keyed"
                 | "deactivate_task_keyed"
                 | "reconcile_activation" => grants.activate,
                 "cancel_operation" => {
-                    grants.prepare || grants.activate || grants.run || has_management(grants)
+                    grants.prepare
+                        || grants.activate
+                        || grants.run
+                        || has_management_for(grants, remote)
                 }
                 "prepare_mapping"
                 | "prepare_mapping_keyed"
@@ -86,6 +82,9 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
                 variants.retain(|variant| {
                     kind(variant).is_some_and(|kind| {
                         ManagementCommand::kind_allowed(kind, grants)
+                            && (!matches!(kind, "start_listener" | "stop_listener")
+                                || remote.is_some()
+                                || cfg!(feature = "serve"))
                             && (kind != "inspect_repository"
                                 || remote.is_some()
                                 || cfg!(all(feature = "acquisition", target_os = "linux")))
@@ -105,6 +104,16 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
     }
     schema
 }
+fn has_management_for(grants: Grants, remote: Option<&Capabilities>) -> bool {
+    remote.map_or_else(
+        || has_management(grants),
+        |caps| {
+            caps.management_commands
+                .iter()
+                .any(|kind| ManagementCommand::kind_allowed(kind, grants))
+        },
+    )
+}
 pub(super) fn has_management(grants: Grants) -> bool {
     ((grants.preview_acquisition || grants.acquire)
         && cfg!(all(feature = "acquisition", target_os = "linux")))
@@ -117,7 +126,9 @@ pub(super) fn has_management(grants: Grants) -> bool {
 
 // Attached discovery intersects the peer's pinned support with local DTOs/grants.
 pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
-    let Some(caps) = remote else { return true };
+    let Some(caps) = remote else {
+        return kind != "listener" || cfg!(feature = "serve");
+    };
     let domain = |value| caps.definition_domains.contains(&value);
     let preparation = |value| caps.preparation_kinds.contains(&value);
     match kind {
@@ -299,6 +310,156 @@ mod tests {
             .filter_map(kind)
             .collect()
     }
+    #[tokio::test]
+    async fn listener_schema_intersects_host_support_and_grants_without_local_serving() {
+        fn management_variants(schema: &JsonObject) -> Vec<&str> {
+            let definition = &schema["$defs"]["ManagementCommand"];
+            definition
+                .get("oneOf")
+                .or_else(|| definition.get("anyOf"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(kind)
+                .collect()
+        }
+        let service = crate::Service::embedded().await.unwrap();
+        let grants = Grants {
+            observe: true,
+            manage_listeners: true,
+            ..Default::default()
+        };
+        let adapter = service.client().restricted(grants);
+        let crate::client::adapter::QueryResult::Capabilities(mut remote) =
+            adapter.query(Query::Capabilities).unwrap()
+        else {
+            panic!("capabilities")
+        };
+        assert_eq!(
+            variants(&query_for(grants, None)).contains(&"listener"),
+            cfg!(feature = "serve")
+        );
+        let direct = command_for(grants, None);
+        assert_eq!(has_management_for(grants, None), cfg!(feature = "serve"));
+        assert_eq!(
+            management_variants(&direct),
+            if cfg!(feature = "serve") {
+                vec!["start_listener", "stop_listener"]
+            } else {
+                Vec::new()
+            }
+        );
+        if !cfg!(feature = "serve") {
+            assert!(direct.contains_key("not"));
+        }
+        remote.listener_inspection = true;
+        remote.management_commands = vec!["start_listener".into(), "stop_listener".into()];
+        assert!(variants(&query_for(grants, Some(&remote))).contains(&"listener"));
+        let attached = command_for(grants, Some(&remote));
+        assert!(variants(&attached).contains(&"management"));
+        assert!(variants(&attached).contains(&"cancel_operation"));
+        assert_eq!(
+            management_variants(&attached),
+            ["start_listener", "stop_listener"]
+        );
+        let observer = Grants {
+            manage_listeners: false,
+            ..grants
+        };
+        assert!(variants(&query_for(observer, Some(&remote))).contains(&"listener"));
+        assert!(command_for(observer, Some(&remote)).contains_key("not"));
+        assert!(
+            !variants(&query_for(
+                Grants {
+                    observe: false,
+                    ..grants
+                },
+                Some(&remote)
+            ))
+            .contains(&"listener")
+        );
+        remote.management_commands = vec!["stop_listener".into()];
+        assert_eq!(
+            management_variants(&command_for(grants, Some(&remote))),
+            ["stop_listener"]
+        );
+        remote.listener_inspection = false;
+        remote.management_commands.clear();
+        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"listener"));
+        assert!(command_for(grants, Some(&remote)).contains_key("not"));
+        service.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn listener_schema_decodes_portable_requests_with_exact_identities() {
+        use crate::client::adapter::{ListenerReference, ListenerView, QueryResult};
+        let model = serde_json::json!({
+            "alias": "selected",
+            "registration_id": (u64::MAX - 1).to_string(),
+            "service_id": u64::MAX.to_string()
+        });
+        let start = decode_command(arguments(serde_json::json!({
+            "kind": "management",
+            "command": {
+                "kind": "start_listener",
+                "reference": model,
+                "address": "127.0.0.1:0"
+            }
+        })))
+        .unwrap();
+        assert!(matches!(
+            start,
+            Command::Management {
+                command: ManagementCommand::StartListener { reference, .. }
+            } if reference.service_id == u64::MAX && reference.registration_id == u64::MAX - 1
+        ));
+        let reference = serde_json::json!({
+            "service_id": u64::MAX.to_string(),
+            "generation": (u64::MAX - 1).to_string(),
+            "address": "[::1]:12345"
+        });
+        let stop = serde_json::json!({
+            "kind": "management",
+            "command": {"kind": "stop_listener", "reference": reference}
+        });
+        assert!(matches!(
+            decode_command(arguments(stop.clone())).unwrap(),
+            Command::Management {
+                command: ManagementCommand::StopListener { reference }
+            } if reference.service_id == u64::MAX && reference.generation == u64::MAX - 1
+        ));
+        let mut extra = stop;
+        extra["command"]["api_key"] = Value::String("request-selected".into());
+        assert!(decode_command(arguments(extra)).is_err());
+        assert!(matches!(
+            decode_query(arguments(serde_json::json!({"kind": "listener"}))).unwrap(),
+            Query::Listener {}
+        ));
+        assert!(
+            decode_query(arguments(
+                serde_json::json!({"kind": "listener", "scope": "all"})
+            ))
+            .is_err()
+        );
+        let encoded = encode(&QueryResult::Listener(ListenerView {
+            state: "listening".into(),
+            reference: Some(ListenerReference {
+                service_id: u64::MAX,
+                generation: u64::MAX - 1,
+                address: "[::1]:12345".parse().unwrap(),
+            }),
+        }))
+        .unwrap();
+        assert_eq!(
+            encoded["value"]["reference"]["service_id"],
+            u64::MAX.to_string()
+        );
+        assert_eq!(
+            encoded["value"]["reference"]["generation"],
+            (u64::MAX - 1).to_string()
+        );
+    }
+
     #[tokio::test]
     async fn profile_schema_intersects_named_host_support_and_original_settings_grants() {
         use crate::client::{

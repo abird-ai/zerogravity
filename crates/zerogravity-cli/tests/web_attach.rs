@@ -35,6 +35,9 @@ mod partials;
 #[path = "support/web_profiles.rs"]
 mod profiles;
 
+#[path = "support/web_listeners.rs"]
+mod listeners;
+
 struct Fixture {
     root: PathBuf,
     host: PathBuf,
@@ -80,11 +83,19 @@ impl Fixture {
     }
 
     fn spawn(&self, home: &Path, args: &[&str]) -> Process {
+        self.spawn_binary(
+            std::ffi::OsStr::new(env!("CARGO_BIN_EXE_zerogravity")),
+            home,
+            args,
+        )
+    }
+
+    fn spawn_binary(&self, binary: &std::ffi::OsStr, home: &Path, args: &[&str]) -> Process {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let stderr = self
             .root
             .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zerogravity"))
+        let mut child = Command::new(binary)
             .args(args)
             .current_dir(home)
             .env("HOME", home)

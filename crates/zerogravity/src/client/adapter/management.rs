@@ -82,12 +82,10 @@ pub enum ManagementCommand {
     RemoveProfile {
         observed: OperationId,
     },
-    #[cfg(feature = "serve")]
     StartListener {
         reference: ModelReference,
         address: SocketAddr,
     },
-    #[cfg(feature = "serve")]
     StopListener {
         reference: ListenerReference,
     },
@@ -124,7 +122,6 @@ impl ManagementCommand {
             | "copy_profile" | "validate_profile" | "update_profile" | "remove_profile" => {
                 grants.manage_settings
             }
-            #[cfg(feature = "serve")]
             "start_listener" | "stop_listener" => grants.manage_listeners,
             "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache" => {
                 grants.maintain_cache
@@ -160,7 +157,6 @@ impl ManagementCommand {
             | Self::ValidateProfile { .. }
             | Self::UpdateProfile { .. }
             | Self::RemoveProfile { .. } => grants.manage_settings,
-            #[cfg(feature = "serve")]
             Self::StartListener { .. } | Self::StopListener { .. } => grants.manage_listeners,
             Self::InspectCache { .. }
             | Self::VerifyCache { .. }
@@ -441,6 +437,22 @@ impl AdapterClient {
             reference: binding.map(|b| self.listener_reference(b)),
         })
     }
+    #[cfg(not(feature = "serve"))]
+    pub(super) fn listener_view(&self) -> Result<ListenerView> {
+        Err(self.listener_unavailable())
+    }
+    #[cfg(not(feature = "serve"))]
+    fn listener_unavailable(&self) -> ErrorInfo {
+        self.error(
+            ServiceError::new(
+                400,
+                "serve_not_compiled",
+                "listener management is not compiled",
+            )
+            .into(),
+            None,
+        )
+    }
     fn listener_reference(&self, binding: crate::control::ServeBinding) -> ListenerReference {
         ListenerReference {
             service_id: self.client.shared.id,
@@ -709,6 +721,10 @@ impl AdapterClient {
                     ));
                 };
                 self.update_configuration(self.configuration_target()?, snapshot, change)
+            }
+            #[cfg(not(feature = "serve"))]
+            ManagementCommand::StartListener { .. } | ManagementCommand::StopListener { .. } => {
+                Err(self.listener_unavailable())
             }
             #[cfg(feature = "serve")]
             ManagementCommand::StartListener { reference, address } => {
@@ -1987,6 +2003,180 @@ mod tests {
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
+    fn listener_commands() -> Vec<ManagementCommand> {
+        vec![
+            ManagementCommand::StartListener {
+                reference: ModelReference {
+                    alias: "selected".into(),
+                    registration_id: u64::MAX - 1,
+                    service_id: u64::MAX,
+                },
+                address: "127.0.0.1:0".parse().unwrap(),
+            },
+            ManagementCommand::StopListener {
+                reference: ListenerReference {
+                    service_id: u64::MAX,
+                    generation: u64::MAX - 1,
+                    address: "[::1]:12345".parse().unwrap(),
+                },
+            },
+        ]
+    }
+
+    #[test]
+    fn listener_requests_remain_portable_closed_and_grant_bound() {
+        let grants = Grants {
+            manage_listeners: true,
+            ..Default::default()
+        };
+        for command in listener_commands() {
+            let value = serde_json::to_value(&command).unwrap();
+            let decoded: ManagementCommand = serde_json::from_value(value.clone()).unwrap();
+            assert!(decoded.is_allowed(grants));
+            assert!(!decoded.is_allowed(Grants::default()));
+            assert!(ManagementCommand::kind_allowed(
+                value["kind"].as_str().unwrap(),
+                grants
+            ));
+            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            let mut extra = value;
+            extra["api_key"] = serde_json::json!("request-selected");
+            assert!(serde_json::from_value::<ManagementCommand>(extra).is_err());
+        }
+        assert!(matches!(
+            serde_json::from_value::<Query>(serde_json::json!({"kind": "listener"})).unwrap(),
+            Query::Listener {}
+        ));
+        assert!(
+            serde_json::from_value::<Query>(serde_json::json!({
+                "kind": "listener", "service_id": 1
+            }))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn listener_support_and_grants_remain_independent() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let observer = client.restricted(Grants {
+            observe: true,
+            ..Default::default()
+        });
+        let manager = client.restricted(Grants {
+            manage_listeners: true,
+            ..Default::default()
+        });
+        for adapter in [&observer, &manager] {
+            let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap()
+            else {
+                panic!("capabilities")
+            };
+            assert_eq!(caps.listener_inspection, cfg!(feature = "serve"));
+            for kind in ["start_listener", "stop_listener"] {
+                assert_eq!(
+                    caps.management_commands.iter().any(|value| value == kind),
+                    adapter.grants.manage_listeners && cfg!(feature = "serve")
+                );
+            }
+        }
+        assert_eq!(manager.query(Query::Listener {}).unwrap_err().status, 403);
+        for command in listener_commands() {
+            let error = observer
+                .command(Command::Management { command })
+                .unwrap_err();
+            assert_eq!(error.status, 403);
+            assert!(error.operation.is_none());
+        }
+        #[cfg(feature = "serve")]
+        assert!(matches!(
+            observer.query(Query::Listener {}).unwrap(),
+            QueryResult::Listener(ListenerView {
+                reference: None,
+                ..
+            })
+        ));
+        #[cfg(not(feature = "serve"))]
+        {
+            let error = observer.query(Query::Listener {}).unwrap_err();
+            assert_eq!(error.code.as_ref(), "serve_not_compiled");
+            assert!(error.operation.is_none());
+            for command in listener_commands() {
+                let error = manager
+                    .command(Command::Management { command })
+                    .unwrap_err();
+                assert_eq!(error.code.as_ref(), "serve_not_compiled");
+                assert!(error.operation.is_none());
+            }
+        }
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn listener_wire_preserves_exact_identities_without_execution_features() {
+        for command in listener_commands() {
+            let command = Command::Management { command };
+            let encoded = crate::wire::request_command(&command).unwrap();
+            assert_eq!(
+                encoded["command"]["reference"]["service_id"],
+                u64::MAX.to_string()
+            );
+            let decoded =
+                crate::wire::decode_command(encoded.as_object().unwrap().clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(decoded).unwrap(),
+                serde_json::to_value(command).unwrap()
+            );
+        }
+        let query = crate::wire::request_query(&Query::Listener {}).unwrap();
+        assert!(matches!(
+            crate::wire::decode_query(query.as_object().unwrap().clone()).unwrap(),
+            Query::Listener {}
+        ));
+        let reference = ListenerReference {
+            service_id: u64::MAX,
+            generation: u64::MAX - 1,
+            address: "[::1]:12345".parse().unwrap(),
+        };
+        let result = QueryResult::Listener(ListenerView {
+            state: "listening".into(),
+            reference: Some(reference),
+        });
+        let encoded = crate::wire::encode(&result).unwrap();
+        assert_eq!(
+            encoded["value"]["reference"]["service_id"],
+            u64::MAX.to_string()
+        );
+        assert_eq!(
+            encoded["value"]["reference"]["generation"],
+            (u64::MAX - 1).to_string()
+        );
+        let decoded: QueryResult = crate::wire::decode_response(encoded).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::to_value(result).unwrap()
+        );
+        let outcome = ManagementOutcome::Listener {
+            reference,
+            model: None,
+        };
+        let encoded = crate::wire::encode(&outcome).unwrap();
+        let decoded: ManagementOutcome = crate::wire::decode_response(encoded).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            serde_json::to_value(outcome).unwrap()
+        );
+    }
+
     #[cfg(feature = "serve")]
     #[test]
     fn listener_boundary_rejects_remote_and_cross_service_references() {

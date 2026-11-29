@@ -197,6 +197,13 @@ pub(crate) enum Request {
     Unload(Owner),
     Start(String),
     Stop(u64),
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    StartListener {
+        owner: Owner,
+        address: std::net::SocketAddr,
+    },
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    StopListener(zerogravity::client::adapter::ListenerReference),
     Settings(settings::Action),
     #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
     AttachedSettings {
@@ -258,6 +265,10 @@ impl Request {
             Self::Unload(_) => "Unload",
             Self::Start(_) => "Start listener",
             Self::Stop(_) => "Stop listener",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::StartListener { .. } => "Start listener",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::StopListener(_) => "Stop listener",
             Self::Settings(action) => action.title(),
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
             Self::AttachedSettings { .. } => "Update host configuration",
@@ -757,11 +768,12 @@ fn execute(
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
         Request::AttachedSettings { .. }
         | Request::AttachedProfile(_)
+        | Request::StartListener { .. }
+        | Request::StopListener(_)
         | Request::ReadSources
-        | Request::ReplaceSources { .. } => Err(Error::Unsupported(
-            "Attached configuration requires its original host".into(),
-        )
-        .into()),
+        | Request::ReplaceSources { .. } => {
+            Err(Error::Unsupported("Attached action requires its original host".into()).into())
+        }
         Request::Invoke { owner, prompt } => {
             progress::stage(progress, Stage::Generating);
             invoke(client, owner, prompt, cancellation, output)

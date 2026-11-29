@@ -6,7 +6,7 @@ import { createWork } from "./work-state.js";
 import { createInventory } from "./inventory-state.js";
 import { Models, Devices } from "./library.jsx";
 import { Profiles, Config, Logs } from "./settings.jsx";
-import { QuickRun, OwnerActions, ServeActions, ActionPanel } from "./resident.jsx";
+import { QuickRun, OwnerActions, ServeActions, AttachedServeActions, ActionPanel } from "./resident.jsx";
 import { Performance } from "./performance.jsx";
 import { modelName, providerLabel } from "./performance.js";
 import "./styles.css";
@@ -45,7 +45,11 @@ function Serve(props) {
       <div class="endpoint">http://{serving().address}/v1</div>
       <Facts items={[["Listener generation", serving().generation], ["Accepted requests", count(serving().accepted_requests)], ["Connections", count(serving().active_connections)]]}/>
     </Show>
-    <Show when={props.work && props.value.capabilities.serve}><ServeActions value={props.value} work={props.work}/></Show>
+    <Show when={props.work}>
+      <Show when={props.value.attached} fallback={<Show when={props.value.capabilities.serve}><ServeActions value={props.value} work={props.work}/></Show>}>
+        <AttachedServeActions value={props.value} work={props.work}/>
+      </Show>
+    </Show>
     <p class="note">The inference API is independent of this authenticated control listener.</p>
   </section>;
 }
@@ -188,6 +192,7 @@ function App() {
   const observation = control.value;
   const availableViews = createMemo(() => views.filter(([name]) => !observation()?.attached ||
     ["Home","Running","Logs"].includes(name) || (name === "Config" && observation()?.capabilities.settings) ||
+    (name === "Serve" && (observation()?.capabilities.listener_inspection || observation()?.capabilities.start_listener || observation()?.capabilities.stop_listener)) ||
     (name === "Profiles" && observation()?.capabilities.profiles) ||
     (name === "Models" && observation()?.capabilities.model_inventory) || (name === "Devices" && observation()?.capabilities.devices)));
   createEffect(() => { if (!availableViews().some(([name]) => name === view())) setView("Home"); });

@@ -354,7 +354,6 @@ pub enum Query {
     Model {
         reference: super::ModelReference,
     },
-    #[cfg(feature = "serve")]
     Listener {},
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
@@ -507,7 +506,6 @@ pub enum QueryResult {
     ProfileInventory(ProfilePage),
     Models(ModelPage),
     Model(ModelView),
-    #[cfg(feature = "serve")]
     Listener(ListenerView),
     #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
@@ -1065,7 +1063,6 @@ impl AdapterClient {
                 self.models_page(after, limit).map(QueryResult::Models)
             }
             Query::Model { reference } => self.inspect_model(reference).map(QueryResult::Model),
-            #[cfg(feature = "serve")]
             Query::Listener {} => self.listener_view().map(QueryResult::Listener),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Query::ModelDraft { reference } => self

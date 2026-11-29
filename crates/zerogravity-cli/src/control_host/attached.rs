@@ -86,7 +86,7 @@ impl Attached {
             }
         }
     }
-    async fn model(&self, owner: &Owner) -> ActionResult<ModelReference> {
+    async fn model(&self, owner: &Owner, require_ready: bool) -> ActionResult<ModelReference> {
         let mut after = None;
         loop {
             let QueryResult::Models(page) = self
@@ -100,6 +100,7 @@ impl Attached {
             if let Some(reference) = page
                 .models
                 .into_iter()
+                .filter(|model| !require_ready || model.ready)
                 .flat_map(|model| model.references)
                 .find(|reference| {
                     reference.alias == owner.alias
@@ -130,6 +131,75 @@ impl Attached {
                             .iter()
                             .any(|command| command == "load_configured")
                 })
+    }
+    pub fn listener_command_available(&self, command: &str) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.manage_listeners
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|caps| caps.management_commands.iter().any(|kind| kind == command))
+    }
+    async fn listener(
+        &self,
+        request: Request,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        let (command, selected) = match request {
+            Request::StartListener { owner, address }
+                if self.listener_command_available("start_listener")
+                    && address.ip().is_loopback() =>
+            {
+                let reference = self.model(&owner, true).await?;
+                (
+                    ManagementCommand::StartListener {
+                        reference: reference.clone(),
+                        address,
+                    },
+                    Some(reference),
+                )
+            }
+            Request::StopListener(reference)
+                if self.listener_command_available("stop_listener") =>
+            {
+                (ManagementCommand::StopListener { reference }, None)
+            }
+            _ => return Err(Error::Unsupported("Listener action is unavailable".into()).into()),
+        };
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before request admission".into(),
+            ));
+        }
+        let id = self.management(command).await?;
+        match self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        {
+            Some(ManagementOutcome::Listener { reference, model })
+                if selected.is_some()
+                    && model == selected
+                    && reference.service_id == self.client.service_id()
+                    && reference.address.ip().is_loopback() =>
+            {
+                Ok(Completed::Message(format!(
+                    "Listening: http://{}/v1",
+                    reference.address
+                )))
+            }
+            Some(ManagementOutcome::Done) if selected.is_none() => Ok(Completed::Message(
+                "Listener stopped; loaded models retained".into(),
+            )),
+            None => Ok(Completed::Message(
+                "Detached; accepted listener work remains with the original Service".into(),
+            )),
+            _ => Err(Error::State("Unexpected listener outcome".into()).into()),
+        }
     }
     pub fn profile_management_available(&self) -> bool {
         let grants = self.client.grants();
@@ -720,6 +790,13 @@ impl Attached {
                 return Ok(Completed::Message("Stopped before request admission".into()));
             }
             match request {
+                request @ (Request::StartListener { .. } | Request::StopListener(_)) =>
+                    self.listener(request, cancellation).await.map_err(|error| {
+                        if error.code == "native_transport" { error } else {
+                            ServiceError::new(error.status, "native_listener",
+                                "Listener work failed or its outcome was not observed; refresh the original host before retrying.")
+                        }
+                    }),
                 request @ (Request::Inspect(_) | Request::Verify(_) | Request::Alias {..} | Request::Reclaim {..}) => self.cache(request,cancellation,progress).await,
                 Request::Browse {source,query,page,cursor,online} => self.browse(SourceBrowseRequest {
                     source,query,page,cursor,online,offline:!online,
@@ -772,12 +849,12 @@ impl Attached {
                     self.invoke(models.pop().expect("one exact load reference"),prompt,cancellation,response,progress).await
                 }
                 Request::Invoke { owner, prompt } => {
-                    let reference = self.model(&owner).await?;
+                    let reference = self.model(&owner, false).await?;
                     self.invoke(reference,prompt,cancellation,response,progress).await
                 }
                 Request::Unload(owner) => {
                     progress::stage(progress, Stage::Retiring);
-                    let reference = self.model(&owner).await?;
+                    let reference = self.model(&owner, false).await?;
                     if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
                         return Ok(Completed::Message("Stopped before request admission".into()));
                     }

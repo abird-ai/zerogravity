@@ -1417,8 +1417,9 @@ safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
 Named profile inventory and lifecycle use the original Settings boundary below.
-Raw configuration replacement, profile selection for future actions, listeners and
-acquisition remain unavailable in this bounded consumer. Cold partial checkpoint
+Listener inspection and exact start/stop use the original native owner below.
+Raw configuration replacement, profile selection for future actions and acquisition
+remain unavailable in this bounded consumer. Cold partial checkpoint
 inventory uses the same fixed-host boundary described below.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
@@ -1447,6 +1448,43 @@ registration without alias lookup. Per-request backend/device changes refuse;
 this consumer applies host policy. Explicit cancel forwards to the original native
 operation; UI exit detaches accepted load observation and skips a following run.
 A completed load remains with the Service across Web exit/reconnect.
+
+`Query::Listener`, its result and original `StartListener`/`StopListener`
+requests are portable without local serve support. Actual hosts still advertise
+`listener_inspection` and listener management commands only when serving is
+compiled; unsupported direct dispatch returns `serve_not_compiled` after grant
+checks and before admitting an operation. MCP direct schemas exclude unsupported
+listener execution, while attached schemas intersect the peer's actual support
+and immutable grants, including original cancellation.
+
+Attached Serve inspection uses `ControlSnapshot.serving` and requires observe,
+independently of manage_listeners. It exposes original state and full
+`ListenerReference { service_id, generation, address }`; IDs remain exact decimal
+browser strings. The current snapshot does not identify exposed model scope,
+authentication, limits or metrics; the view never invents those facts.
+
+The browser's separate `start_listener` action requires a selected ready alias
+and registration plus a numeric loopback address (default 127.0.0.1:0). The action
+worker resolves the exact original ModelReference and submits native StartListener;
+it accepts only a Listener outcome matching that model and Service. Original
+serve defaults are unauthenticated host-loopback serving with default ingress and
+private error details disabled. The UI states that policy: host configuration,
+profile API keys and the Web control bearer are not forwarded to the inference listener.
+There is no browser-selected remote bind, credential or implicit model load.
+
+`stop_listener` requires confirm=true and the complete reference captured when
+confirmation opens. Preserve its address even for a listener created by another
+trusted native consumer; stop opens no new socket. Native dispatch checks the
+original Service, generation and address, and the original stop operation joins
+the listener. Only Done establishes successful stop; loaded model owners remain
+independent. Both actions require observe/manage_listeners plus the corresponding
+advertised command. Embedded browser start/stop retain their existing behavior.
+
+Original Actions and native operation owners handle cancellation, retained results,
+lost receipts and detach. Native failures use a safe generic message; transport
+uncertainty is explicit and never triggers mutation retry. Browser/Web retirement
+does not stop accepted listeners or the foreign Service. Service shutdown still
+joins the original single listener slot. No listener, result or run store is added.
 
 `Query::ProfileInventory { after, limit }` requires observe/manage_settings and
 a trusted named profile namespace. Portable `ProfilePage { entries, active, next }`

@@ -577,6 +577,9 @@ fn safe_error(error: &ServiceError) -> &'static str {
     if error.code == "native_sources" {
         return "Source configuration changed, its observation expired, or the action was refused; refresh sources before retrying.";
     }
+    if error.code == "native_listener" {
+        return "Listener work failed or its outcome was not observed; refresh the original host before retrying.";
+    }
     if error.code == "native_transport" {
         return "Native exchange interrupted; command acceptance may be unknown. Refresh the original host before retrying.";
     }

@@ -17,7 +17,9 @@ const expected = process.argv[5];
 const downloadFixture = process.argv[3] === "--download-fixture";
 const attached = process.argv[3] === "--attached-download";
 const attachedProfiles = process.argv[3] === "--attached-profiles";
-const input = attached ? createInterface({input:process.stdin, crlfDelay:Infinity}) : null;
+const attachedListeners = process.argv[3] === "--attached-listeners";
+const externalHost = attached || attachedListeners;
+const input = externalHost ? createInterface({input:process.stdin, crlfDelay:Infinity}) : null;
 const commands = input?.[Symbol.asyncIterator]();
 async function readCommand() {
   const row = await commands.next();
@@ -98,13 +100,13 @@ try {
     host = child(binary,["web","--connect",endpoint,"--listen","127.0.0.1:0"],scoped(clientRoot));
     profileFixture = {daemon,serviceId,endpoint,configuration,clientConfiguration,original,local};
   } else {
-    host = attached ? null : downloadFixture
+    host = externalHost ? null : downloadFixture
       ? child(binary, ["--ignored", "--exact", "pull::monitor::tests::monitor_child", "--nocapture"], {
           ...hostEnv, ZG_MONITOR_FIXTURE:join(root,"cache/abird/zerogravity/models"), ZG_MONITOR_MODE:"web",
         }, "pipe")
       : child(binary, residentRoot ? ["--offline","--profile","local","web"] : ["--offline", "web"], hostEnv);
   }
-  const privateUrl = attached ? await readCommand() : await line(host, /Web UI: (http:\/\/127\.0\.0\.1:\d+\/ui\/#control=[a-f0-9]{64})/);
+  const privateUrl = externalHost ? await readCommand() : await line(host, /Web UI: (http:\/\/127\.0\.0\.1:\d+\/ui\/#control=[a-f0-9]{64})/);
   const origin = new URL(privateUrl).origin;
   const profile = join(root,"firefox");
   await mkdir(profile);
@@ -155,13 +157,62 @@ try {
   const viewport = (width,height) => bidi("browsingContext.setViewport",{context,viewport:{width,height},devicePixelRatio:1});
   await viewport(1440,900);
   await bidi("browsingContext.navigate",{context,url:privateUrl,wait:"complete"});
-  await waitFor(() => evaluate(attachedProfiles
+  await waitFor(() => evaluate(attachedProfiles || attachedListeners
     ? "document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"
     : "document.body.innerText.includes('Local process') && document.body.innerText.includes('connected')"), "authenticated Home");
   assert.equal(await evaluate("location.hash"), "");
   assert.equal(await evaluate("document.querySelector('h1').textContent"), "Home");
-  if (!attached && !attachedProfiles) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
-  if (attachedProfiles) {
+  if (!attached && !attachedProfiles && !attachedListeners) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
+  if (attachedListeners) {
+    const click = async label => waitFor(() => evaluate("(()=>{const button=Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()===" + JSON.stringify(label) + ");if(!button || button.disabled)return false;button.click();return true})()"),"enabled " + label);
+    const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");
+    const key = new URLSearchParams(new URL(privateUrl).hash.slice(1)).get("control");
+    const observation = async () => {
+      const response = await fetch(origin + "/zg/control/snapshot",{headers:{Authorization:"Bearer " + key}});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    await go("Serve");
+    await waitFor(() => evaluate("!!document.querySelector('#listener-owner')"),"attached listener controls");
+    assert.equal(await evaluate("document.querySelector('#listener-owner').value"),"");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()==='Start inference API').disabled"),true,"listener owner was selected implicitly");
+    assert.equal(await evaluate("document.querySelector('#listen-address').value"),"127.0.0.1:0");
+    assert.equal(await evaluate("!!document.querySelector('input[type=password]')"),false);
+    assert.equal(await evaluate("document.body.innerText.includes('unauthenticated defaults')"),true);
+    await evaluate("(()=>{const field=document.querySelector('#listener-owner');const option=Array.from(field.options).find(row=>row.textContent.startsWith('listener-model · #'));if(!option)throw Error('missing exact owner');field.value=option.value;field.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await click("Start inference API");
+    await waitFor(() => evaluate("!!document.querySelector('.endpoint') && document.querySelector('.panel-title .state').textContent==='listening'"),"attached listener started");
+    const initial = (await observation()).serving;
+    assert.equal(initial.state,"listening");
+    for (const name of ["service_id","generation"]) assert.match(initial[name],/^[1-9][0-9]*$/);
+    const inference = "http://" + initial.address + "/v1";
+    const response = await fetch(inference + "/models");
+    assert.equal(response.status,200,"native defaults unexpectedly inherited authentication");
+    assert.deepEqual((await response.json()).data.map(model=>model.id),["listener-model"]);
+    await bidi("browsingContext.reload",{context,wait:"complete"});
+    await waitFor(() => evaluate("document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"),"attached listener observer reload");
+    await go("Serve");
+    await waitFor(() => evaluate("!!document.querySelector('.endpoint')"),"retained listener after browser reload");
+    assert.deepEqual((await observation()).serving,initial,"browser reload changed the original listener");
+    await click("Stop inference API");
+    await waitFor(() => evaluate("!!document.querySelector('[aria-label=\"Confirm action\"]')"),"exact listener confirmation");
+    const confirmation = await evaluate("document.querySelector('[aria-label=\"Confirm action\"]').textContent");
+    assert.ok(confirmation.includes(initial.generation) && confirmation.includes(initial.service_id) && confirmation.includes(initial.address));
+    await click("Cancel");
+    assert.deepEqual((await observation()).serving,initial,"cancelled confirmation stopped the listener");
+    assert.equal((await fetch(inference + "/models")).status,200);
+    await click("Stop inference API");
+    await click("Confirm");
+    await waitFor(() => evaluate("!!document.querySelector('#listener-owner') && document.body.innerText.includes('Listener stopped; loaded models retained')"),"confirmed native listener stop");
+    assert.equal((await observation()).serving.state,"idle");
+    await viewport(390,844);
+    await waitFor(() => evaluate("document.documentElement.scrollWidth <= innerWidth + 1"),"attached listener mobile width");
+    await bidi("session.end");
+    ws.close();
+    assert.equal((await fetch(origin + "/ui/")).status,200,"browser retirement stopped the Web observer");
+    assert.equal((await observation()).serving.state,"idle");
+    console.log("listener-browser-done");
+  } else if (attachedProfiles) {
     const click = async label => waitFor(() => evaluate("(()=>{const button=Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()===" + JSON.stringify(label) + ");if(!button || button.disabled)return false;button.click();return true})()"),"enabled " + label);
     const fill = (selector,value) => evaluate("(()=>{const field=document.querySelector(" + JSON.stringify(selector) + ");if(!field)throw Error('missing field');field.value=" + JSON.stringify(value) + ";field.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
     const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");

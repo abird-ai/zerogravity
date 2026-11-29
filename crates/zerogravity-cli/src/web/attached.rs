@@ -47,6 +47,7 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         |row| {
             let mut value = json!({"state":row.state});
             if let Some(reference) = row.reference {
+                value["service_id"] = json!(reference.service_id.to_string());
                 value["generation"] = json!(reference.generation.to_string());
                 value["address"] = json!(reference.address.to_string());
             }
@@ -71,6 +72,9 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
     Ok(json!({
         "schema":"zerogravity.control.v1","attached":true,"service_id":owner.service_id.to_string(),
         "capabilities":{"serve":false,"cache":cache_actions.iter().any(|available| *available),
+            "listener_inspection":grants.observe && capabilities.is_some_and(|caps| caps.listener_inspection),
+            "start_listener":control.listener_command_available("start_listener"),
+            "stop_listener":control.listener_command_available("stop_listener"),
             "cache_actions":{"inspect":cache_actions[0],"verify":cache_actions[1],"alias":cache_actions[2],"reclaim":cache_actions[3]},"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
             "load":load,"profiles":control.profile_management_available(),"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory || caps.partial_inventory),

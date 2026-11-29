@@ -44,6 +44,20 @@ enum Input {
         generation: String,
         confirm: bool,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    StartListener {
+        alias: String,
+        registration_id: String,
+        #[serde(default = "default_listener_address")]
+        address: String,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    StopListener {
+        service_id: String,
+        generation: String,
+        address: String,
+        confirm: bool,
+    },
     Inspect {
         digest: String,
     },
@@ -258,6 +272,17 @@ enum Intent {
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     Download(u64, zerogravity::control::DownloadCommand),
 }
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn default_listener_address() -> String {
+    "127.0.0.1:0".into()
+}
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn listener_address(value: &str) -> Option<std::net::SocketAddr> {
+    if value.len() > 128 || value.chars().any(char::is_control) {
+        return None;
+    }
+    value.parse().ok()
+}
 impl Input {
     fn validate(self) -> Option<Intent> {
         let request = match self {
@@ -314,6 +339,32 @@ impl Input {
                 generation,
                 confirm: true,
             } if cfg!(feature = "serve") => Request::Stop(id(&generation)?),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::StartListener {
+                alias,
+                registration_id,
+                address,
+            } => {
+                let address = listener_address(&address)?;
+                if !address.ip().is_loopback() {
+                    return None;
+                }
+                Request::StartListener {
+                    owner: owner(alias, registration_id)?,
+                    address,
+                }
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::StopListener {
+                service_id,
+                generation,
+                address,
+                confirm: true,
+            } => Request::StopListener(zerogravity::client::adapter::ListenerReference {
+                service_id: id(&service_id)?,
+                generation: id(&generation)?,
+                address: listener_address(&address)?,
+            }),
             Self::Inspect { digest: value } => Request::Inspect(digest(value)?),
             Self::Browse {
                 source,
@@ -484,6 +535,10 @@ pub(super) fn submit(
                     Request::Reclaim { .. } if control.cache_command_available("reclaim_cache") => {
                     }
                     Request::Unload(_) if grants.observe && grants.manage_models => {}
+                    Request::StartListener { .. }
+                        if control.listener_command_available("start_listener") => {}
+                    Request::StopListener(_)
+                        if control.listener_command_available("stop_listener") => {}
                     Request::AttachedSettings { .. }
                         if grants.observe && grants.manage_settings && grants.private_details => {}
                     Request::AttachedProfile(_) if control.profile_management_available() => {}
@@ -494,7 +549,10 @@ pub(super) fn submit(
             if runtime.is_some()
                 && matches!(
                     &request,
-                    Request::ReadSources | Request::ReplaceSources { .. }
+                    Request::ReadSources
+                        | Request::ReplaceSources { .. }
+                        | Request::StartListener { .. }
+                        | Request::StopListener(_)
                 )
             {
                 return Err("403 Forbidden");
@@ -606,6 +664,54 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn attached_listeners_preserve_exact_references_and_explicit_start_policy() {
+        let decode = |value| {
+            serde_json::from_value::<Input>(value)
+                .ok()
+                .and_then(Input::validate)
+        };
+        assert!(matches!(
+            decode(json!({"kind":"start_listener","alias":"model","registration_id":u64::MAX.to_string()})),
+            Some(Intent::Start(Request::StartListener { owner, address }))
+                if owner.registration == u64::MAX && address.to_string() == "127.0.0.1:0"
+        ));
+        assert!(matches!(
+            decode(
+                json!({"kind":"start_listener","alias":"model","registration_id":"1","address":"[::1]:0"})
+            ),
+            Some(Intent::Start(Request::StartListener { .. }))
+        ));
+        assert!(matches!(
+            decode(json!({"kind":"stop_listener","service_id":u64::MAX.to_string(),"generation":"9007199254740993","address":"192.0.2.1:8000","confirm":true})),
+            Some(Intent::Start(Request::StopListener(reference)))
+                if reference.service_id == u64::MAX && reference.generation == 9_007_199_254_740_993
+                    && reference.address.to_string() == "192.0.2.1:8000"
+        ));
+        for address in [
+            "",
+            "localhost:8000",
+            "0.0.0.0:8000",
+            "192.0.2.1:8000",
+            "127.0.0.1:65536",
+            "127.0.0.1:0\n",
+        ] {
+            assert!(decode(json!({"kind":"start_listener","alias":"model","registration_id":"1","address":address})).is_none());
+        }
+        for value in [
+            json!({"kind":"start_listener","registration_id":"1","address":"127.0.0.1:0"}),
+            json!({"kind":"start_listener","alias":"model","registration_id":1,"address":"127.0.0.1:0"}),
+            json!({"kind":"start_listener","alias":"model","registration_id":"1","address":"127.0.0.1:0","api_key":"secret"}),
+            json!({"kind":"stop_listener","service_id":"1","generation":"1","address":"127.0.0.1:8000","confirm":false}),
+            json!({"kind":"stop_listener","service_id":"1","generation":"1","address":"127.0.0.1:8000"}),
+            json!({"kind":"stop_listener","generation":"1","address":"127.0.0.1:8000","confirm":true}),
+            json!({"kind":"stop_listener","service_id":"01","generation":"1","address":"127.0.0.1:8000","confirm":true}),
+            json!({"kind":"stop_listener","service_id":"1","generation":"1","address":"localhost:8000","confirm":true}),
+        ] {
+            assert!(decode(value).is_none());
+        }
+    }
     #[test]
     fn execution_intent_is_bounded_and_preserves_exact_pair() {
         use zerogravity::run_policy::Backend;
