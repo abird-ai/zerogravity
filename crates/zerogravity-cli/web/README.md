@@ -30,12 +30,20 @@ does not read the client's local config/cache or accept local --config, --profil
 or --offline options. An unavailable, incompatible or replaced host is an error;
 there is no automatic fallback or mutation retry.
 
-This bounded consumer supports live loaded-model status/performance, invocation,
-exact-model unload and allowlisted settings in the host's fixed document.
-Unsupported load, profile, source/cache/device, listener and acquisition controls
-are unavailable. Native run output needs run and private_details grants; unload
-needs manage_models; settings need manage_settings, private_details and a host
-configuration context. The host remains the policy authority.
+This bounded consumer supports live loaded-model status/performance, configured
+or cached-selector load, load-and-run, invocation, exact-model unload and
+allowlisted settings in the host's fixed document. Leave the source blank for the
+configured routes, or type a cached selector, optionally `ID=MODEL`. Loading uses
+the host's fixed cache and run/serve policy; it never downloads missing weights.
+Load-and-run requires exactly one configured route. Backend/device overrides are
+unavailable in this attached consumer.
+
+Load needs observe and manage_models, plus an advertised configured-load capability
+with fixed host configuration/cache context. Load-and-run additionally checks run
+and private_details before loading. Native run output needs run and private_details;
+unload needs manage_models; settings need manage_settings, private_details and a
+host configuration context. Full profile, source/cache/device inventory, listener
+and acquisition controls remain unavailable. The host remains the policy authority.
 
 Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management

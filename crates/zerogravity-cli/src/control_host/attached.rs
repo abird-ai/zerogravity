@@ -1,10 +1,15 @@
 //! Presentation over an existing authenticated Service; no local execution owner.
 use super::{
     Selection,
-    progress::{self, Stage},
-    work::{self, ActionResult, Cancellation, Completed, Observation, Owner, Request},
+    progress::{self, Observer, Stage},
+    work::{
+        self, ActionResult, Cancellation, Completed, Observation, Owner, Prompt, Request, Response,
+    },
 };
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    sync::{Mutex, atomic::Ordering},
+    time::Duration,
+};
 use zerogravity::{
     Error,
     client::{
@@ -112,6 +117,103 @@ impl Attached {
             }
         }
     }
+    pub fn configured_load_available(&self) -> bool {
+        self.client.grants().manage_models
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|capabilities| {
+                    capabilities.configuration_available
+                        && capabilities
+                            .management_commands
+                            .iter()
+                            .any(|command| command == "load_configured")
+                })
+    }
+    async fn invoke(
+        &self,
+        reference: ModelReference,
+        prompt: Prompt,
+        cancellation: &Cancellation,
+        response: &Mutex<Response>,
+        progress: &Observer,
+    ) -> ActionResult<Completed> {
+        progress::stage(progress, Stage::Generating);
+        if reference.service_id() != self.client.service_id() {
+            return Err(Error::State("Run reference belongs to another Service".into()).into());
+        }
+        let owner = Owner {
+            alias: reference.alias.clone(),
+            registration: reference.registration_id,
+        };
+        let capabilities = self.client.capabilities().await.map_err(failure)?;
+        let QueryResult::ControlSnapshot(snapshot) = self
+            .client
+            .query(Query::ControlSnapshot {})
+            .await
+            .map_err(failure)?
+        else {
+            return Err(Error::State("Original control snapshot unavailable".into()).into());
+        };
+        let output_tokens = snapshot
+            .runtime
+            .scheduler
+            .as_ref()
+            .ok_or_else(|| Error::State("No ready text scheduler".into()))?
+            .output_tokens;
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Run skipped after cancellation request".into(),
+            ));
+        }
+        let mut stream = self
+            .client
+            .run(RunRequest {
+                target: RunTarget::Model { reference },
+                input: prompt.text,
+                chat: prompt.chat,
+                max_tokens: capabilities.run_max_tokens.min(output_tokens),
+                max_result_bytes: capabilities.run_max_result_bytes.min(1024 * 1024),
+            })
+            .await
+            .map_err(failure)?;
+        {
+            let mut output = response
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            output.owner = Some(owner);
+            output.revision = output.revision.wrapping_add(1);
+        }
+        loop {
+            if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+                stream.close();
+                return Ok(Completed::Message(
+                    "Cancellation requested; original terminal outcome was not observed".into(),
+                ));
+            }
+            tokio::select! {
+                next = stream.next() => match next.map_err(failure)? {
+                    Some(ControlRunEvent::Text(text)) => response.lock().unwrap_or_else(std::sync::PoisonError::into_inner).append(&text),
+                    Some(ControlRunEvent::Done(result)) => {
+                        let mut output = response.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        output.done(&result.text);
+                        output.usage = Some(work::Usage { prompt_tokens: result.usage.prompt_tokens, completion_tokens: result.usage.completion_tokens, finish_reason: result.finish_reason });
+                        return Ok(Completed::Message("Request completed".into()));
+                    }
+                    None => return Err(Error::State("Original run ended without an observed terminal outcome".into()).into()),
+                },
+                _ = async {
+                    loop {
+                        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) { break; }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                } => {
+                    stream.close();
+                    return Ok(Completed::Message("Cancellation requested; original terminal outcome was not observed".into()));
+                },
+            }
+        }
+    }
     pub(super) fn perform(
         &self,
         selection: &Selection,
@@ -124,55 +226,39 @@ impl Attached {
                 return Ok(Completed::Message("Stopped before request admission".into()));
             }
             match request {
-                Request::Invoke { owner, prompt } => {
-                    progress::stage(progress, Stage::Generating);
-                    let reference = self.model(&owner).await?;
-                    let capabilities = self.client.capabilities().await.map_err(failure)?;
-                    let QueryResult::ControlSnapshot(snapshot) = self.client.query(Query::ControlSnapshot {}).await.map_err(failure)? else {
-                        return Err(Error::State("Original control snapshot unavailable".into()).into());
-                    };
-                    let output_tokens = snapshot.runtime.scheduler.as_ref().ok_or_else(|| Error::State("No ready text scheduler".into()))?.output_tokens;
-                    if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
-                        return Ok(Completed::Message("Stopped before request admission".into()));
-                    }
-                    let mut stream = self.client.run(RunRequest {
-                        target: RunTarget::Model { reference }, input: prompt.text, chat: prompt.chat,
-                        max_tokens: capabilities.run_max_tokens.min(output_tokens),
-                        max_result_bytes: capabilities.run_max_result_bytes.min(1024 * 1024),
-                    }).await.map_err(failure)?;
+                Request::Load {source,prompt,execution} => {
+                    let grants = self.client.grants();
+                    if execution != super::execution::Execution::default()
+                        || !self.configured_load_available()
+                        || (prompt.is_some() && !(grants.run && grants.private_details))
                     {
-                        let mut output = response.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        output.owner = Some(owner);
-                        output.revision = output.revision.wrapping_add(1);
+                        return Err(Error::Unsupported("Host-policy loading is unavailable to this request".into()).into());
                     }
-                    loop {
-                        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
-                            stream.close();
-                            return Ok(Completed::Message("Cancellation requested; original terminal outcome was not observed".into()));
-                        }
-                        tokio::select! {
-                            next = stream.next() => match next.map_err(failure)? {
-                                Some(ControlRunEvent::Text(text)) => response.lock().unwrap_or_else(std::sync::PoisonError::into_inner).append(&text),
-                                Some(ControlRunEvent::Done(result)) => {
-                                    let mut output = response.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    output.done(&result.text);
-                                    #[cfg(feature = "web")]
-                                    { output.usage = Some(work::Usage { prompt_tokens: result.usage.prompt_tokens, completion_tokens: result.usage.completion_tokens, finish_reason: result.finish_reason }); }
-                                    return Ok(Completed::Message("Request completed".into()));
-                                }
-                                None => return Err(Error::State("Original run ended without an observed terminal outcome".into()).into()),
-                            },
-                            _ = async {
-                                loop {
-                                    if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) { break; }
-                                    tokio::time::sleep(Duration::from_millis(100)).await;
-                                }
-                            } => {
-                                stream.close();
-                                return Ok(Completed::Message("Cancellation requested; original terminal outcome was not observed".into()));
-                            },
-                        }
+                    progress::stage(progress, Stage::Loading);
+                    let id = self.management(ManagementCommand::LoadConfigured {
+                        source:(!source.trim().is_empty()).then_some(source),
+                        require_single:prompt.is_some(),
+                    }).await?;
+                    let Some(outcome) = self.outcome(id, Some(cancellation.flag().as_ref()), Some(cancellation.observer_stop())).await? else {
+                        return Ok(Completed::Message("Detached; accepted loading remains with the original Service".into()));
+                    };
+                    let ManagementOutcome::Models(mut models) = outcome else {
+                        return Err(Error::State("Unexpected configured load outcome".into()).into());
+                    };
+                    let Some(prompt) = prompt else {
+                        return Ok(Completed::Message("Model route set loaded with host policy".into()));
+                    };
+                    if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+                        return Ok(Completed::Message("Model route set loaded; run skipped after cancellation request".into()));
                     }
+                    if models.len() != 1 {
+                        return Err(Error::State("Original load did not identify exactly one run target".into()).into());
+                    }
+                    self.invoke(models.pop().expect("one exact load reference"),prompt,cancellation,response,progress).await
+                }
+                Request::Invoke { owner, prompt } => {
+                    let reference = self.model(&owner).await?;
+                    self.invoke(reference,prompt,cancellation,response,progress).await
                 }
                 Request::Unload(owner) => {
                     progress::stage(progress, Stage::Retiring);

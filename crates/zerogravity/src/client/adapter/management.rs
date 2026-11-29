@@ -36,6 +36,11 @@ pub enum ManagementCommand {
     LoadModel {
         source: String,
     },
+    LoadConfigured {
+        source: Option<String>,
+        #[serde(default)]
+        require_single: bool,
+    },
     UnloadModel {
         reference: ModelReference,
     },
@@ -89,7 +94,7 @@ impl ManagementCommand {
             "pull" => grants.acquire,
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             "load_acquired" => grants.acquire && grants.manage_models,
-            "load_model" | "unload_model" => grants.manage_models,
+            "load_model" | "load_configured" | "unload_model" => grants.manage_models,
             "read_sources" | "browse_sources" | "replace_sources" => grants.manage_sources,
             "read_settings" | "update_settings" => grants.manage_settings,
             #[cfg(feature = "serve")]
@@ -111,7 +116,9 @@ impl ManagementCommand {
             Self::Pull { .. } => grants.acquire,
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::LoadAcquired { .. } => grants.acquire && grants.manage_models,
-            Self::LoadModel { .. } | Self::UnloadModel { .. } => grants.manage_models,
+            Self::LoadModel { .. } | Self::LoadConfigured { .. } | Self::UnloadModel { .. } => {
+                grants.manage_models
+            }
             Self::ReadSources | Self::ReplaceSources { .. } => grants.manage_sources,
             Self::BrowseSources { query } => {
                 grants.manage_sources && (!query.online || grants.online_sources)
@@ -482,6 +489,41 @@ impl AdapterClient {
                     return Err(self.invalid_management("model loading requires existing local or cached bytes; acquisition is explicit"));
                 }
                 self.accept_task_operation(self.client.load(source).start())
+            }
+            ManagementCommand::LoadConfigured {
+                source,
+                require_single,
+            } => {
+                let source = source.filter(|source| !source.trim().is_empty());
+                if let Some(source) = &source {
+                    self.management_text(source, false)?;
+                    crate::client::native_load::configured_route(source.trim())
+                        .map_err(|error| self.error(error.into(), None))?;
+                }
+                let target = self.configuration_target()?;
+                let cache_root = self.management.cache_root.clone().ok_or_else(|| {
+                    self.invalid_management("host has not configured a management cache")
+                })?;
+                if !cache_root.is_absolute() {
+                    return Err(self.invalid_management("explicit cache root must be absolute"));
+                }
+                if !crate::client::native_load::CONFIGURED_LOADING_COMPILED {
+                    return Err(self.error(
+                        ServiceError::new(
+                            400,
+                            "backend_not_compiled",
+                            "canonical configured loading is not compiled",
+                        )
+                        .into(),
+                        None,
+                    ));
+                }
+                self.accept_task_operation(self.client.load_configured_routes(
+                    target,
+                    cache_root,
+                    source,
+                    require_single,
+                ))
             }
             ManagementCommand::UnloadModel { reference } => {
                 self.management_text(&reference.alias, false)?;
@@ -872,6 +914,133 @@ mod tests {
             },
         )
     }
+    #[test]
+    fn configured_loading_requires_model_grant_fixed_roots_and_cached_selectors_before_dispatch() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, mut context) = context();
+        context.cache_root = Some(root.join("host-cache"));
+        let command = || Command::Management {
+            command: ManagementCommand::LoadConfigured {
+                source: None,
+                require_single: false,
+            },
+        };
+        let denied = client
+            .restricted(Grants::default())
+            .with_management(context.clone());
+        assert_eq!(denied.command(command()).unwrap_err().status, 403);
+        let grants = Grants {
+            manage_models: true,
+            ..Default::default()
+        };
+        let no_context = client.restricted(grants);
+        assert!(no_context.command(command()).is_err());
+        let capability = |adapter: &AdapterClient| {
+            let QueryResult::Capabilities(capabilities) =
+                adapter.query(Query::Capabilities).unwrap()
+            else {
+                panic!("capabilities result")
+            };
+            capabilities
+                .management_commands
+                .iter()
+                .any(|kind| kind == "load_configured")
+        };
+        assert!(!capability(&denied));
+        assert!(!capability(&no_context));
+        let no_cache = client
+            .restricted(grants)
+            .with_management(ManagementContext {
+                configuration: context.configuration.clone(),
+                cache_root: None,
+            });
+        assert!(!capability(&no_cache));
+        assert!(no_cache.command(command()).is_err());
+        let adapter = client.restricted(grants).with_management(context.clone());
+        assert_eq!(
+            capability(&adapter),
+            crate::client::native_load::CONFIGURED_LOADING_COMPILED
+        );
+        for source in [
+            "/private/model.gguf",
+            "alias=../model.gguf",
+            "https://example.invalid/model",
+        ] {
+            let error = adapter
+                .command(Command::Management {
+                    command: ManagementCommand::LoadConfigured {
+                        source: Some(source.into()),
+                        require_single: false,
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(error.status, 403);
+            assert_eq!(error.code.as_ref(), "configured_source_denied");
+        }
+        let relative = client
+            .restricted(grants)
+            .with_management(ManagementContext {
+                cache_root: Some("relative-cache".into()),
+                ..context
+            });
+        assert!(!capability(&relative));
+        assert!(relative.command(command()).is_err());
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(!root.exists());
+        assert_eq!(client.runtime().status().loaded_models, 0);
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    fn configured_quick_run_refuses_multiple_routes_before_source_or_cache_io() {
+        if !crate::client::native_load::CONFIGURED_LOADING_COMPILED {
+            return;
+        }
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, mut context) = context();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("config.yaml"),
+            "schema: zerogravity.pipeline.v2\nmodel:\n  - {id: first, target: qwen3.5-0.8b, source: ./absent-first.gguf}\n  - {id: second, target: qwen3.5-0.8b, source: ./absent-second.gguf}\n"
+        ).unwrap();
+        let cache_root = root.join("host-cache");
+        context.cache_root = Some(cache_root.clone());
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                manage_models: true,
+                ..Default::default()
+            })
+            .with_management(context);
+        let id = accepted(
+            &adapter,
+            ManagementCommand::LoadConfigured {
+                source: Some(" ".into()),
+                require_single: true,
+            },
+        );
+        let TaskOperationState::Failed(error) = terminal(&adapter, id) else {
+            panic!("multi-route quick run did not refuse")
+        };
+        assert_eq!(error.code.as_ref(), "single_route_required");
+        assert_eq!(client.runtime().status().loaded_models, 0);
+        assert!(!cache_root.exists());
+        service.shutdown_blocking().unwrap();
+        assert!(matches!(
+            terminal(&adapter, id),
+            TaskOperationState::Failed(_)
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn original_settings_and_source_outcomes_preserve_staleness_and_redaction() {
         let service = crate::Service::embedded_blocking().unwrap();

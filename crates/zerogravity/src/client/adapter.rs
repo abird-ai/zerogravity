@@ -902,6 +902,7 @@ impl AdapterClient {
                     #[cfg(all(feature = "acquisition", target_os = "linux"))]
                     "load_acquired",
                     "load_model",
+                    "load_configured",
                     "unload_model",
                     "read_sources",
                     "browse_sources",
@@ -923,6 +924,16 @@ impl AdapterClient {
                 ]
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
+                .filter(|kind| {
+                    *kind != "load_configured"
+                        || (crate::client::native_load::CONFIGURED_LOADING_COMPILED
+                            && self.management.configuration.is_some()
+                            && self
+                                .management
+                                .cache_root
+                                .as_ref()
+                                .is_some_and(|root| root.is_absolute()))
+                })
                 .map(str::to_owned)
                 .collect(),
                 management_max_page: management::MAX_MANAGEMENT_PAGE,

@@ -76,7 +76,7 @@ enum Load {
         )),
         allow(dead_code, reason = "no canonical resident route compiled")
     )]
-    Declared(Vec<ModelInstance>, TextConfig),
+    Declared(Vec<ModelInstance>, TextConfig, Option<std::path::PathBuf>),
     #[cfg(all(
         feature = "model-qwen35",
         feature = "text",
@@ -89,7 +89,7 @@ enum Load {
 impl Plan {
     pub(crate) fn aliases(&self) -> Vec<String> {
         match &self.load {
-            Load::Declared(models, _) => models.iter().map(|model| model.id.clone()).collect(),
+            Load::Declared(models, _, _) => models.iter().map(|model| model.id.clone()).collect(),
             #[cfg(all(
                 feature = "model-qwen35",
                 feature = "text",
@@ -103,9 +103,11 @@ impl Plan {
 
     pub fn load(self, control: ControlPlane<'_>) -> Result<(), ServiceError> {
         match self.load {
-            Load::Declared(models, config) => {
-                control.load_declared(&models, crate::models::TextLoadPolicy::Cpu(config), None)
-            }
+            Load::Declared(models, config, cache_root) => control.load_declared(
+                &models,
+                crate::models::TextLoadPolicy::Cpu(config),
+                cache_root.as_deref(),
+            ),
             #[cfg(all(
                 feature = "model-qwen35",
                 feature = "text",
@@ -161,7 +163,26 @@ pub fn prepare(
     cancel: Arc<AtomicBool>,
     observe_route: &dyn Fn(&str),
 ) -> Result<Option<Plan>, ServiceError> {
-    prepare_with_acquisition(
+    prepare_in(
+        request,
+        settings,
+        pending_override,
+        cancel,
+        observe_route,
+        None,
+    )
+}
+
+/// Prepare existing bytes within the caller's fixed cache namespace.
+pub fn prepare_in(
+    request: Request,
+    settings: ServeDoc,
+    pending_override: Option<Option<usize>>,
+    cancel: Arc<AtomicBool>,
+    observe_route: &dyn Fn(&str),
+    cache_root: Option<&std::path::Path>,
+) -> Result<Option<Plan>, ServiceError> {
+    prepare_with_acquisition_in(
         request,
         settings,
         pending_override,
@@ -171,6 +192,7 @@ pub fn prepare(
             acquire: None,
         },
         observe_route,
+        cache_root,
     )
 }
 
@@ -180,6 +202,24 @@ pub fn prepare_with_acquisition(
     pending_override: Option<Option<usize>>,
     acquisition: Acquisition,
     observe_route: &dyn Fn(&str),
+) -> Result<Option<Plan>, ServiceError> {
+    prepare_with_acquisition_in(
+        request,
+        settings,
+        pending_override,
+        acquisition,
+        observe_route,
+        None,
+    )
+}
+
+fn prepare_with_acquisition_in(
+    request: Request,
+    settings: ServeDoc,
+    pending_override: Option<Option<usize>>,
+    acquisition: Acquisition,
+    observe_route: &dyn Fn(&str),
+    cache_root: Option<&std::path::Path>,
 ) -> Result<Option<Plan>, ServiceError> {
     let pending = pending_override.unwrap_or(settings.max_pending_requests);
     let active = settings.active_per_worker.unwrap_or(DEFAULT_ACTIVE);
@@ -222,6 +262,7 @@ pub fn prepare_with_acquisition(
             active,
             acquisition,
             observe_route,
+            cache_root,
         )
     }
     #[cfg(not(all(
@@ -231,7 +272,14 @@ pub fn prepare_with_acquisition(
         target_os = "linux"
     )))]
     {
-        let _ = (request, settings, pending, active, observe_route);
+        let _ = (
+            request,
+            settings,
+            pending,
+            active,
+            observe_route,
+            cache_root,
+        );
         Err(ServiceError::new(
             400,
             "backend_not_compiled",
@@ -325,6 +373,7 @@ fn prepare_routes(
     active: usize,
     acquisition: Acquisition,
     observe_route: &dyn Fn(&str),
+    cache_root: Option<&std::path::Path>,
 ) -> Result<Option<Plan>, ServiceError> {
     use crate::run_policy::Backend;
     // Resolve all declarations cold. A missing source is not permission to
@@ -353,7 +402,7 @@ fn prepare_routes(
                 "local serving source cannot carry a cache snapshot pin",
             ));
         }
-        let original_digest = match source::select_model(model).map_err(core)? {
+        let original_digest = match source::select_model_in(model, cache_root).map_err(core)? {
             source::Selection::Local => None,
             source::Selection::Missing(selected) => {
                 let digest = selected.expected_snapshot().map_err(core)?.to_owned();
@@ -473,7 +522,7 @@ fn prepare_routes(
                 ));
             }
             let root = crate::cache::paths::resolve_root(
-                None,
+                cache_root,
                 std::env::var_os("XDG_CACHE_HOME").as_deref(),
                 std::env::var_os("HOME").as_deref(),
             )
@@ -568,7 +617,8 @@ fn prepare_routes(
         )));
     }
     for model in &mut request.graph.models {
-        model.target = crate::prepare::gguf_target(model, request.task.context).map_err(core)?;
+        model.target = crate::prepare::gguf_target_in(model, request.task.context, cache_root)
+            .map_err(core)?;
     }
     let config = crate::runtime::TextConfig {
         workers,
@@ -580,7 +630,11 @@ fn prepare_routes(
     };
     Ok(Some(Plan {
         limits: limits(workers * active, pending),
-        load: Load::Declared(request.graph.models, config),
+        load: Load::Declared(
+            request.graph.models,
+            config,
+            cache_root.map(std::path::Path::to_path_buf),
+        ),
     }))
 }
 

@@ -880,3 +880,273 @@ fn learned_attached_web_preserves_original_registration_output_and_retirement() 
         exercise.unwrap();
     });
 }
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "model-qwen35"
+))]
+#[path = "support/cache_fixture.rs"]
+mod cache_fixture;
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "model-qwen35"
+))]
+#[test]
+#[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
+fn learned_configured_web_load_uses_host_policy_cache_and_exact_returned_owner() {
+    use zerogravity::{
+        Service,
+        client::{
+            ConfigurationTarget,
+            adapter::{Grants, ManagementContext},
+        },
+        native::{Endpoint, Server},
+    };
+    const INFERENCE: Duration = Duration::from_secs(180);
+    const PROMPT: &str = "Continue: 1, 2, 3,";
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models/qwen35-0.8b");
+    assert!(
+        original.join("model.gguf").is_file(),
+        "existing authorized GGUF required"
+    );
+    let (store, memory) = cache_fixture::cache_store(&fixture.root);
+    let digest = cache_fixture::commit_snapshot(
+        &original,
+        &store,
+        &memory,
+        zerogravity::cache::ManifestSource::new("huggingface", "fixture/attached-configured", "v1")
+            .unwrap(),
+        &[],
+        None,
+    );
+    let alias = format!(
+        "host-{}",
+        fixture.root.file_name().unwrap().to_str().unwrap()
+    );
+    store.set_by_name_alias(&alias, &digest, false).unwrap();
+    drop(store);
+    drop(memory);
+    let cache_root = fixture.root.join("cache/abird/zerogravity/models");
+    assert_ne!(
+        cache_root,
+        zerogravity::cache::paths::resolve_root(
+            None,
+            std::env::var_os("XDG_CACHE_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
+        .unwrap()
+    );
+    // Host configuration and cache differ from both the browser and process defaults.
+    let policy = "run:\n  backend: cpu\n  device: [cpu:0]\n  headroom: '0'\n  task: {context: 64, max_tokens: 2}\nserve:\n  workers: 1\n  active_per_worker: 1\n  max_pending_requests: 4\n  host_mib: 8192\n";
+    let configured = format!(
+        "schema: zerogravity.pipeline.v2\nmodel:\n  - id: configured\n    target: qwen3.5-0.8b\n    source: by-name:{alias}\n{policy}"
+    );
+    let multiple = format!(
+        "schema: zerogravity.pipeline.v2\nmodel:\n  - id: first\n    target: qwen3.5-0.8b\n    source: by-name:{alias}\n  - id: second\n    target: qwen3.5-0.8b\n    source: by-name:{alias}\n{policy}"
+    );
+    std::fs::write(&fixture.config, multiple).unwrap();
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let adapter = client.restricted(Grants {
+            observe: true, manage_models: true, run: true, private_details: true, ..Default::default()
+        }).with_management(ManagementContext {
+            configuration: Some(ConfigurationTarget::new(fixture.config.clone(), false).unwrap()),
+            cache_root: Some(cache_root),
+        });
+        let host = Server::from_adapter(adapter).serve(Endpoint::new(fixture.endpoint.clone()).unwrap()).await.unwrap();
+        let test_fixture = std::sync::Arc::clone(&fixture);
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let initial = browser.snapshot();
+            assert_eq!(initial["capabilities"]["load"], true);
+            assert_eq!(initial["runtime"]["models"], json!([]));
+            let quick_run = json!({"kind":"run_source","source":"","prompt":PROMPT,"chat":false});
+            // Explicit execution changes and browser-local sources cannot acquire authority.
+            let mut overridden = quick_run.clone();
+            overridden["execution"] = json!({"backend":"cpu"});
+            assert_eq!(browser.post(&overridden).status, 403);
+            let mut local = quick_run.clone();
+            local["source"] = json!(test_fixture.config.to_str().unwrap());
+            assert_eq!(browser.post(&local).status, 400);
+            let receipt = browser.post(&quick_run);
+            assert_eq!(receipt.status, 202);
+            let refused = browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE);
+            assert_eq!(refused["state"], "failed", "{refused}");
+            assert_eq!(browser.snapshot()["runtime"]["models"], json!([]));
+            std::fs::write(&test_fixture.config, configured).unwrap();
+            let receipt = browser.post(&quick_run);
+            assert_eq!(receipt.status, 202);
+            let completed = browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE);
+            assert_eq!(completed["state"], "completed", "{completed}");
+            let loaded = test_client.resolve("configured").unwrap();
+            let reference = loaded.reference();
+            let observed = browser.snapshot();
+            assert_eq!(observed["runtime"]["status"]["loaded_owners"], 1);
+            assert_eq!(observed["runtime"]["scheduler"]["context"], 64);
+            assert_eq!(observed["runtime"]["scheduler"]["output"], 2);
+            assert_eq!(observed["runtime"]["scheduler"]["active_limit"], 1);
+            assert_eq!(observed["runtime"]["models"][0]["capabilities"]["snapshot"], digest);
+            assert_eq!(completed["response"]["owner"]["alias"], reference.alias);
+            assert_eq!(completed["response"]["owner"]["registration_id"], reference.registration_id.to_string());
+            let expected = loaded.run(PROMPT).chat(false).max_tokens(2).wait().unwrap();
+            assert_eq!(completed["response"]["text"], expected.text());
+            assert_eq!(completed["response"]["usage"]["prompt_tokens"], expected.usage().prompt_tokens);
+            assert_eq!(completed["response"]["usage"]["completion_tokens"], expected.usage().completion_tokens);
+            assert_eq!(completed["response"]["usage"]["finish_reason"], expected.finish_reason);
+            // Repeated load refuses rather than replacing the original owner.
+            let receipt = browser.post(&json!({"kind":"load","source":""}));
+            assert_eq!(receipt.status, 202);
+            assert_eq!(browser.terminal(receipt.json()["id"].as_str().unwrap())["state"], "failed");
+            assert!(test_client.model(reference.clone()).is_ok());
+            web.signal();
+            assert!(test_client.model(reference.clone()).is_ok());
+            test_fixture.local_untouched();
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let unload = json!({"kind":"unload","alias":reference.alias,"registration_id":reference.registration_id.to_string(),"confirm":true});
+            let receipt = browser.post(&unload);
+            assert_eq!(receipt.status, 202);
+            assert_eq!(browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE)["state"], "completed");
+            assert!(test_client.model(reference).is_err());
+            let receipt = browser.post(&json!({"kind":"load","source":format!("picked=by-name:{alias}")}));
+            assert_eq!(receipt.status, 202);
+            assert_eq!(browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE)["state"], "completed");
+            let selected = test_client.resolve("picked").unwrap().reference();
+            assert_eq!(browser.snapshot()["runtime"]["models"][0]["registration_id"], selected.registration_id.to_string());
+            web.signal();
+            assert!(test_client.model(selected.clone()).is_ok());
+            test_client.unload(selected).wait().unwrap();
+            test_fixture.local_untouched();
+            assert_eq!(test_client.inspect().unwrap().runtime.status.loaded_models, 0);
+        }).await;
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(INFERENCE, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(service_cleanup.unwrap().is_ok(), "original Service cleanup failed");
+        exercise.unwrap();
+    });
+}
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "model-qwen35"
+))]
+#[test]
+fn configured_load_permission_does_not_grant_web_run() {
+    use zerogravity::{
+        Service,
+        client::{
+            ConfigurationTarget,
+            adapter::{Grants, ManagementContext},
+        },
+        native::{Endpoint, Server},
+    };
+
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let cache_root = fixture.host.join("unused-cache");
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                manage_models: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                configuration: Some(
+                    ConfigurationTarget::new(fixture.config.clone(), false).unwrap(),
+                ),
+                cache_root: Some(cache_root.clone()),
+            });
+        let host = Server::from_adapter(adapter)
+            .serve(Endpoint::new(fixture.endpoint.clone()).unwrap())
+            .await
+            .unwrap();
+        let test_fixture = std::sync::Arc::clone(&fixture);
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["load"], true);
+            assert_eq!(snapshot["capabilities"]["invoke"], false);
+            assert!(snapshot["action"].is_null());
+            assert!(
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+
+            let refused = browser.post(&json!({
+                "kind": "run_source",
+                "source": "permission-probe",
+                "prompt": "Permission check",
+                "chat": false,
+            }));
+            assert_eq!(refused.status, 403);
+            let snapshot = browser.snapshot();
+            assert!(snapshot["action"].is_null());
+            assert!(snapshot["web_action"].is_null());
+            assert!(
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+            assert_eq!(
+                test_client.inspect().unwrap().runtime.status.loaded_models,
+                0
+            );
+            assert!(!cache_root.exists());
+            test_fixture.local_untouched();
+
+            web.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            assert!(
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .is_empty()
+            );
+            test_fixture.local_untouched();
+        })
+        .await;
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(LIMIT, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(
+            service_cleanup.unwrap().is_ok(),
+            "original Service cleanup failed"
+        );
+        exercise.unwrap();
+    });
+}

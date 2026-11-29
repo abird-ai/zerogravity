@@ -435,15 +435,20 @@ No operation record, collector, Runtime or run store is added.
 
 Explicit Web attachment now consumes this owned boundary with the existing
 browser presentation and action slot: original live model/performance/scheduler
-observations, foreground invocation, exact unload and fixed-host allowlisted
-settings. One process reactor drives the existing synchronous Web/action workers.
+observations, configured/cached-selector load and load-and-run, foreground
+invocation, exact unload and fixed-host allowlisted settings. Configured loading
+captures one host document inside the original supervised Load operation, retains
+its policy and fixed cache namespace, and uses the original planner/loaders. Quick
+run preflights a single route and invokes its exact returned registration. No
+acquisition or per-request backend/device overrides are implied. One process
+reactor drives the existing synchronous Web/action workers.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Configured load/routes, cold inventories, full profile/listener/acquisition controls,
+Cold inventories, full profile/listener/acquisition controls, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

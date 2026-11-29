@@ -46,6 +46,14 @@ pub enum Selection {
 
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub fn select_model(model: &mut crate::pipeline::ModelInstance) -> Result<Selection> {
+    select_model_in(model, None)
+}
+
+/// Select within an explicit host cache namespace when supplied.
+pub fn select_model_in(
+    model: &mut crate::pipeline::ModelInstance,
+    cache_root: Option<&std::path::Path>,
+) -> Result<Selection> {
     use crate::cache::{CacheMetadata, paths};
     let Some(source) = model.source.as_deref() else {
         return Ok(Selection::Local);
@@ -75,7 +83,7 @@ pub fn select_model(model: &mut crate::pipeline::ModelInstance) -> Result<Select
         _ => {}
     }
     let root = paths::resolve_root(
-        None,
+        cache_root,
         std::env::var_os("XDG_CACHE_HOME").as_deref(),
         std::env::var_os("HOME").as_deref(),
     )?;

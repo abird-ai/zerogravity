@@ -427,6 +427,12 @@ pub(super) fn submit(
                 match &request {
                     Request::Invoke { .. }
                         if grants.observe && grants.run && grants.private_details => {}
+                    Request::Load {
+                        prompt, execution, ..
+                    } if grants.observe
+                        && control.configured_load_available()
+                        && *execution == Execution::default()
+                        && (prompt.is_none() || (grants.run && grants.private_details)) => {}
                     Request::Unload(_) if grants.observe && grants.manage_models => {}
                     Request::AttachedSettings { .. }
                         if grants.manage_settings && grants.private_details => {}

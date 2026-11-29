@@ -12,8 +12,16 @@ use std::sync::Arc;
 /// Declared sidecars and exact snapshot selection use the original reader;
 /// actual loading independently validates all source bytes and admission.
 pub fn gguf_target(model: &crate::pipeline::ModelInstance, context: usize) -> Result<String> {
+    gguf_target_in(model, context, None)
+}
+
+pub fn gguf_target_in(
+    model: &crate::pipeline::ModelInstance,
+    context: usize,
+    cache_root: Option<&Path>,
+) -> Result<String> {
     use source::{GgufSource, require_geometry};
-    let geometry = match GgufSource::resolve(model, None)? {
+    let geometry = match GgufSource::resolve(model, cache_root)? {
         GgufSource::Local(source) => source.read_config()?.1,
         #[cfg(all(feature = "cache", target_os = "linux"))]
         GgufSource::Cached(source) => source.geometry()?,

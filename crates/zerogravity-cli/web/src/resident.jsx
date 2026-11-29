@@ -51,7 +51,7 @@ export function QuickRun(props) {
   });
   const empty = () => props.value.runtime.status.phase === "empty";
   return <section class="panel">
-    <div class="panel-title"><h2>Quick run</h2><span class="subtle">{props.value.attached ? "Attached Service" : "Local / cached only"}</span></div>
+    <div class="panel-title"><h2>Quick run</h2><span class="subtle">{props.value.attached ? "Host policy" : "Local / cached only"}</span></div>
     <Show when={empty()} fallback={
       <Show when={chosen()} fallback={<p class="subtle">No ready registration. Wait for the current route transition or retire it first.</p>}>{model =>
         <>
@@ -69,9 +69,9 @@ export function QuickRun(props) {
       <Show when={props.value.capabilities.load !== false} fallback={<p class="subtle">No model owners are loaded on the attached Service. Load models from its native host.</p>}>
       <label for="quick-source" class="field-label">Model source</label>
       <input id="quick-source" value={source()} onInput={event => setSource(event.currentTarget.value)} placeholder="Cached model, sha256:… or ID=MODEL"/>
-      <p class="field-hint">Leave blank to load the selected configuration's routes. No automatic download or arbitrary browser file paths.</p>
+      <p class="field-hint">{props.value.attached ? "Leave blank for the host configuration's routes, or enter an existing cached selector. The host selects execution policy; no automatic download or browser file paths." : "Leave blank to load the selected configuration's routes. No automatic download or arbitrary browser file paths."}</p>
       <div class="form-actions"><button disabled={!props.work.ready() || textBytes(source()) > 4096} onClick={() => props.work.dispatch({kind:"load",source:source()})}>Load model</button></div>
-      <PromptField id="quick-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={textBytes(source()) > 4096} submit={(prompt, chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat})}/>
+      <PromptField id="quick-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={textBytes(source()) > 4096 || props.value.capabilities.invoke === false} submit={(prompt, chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat})}/>
       </Show>
     </Show>
   </section>;

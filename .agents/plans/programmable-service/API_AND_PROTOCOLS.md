@@ -1408,14 +1408,41 @@ missing capability/memory/placement data is not a zero or a fabricated claim.
 
 Attached Web uses its original browser-safe projection, bearer/Origin checks and
 shared Actions/Response slot. Available workflows are loaded-owner observation,
-foreground invoke (run plus private_details), exact unload (manage_models), and
-fixed-host allowlisted settings (manage_settings plus private_details and an
-advertised configuration context). Settings keep the original retained operation
+configured/cached-selector load and load-and-run, foreground invoke (run plus
+private_details), exact unload (manage_models), and fixed-host allowlisted settings
+(manage_settings plus private_details and an advertised configuration context). Settings keep the original retained operation
 ID as their optimistic observation; the UI neither reads local configuration nor
 reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Full profiles, raw replace, source/cache/device
-inventory, loading/routes, listeners and acquisition remain unavailable in this
-bounded attached consumer.
+inventory, listeners and acquisition remain unavailable in this bounded attached
+consumer.
+
+`ManagementCommand::LoadConfigured { source, require_single }` requires
+`manage_models`, a fixed host configuration and an absolute cache root, plus
+compiled canonical loading support. Hosts advertise `load_configured` only when
+these prerequisites hold. `source: null` or blank selects the trusted host document
+routes; explicit text accepts the existing cached/catalog selector grammar with
+optional `ID=MODEL`, refusing local paths and URLs. The request accepts no client
+configuration path, cache root or execution overrides. Raw `LoadModel` retains its
+existing contract.
+
+`Client::load_configured_routes(target, cache_root, source, require_single)` records
+one original supervised Load operation. It requires an empty runtime route set,
+captures one host document snapshot, resolves original run/serve policy, and uses
+the original no-acquisition planner and loaders. The explicit root reaches cold
+selection, GGUF geometry, GPU cache options and final declared loading without
+changing process environment. Existing source binding, payload holds, admission
+and atomic publication remain authoritative. The bounded retained result contains
+exact `Models` references; no alternate runtime or operation store is created.
+
+Attached plain load requires observe plus manage_models and the advertised
+capability. Load-and-run also checks run and private_details before any load
+side effect. It requests `require_single: true`, rejecting multiple configured
+routes before source preparation/publication, then invokes the exact returned
+registration without alias lookup. Per-request backend/device changes refuse;
+this consumer applies host policy. Explicit cancel forwards to the original native
+operation; UI exit detaches accepted load observation and skips a following run.
+A completed load remains with the Service across Web exit/reconnect.
 
 Browser disconnect leaves the shared action worker running. Explicit action cancel
 requests native cancellation. UI shutdown detaches management observers without

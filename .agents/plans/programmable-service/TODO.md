@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Broader TUI/Web data/action parity and UI attach-or-embed, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, loads configured or explicitly cached routes under fixed host policy, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Broader TUI/Web data/action parity and UI attach-or-embed, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -1180,7 +1180,7 @@ Client/ModelHandle parity, collected `.start()`/drainable cancellation, artifact
 transport and broader unlike-feature result metadata remain open. Original backend,
 state, source and resource owners retain their independent lanes and evidence.
 
-### Explicit attached Web consumer — 29 Nov implementation
+### `e56d9333` — Explicit attached Web consumer
 
 - [x] Add `web --connect PATH` over the original owned client, before local
   configuration reads or Service construction. Refuse host-creation policy;
@@ -1251,6 +1251,79 @@ serialized UI attach-or-embed. External-client settings changes currently requir
 manual Config refresh; original stale-write refusal remains authoritative.
 Borrowed handles, collected/drainable cancellation, artifact streams and broader
 unlike-feature result metadata remain separate open consumers.
+
+### Configured load over native attachment — 29 Nov implementation
+
+- [x] Add `LoadConfigured { source, require_single }` over one original supervised
+  Load operation and retained exact `Models` result. Capture the fixed host
+  document once inside that operation; reuse original run/serve resolution,
+  cold planning, admission, source binding, payload holds and atomic publication.
+- [x] Carry the absolute host cache root through cold selection, GGUF geometry,
+  GPU cache options and final declared loading. Preserve existing default-root
+  wrappers and raw `LoadModel`; do not mutate environment or add acquisition.
+- [x] Require model-management grant, configuration/cache context and compiled
+  planner support before advertising `load_configured`. Explicit wire sources
+  accept cached/catalog selectors and optional aliases; host paths/URLs remain
+  trusted document inputs. No client roots or execution overrides cross the wire.
+- [x] Enable attached Web load/load-and-run through the existing Actions slot.
+  Check all run/output grants before load side effects; quick run rejects multiple
+  configured routes before source preparation and uses the exact returned
+  registration. Cancellation forwards to the native operation. UI exit detaches
+  accepted loading and skips a following run; the Service retains loaded owners.
+- [x] Reuse the original authorized-cache fixture helper for an actual attached
+  Web lifecycle with a unique selector and fixed cache root distinct from process
+  and browser defaults. Keep the learned fixture explicitly ignored in the
+  ordinary matrix; no new model weights are authorized.
+
+Focused qualification: strict minimal Web/native/TUI all-target Clippy passed;
+five frontend tests and the locked offline production asset build passed. Seven
+filtered SDK tests passed, including six new source-free contracts. Four actual
+native/Web process tests passed (0.81 s; 45.703 s including build). The new
+manage-models-only host advertises load but refuses load-and-run with HTTP 403
+before native operation, Web receipt, model or cache side effects.
+
+Inspected failed scope: the first SDK filter passed six tests and rejected one
+new fixture at typed YAML parsing. `run.device` requires a sequence; correcting
+that fixture from `cpu:0` to `[cpu:0]` made all seven pass. Production behavior
+was unchanged. The first assembled gate passed its initial feature checks but
+stopped at strict CPU Clippy on an unused test-helper import (151.733 s). The
+first import correction exposed its serve-only caller during the next default
+feature compile (11.267 s). Qualifying that call through the shared helper module
+preserves both feature scopes. All failed scopes remain retained; the complete
+assembled gate was rerun after this correction.
+
+The single existing-source Qwen 0.8B configured-Web lifecycle passed in 130.34 s
+(130.570 s with invocation overhead). It proves multi-route refusal before
+publication, fixed-cache selector/snapshot identity, host context/output/active
+policy, exact returned registration, original ModelHandle output/usage/finish
+parity, occupied-route refusal, Web exit preserving the original owner, explicit
+reconnect/unload and a fresh cached-selector load under the same host policy.
+It joins Web/native/Service cleanup and preserves malformed browser-local config
+and absent browser cache. Unchanged foreground close/drop cancellation evidence
+is reused from `5f17ca79`; this learned fixture does not claim active-load physical
+cancellation qualification. No new weights were acquired.
+
+The required final isolated assembled `scripts/check.sh` gate passed in
+898.264 s: 3,007 Rust test executions passed, zero failed and 126 explicitly
+ignored across 369 suites. Formatting, architecture/dependency and feature
+boundaries, strict Clippy, CPU/minimal/cache/serving/native/MCP/UI matrices,
+portable CPU release, TUI/Web smoke, offline installer, shell/Nix lint and
+qualification-script self-tests all passed. The final scope completed without
+failure or interruption against the frozen source manifest. The existing-source
+fixture remains explicitly ignored in the ordinary matrix and was executed
+separately above. The gate used private mapped user/network isolation through
+`scripts/native-gpu.py`, `CARGO_BUILD_JOBS=8` and `RAYON_NUM_THREADS=4`.
+Focused, failed and final logs: `tmp/ps-m2-configured-load-20261129-6984/`.
+Applicable unchanged engine, scheduler, source/cache, StateRoot, resource,
+collector and receipt evidence is reused. No new backend qualification is claimed.
+
+Next: broader TUI/Web native data/action parity, cold source/cache/device
+inventories, full profiles, listener/acquisition controls and serialized UI
+attach-or-embed. Per-request execution overrides remain separate from fixed host
+policy. External-client settings changes still require manual Config refresh.
+Borrowed handles, collected/drainable cancellation, artifact streams and broader
+unlike-feature result metadata retain their separate consumers. Original backend,
+StateRoot, scheduler, resource, collector and receipt owners remain unchanged.
 
 ## Uncommitted
 

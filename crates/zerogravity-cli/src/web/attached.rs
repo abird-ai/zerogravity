@@ -55,13 +55,14 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
     let settings = grants.manage_settings
         && grants.private_details
         && capabilities.is_some_and(|caps| caps.configuration_available);
+    let load = control.configured_load_available();
     let (action, web_action) = wire::action(&shared.actions);
     let presentation = shared.selection.snapshot();
     Ok(json!({
         "schema":"zerogravity.control.v1","attached":true,"service_id":owner.service_id.to_string(),
         "capabilities":{"serve":false,"cache":false,"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
-            "load":false,"profiles":false,"devices":false,"model_inventory":false},
+            "load":load,"profiles":false,"devices":false,"model_inventory":false},
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},
         "execution_default":"Host policy",
         "runtime":{"status":owner.runtime.status,"models":models,"scheduler":scheduler},
