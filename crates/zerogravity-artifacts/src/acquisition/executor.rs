@@ -656,7 +656,10 @@ impl<'a, T: HttpTransport> RetryReader<'a, T> {
             },
             cancel,
         )
-        .map_err(|_| Error::State("HTTP object request failed".into()))?;
+        .map_err(|error| match error {
+            Error::State(ref message) if message == "acquisition canceled" => error,
+            _ => Error::State("HTTP object request failed".into()),
+        })?;
         super::http::check_cancel(cancel)?;
         super::http::validate_validator(file.validator(), &response)?;
         super::http::validate_response_binding(file.response_binding(), &response)?;

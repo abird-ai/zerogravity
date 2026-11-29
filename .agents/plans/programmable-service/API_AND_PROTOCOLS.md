@@ -67,10 +67,11 @@ Capabilities report actual limits and keep the general command surface
 and ordinary managed outcomes remain process-local; callers discard those references
 across host restarts. Explicit recipe saves, keyed CPU preparation and keyed task activation/deactivation
 advertise their own durable capabilities; retained records do not recreate live references.
-The SDK-hosted MCP transport and bounded adapter inference are implemented.
-Explicit acquisition preview/pull, authorized resources/notifications/HTTP,
-native attachment, broader unsupported program/resource commands and durable
-physical command/epoch reconciliation remain later work.
+The SDK-hosted MCP transport, bounded adapter inference and explicit acquisition
+preview/pull are implemented on the supported native scope described in §7.
+Authorized resources/notifications/HTTP, native attachment, broader unsupported
+program/resource commands and durable physical command/epoch reconciliation remain
+later work.
 
 Task results contain the exact TaskReference and final model registration.
 Usage is explicitly `UsageScope::FinalStage`; request_id identifies the original
@@ -1254,8 +1255,44 @@ ephemeral with the original bounded TTL/count/byte retention; they have no durab
 command-key replay or restart guarantee. Do not blindly resubmit an accepted effect
 after losing its receipt.
 
-Explicit acquisition preview/pull, MCP resources/subscriptions and HTTP remain
-additional consumers. They are not advertised as implemented by this projection.
+With the Linux `acquisition` feature, `ManagementCommand::PreviewPull` and
+`Pull` project the original native acquisition operations. The bounded
+`AcquisitionRequest` selects explicit Hugging Face/GitHub files or an exact
+compiled catalog recipe; other native selection modes remain outside this wire
+subset. Preview permits a floating revision and returns the original resolved
+commit and selected closure. It never grants transfer authority. Offline file
+previews remain explicitly unresolved; exact catalog metadata remains inspectable.
+
+`Pull` requires explicit `consent: true`; file requests require an immutable
+40-hex commit. The caller submits the complete pinned selection independently of
+any preview. Original provider resolution verifies that pin, checks payload holds,
+and performs normal bounded transfer, digest verification and cache publication.
+Catalog pulls retain their exact recipe/expected-snapshot checks. Loading and
+source browsing never trigger acquisition.
+
+The trusted embedder supplies `AcquisitionContext` through `with_acquisition`,
+fixing cache options, transfer/metadata limits, memory and timeout. An optional
+trusted native `HttpTransport` uses the existing transport contract; requests
+cannot supply a transport, endpoint, credential or cache path. The default remains
+the original verified HTTPS transport. Adapter requests and projected metadata
+retain the 256 KiB bound and at most 64 selected files; native closure and resource
+validation remain authoritative and may refuse earlier.
+
+`preview_acquisition` and `acquire` are separate, default-denied grants. Online
+preview also requires `online_sources`. Operation lookup and cancellation require
+the grant matching the original preview or pull. Source repository/file details
+remain subject to `private_details`. `LoadAcquired { observed }` additionally
+requires `manage_models` and recovers the retained original `AcquiredSource` from
+that Service. It passes that value directly to native loading, preserving its
+cache context and the existing `unsupported_cache_context` refusal for a custom
+cache. A digest alone never silently substitutes the default cache.
+
+Preview/pull results use the existing bounded operation registry. Accepted work
+survives adapter disconnection; explicit cancel and Service shutdown use the
+original shared cancellation flag and joined worker. Publication durability,
+retention expiry and native failures remain explicit. There is no new operation
+store, durable replay guarantee or automatic resubmission after a lost receipt.
+MCP resources/subscriptions and HTTP remain separate consumers.
 
 `RunningServer::waiting()` joins peer EOF; `shutdown()` closes and joins only the
 adapter. Drop requests adapter cleanup. Accepted native work remains Service-owned;

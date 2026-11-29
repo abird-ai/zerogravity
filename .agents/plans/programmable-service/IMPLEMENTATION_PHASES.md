@@ -324,8 +324,9 @@ An outward MCP crate is an alternative if dependency size/build isolation justif
 Current optional `mcp` hosting API for the restricted native authoring/control
 surface; `Server::new` is observation-only and `from_adapter` preserves explicit
 grants. The operational M1 continuation now projects supported model/source/
-listener/settings/cache management and bounded Service-owned inference. Explicit
-acquisition, MCP resources/notifications/HTTP and M2 attachment remain separate.
+listener/settings/cache management, bounded Service-owned inference and explicit
+acquisition preview/pull over original Client operations. MCP resources/
+notifications/HTTP and M2 attachment remain separate.
 The hosting API remains:
 
 ```rust

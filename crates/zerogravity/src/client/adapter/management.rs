@@ -18,6 +18,21 @@ pub struct ManagementContext {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum ManagementCommand {
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    PreviewPull {
+        request: AcquisitionRequest,
+        #[serde(default)]
+        offline: bool,
+    },
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    Pull {
+        request: AcquisitionRequest,
+        consent: bool,
+    },
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    LoadAcquired {
+        observed: OperationId,
+    },
     LoadModel {
         source: String,
     },
@@ -68,6 +83,12 @@ pub enum ManagementCommand {
 impl ManagementCommand {
     pub fn kind_allowed(kind: &str, grants: Grants) -> bool {
         match kind {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            "preview_pull" => grants.preview_acquisition,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            "pull" => grants.acquire,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            "load_acquired" => grants.acquire && grants.manage_models,
             "load_model" | "unload_model" => grants.manage_models,
             "read_sources" | "browse_sources" | "replace_sources" => grants.manage_sources,
             "read_settings" | "update_settings" => grants.manage_settings,
@@ -82,6 +103,14 @@ impl ManagementCommand {
     }
     pub fn is_allowed(&self, grants: Grants) -> bool {
         match self {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Self::PreviewPull { offline, .. } => {
+                grants.preview_acquisition && (*offline || grants.online_sources)
+            }
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Self::Pull { .. } => grants.acquire,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Self::LoadAcquired { .. } => grants.acquire && grants.manage_models,
             Self::LoadModel { .. } | Self::UnloadModel { .. } => grants.manage_models,
             Self::ReadSources | Self::ReplaceSources { .. } => grants.manage_sources,
             Self::BrowseSources { query } => {
@@ -201,6 +230,10 @@ pub struct SourceEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum ManagementOutcome {
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    PullPreview(AcquisitionPreview),
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    Acquired(AcquisitionView),
     Done,
     Models(Vec<ModelReference>),
     Listener {
@@ -257,13 +290,13 @@ impl AdapterClient {
         self.management = context;
         self
     }
-    fn invalid_management(&self, message: &'static str) -> ErrorInfo {
+    pub(super) fn invalid_management(&self, message: &'static str) -> ErrorInfo {
         self.error(
             ServiceError::new(400, "invalid_management_request", message).into(),
             None,
         )
     }
-    fn management_text(&self, text: &str, empty: bool) -> Result<()> {
+    pub(super) fn management_text(&self, text: &str, empty: bool) -> Result<()> {
         if (!empty && text.is_empty())
             || text.len() > MAX_MANAGEMENT_TEXT_BYTES
             || text.chars().any(|c| c == '\0')
@@ -274,7 +307,7 @@ impl AdapterClient {
         }
         Ok(())
     }
-    fn bounded_management<T: Serialize>(&self, value: T) -> Result<T> {
+    pub(super) fn bounded_management<T: Serialize>(&self, value: T) -> Result<T> {
         let bytes = serde_json::to_vec(&value)
             .map_err(|_| self.invalid_management("management result cannot be encoded"))?;
         if bytes.len() > MAX_MANAGEMENT_METADATA_BYTES {
@@ -406,7 +439,7 @@ impl AdapterClient {
             .clone()
             .ok_or_else(|| self.invalid_management("host has not configured a management cache"))
     }
-    fn observed_value(
+    pub(super) fn observed_value(
         &self,
         id: OperationId,
     ) -> Result<std::sync::Arc<crate::service::RetainedValue>> {
@@ -427,6 +460,14 @@ impl AdapterClient {
     pub(super) fn management_command(&self, command: ManagementCommand) -> Result<CommandResult> {
         self.require(command.is_allowed(self.grants))?;
         match command {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            ManagementCommand::PreviewPull { request, offline } => {
+                self.preview_acquisition(request, offline)
+            }
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            ManagementCommand::Pull { request, consent } => self.acquire(request, consent),
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            ManagementCommand::LoadAcquired { observed } => self.load_acquired(observed),
             ManagementCommand::LoadModel { source } => {
                 self.management_text(&source, false)?;
                 let selector = crate::run_policy::SourceSelector::parse(&source)
@@ -624,6 +665,10 @@ impl AdapterClient {
     }
     pub(super) fn management_permission(&self, kind: OperationKind) -> Option<bool> {
         Some(match kind {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            OperationKind::PullPreview => self.grants.preview_acquisition,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            OperationKind::Pull => self.grants.acquire,
             OperationKind::Load | OperationKind::Unload | OperationKind::LoadCheck => {
                 self.grants.manage_models
             }
@@ -642,6 +687,14 @@ impl AdapterClient {
         value: &RetainedValue,
     ) -> Result<Option<ManagementOutcome>> {
         let outcome = match value {
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            RetainedValue::PullPreview(preview) => {
+                ManagementOutcome::PullPreview(self.acquisition_preview(preview)?)
+            }
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            RetainedValue::Pulled(source) => {
+                ManagementOutcome::Acquired(self.acquisition_view(source)?)
+            }
             RetainedValue::Done => ManagementOutcome::Done,
             RetainedValue::Models(models) => {
                 if models.len() > MAX_MANAGEMENT_PAGE {

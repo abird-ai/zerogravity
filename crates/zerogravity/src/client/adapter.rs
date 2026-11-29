@@ -48,6 +48,13 @@ pub use management::{
     ModelView, ReclaimView, SettingsChange, SourceBrowseRequest, SourceDefinition, SourceEntry,
     SourceKind,
 };
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+mod acquisition;
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+pub use acquisition::{
+    AcquisitionContext, AcquisitionPreview, AcquisitionProvider, AcquisitionRequest,
+    AcquisitionView, MAX_ACQUISITION_FILES,
+};
 mod inference;
 pub use inference::{
     MAX_RUN_INPUT_BYTES, MAX_RUN_RESULT_BYTES, MAX_RUN_TOKENS, RunOutput, RunRequest, RunTarget,
@@ -78,6 +85,10 @@ pub struct Grants {
     pub manage_listeners: bool,
     #[serde(default)]
     pub maintain_cache: bool,
+    #[serde(default)]
+    pub preview_acquisition: bool,
+    #[serde(default)]
+    pub acquire: bool,
 }
 
 /// No native Client, runtime or execution handle is exposed by this view.
@@ -87,6 +98,8 @@ pub struct AdapterClient {
     grants: Grants,
     command_scope: String,
     management: ManagementContext,
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    acquisition: Option<AcquisitionContext>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -726,6 +739,8 @@ impl AdapterClient {
             grants,
             command_scope,
             management: ManagementContext::default(),
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            acquisition: None,
         }
     }
     pub fn grants(&self) -> Grants {
@@ -842,6 +857,12 @@ impl AdapterClient {
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
                 run_max_tokens: MAX_RUN_TOKENS,
                 management_commands: [
+                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    "preview_pull",
+                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    "pull",
+                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    "load_acquired",
                     "load_model",
                     "unload_model",
                     "read_sources",

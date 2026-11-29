@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management and bounded Service-owned inference; acquisition, resources/notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference and explicit acquisition preview/pull; resources/notifications/HTTP and M2 attachment remain open. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -726,6 +726,58 @@ policy/tiers and new backend/model capabilities remain separate real consumers.
 Only ordinary retained ephemeral results are added; background runs and new
 management commands have no durable command-key/restart/exactly-once guarantee.
 
+### Explicit acquisition preview/pull — 29 Nov implementation
+
+- [x] Project native `Client::preview_pull` and `pull` through bounded owned
+  commands; support explicit HF/GitHub files and compiled exact catalog recipes.
+  Preview remains metadata-only; offline file previews remain unresolved. Pull
+  requires explicit consent and an immutable commit for file selections.
+- [x] Keep `preview_acquisition` and `acquire` default denied; online preview also
+  requires `online_sources`. Check matching grants for operation lookup/cancel;
+  `LoadAcquired` requires acquisition plus model-management authority.
+- [x] Fix cache/options/limits/memory/timeout/transport in trusted host context.
+  Preserve native inventory/closure limits, payload holds, exact provider pins,
+  original control/transfer admission, catalog expected snapshot and verified
+  publication. No request selects credentials, endpoints or filesystem roots.
+- [x] Retain original `AcquiredSource` and cache context for `LoadAcquired`,
+  including native custom-cache refusal. Redact private source metadata; retain
+  original bounded operation outcomes without another store or replay promise.
+- [x] Expose the existing native `HttpTransport` contract to trusted embedding
+  through the pull request; forward all five methods and keep verified HTTPS as
+  the default. Controlled fixtures exercise real native publication, not a second
+  acquisition implementation.
+- [x] Preserve explicit cooperative cancellation at the original artifact reader:
+  initial object-response sanitization had erased canonical cancellation. Keep
+  that exact safe error; redact other transport failures and never reinterpret
+  unrelated failures merely because cancellation raced.
+- [x] Pass all five actual rmcp/native integration scenarios with minimal
+  acquisition+MCP features: metadata-only preview; consent/pin/hold/count/grant
+  refusal; verified three-byte LICENSE publication and exact receipt/cache/source;
+  disconnect/reconnect; private metadata; native custom-cache refusal; explicit
+  cancellation and joined Service shutdown with no publication (5.49 s).
+- [x] Pass the complete final isolated assembled `scripts/check.sh` gate
+  (403.08 s): 2,845 Rust test executions, zero failures and 123 explicit skips
+  across 340 suites. Includes acquisition+MCP strict Clippy and all five actual
+  rmcp integration tests (5.50 s), feature boundaries, portable release CLI,
+  actual TUI/Web, operational logs, installer and script checks. Full log,
+  semantic outcomes and successful joined completion were inspected.
+
+The first focused invocation failed before testing because its temporary log
+folder was not shared across connector shells. The first executed scope passed
+four scenarios and exposed the native cancellation-classification defect above;
+the original canonical-error fixture remains intact and all five pass after the
+production correction. The first assembled gate then exposed a test-only schema
+serialization error when acquisition was disabled. A later combined run failed
+at the resolved-preview assertion; its old panic omitted the native error, and a
+diagnostic rerun passed all five tests. Source inspection found a valid contention
+path: two independent Services share the native 128 MiB transfer pool, while
+metadata resolution reserves 80 MiB and cache transfer about 72 MiB. A test-only
+async guard now serializes these two ownership scenarios, preserving production
+admission, capacity, richer failure diagnostics and every assertion. The final
+complete gate follows both fixture corrections. Unchanged source/model/CPU
+inference and GPU ownership evidence is reused from `f9368ec1` and its foundation predecessors;
+no new model payload, inference capability or performance claim is added.
+
 ## Uncommitted
 
 ### Documentation and prerequisite
@@ -897,10 +949,13 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   listeners, cache maintenance and bounded Service-owned inference through MCP.
   Fixed grants and original owners remain authoritative; acceptance is recorded
   in the completed operational MCP section above.
-- [ ] M1: project explicit acquisition preview/pull and other remaining native
-  management capabilities with their actual consent, payload-hold, source and
-  retention contracts. No new download follows from model load or discovery.
-  Live policy and missing memory/tier capabilities retain their actual consumers.
+- [x] M1: project explicit acquisition preview/pull for bounded HF/GitHub file
+  selections and compiled exact catalog recipes; preserve consent, payload holds,
+  pinned source/cache identity and native retained operations. No download follows
+  from model load or discovery. Acceptance is recorded in the acquisition section.
+- [ ] Project other native acquisition selections when needed; quant/filter/release
+  selections remain native-only. Live policy and missing memory/tier capabilities
+  retain their actual consumers.
 - [ ] M1: add authorized MCP resources and supported notifications/HTTP hosting
   with their actual access/lifetime contracts; stdio needs no HTTP auth framework.
 - [x] M1: advertise the current supported 2026-07-28 core through rmcp; native

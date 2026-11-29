@@ -3,7 +3,7 @@ use crate::{
     Error, Result, Runtime,
     acquisition::{
         self, Provider, PullLimits,
-        http::{HttpOptions, HttpsClient},
+        http::{HttpOptions, HttpTransport, HttpsClient},
     },
     artifacts::{HubSelection, PullMode, transfer_admission},
     cache::{CacheMetadata, CacheOptions, CacheStore, CommitOutcome},
@@ -39,6 +39,8 @@ pub struct PullRequest {
     pub memory_bytes: u64,
     pub timeout: Option<Duration>,
     pub offline: bool,
+    /// Trusted native transport; protocol requests cannot select endpoints or credentials.
+    pub transport: Option<Arc<dyn HttpTransport>>,
 }
 
 /// Metadata-only preview; no credentials, signed URLs, cache leases or transfer authority.
@@ -168,6 +170,7 @@ impl PullRequest {
             memory_bytes: DEFAULT_MEMORY_BYTES,
             timeout: None,
             offline: false,
+            transport: None,
         }
     }
 
@@ -244,7 +247,7 @@ impl PullRequest {
         if self.offline {
             return Ok(PullPreview::UnresolvedOffline);
         }
-        let client = hub_client(
+        let client = self.hub_client(
             selection.provider(),
             self.timeout.or(Some(Duration::from_secs(20))),
         )?;
@@ -315,7 +318,7 @@ impl PullRequest {
                     runtime
                         .artifacts()
                         .hub(HubSelection::Files(&request), limits, None, None)?;
-                let client = hub_client(Provider::HuggingFace, self.timeout)?;
+                let client = self.hub_client(Provider::HuggingFace, self.timeout)?;
                 let admission = transfer_admission(self.memory_bytes)?;
                 let operation = control
                     .begin_download(cancel.clone())?
@@ -363,7 +366,7 @@ impl PullRequest {
                     self.reference.clone(),
                     self.native.clone(),
                 )?;
-                let client = hub_client(selection.provider(), self.timeout)?;
+                let client = self.hub_client(selection.provider(), self.timeout)?;
                 let admission = transfer_admission(self.memory_bytes)?;
                 let operation = control.begin_download(cancel.clone())?;
                 let prepared = match hub.resolve(&client, &admission, cancel, PullMode::Transfer) {
@@ -398,6 +401,13 @@ impl PullRequest {
             receipt: Arc::new(receipt),
             cache: acquired_cache,
         })
+    }
+
+    fn hub_client(&self, provider: Provider, timeout: Option<Duration>) -> Result<SharedTransport> {
+        Ok(SharedTransport(match &self.transport {
+            Some(transport) => Arc::clone(transport),
+            None => Arc::new(hub_client(provider, timeout)?),
+        }))
     }
 
     fn cache_options(&self) -> Result<CacheOptions> {
@@ -441,6 +451,47 @@ impl TryFrom<String> for PullRequest {
     type Error = Error;
     fn try_from(target: String) -> Result<Self> {
         Self::catalog(target)
+    }
+}
+
+struct SharedTransport(Arc<dyn HttpTransport>);
+impl HttpTransport for SharedTransport {
+    fn get(
+        &self,
+        request: &acquisition::http::HttpRequest,
+        cancel: &AtomicBool,
+    ) -> Result<acquisition::http::HttpResponse> {
+        self.0.get(request, cancel)
+    }
+    fn get_target(
+        &self,
+        request: &acquisition::http::HttpRequest,
+        target: &acquisition::http::HttpTarget,
+        cancel: &AtomicBool,
+    ) -> Result<acquisition::http::HttpResponse> {
+        self.0.get_target(request, target, cancel)
+    }
+    fn head_target(
+        &self,
+        request: &acquisition::http::HttpRequest,
+        target: &acquisition::http::HttpTarget,
+        cancel: &AtomicBool,
+    ) -> Result<acquisition::http::HttpResponse> {
+        self.0.head_target(request, target, cancel)
+    }
+    fn get_without_redirects(
+        &self,
+        request: &acquisition::http::HttpRequest,
+        cancel: &AtomicBool,
+    ) -> Result<acquisition::http::HttpResponse> {
+        self.0.get_without_redirects(request, cancel)
+    }
+    fn head(
+        &self,
+        request: &acquisition::http::HttpRequest,
+        cancel: &AtomicBool,
+    ) -> Result<acquisition::http::HttpResponse> {
+        self.0.head(request, cancel)
     }
 }
 

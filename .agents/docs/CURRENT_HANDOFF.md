@@ -1,9 +1,11 @@
 # ZeroGravity current handoff — 29 Nov 2026
 
 Current comprehensive context: [programmable-stack recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), §§0–14 first.
-Copyable continuation: [next-agent prompt](NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md).
-Current implementation checkpoint: `f9368ec1be366cc2453eeadacb6e0005a84786a4`.
-Final validation and exact acceptance scope are in the new comprehensive handoff §0.
+Recovery starting prompt: [29 Nov prompt](NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md).
+Accepted operational base: `f9368ec1be366cc2453eeadacb6e0005a84786a4`.
+Its validation and exact scope are in the comprehensive handoff §0; the subsequent
+acquisition projection and assembled evidence are in the
+[current programmable-service TODO](../plans/programmable-service/TODO.md).
 
 PS-F1/F2/F3 common foundations are accepted on their qualified native scope.
 The initial SDK-hosted MCP at b262daba has been extended with supported native
@@ -13,8 +15,14 @@ collector reservations during shutdown, restricted Local source roots and
 feature-aware schemas. All operations retain original source/resource/runtime
 owners; no new backend or mathematical support follows from this adapter work.
 
-Next PS-M1 work: explicit acquisition preview/pull, then supported resources,
-notifications/HTTP; M2 authenticated native attachment remains independent.
+Explicit acquisition preview/pull now projects native operations with fixed host
+policy, separate grants, explicit pinned-request consent and the original retained
+source/cache receipt. Accepted work survives reconnect; cancellation and joined
+shutdown remain native. `LoadAcquired` preserves the existing custom-cache refusal.
+No new model weights were downloaded. The older prompt's acquisition step is complete.
+
+Next PS-M1 work: authorized resources and supported notifications/HTTP, scoped as
+separate units; M2 authenticated native attachment remains independent.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.
 

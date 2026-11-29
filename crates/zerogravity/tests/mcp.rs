@@ -3,6 +3,10 @@
 
 use std::time::Duration;
 
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[path = "support/mcp_acquisition.rs"]
+mod acquisition;
+
 use rmcp::{
     ClientLifecycleMode, ClientServiceExt, RoleClient,
     model::{CallToolRequestParams, CallToolResult},
@@ -886,6 +890,11 @@ async fn sdk_mcp_management_schema_and_native_configuration_reconnect() {
     let management = schema["$defs"]["ManagementCommand"].to_string();
     assert!(management.contains("read_settings") && management.contains("update_settings"));
     assert!(!management.contains("load_model") && !management.contains("reclaim_cache"));
+    #[cfg(not(feature = "acquisition"))]
+    {
+        let schema_json = serde_json::to_string(schema.as_ref()).unwrap();
+        assert!(!schema_json.contains("preview_pull") && !schema_json.contains("load_acquired"));
+    }
     let denied = call(
         &remote,
         "command",

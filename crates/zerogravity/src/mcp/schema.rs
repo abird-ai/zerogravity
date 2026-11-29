@@ -77,7 +77,9 @@ pub(super) fn command(grants: Grants) -> JsonObject {
     schema
 }
 pub(super) fn has_management(grants: Grants) -> bool {
-    grants.manage_models
+    ((grants.preview_acquisition || grants.acquire)
+        && cfg!(all(feature = "acquisition", target_os = "linux")))
+        || grants.manage_models
         || grants.manage_sources
         || grants.manage_settings
         || (grants.manage_listeners && cfg!(feature = "serve"))
