@@ -670,7 +670,7 @@ native attachment remain with their concrete M1/M2 consumers. No new mathematica
 backend, source, StateRoot or physical resource path is introduced.
 
 
-### Operational MCP and recovered transport/collector boundaries — this implementation commit
+### `f9368ec1` — Operational MCP and recovered transport/collector boundaries
 
 - [x] Recover the precise next live PS-M item after `b262daba`; no interrupted
   implementation bytes existed beyond unrelated preserved workspace changes.

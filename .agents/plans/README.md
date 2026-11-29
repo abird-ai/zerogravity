@@ -13,7 +13,11 @@ Repository naming follows the short canonical vocabulary in
 concept rather than historical qualification shorthand.
 
 Cross-window continuation starts at [the canonical current handoff](../docs/CURRENT_HANDOFF.md).
-The latest [comprehensive takeover through OA-7D](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
+The current [29 Nov programmable-stack recovery handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
+and [next-agent prompt](../docs/NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md) cover
+accepted F1/F2/F3, operational MCP, the recovered boundaries and the complete
+original historical/design map. Read that main body before older prompts.
+The historical [comprehensive takeover through OA-7D](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
 §§0–13 and Appendix F preserve original architecture, chronology, accepted
 work and the recovered OA-7E work. The
 [OA-7E takeover prompt](../docs/NEXT_AGENT_2026-11-27_OA7E.md) is historical;
