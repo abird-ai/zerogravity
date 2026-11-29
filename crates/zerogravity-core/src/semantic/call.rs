@@ -9,6 +9,7 @@ use crate::{
 /// inputs, not a mandatory host upload or a new physical buffer.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct InvocationPorts {
     pub token_ids: bool,
     /// Contiguous absolute text positions, including prior/frontier/capacity.

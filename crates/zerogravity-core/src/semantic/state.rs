@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum StateLayout {
     Vector { elements: usize },
     Kv { slab: usize, capacity: usize },
@@ -55,6 +56,7 @@ impl SourceStateDomain {
 /// committed input, version 1 the invocation's provisional result.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RegionStatePort {
     pub version: StateVersion,
     pub layout: StateLayout,

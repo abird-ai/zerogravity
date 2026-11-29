@@ -1158,21 +1158,44 @@ Implemented routes:
 | `POST /zg/v1/commands` | Existing owned `adapter::Command`; accepted native operations return 202, completed results 200. |
 | `GET /zg/v1/events?after=<service>.<next>` | Original bounded `ObservationPage` SSE, using an explicitly registered native cursor. |
 
-POST bodies are closed `{"context":{"service_id":"…"},"request":{…}}`
-envelopes. Replies are `{"result":<tagged native value>,"error":null}` or
+POST bodies are closed `{"context":{"service_id":"…","grants":{…}},"request":{…}}`
+envelopes. `grants` is optional for raw version-1 compatibility; typed control
+requires advertised `Info.grant_context` and always sends the observed immutable
+grants. A same-Service host with changed grants returns `stale_grant_context`
+before dispatch; explicitly reconnect to adopt its new authority. Replies are `{"result":<tagged native value>,"error":null}` or
 `{"result":null,"error":<ErrorInfo>}`; native error status is preserved.
 `Connection::query`/`command` take the existing typed inputs and return canonical
 owned JSON values. `operation(id)` and `cancel(id)` wrap the existing native query
 and command; they add no operation store or endpoint-specific execution semantics.
 Queries already expose original bounded observation pages and independent cursors.
 
-This is an owned transport primitive. The borrowed high-level `Client`,
-`ModelHandle` and MCP adapter do not yet accept an attached backend.
-No replacement Runtime/Shared owner is constructed. Full typed attached results,
-request-scoped run streams, artifact transfer and process bootstrap remain
-subsequent M2 consumers. No mutation is automatically retried. Disconnect ends
-the request/wait scope; accepted work remains with its original Service, collector,
-receipt, cancellation and bounded retention owners.
+`Connection::query_typed`/`command_typed` return the original owned
+`QueryResult`/`CommandResult`. They use a response-specific schema decoder:
+full-width `u64` and `usize` values require canonical decimal strings; narrow
+integers retain JSON numbers and numeric-looking text remains text. This shares
+the original DTO graph and leaves native serde/persistence and request encoding
+unchanged. Missing locally compiled result variants return
+`unsupported_native_result`; no fallback invents handles or operation terminals.
+
+The asynchronous `client::ControlClient` selects this attached boundary or a
+direct `AdapterClient`. Direct calls keep native values without serialization.
+`ControlClient::from(adapter)` retains fixed host context;
+`ControlClient::connect(&endpoint).await` authenticates and pins the original
+Service and grants. Both provide typed query/command, capabilities, operation,
+cancel, cursor registration and observation-page methods. `ControlError::Native`
+preserves exact `ErrorInfo`; `ControlError::Transport` distinguishes uncertain
+transport/protocol completion. No mutation is automatically retried. Disconnect
+ends the request/wait scope; accepted work remains with its original Service,
+collector, receipt, cancellation and bounded retention owners.
+
+Borrowed `Client::runtime()`, direct `ModelHandle` and foreground run builders keep
+their original owners. No replacement Runtime/Shared is constructed.
+`Client::connect` with foreground handles, request-scoped run/artifact transport
+and process bootstrap remain subsequent consumers. Feature-specific region,
+preparation, checkpoint and authoring result variants still require their local
+DTO features; fully feature-independent result metadata remains open. Minimal
+attachment can decode richer host capability vocabulary without claiming those
+execution capabilities. Raw canonical `Connection` results remain available.
 
 MCP and native transports share the existing schema-driven exact-integer codec and
 stalled-write primitive. Full-width IDs/counters use decimal strings; bounded
@@ -1213,9 +1236,10 @@ strings. `missed` is the original ring gap and requires owner resnapshots; strea
 add neither publication coverage nor an event/replay store. Register before fresh
 snapshots again when recovering coverage after gaps or reconnects.
 
-`ObservationStream::next()` returns canonical owned page JSON. `cursor()` advances
-only after delivery of a complete validated page, including the buffered first
-page. Cancelling a pending `next()` preserves parser progress and that cursor.
+`ObservationStream::next()` returns canonical owned page JSON; `next_page()`
+decodes the original typed `ObservationPage`. An unsupported typed event ends that
+reader without advancing its delivered cursor. `cursor()` advances only after
+delivery of a complete validated page, including the buffered first page. Cancelling a pending `next()` preserves parser progress and that cursor.
 Drop or `close(self)` releases only that caller's socket/body/HTTP driver; there
 is no detached client driver and no cancellation of accepted operations. Reconnect
 is explicit from the last delivered cursor and never resubmits a command.
@@ -1311,7 +1335,7 @@ The host uses the caller's Tokio runtime and advertises only MCP 2026-07-28;
 rmcp owns protocol discovery, version handling and standard newline framing for
 byte streams. The separate `mcp-http` feature adds the private loopback host below.
 
-Current hosting API; always join the original Service after the host finishes:
+Embedded hosting API; the application joins its original Service after the host:
 
 ```rust
 let service = zerogravity::Service::embedded().await?;
@@ -1322,6 +1346,23 @@ let shutdown = service.shutdown().await;
 result?;
 shutdown?;
 ```
+
+Attached hosting reuses the same tools, resources and subscriptions:
+
+```rust
+let control = zerogravity::client::ControlClient::connect(&endpoint).await?;
+zerogravity::mcp::Server::from_control(control).serve_stdio().await?;
+```
+
+`from_control` also accepts a direct owned view. Attached discovery intersects
+local request/result features and fixed grants with the peer's support snapshot;
+fresh capabilities remain an original query. Listener inspection is advertised
+independently of listener-management grants. Native host authorization remains the
+authority for every dispatch. Tool/resource handlers retain an async admission
+lease through response construction; shutdown closes admission and joins complete
+handlers/listeners. Request cancellation drops only its attached exchange. MCP
+maps transport uncertainty to safe `native_transport`/`native_protocol` errors,
+without manufacturing an accepted operation or retrying a mutation.
 
 Current tools are `capabilities` (empty arguments), `query` (tagged native
 `adapter::Query`) and `command` (tagged native `adapter::Command`). Their schemas

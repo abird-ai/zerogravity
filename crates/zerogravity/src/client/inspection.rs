@@ -44,6 +44,7 @@ impl ProgramQuery {
 
 /// Scalar geometry and original topology only. Equality grants no binding rights.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramPage {
     pub revision: RevisionRef,
     pub node_count: usize,
@@ -56,6 +57,7 @@ pub struct ProgramPage {
     pub next_after: Option<usize>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramNode {
     pub index: usize,
     pub name: String,
@@ -66,6 +68,7 @@ pub struct ProgramNode {
     pub operation: ProgramOperation,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramPort {
     pub value: ValueId,
     pub shape: ValueShape,
@@ -75,6 +78,7 @@ pub struct ProgramPort {
 /// and operation kind while explicitly reporting unavailable detailed metadata.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ProgramOperation {
     SourceTemplate {
         operator: SourceOperatorKind,
@@ -102,6 +106,7 @@ pub enum ProgramOperation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ProgramOperationKind {
     SourceOperator,
     TextMoe,
@@ -142,6 +147,7 @@ pub enum ProgramOperationKind {
 }
 /// Original logical tensor key, never a filesystem path or learned payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramMatrix {
     pub ordinal: usize,
     pub name: String,
@@ -152,6 +158,7 @@ pub struct ProgramMatrix {
     pub rows: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramParameter {
     pub ordinal: usize,
     pub name: String,
@@ -165,6 +172,7 @@ pub struct ProgramParameter {
 /// inputs, outputs, state inputs, state outputs, producer observations.
 /// Canonical region derivation is cold work proportional to the original plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramRegionInspection {
     /// Exact model or mapping revision requested.
     pub revision: RevisionRef,
@@ -184,6 +192,7 @@ pub struct ProgramRegionInspection {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum RegionPortView {
     Input(RegionPort),
     Output(RegionPort),

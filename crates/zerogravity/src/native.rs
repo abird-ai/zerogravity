@@ -1,10 +1,10 @@
 //! Authenticated local control attachment over the original owned adapter contracts.
 //!
-//! A Connection is a transport view: typed requests and canonical JSON results.
-//! Full-width result integers are decimal strings, as in the MCP projection.
-//! It creates no Runtime, run store, or implicit Service. Direct borrowed Client
-//! handles remain direct; attached high-level handles are a separate consumer.
-use crate::client::adapter::{AdapterClient, ErrorInfo, Query, QueryResult};
+//! Connection accepts native requests and returns canonical JSON or typed owned
+//! results. Full-width wire integers are decimal strings, as in MCP. The owned
+//! ControlClient shares direct/attached dispatch without a Runtime or run store.
+//! Direct borrowed Client handles and foreground runs keep their native owners.
+use crate::client::adapter::{AdapterClient, ErrorInfo, Grants, Query, QueryResult};
 use serde::{Deserialize, Serialize};
 use std::{fmt, io, time::Duration};
 
@@ -83,6 +83,9 @@ pub struct Info {
     /// Absent on older version-1 control hosts; connecting never implies SSE support.
     #[serde(default)]
     pub events: Option<EventLimits>,
+    /// Typed attached control pins these grants on every request.
+    #[serde(default)]
+    pub grant_context: bool,
 }
 impl Info {
     fn new(adapter: &AdapterClient) -> Result<Self, Error> {
@@ -101,6 +104,7 @@ impl Info {
                 .map_err(|_| Error::Protocol("invalid_native_capabilities"))?,
             limits: Limits::default(),
             events: Some(EventLimits::default()),
+            grant_context: true,
         })
     }
 }
@@ -109,6 +113,8 @@ impl Info {
 #[serde(deny_unknown_fields)]
 struct Context {
     service_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    grants: Option<Grants>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

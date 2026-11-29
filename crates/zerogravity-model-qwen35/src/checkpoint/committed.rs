@@ -21,6 +21,7 @@ const MAX_PAYLOAD_BYTES: u64 = MAX_QWEN_STATE_BYTES as u64 + 16 * 1024 * 1024;
 /// Descriptive data, never authority to import or publish state.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CommittedCheckpointCompatibility {
     pub format_version: u32,
     pub numerical_profile: String,
@@ -33,6 +34,7 @@ pub struct CommittedCheckpointCompatibility {
 /// state independently before its original authority publishes a replacement.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct CommittedCheckpointMetadata {
     pub compatibility: CommittedCheckpointCompatibility,
     pub position: u64,

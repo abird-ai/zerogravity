@@ -65,12 +65,14 @@ pub struct TaskReference {
     pub revision: RevisionRef,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskStageSnapshot {
     pub id: String,
     pub model: ModelReference,
 }
 /// Bounded public preparation facts, without raw source paths or inputs.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskSnapshot {
     pub reference: TaskReference,
     pub name: String,
@@ -90,6 +92,7 @@ pub struct TaskBindingReference {
 /// no binding snapshot grants model or compute admission.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskBindingSnapshot {
     pub reference: TaskBindingReference,
     pub task: Option<TaskReference>,

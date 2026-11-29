@@ -1,7 +1,10 @@
 //! Schemas reuse the native request DTOs; only exact integer representation differs.
+use crate::client::adapter::{
+    Capabilities, DefinitionDomain, DurableCommand, Grants, ManagementCommand, PreparationKind,
+    ResourceOperation,
+};
 #[cfg(test)]
 use crate::client::adapter::{Command, Query};
-use crate::client::adapter::{Grants, ManagementCommand};
 use serde_json::{Map, Value};
 
 #[cfg(test)]
@@ -10,46 +13,65 @@ use crate::wire::{command_native, query_native};
 pub(super) use crate::wire::{decode_command, decode_query, encode, fits};
 type JsonObject = Map<String, Value>;
 
+#[cfg(test)]
 pub(super) fn query(grants: Grants) -> JsonObject {
+    query_for(grants, None)
+}
+pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonObject {
     scoped(query_native(), |kind| {
-        kind == "capabilities"
-            || (grants.observe
-                && (grants.private_details
-                    || !matches!(
-                        kind,
-                        "model_nodes"
-                            | "model_region"
-                            | "mapping_region"
-                            | "checkpoint"
-                            | "checkpoints"
-                            | "saved_recipe"
-                            | "saved_record"
-                            | "saved_model_recipe"
-                            | "saved_mapping_recipe"
-                            | "draft"
-                            | "revision"
-                    )))
+        query_supported(kind, remote)
+            && (kind == "capabilities"
+                || (grants.observe
+                    && (grants.private_details
+                        || !matches!(
+                            kind,
+                            "model_nodes"
+                                | "model_region"
+                                | "mapping_region"
+                                | "checkpoint"
+                                | "checkpoints"
+                                | "saved_recipe"
+                                | "saved_record"
+                                | "saved_model_recipe"
+                                | "saved_mapping_recipe"
+                                | "draft"
+                                | "revision"
+                        ))))
     })
 }
+#[cfg(test)]
 pub(super) fn command(grants: Grants) -> JsonObject {
-    let mut schema = scoped(command_native(), |kind| match kind {
-        "run" => grants.run,
-        "management" => has_management(grants),
-        "activate_task"
-        | "deactivate_task"
-        | "activate_task_keyed"
-        | "deactivate_task_keyed"
-        | "reconcile_activation" => grants.activate,
-        "cancel_operation" => {
-            grants.prepare || grants.activate || grants.run || has_management(grants)
-        }
-        "prepare_mapping"
-        | "prepare_mapping_keyed"
-        | "reconcile_preparation"
-        | "forget_region"
-        | "prepare_task"
-        | "forget_task" => grants.prepare,
-        _ => grants.author,
+    command_for(grants, None)
+}
+pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> JsonObject {
+    let mut schema = scoped(command_native(), |kind| {
+        command_supported(kind, remote)
+            && match kind {
+                "run" => grants.run,
+                "management" => {
+                    has_management(grants)
+                        && remote.is_none_or(|caps| {
+                            caps.management_commands
+                                .iter()
+                                .any(|kind| ManagementCommand::kind_allowed(kind, grants))
+                        })
+                }
+                "activate_task"
+                | "deactivate_task"
+                | "activate_task_keyed"
+                | "deactivate_task_keyed"
+                | "reconcile_activation" => grants.activate,
+                "cancel_operation" => {
+                    grants.prepare || grants.activate || grants.run || has_management(grants)
+                }
+                "prepare_mapping"
+                | "prepare_mapping_keyed"
+                | "reconcile_preparation"
+                | "forget_region"
+                | "prepare_task"
+                | "forget_task" => grants.prepare,
+                _ => grants.author,
+            }
     });
     if let Some(definition) = schema
         .get_mut("$defs")
@@ -58,7 +80,14 @@ pub(super) fn command(grants: Grants) -> JsonObject {
         for keyword in ["oneOf", "anyOf"] {
             if let Some(variants) = definition.get_mut(keyword).and_then(Value::as_array_mut) {
                 variants.retain(|variant| {
-                    kind(variant).is_some_and(|kind| ManagementCommand::kind_allowed(kind, grants))
+                    kind(variant).is_some_and(|kind| {
+                        ManagementCommand::kind_allowed(kind, grants)
+                            && remote.is_none_or(|caps| {
+                                caps.management_commands
+                                    .iter()
+                                    .any(|command| command == kind)
+                            })
+                    })
                 });
                 if variants.is_empty() {
                     *definition = Value::Bool(false);
@@ -77,6 +106,96 @@ pub(super) fn has_management(grants: Grants) -> bool {
         || grants.manage_settings
         || (grants.manage_listeners && cfg!(feature = "serve"))
         || (grants.maintain_cache && cfg!(all(feature = "cache", target_os = "linux")))
+}
+
+// Attached discovery intersects the peer's pinned support with local DTOs/grants.
+pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
+    let Some(caps) = remote else { return true };
+    let domain = |value| caps.definition_domains.contains(&value);
+    let preparation = |value| caps.preparation_kinds.contains(&value);
+    match kind {
+        "model_nodes" | "model_region" => {
+            domain(DefinitionDomain::ImportedModel) && caps.program_inspection.is_some()
+        }
+        "mapping_region" => domain(DefinitionDomain::Mapping) && caps.program_inspection.is_some(),
+        "model_draft" | "model_revision" | "model_validation" | "model_revisions" => {
+            domain(DefinitionDomain::ImportedModel)
+        }
+        "mapping_draft" | "mapping_revision" | "mapping_validation" | "mapping_revisions" => {
+            domain(DefinitionDomain::Mapping)
+        }
+        "region" | "regions" | "preparation" | "preparation_command" | "preparations" => {
+            preparation(PreparationKind::MappingRegion)
+        }
+        "region_resource_estimate" => {
+            preparation(PreparationKind::MappingRegion)
+                && caps
+                    .resource_operations
+                    .contains(&ResourceOperation::EstimatePreparedRegion)
+        }
+        "checkpoint" | "checkpoints" => caps.checkpoint_inspection,
+        "resource_inspection" => caps
+            .resource_operations
+            .contains(&ResourceOperation::Inspect),
+        "observation_start" | "observations" => caps.observations.max_page != 0,
+        "draft" | "revision" | "validate_draft" | "validate_revision" => {
+            domain(DefinitionDomain::SerialTask)
+        }
+        "task" | "tasks" => preparation(PreparationKind::SerialTask),
+        "task_binding" | "task_bindings" | "activation" | "activation_command" | "activations" => {
+            caps.task_activation
+        }
+        "saved_recipes" | "saved_recipe" | "saved_record" | "saved_command" => {
+            caps.recipe_store.is_some()
+        }
+        "saved_model_recipe" => {
+            caps.recipe_store.is_some() && domain(DefinitionDomain::ImportedModel)
+        }
+        "saved_mapping_recipe" => caps.recipe_store.is_some() && domain(DefinitionDomain::Mapping),
+        "listener" => caps.listener_inspection,
+        _ => true,
+    }
+}
+fn command_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
+    let Some(caps) = remote else { return true };
+    let domain = |value| caps.definition_domains.contains(&value);
+    let preparation = |value| caps.preparation_kinds.contains(&value);
+    let durable = |value| caps.durable_commands.contains(&value);
+    match kind {
+        "management" => !caps.management_commands.is_empty(),
+        "run" => caps.bounded_run,
+        "activate_task" | "deactivate_task" | "reconcile_activation" => caps.task_activation,
+        "activate_task_keyed" => caps.task_activation && durable(DurableCommand::ActivateTask),
+        "deactivate_task_keyed" => caps.task_activation && durable(DurableCommand::DeactivateTask),
+        "prepare_task" | "forget_task" => preparation(PreparationKind::SerialTask),
+        "prepare_mapping" | "reconcile_preparation" | "forget_region" => {
+            preparation(PreparationKind::MappingRegion)
+        }
+        "prepare_mapping_keyed" => {
+            preparation(PreparationKind::MappingRegion) && durable(DurableCommand::PrepareMapping)
+        }
+        "create_mapping_draft"
+        | "edit_mapping_draft"
+        | "freeze_mapping_draft"
+        | "derive_mapping_draft"
+        | "remove_mapping_draft"
+        | "remove_mapping_revision" => domain(DefinitionDomain::Mapping),
+        "freeze_model_draft"
+        | "derive_model_draft"
+        | "remove_model_draft"
+        | "remove_model_revision" => domain(DefinitionDomain::ImportedModel),
+        "save_task_recipe" => {
+            domain(DefinitionDomain::SerialTask) && durable(DurableCommand::SaveTaskRecipe)
+        }
+        "save_model_recipe" => {
+            domain(DefinitionDomain::ImportedModel) && durable(DurableCommand::SaveModelRecipe)
+        }
+        "save_mapping_recipe" => {
+            domain(DefinitionDomain::Mapping) && durable(DurableCommand::SaveMappingRecipe)
+        }
+        "cancel_operation" => true,
+        _ => domain(DefinitionDomain::SerialTask),
+    }
 }
 
 fn scoped(native: &Value, allowed: impl Fn(&str) -> bool) -> JsonObject {
@@ -166,6 +285,122 @@ mod tests {
             .iter()
             .filter_map(kind)
             .collect()
+    }
+    #[tokio::test]
+    async fn attached_discovery_intersects_remote_support_and_local_grants() {
+        let service = crate::Service::embedded().await.unwrap();
+        let grants = Grants {
+            observe: true,
+            author: true,
+            prepare: true,
+            activate: true,
+            private_details: true,
+            run: true,
+            manage_models: true,
+            manage_sources: true,
+            manage_settings: true,
+            ..Default::default()
+        };
+        let adapter = service.client().restricted(grants);
+        let crate::client::adapter::QueryResult::Capabilities(mut remote) =
+            adapter.query(Query::Capabilities).unwrap()
+        else {
+            panic!()
+        };
+        // Controlled support snapshot: this tests discovery, not unlike-build execution.
+        remote.definition_domains = vec![DefinitionDomain::SerialTask];
+        remote.preparation_kinds = vec![PreparationKind::SerialTask];
+        remote.resource_operations = vec![ResourceOperation::Inspect];
+        remote.program_inspection = None;
+        remote.checkpoint_inspection = false;
+        remote.task_activation = false;
+        remote.bounded_run = false;
+        remote.recipe_store = None;
+        remote.durable_commands.clear();
+        remote.management_commands = vec!["read_settings".into()];
+        remote.listener_inspection = true;
+        assert!(query_supported("listener", Some(&remote)));
+        remote.listener_inspection = false;
+        assert!(!query_supported("listener", Some(&remote)));
+        let queries = query_for(grants, Some(&remote));
+        let queries = variants(&queries);
+        for retained in [
+            "models",
+            "tasks",
+            "resource_inspection",
+            "observations",
+            "draft",
+        ] {
+            assert!(queries.contains(&retained), "missing {retained}");
+        }
+        for omitted in [
+            "model_revisions",
+            "mapping_revisions",
+            "model_nodes",
+            "mapping_region",
+            "checkpoint",
+            "checkpoints",
+            "regions",
+            "preparations",
+            "region_resource_estimate",
+            "task_bindings",
+            "activations",
+            "saved_recipes",
+        ] {
+            assert!(
+                !query_supported(omitted, Some(&remote)),
+                "supported {omitted}"
+            );
+            assert!(!queries.contains(&omitted), "advertised {omitted}");
+        }
+        let commands = command_for(grants, Some(&remote));
+        let kinds = variants(&commands);
+        assert!(kinds.contains(&"create_draft"));
+        assert!(kinds.contains(&"prepare_task"));
+        assert!(kinds.contains(&"management"));
+        for omitted in [
+            "run",
+            "activate_task",
+            "activate_task_keyed",
+            "prepare_mapping",
+            "save_task_recipe",
+            "create_mapping_draft",
+        ] {
+            assert!(
+                !command_supported(omitted, Some(&remote)),
+                "supported {omitted}"
+            );
+            assert!(!kinds.contains(&omitted), "advertised {omitted}");
+        }
+        let management = &commands["$defs"]["ManagementCommand"];
+        let management = management
+            .get("oneOf")
+            .or_else(|| management.get("anyOf"))
+            .unwrap();
+        assert_eq!(
+            management
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(kind)
+                .collect::<Vec<_>>(),
+            ["read_settings"]
+        );
+        assert_eq!(
+            variants(&query_for(Grants::default(), Some(&remote))),
+            ["capabilities"]
+        );
+        let public = query_for(
+            Grants {
+                observe: true,
+                ..Default::default()
+            },
+            Some(&remote),
+        );
+        assert!(!variants(&public).contains(&"draft"));
+        let ungranted = command_for(Grants::default(), Some(&remote));
+        assert!(ungranted.contains_key("not"));
+        service.shutdown().await.unwrap();
     }
     #[test]
     fn discovery_omits_unavailable_domains_and_never_emits_an_empty_union() {

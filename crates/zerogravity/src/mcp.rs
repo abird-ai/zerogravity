@@ -1,6 +1,8 @@
 //! Optional SDK-hosted MCP projection of the restricted native Service API.
 //!
-//! The host supplies a Tokio runtime and owns the [`crate::Service`] lifetime.
+//! The host supplies a Tokio runtime; the application owns the [`crate::Service`]
+//! lifetime. [`Server::from_control`] also hosts an authenticated attached
+//! [`ControlClient`], without owning or constructing its remote Service.
 //! [`Server::new`] grants observation only. To authorize mutations, construct an
 //! [`AdapterClient`] through [`Client::restricted`](crate::Client::restricted) or
 //! [`Client::restricted_scoped`](crate::Client::restricted_scoped), then use
@@ -75,7 +77,12 @@ mod subscriptions;
 mod transport;
 
 use crate::Client;
-use crate::client::adapter::{AdapterClient, CommandResult, ErrorInfo, Grants, Query};
+use crate::client::{
+    ControlClient, ControlError,
+    adapter::{
+        AdapterClient, Capabilities, Command, CommandResult, ErrorInfo, Grants, Query, QueryResult,
+    },
+};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     model::{
@@ -90,10 +97,14 @@ use serde::Serialize;
 use std::{
     borrow::Cow,
     fmt, io,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{RwLock, RwLockReadGuard},
+};
+use tokio_util::sync::CancellationToken;
 use transport::{BoundedTransport, State};
 
 /// Serialized tool arguments, matching the native authoring envelope.
@@ -147,7 +158,7 @@ impl std::error::Error for Error {
 /// A thin host over a fixed restricted native Client.
 #[derive(Clone)]
 pub struct Server {
-    adapter: AdapterClient,
+    adapter: ControlClient,
 }
 impl Server {
     /// Observation-only host; mutation/private-detail grants require an explicit view.
@@ -158,6 +169,10 @@ impl Server {
         }))
     }
     pub fn from_adapter(adapter: AdapterClient) -> Self {
+        Self::from_control(adapter.into())
+    }
+    /// Host a direct or attached native control view without owning its Service.
+    pub fn from_control(adapter: ControlClient) -> Self {
         Self { adapter }
     }
     /// Negotiate and start one bounded standard MCP byte-stream connection.
@@ -167,9 +182,9 @@ impl Server {
         W: AsyncWrite + Unpin + Send + 'static,
     {
         let state = Arc::new(State::default());
-        let dispatch = Arc::new(Mutex::new(()));
+        let dispatch = Arc::new(RwLock::new(()));
         let handler = Handler {
-            tools: tools(self.adapter.grants()),
+            tools: tools(self.adapter.grants(), self.adapter.remote_capabilities()),
             adapter: self.adapter,
             state: state.clone(),
             dispatch: dispatch.clone(),
@@ -214,7 +229,7 @@ impl Server {
 pub struct RunningServer {
     running: Option<RunningService<RoleServer, Handler>>,
     state: Arc<State>,
-    dispatch: Arc<Mutex<()>>,
+    dispatch: Arc<RwLock<()>>,
 }
 impl RunningServer {
     /// Wait for peer EOF and join the adapter, preserving service-owned work.
@@ -252,12 +267,12 @@ impl Drop for RunningServer {
 }
 async fn finish<T>(
     state: &State,
-    dispatch: &Mutex<()>,
+    dispatch: &RwLock<()>,
     result: Result<T, Error>,
 ) -> Result<T, Error> {
     state.close();
     {
-        let _joined = dispatch.lock().unwrap_or_else(|error| error.into_inner());
+        let _joined = dispatch.write().await;
     }
     // rmcp detaches request handlers; drain their entire native listen scopes.
     let _joined = state.listeners.write().await;
@@ -268,14 +283,14 @@ async fn finish<T>(
 }
 
 struct Handler {
-    adapter: AdapterClient,
+    adapter: ControlClient,
     tools: Vec<Tool>,
     state: Arc<State>,
-    dispatch: Arc<Mutex<()>>,
+    dispatch: Arc<RwLock<()>>,
     #[cfg(feature = "mcp-http")]
     _http_scope: Option<http::HandlerScope>,
 }
-fn tools(grants: Grants) -> Vec<Tool> {
+fn tools(grants: Grants, remote: Option<&Capabilities>) -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "capabilities",
@@ -288,19 +303,68 @@ fn tools(grants: Grants) -> Vec<Tool> {
         .annotate(ToolAnnotations::new().read_only(true).open_world(false)),
     ];
     if grants.observe {
-        tools.push(Tool::new("query", "Read supported native authoring, operation, resource and observation views. Use the tagged native query schema.", schema::query(grants))
+        tools.push(Tool::new("query", "Read supported native authoring, operation, resource and observation views. Use the tagged native query schema.", schema::query_for(grants, remote))
             .annotate(ToolAnnotations::new().read_only(true).open_world(false)));
     }
-    if grants.author
-        || grants.prepare
-        || grants.activate
-        || grants.run
-        || schema::has_management(grants)
-    {
-        tools.push(Tool::new("command", "Submit an authorized native authoring, management, bounded inference or cancellation command. Accepted operations remain Service-owned. Inputs refer to the Service host.", schema::command(grants))
+    let command = schema::command_for(grants, remote);
+    if !command.contains_key("not") {
+        tools.push(Tool::new("command", "Submit an authorized native authoring, management, bounded inference or cancellation command. Accepted operations remain Service-owned. Inputs refer to the Service host.", command)
             .annotate(ToolAnnotations::new().read_only(false).open_world(grants.online_sources)));
     }
     tools
+}
+impl Handler {
+    async fn admit(
+        &self,
+        cancelled: &CancellationToken,
+    ) -> Result<RwLockReadGuard<'_, ()>, ErrorInfo> {
+        let lease = tokio::select! {
+            biased;
+            _ = self.state.wait_closed() => return Err(closed()),
+            _ = cancelled.cancelled() => return Err(closed()),
+            lease = self.dispatch.read() => lease,
+        };
+        if self.state.closed.load(Ordering::Acquire) || cancelled.is_cancelled() {
+            return Err(closed());
+        }
+        Ok(lease)
+    }
+    async fn scoped_query(
+        &self,
+        query: Query,
+        cancelled: &CancellationToken,
+    ) -> Result<QueryResult, ErrorInfo> {
+        let _lease = self.admit(cancelled).await?;
+        self.query(query, cancelled).await
+    }
+    async fn query(
+        &self,
+        query: Query,
+        cancelled: &CancellationToken,
+    ) -> Result<QueryResult, ErrorInfo> {
+        tokio::select! {
+            biased;
+            _ = self.state.wait_closed() => Err(closed()),
+            _ = cancelled.cancelled() => Err(closed()),
+            result = self.adapter.query(query) => result.map_err(ControlError::into_info),
+        }
+    }
+    async fn command(
+        &self,
+        command: Command,
+        cancelled: &CancellationToken,
+    ) -> Result<CommandResult, ErrorInfo> {
+        // Ending this exchange never cancels work accepted by the native Service.
+        tokio::select! {
+            biased;
+            _ = self.state.wait_closed() => Err(closed()),
+            _ = cancelled.cancelled() => Err(closed()),
+            result = self.adapter.command(command) => result.map_err(ControlError::into_info),
+        }
+    }
+}
+fn closed() -> ErrorInfo {
+    host_error(503, "mcp_closed", "MCP request scope is closed")
 }
 impl ServerHandler for Handler {
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -311,7 +375,9 @@ impl ServerHandler for Handler {
         let capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources();
-        let capabilities = if self.adapter.grants().observe {
+        let capabilities = if self.adapter.grants().observe
+            && schema::query_supported("observations", self.adapter.remote_capabilities())
+        {
             capabilities.enable_resources_subscribe()
         } else {
             capabilities
@@ -370,31 +436,18 @@ impl ServerHandler for Handler {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        let _scope = self
-            .dispatch
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if self.state.closed.load(Ordering::Acquire) || context.ct.is_cancelled() {
-            return Err(resources::error(host_error(
-                503,
-                "mcp_closed",
-                "MCP request scope is closed",
-            )));
-        }
-        resources::read(&self.adapter, &request.uri)
+        let _scope = self.admit(&context.ct).await.map_err(resources::error)?;
+        resources::read(self, &request.uri, &context.ct).await
     }
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let _scope = self
-            .dispatch
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if self.state.closed.load(Ordering::Acquire) || context.ct.is_cancelled() {
-            return domain_error(host_error(503, "mcp_closed", "MCP request scope is closed"));
-        }
+        let _scope = match self.admit(&context.ct).await {
+            Ok(scope) => scope,
+            Err(error) => return domain_error(error),
+        };
         let arguments = request.arguments.unwrap_or_default();
         if !transport::fits(&arguments, MAX_ARGUMENT_BYTES) {
             return Err(ErrorData::invalid_params(
@@ -410,17 +463,17 @@ impl ServerHandler for Handler {
                         None,
                     ));
                 }
-                outcome(self.adapter.query(Query::Capabilities))
+                outcome(self.query(Query::Capabilities, &context.ct).await)
             }
             "query" => {
                 let query = schema::decode_query(arguments)
                     .map_err(|error| ErrorData::invalid_params(error, None))?;
-                outcome(self.adapter.query(query))
+                outcome(self.query(query, &context.ct).await)
             }
             "command" => {
                 let command = schema::decode_command(arguments)
                     .map_err(|error| ErrorData::invalid_params(error, None))?;
-                let result = self.adapter.command(command);
+                let result = self.command(command, &context.ct).await;
                 let link = match &result {
                     Ok(CommandResult::Accepted(id)) if self.adapter.grants().observe => {
                         Some(resources::operation_link(*id))

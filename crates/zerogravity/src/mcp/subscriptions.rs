@@ -1,8 +1,8 @@
 //! Request-scoped hints from the original bounded native observation ring.
 use super::{Handler, MAX_SUBSCRIPTION_RESOURCES, resources};
 use crate::client::{
-    MAX_OBSERVATION_PAGE,
-    adapter::{AdapterClient, Query, QueryResult},
+    ControlClient, MAX_OBSERVATION_PAGE,
+    adapter::{Query, QueryResult},
 };
 use rmcp::{ErrorData, model::SubscriptionFilter, service::SubscriptionContext};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -10,14 +10,17 @@ use std::{sync::atomic::Ordering, time::Duration};
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) fn accepted(
-    adapter: &AdapterClient,
+    adapter: &ControlClient,
     requested: &SubscriptionFilter,
 ) -> SubscriptionFilter {
     let Some(uris) = requested.resource_subscriptions.as_ref() else {
         return SubscriptionFilter::new();
     };
     // rmcp's intersection preserves requested duplicates: bound the raw filter.
-    if !adapter.grants().observe || uris.len() > MAX_SUBSCRIPTION_RESOURCES {
+    if !adapter.grants().observe
+        || uris.len() > MAX_SUBSCRIPTION_RESOURCES
+        || !super::schema::query_supported("observations", adapter.remote_capabilities())
+    {
         return SubscriptionFilter::new();
     }
     let uri = resources::control_observations_uri(adapter.service_id());
@@ -44,7 +47,7 @@ pub(super) async fn listen(
         scope = handler.state.listeners.read() => scope,
     };
     let Some(QueryResult::ObservationStart(mut cursor)) =
-        query(handler, &context, Query::ObservationStart)?
+        query(handler, &context, Query::ObservationStart).await?
     else {
         return Ok(());
     };
@@ -67,7 +70,8 @@ pub(super) async fn listen(
                 cursor,
                 limit: MAX_OBSERVATION_PAGE,
             },
-        )?
+        )
+        .await?
         else {
             return Ok(());
         };
@@ -78,23 +82,19 @@ pub(super) async fn listen(
     }
 }
 
-fn query(
+async fn query(
     handler: &Handler,
     context: &SubscriptionContext,
     query: Query,
 ) -> Result<Option<QueryResult>, ErrorData> {
-    let _dispatch = handler
-        .dispatch
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    if handler.state.closed.load(Ordering::Acquire) || context.request_context().ct.is_cancelled() {
-        return Ok(None);
+    match handler
+        .scoped_query(query, &context.request_context().ct)
+        .await
+    {
+        Ok(result) => Ok(Some(result)),
+        Err(error) if error.code.as_ref() == "mcp_closed" => Ok(None),
+        Err(error) => Err(resources::error(error)),
     }
-    handler
-        .adapter
-        .query(query)
-        .map(Some)
-        .map_err(resources::error)
 }
 
 async fn send(handler: &Handler, context: &SubscriptionContext, uri: &str) -> bool {

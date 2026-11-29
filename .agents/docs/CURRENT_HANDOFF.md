@@ -55,10 +55,16 @@ cursor after complete delivery. Cancelled reads, explicit reconnect, shared requ
 admission and joined host shutdown preserve original accepted operation ownership.
 No new event store, detached client driver or automatic mutation retry is added.
 
-Next PS-M unit: the high-level attached Client/adapter and typed-result consumer,
-followed by foreground headless and serialized attach-or-embed modes.
-High-level `Client::connect`, attached MCP equivalence, native run/artifact streams
-and broader unlike-feature result DTOs remain open. M1 extensions and broader
+Typed `client::ControlClient` now shares one owned async boundary between direct
+adapters and authenticated attachment. It preserves original result types and
+native failures, distinguishes transport uncertainty and pins grants across host
+reopening. MCP stdio/private HTTP use that same control SDK, intersect remote
+support for discovery and join complete handlers/subscriptions. Original response
+schemas decode exact integers without changing persistence or execution owners.
+
+Next PS-M unit: foreground headless ownership and serialized attach-or-embed for
+the control surface. Foreground `Client::connect`/ModelHandle parity, native
+run/artifact streams and broader unlike-feature result DTOs remain open. M1 extensions and broader
 resource invalidations retain their actual consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.

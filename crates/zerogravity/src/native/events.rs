@@ -123,6 +123,23 @@ impl ObservationStream {
         }
     }
 
+    /// Typed original page. Unsupported result vocabulary ends this reader without
+    /// advancing its delivered cursor, so the caller can explicitly resnapshot.
+    pub async fn next_page(&mut self) -> Result<Option<crate::client::ObservationPage>, Error> {
+        let previous = self.cursor;
+        let Some(value) = self.next().await? else {
+            return Ok(None);
+        };
+        match crate::wire::decode_response(value) {
+            Ok(page) => Ok(Some(page)),
+            Err(_) => {
+                self.cursor = previous;
+                self.session = None;
+                Err(Error::Protocol("unsupported_native_observations"))
+            }
+        }
+    }
+
     /// Release the caller-owned body and HTTP driver immediately.
     pub fn close(self) {}
 }

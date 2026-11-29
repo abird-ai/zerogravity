@@ -57,6 +57,7 @@ pub enum AcquisitionRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum AcquisitionPreview {
     UnresolvedOffline,
     Catalog {
@@ -74,6 +75,7 @@ pub enum AcquisitionPreview {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct AcquisitionView {
     pub snapshot: String,
     pub selector: String,

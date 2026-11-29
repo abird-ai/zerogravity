@@ -325,6 +325,17 @@ async fn handle(
             "Native Service context is stale",
         );
     }
+    if request
+        .context
+        .grants
+        .is_some_and(|grants| grants != host.adapter.grants())
+    {
+        return refusal(
+            409,
+            "stale_grant_context",
+            "Native grant context changed; reconnect explicitly",
+        );
+    }
     let request = if query {
         wire::decode_query(request.request).map(Dispatch::Query)
     } else {

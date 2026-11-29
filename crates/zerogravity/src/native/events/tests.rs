@@ -59,6 +59,31 @@ async fn bounded_library_parser_handles_fragmentation_and_keeps_following_frame_
             .await
             .is_none()
     );
+
+    // A structurally valid future event cannot advance a typed consumer's cursor.
+    let cursor = ObservationCursor {
+        service_id: 1,
+        next_sequence: 0,
+    };
+    let next = ObservationCursor {
+        next_sequence: 1,
+        ..cursor
+    };
+    let mut stream = ObservationStream {
+        session: None,
+        cursor,
+        first: Some((
+            json!({"events":[{"kind":"future_invalidation","sequence":"0","timestamp_unix_ms":"0"}],
+            "next":{"service_id":"1","next_sequence":"1"},"missed":"0","more":false}),
+            next,
+        )),
+    };
+    assert!(matches!(
+        stream.next_page().await,
+        Err(Error::Protocol("unsupported_native_observations"))
+    ));
+    assert_eq!(stream.cursor(), cursor);
+    assert!(stream.next_page().await.unwrap().is_none());
 }
 
 #[test]
@@ -179,4 +204,5 @@ fn older_info_remains_connectable_without_claiming_event_support() {
     });
     let info: super::super::Info = serde_json::from_value(value).unwrap();
     assert!(info.events.is_none());
+    assert!(!info.grant_context);
 }

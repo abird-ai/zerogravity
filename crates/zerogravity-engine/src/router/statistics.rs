@@ -44,6 +44,7 @@ pub struct WorkStats {
 /// attempted/completed count native work steps, not complete requests. Dispatch
 /// and model-token counters retain provider-reported coverage, not hardware telemetry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Counters {
     pub attempted: u64,
     pub completed: u64,

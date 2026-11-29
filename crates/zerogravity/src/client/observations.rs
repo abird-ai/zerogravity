@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Safe original failure facts. No native diagnostic message or error cause.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObservationFailure {
     pub status: Option<u16>,
     pub code: String,
@@ -35,6 +36,7 @@ impl From<zerogravity_engine::router::FailureDetails> for ObservationFailure {
 /// Owned projection of the original ring's typed payloads, outside execution.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ObservationKind {
     OperationFinished {
         id: crate::service::OperationId,
@@ -78,6 +80,7 @@ pub enum ObservationKind {
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObservationEvent {
     pub sequence: u64,
     /// Original wall-clock publication sample. Per-stream sequence defines order.
@@ -137,6 +140,7 @@ impl From<ControlEvent> for ObservationEvent {
 }
 /// Owned invalidations. A gap requires fresh authoritative owner observations.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObservationPage {
     pub events: Vec<ObservationEvent>,
     pub next: ObservationCursor,

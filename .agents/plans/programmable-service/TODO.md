@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Full attached Client/MCP, run/artifact transport and process bootstrap remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch; borrowed Client/ModelHandle parity, feature-independent result metadata, run/artifact transport and process bootstrap remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -956,7 +956,7 @@ additional unlike-feature result DTOs and headless/attach-or-embed bootstrap rem
 open. Reuse unchanged acquisition/source/model/CPU and physical-owner evidence from
 the accepted foundations and M1 units. No model weights or new backend capability.
 
-### Bounded native control events — 29 Nov implementation
+### `e9f42a08` — Bounded native control events
 
 - [x] Project `GET /zg/v1/events?after=<service>.<next>` directly from the original
   restricted observation query. Validate explicit canonical cursors, grants and
@@ -1003,6 +1003,77 @@ The next M2 consumer is high-level attached Client/adapter and typed-result pari
 Attached MCP, request-scoped run/artifact streams and process bootstrap remain
 separate open units. Reuse unchanged physical/source/acquisition and initial native
 endpoint evidence; controlled settings fixtures require no model-weight download.
+
+### Typed attached control SDK and MCP — 29 Nov implementation
+
+- [x] Add owned async `ControlClient` over the original direct adapter or native
+  attachment. Return existing typed query/command/operation/cancellation and
+  observation results; direct calls serialize nothing and construct no Runtime.
+  Transport uncertainty remains distinct from native ErrorInfo and never retries.
+- [x] Pin original Service identity and observed grants on typed native requests.
+  Advertise grant-context support, preserve raw version-1 compatibility and refuse
+  changed host grants before effects. Explicit reconnect adopts new host authority.
+- [x] Decode exact response integers through original DTO schemas: full-width
+  counters/counts stay exact, narrow numbers and numeric-looking text keep their
+  types. Optional schema derives do not move execution or source/state owners.
+  Minimal clients decode richer capability vocabulary; feature-specific result
+  variants retain an explicit local DTO requirement and refusal.
+- [x] Reuse one `ControlClient` in MCP stdio/private HTTP hosting. Intersect remote
+  support, local schemas and immutable grants for tools/resources/subscriptions.
+  Advertise listener inspection independently of management grants. Hold async
+  admission through full response construction; cancellation ends only an exchange
+  and joined host closure preserves accepted original operations.
+- [x] Add typed SSE page consumption while preserving the last delivered cursor on
+  unsupported result vocabulary, cancellation and explicit reconnect.
+
+- [x] Pass 21 focused executions across six scopes: minimal response codec 6/6,
+  SSE consumer 4/4 and typed control 1/1; combined CPU/checkpoint/acquisition/MCP
+  HTTP/native discovery 1/1, response codec 6/6 and control/stdio/HTTP 3/3.
+  Reuse the final minimal passes after the test-only helper rename; the remaining
+  successful combined scope took 101.09 s including compilation. Strict all-target
+  Clippy passes for MCP-only, native-only and the combined feature set.
+- [x] Verify exact original references/results and full-width values, actual settings
+  publication, retained outcomes, typed SSE delivery/cancel, changed-grant refusal
+  before effects, explicit reconnect and actual stdio/HTTP tools/resources/
+  subscriptions with joined closure. No trained-source or backend claim follows.
+
+The complete final isolated assembled `scripts/check.sh` gate passed in
+1295.597 s: 2,955 Rust test executions passed, zero failed and 123 ignored across
+353 suites. Formatting, architecture/dependency and feature boundaries, strict
+Clippy, portable CPU release build, TUI/Web/operational-log smoke, offline installer,
+shell/Nix lint and qualification-script self-tests all passed. The gate used the
+required private user/network namespace through `scripts/native-gpu.py`, with
+`CARGO_BUILD_JOBS=8`, `RAYON_NUM_THREADS=4` and no model-weight downloads. Evidence:
+`tmp/ps-m2-control-20261129-6805/gate.log`. No final gate scope failed or remained
+interrupted; the earlier inspected focused failures and harness interruption are
+resolved below.
+
+Inspected diagnostic compile: the initial native-only build found a collision
+between the new control error and the existing runtime ControlError import. The
+original runtime import now has an explicit alias; full CPU/checkpoint/acquisition/
+MCP HTTP/native library compilation passed. Review also corrected minimal MCP's
+Tokio-util feature wiring and extended async admission through complete handler
+response construction, preserving the prior joined lifetime.
+
+The first focused run passed strict MCP/native Clippy and nine codec/SSE tests,
+then exposed real typed ObservationPage decoding: a flattened enum's selected
+schema branch skipped sibling sequence/timestamp fields. No combined-feature
+runtime scope was reached (86.25 s). The decoder fix retains request normalization
+and adds an original operation-finished page regression. The retry passed all
+11 minimal codec/SSE/control executions, then combined-feature Clippy found a
+320-byte direct-adapter enum variant (65.41 s). Share that immutable adapter with
+Arc at control-view construction; direct dispatch remains native and clones cheap.
+The next run retained all 11 minimal passes, then combined test compilation found
+a helper module named `http` shadowing the dependency (49.79 s); renamed the helper.
+A follow-up passed combined strict Clippy but was interrupted before runtime tests
+(42.96 s) to restore the driver's required private-loopback setup. The completed
+remaining scope follows those harness corrections; neither changes production
+semantics or weakens isolation.
+
+Next: foreground headless ownership and serialized attach-or-embed for this owned
+control surface. Borrowed Client/ModelHandle, foreground run/artifact transport and
+fully unlike-feature metadata remain open. Reuse unchanged inference, acquisition,
+source/state/resource and physical-owner evidence; no model weights acquired.
 
 ## Uncommitted
 
@@ -1210,16 +1281,24 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   explicit cursor/gap handoff, bounded frames/heartbeats/shared admission and joined
   host ownership. Caller-owned `ObservationStream` supports cancelled reads and
   explicit reconnect without resubmitting or cancelling accepted operations.
-- [ ] M2: integrate the high-level attached Client/adapter facade and typed results;
-  move remaining feature-specific wire variants with that concrete consumer.
-  Current low-level `Connection` does not implement `Client::connect` or an
-  attached Runtime/ModelHandle. Add request-scoped run/artifact streams separately.
+- [x] M2 owned control SDK: `ControlClient` dispatches typed queries/commands,
+  capabilities, operations/cancellation and observation pages over direct adapters
+  or authenticated attachment. Pin grants, preserve native errors and distinguish
+  transport uncertainty; no new Runtime, store or mutation retry.
+- [x] Integrate owned M1/M2 control: the same MCP stdio/private HTTP host accepts
+  `ControlClient`, intersects remote support and joins complete async handlers and
+  subscriptions while accepted work retains original Service ownership.
+- [ ] Complete unlike-feature region/preparation/checkpoint/authoring result metadata
+  portability. Current typed responses require the local DTO feature intersection;
+  unavailable result variants refuse without inventing an outcome.
+- [ ] M2 foreground handle parity: `Client::connect`, attached ModelHandle and
+  request-scoped native run/artifact transport. Borrowed direct owners stay direct.
 - [ ] M2: add foreground headless service and serialized attach-or-embed;
   auth/version/busy/live-owner errors cannot trigger a second Runtime.
 - [ ] M2: preserve explicit embedded/connect modes, service-relative paths and
   explicit upload/import when client-local data must cross the boundary.
-- [ ] Integrate M1/M2: equivalent supported embedded/attached SDK and MCP
-  operations, simultaneous clients, reconnect and correct host shutdown.
+- [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;
+  owned control SDK/MCP operations, reconnect and host shutdown are implemented.
 - [ ] Keep public inference, browser-safe control and privileged experiments
   separate under the common native authorization rules.
 

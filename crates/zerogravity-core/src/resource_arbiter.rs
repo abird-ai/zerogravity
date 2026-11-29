@@ -47,6 +47,7 @@ impl PhysicalDeviceKey {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum AllocationClass {
     ImmutableWeights,
     RecurrentState,
@@ -539,6 +540,7 @@ pub const MAX_RESOURCE_SUMMARY_PAGE: usize = 64;
 /// Bounded read-only ledger facts without owner/model labels.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ResourceSummary {
     pub key: PhysicalDeviceKey,
     pub limit_bytes: u64,
@@ -552,6 +554,7 @@ pub struct ResourceSummary {
 /// constrains host rows; it is not an additional pool to add to their bytes.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct ResourceSummaryPage {
     pub entries: Vec<ResourceSummary>,
     pub next: Option<PhysicalDeviceKey>,

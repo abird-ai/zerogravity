@@ -31,6 +31,7 @@ pub struct RecipeRef {
 /// Keys are never evicted or reused. Retiring the whole store ends its horizon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RecipeStoreLimits {
     pub max_count: usize,
     pub max_bytes: usize,
@@ -44,6 +45,7 @@ impl Default for RecipeStoreLimits {
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RecipeStoreInfo {
     pub store_id: StoreId,
     pub entries: usize,
@@ -59,6 +61,7 @@ pub struct RecipeStoreInfo {
     deny_unknown_fields
 )]
 #[allow(clippy::large_enum_variant)] // Cold bounded records retain the existing task schema.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum StoredRecipe {
     Task(TaskRecipe),
     #[cfg(all(feature = "cache", target_os = "linux"))]

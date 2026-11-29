@@ -1,10 +1,12 @@
 //! Service-bound read-only projections of existing native queries.
-use super::{MAX_RESOURCE_URI_BYTES, MAX_RESULT_BYTES, host_error, result_too_large, schema};
+use super::{
+    Handler, MAX_RESOURCE_URI_BYTES, MAX_RESULT_BYTES, host_error, result_too_large, schema,
+};
 use crate::{
     authoring::RevisionRef,
     client::{
-        ResourceQuery,
-        adapter::{AdapterClient, ErrorInfo, MAX_MANAGEMENT_PAGE, Query},
+        ControlClient, ResourceQuery,
+        adapter::{ErrorInfo, MAX_MANAGEMENT_PAGE, Query},
     },
     service::OperationId,
 };
@@ -18,7 +20,7 @@ use rmcp::{
 
 const MIME_TYPE: &str = "application/json";
 
-pub(super) fn list(adapter: &AdapterClient) -> Vec<Resource> {
+pub(super) fn list(adapter: &ControlClient) -> Vec<Resource> {
     let service = adapter.service_id();
     let mut resources = vec![resource(
         service,
@@ -47,10 +49,15 @@ pub(super) fn list(adapter: &AdapterClient) -> Vec<Resource> {
             ),
         ]);
     }
+    resources.retain(|resource| {
+        query(service, &resource.uri)
+            .ok()
+            .is_some_and(|query| supported(adapter, &query))
+    });
     resources
 }
 
-pub(super) fn templates(adapter: &AdapterClient) -> Vec<ResourceTemplate> {
+pub(super) fn templates(adapter: &ControlClient) -> Vec<ResourceTemplate> {
     let grants = adapter.grants();
     let service = adapter.service_id();
     let mut templates = Vec::new();
@@ -65,7 +72,31 @@ pub(super) fn templates(adapter: &AdapterClient) -> Vec<ResourceTemplate> {
             template(service, "mapping-revisions/{id}", "mapping-revisions", "Original native mapping revision metadata. ID is a canonical decimal u64. Deletion or Service shutdown ends access."),
         ]);
     }
+    templates.retain(|template| {
+        let uri = template
+            .uri_template
+            .replace("{sequence}", "1")
+            .replace("{id}", "1");
+        query(service, &uri)
+            .ok()
+            .is_some_and(|query| supported(adapter, &query))
+    });
     templates
+}
+
+fn supported(adapter: &ControlClient, query: &Query) -> bool {
+    if adapter.remote_capabilities().is_none() {
+        return true;
+    }
+    serde_json::to_value(query)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_some_and(|kind| schema::query_supported(&kind, adapter.remote_capabilities()))
 }
 
 fn resource(service: u64, path: &str, description: &str) -> Resource {
@@ -90,9 +121,13 @@ pub(super) fn operation_link(id: OperationId) -> ContentBlock {
     ))
 }
 
-pub(super) fn read(adapter: &AdapterClient, uri: &str) -> Result<ReadResourceResponse, ErrorData> {
-    let query = query(adapter.service_id(), uri).map_err(error)?;
-    let result = adapter.query(query).map_err(error)?;
+pub(super) async fn read(
+    handler: &Handler,
+    uri: &str,
+    cancelled: &tokio_util::sync::CancellationToken,
+) -> Result<ReadResourceResponse, ErrorData> {
+    let query = query(handler.adapter.service_id(), uri).map_err(error)?;
+    let result = handler.query(query, cancelled).await.map_err(error)?;
     if !schema::fits(&result, MAX_RESULT_BYTES) {
         return Err(error(result_too_large()));
     }

@@ -331,8 +331,9 @@ invalidate only the existing native control-observation ring, with URI-only hint
 original cursor/gap semantics and joined listener cleanup. Optional `mcp-http`
 adds authenticated private loopback HTTP with fixed endpoint credentials, immutable
 native grants, bounded request/connection lifetimes and joined cleanup. Public
-OAuth/remote TLS remain separate consumers. Initial M2 local control transport is
-implemented independently; the attached high-level Client/MCP facade remains open.
+OAuth/remote TLS remain separate consumers. M2 local control transport and the
+owned `ControlClient` now support typed attached control and the same MCP host.
+Borrowed Client/model/run handles retain their later transport consumer.
 The stdio hosting API remains:
 
 ```rust
@@ -348,17 +349,17 @@ result?;
 shutdown?;
 ```
 
-The same host accepts an attached Client once native attachment is implemented:
+The same host accepts the attached owned control SDK:
 
 ```rust
-let client = zerogravity::Client::connect(endpoint).await?;
+let control = zerogravity::client::ControlClient::connect(&endpoint).await?;
 
-zerogravity::mcp::Server::new(client)
+zerogravity::mcp::Server::from_control(control)
     .serve_stdio()
     .await?;
 ```
 
-Embedded hosting is implemented; the attached example remains an M2 target.
+Both examples are implemented for their compiled control DTO intersection.
 Real applications also join shutdown on error paths; the `mcp_stdio` example does
 so. MCP host closure releases its transport/request scopes without unloading
 Service-owned models or stopping the independently owned Service. The current
@@ -412,11 +413,16 @@ fully delivered cursor across cancelled reads, supports explicit reconnect and
 drops only its own IO. Opening/idle/frame bounds and joined host cleanup retain
 native operation ownership; no additional event/replay store is introduced.
 
-The next unit is the high-level attached Client/adapter facade and its typed
-results, followed by process bootstrap. The target `Client::connect`, attached
-MCP equivalence, request-scoped run/artifact transport and headless/attach-or-embed
-modes remain open; feature-specific response DTOs move with that actual consumer.
-No second Runtime or run store is introduced.
+The owned async `ControlClient` now dispatches original typed queries/commands
+directly or through native attachment, with explicit transport uncertainty and
+pinned grant context. MCP stdio/private HTTP consume that same boundary, intersect
+remote support for discovery and join complete async handlers. Response schemas
+reuse original DTOs; locally unavailable feature variants refuse explicitly.
+
+Next: foreground headless ownership and serialized attach-or-embed for this control
+surface, alongside the actual foreground run/artifact consumer. Borrowed
+`Client::connect`/ModelHandle parity and fully feature-independent result metadata
+remain open. No second Runtime or run store is introduced.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

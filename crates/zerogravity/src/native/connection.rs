@@ -4,7 +4,7 @@ use super::{
     io_error, wire,
 };
 use crate::{
-    client::adapter::{Command, Query},
+    client::adapter::{Command, CommandResult, Grants, Query, QueryResult},
     service::OperationId,
 };
 use bytes::Bytes;
@@ -63,11 +63,12 @@ impl Connection {
 
     /// Exact tagged native query result; full-width integers are decimal strings.
     pub async fn query(&self, query: Query) -> Result<Value, Error> {
-        self.request("/zg/v1/queries", wire::query(&query)?).await
+        self.request("/zg/v1/queries", wire::query(&query)?, None)
+            .await
     }
     /// Original tagged command result. Acceptance retains the original OperationId.
     pub async fn command(&self, command: Command) -> Result<Value, Error> {
-        self.request("/zg/v1/commands", wire::command(&command)?)
+        self.request("/zg/v1/commands", wire::command(&command)?, None)
             .await
     }
     pub async fn operation(&self, id: OperationId) -> Result<Value, Error> {
@@ -76,11 +77,54 @@ impl Connection {
     pub async fn cancel(&self, id: OperationId) -> Result<Value, Error> {
         self.command(Command::CancelOperation { id }).await
     }
-    async fn request(&self, path: &'static str, request: Value) -> Result<Value, Error> {
+    /// Decode the original owned result using the response integer contract.
+    /// Pin grants as well as Service identity; a regranted host needs reconnect.
+    pub async fn query_typed(&self, query: Query) -> Result<QueryResult, Error> {
+        let value = self
+            .request(
+                "/zg/v1/queries",
+                wire::query(&query)?,
+                Some(self.pinned_grants()?),
+            )
+            .await?;
+        crate::wire::decode_response(value)
+            .map_err(|_| Error::Protocol("unsupported_native_result"))
+    }
+    pub async fn command_typed(&self, command: Command) -> Result<CommandResult, Error> {
+        let value = self
+            .request(
+                "/zg/v1/commands",
+                wire::command(&command)?,
+                Some(self.pinned_grants()?),
+            )
+            .await?;
+        crate::wire::decode_response(value)
+            .map_err(|_| Error::Protocol("unsupported_native_result"))
+    }
+    fn pinned_grants(&self) -> Result<Grants, Error> {
+        if !self.info.grant_context {
+            return Err(Error::Protocol("native_grant_context_unavailable"));
+        }
+        serde_json::from_value(
+            self.info
+                .capabilities
+                .get("grants")
+                .cloned()
+                .ok_or(Error::Protocol("invalid_native_grants"))?,
+        )
+        .map_err(|_| Error::Protocol("invalid_native_grants"))
+    }
+    async fn request(
+        &self,
+        path: &'static str,
+        request: Value,
+        grants: Option<Grants>,
+    ) -> Result<Value, Error> {
         let bytes = wire::json(
             &Request {
                 context: Context {
                     service_id: self.info.service_id.clone(),
+                    grants,
                 },
                 request,
             },

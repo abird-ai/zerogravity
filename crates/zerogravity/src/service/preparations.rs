@@ -16,6 +16,7 @@ pub struct PreparationRef {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreparationFailure {
     Cancelled,
     PreparationFailed,
@@ -30,6 +31,7 @@ pub enum PreparationFailure {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreparationState {
     Accepted,
     Started,
@@ -91,6 +93,7 @@ impl PreparationRecord {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreparationStatus {
     Accepted,
     Started,
@@ -101,6 +104,7 @@ pub enum PreparationStatus {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct PreparationSnapshot {
     pub reference: PreparationRef,
     pub state: PreparationStatus,

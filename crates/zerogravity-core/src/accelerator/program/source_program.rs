@@ -461,6 +461,7 @@ impl<'a> BoundTextCall<'a> {
 pub use crate::numerics::NumericalContract;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceRetainedOrigin {
     Normalized { epsilon_bits: u32 },
     Gated,
@@ -468,6 +469,7 @@ pub enum SourceRetainedOrigin {
 /// Input teacher-major Q/K/V; output all Q rows, then K rows, then unchanged V rows.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SourceGroupedQkGeometry {
     pub heads: usize,
     pub width: usize,
@@ -476,12 +478,14 @@ pub struct SourceGroupedQkGeometry {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceGamma {
     Direct,
     OnePlus,
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SourceRmsGeometry {
     pub width: usize,
     pub epsilon: f32,
@@ -489,6 +493,7 @@ pub struct SourceRmsGeometry {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SourceConvGeometry {
     pub qkv_channels: usize,
     pub z_channels: usize,
@@ -498,6 +503,7 @@ pub struct SourceConvGeometry {
 /// L2 Q/K normalization, recurrent FP32 accumulation, source SiLU output gate.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum GdnContract {
     // Prior arithmetic name: Vllm031CudaSm86L2SiluBf16V1.
     ReferenceCudaSm86L2SiluBf16V1,
@@ -519,6 +525,7 @@ impl GdnContract {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SourceGdnGeometry {
     pub key_heads: usize,
     pub value_heads: usize,
@@ -529,6 +536,7 @@ pub struct SourceGdnGeometry {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct SourceQkRotaryGeometry {
     pub attention: AttentionGeometry,
     pub rotary_dimensions: usize,
@@ -537,11 +545,13 @@ pub struct SourceQkRotaryGeometry {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceAttentionMask {
     Causal,
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceOperatorKind {
     /// Metadata import only; actual retained backing is authenticated by its owner.
     RetainedRows {
@@ -601,6 +611,7 @@ pub enum SourceOperatorKind {
 }
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceStateAccess {
     None,
     Write(StateSlot),
@@ -632,6 +643,7 @@ pub struct SourceOperatorTemplate {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum SourceRowSelection {
     AllActive,
     LastActive,

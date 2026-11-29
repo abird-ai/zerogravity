@@ -1,6 +1,6 @@
 //! Direct native client over one embedded Service and original receipts.
 use crate::{
-    control::{ControlError, RegisteredModel},
+    control::{ControlError as RuntimeControlError, RegisteredModel},
     models::{ModelLoadRequest, ModelSnapshot},
     runtime::text::ServiceError,
     service::{Operation, OperationKind, Result, RetainedValue, Shared},
@@ -29,6 +29,8 @@ mod run;
 pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
 pub mod adapter;
+mod control;
+pub use control::{ControlClient, ControlError};
 mod observations;
 pub use observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationEvent,
@@ -268,7 +270,7 @@ impl Client {
     /// Recover a live view from a retained exact registration reference.
     pub fn model(&self, reference: ModelReference) -> Result<ModelHandle> {
         if reference.service_id != self.shared.id {
-            return Err(ControlError::Service(ServiceError::new(
+            return Err(RuntimeControlError::Service(ServiceError::new(
                 409,
                 "wrong_service",
                 "model belongs to another service",
@@ -303,7 +305,7 @@ impl Client {
                     })
             })
             .ok_or_else(|| {
-                ControlError::Service(ServiceError::new(
+                RuntimeControlError::Service(ServiceError::new(
                     404,
                     "model_not_found",
                     "model is not registered",
@@ -327,7 +329,7 @@ impl Client {
             OperationKind::Unload,
             move |runtime, _| {
                 if reference.service_id != service_id {
-                    return Err(ControlError::Service(ServiceError::new(
+                    return Err(RuntimeControlError::Service(ServiceError::new(
                         409,
                         "wrong_service",
                         "model belongs to another service",
@@ -354,7 +356,7 @@ fn handles_for(client: &Client, aliases: &[String]) -> Result<Vec<ModelHandle>> 
                 .find(|model| model.reference.alias == *alias)
                 .cloned()
                 .ok_or_else(|| {
-                    ControlError::Core(crate::Error::State(
+                    RuntimeControlError::Core(crate::Error::State(
                         "loaded alias absent from original catalog".into(),
                     ))
                 })
@@ -419,7 +421,7 @@ impl ModelHandle {
                     && model.aliases.contains(&self.reference.alias)
             })
             .ok_or_else(|| {
-                ControlError::Service(ServiceError::new(
+                RuntimeControlError::Service(ServiceError::new(
                     409,
                     "stale_registration",
                     "selected model registration is no longer ready",
@@ -489,7 +491,7 @@ impl LoadBuilder {
                 LoadInput::Acquired(acquired) => {
                     let default_root = crate::cache::paths::resolve_root(None, std::env::var_os("XDG_CACHE_HOME").as_deref(), std::env::var_os("HOME").as_deref())?;
                     if acquired.cache_options().root.as_ref().is_some_and(|root| root != &default_root) {
-                        return Err(ControlError::Service(ServiceError::new(400, "unsupported_cache_context", "selector loading currently uses the configured default cache; use an explicit native load request for a custom cache")));
+                        return Err(RuntimeControlError::Service(ServiceError::new(400, "unsupported_cache_context", "selector loading currently uses the configured default cache; use an explicit native load request for a custom cache")));
                     }
                     LoadInput::Source(acquired.selector())
                 }
@@ -506,7 +508,7 @@ impl LoadBuilder {
                 LoadInput::Acquired(_) => unreachable!("acquired input resolved"),
                 LoadInput::Native(request) => {
                     let aliases = native_aliases(&request);
-                    if aliases.len() != 1 { return Err(ControlError::Service(ServiceError::new(400, "route_set_required", "load accepts one alias; use load_routes for an atomic route set"))); }
+                    if aliases.len() != 1 { return Err(RuntimeControlError::Service(ServiceError::new(400, "route_set_required", "load accepts one alias; use load_routes for an atomic route set"))); }
                     let alias = aliases[0].clone();
                     runtime.control().load(*request)?;
                     Some(alias)
@@ -522,7 +524,7 @@ impl LoadBuilder {
                     Some(alias)
                 }
                 LoadInput::Prepared { request, settings, pending_override } => {
-                    if request.graph.models.len() != 1 { return Err(ControlError::Service(ServiceError::new(400, "route_set_required", "load accepts one model declaration"))); }
+                    if request.graph.models.len() != 1 { return Err(RuntimeControlError::Service(ServiceError::new(400, "route_set_required", "load accepts one model declaration"))); }
                     let alias = request.graph.models[0].id.clone();
                     let plan = crate::loading::prepare(*request, settings, pending_override, Arc::clone(cancel), &|_| {})?
                         .ok_or_else(|| ServiceError::new(499, "cancelled", "model preparation was cancelled"))?;
@@ -533,10 +535,10 @@ impl LoadBuilder {
             let models = handles(&client)?;
             if let Some(alias) = preferred_alias {
                 models.into_iter().find(|model| model.reference.alias == alias)
-                    .ok_or_else(|| ControlError::Core(crate::Error::State("loaded alias absent from original catalog".into())))
+                    .ok_or_else(|| RuntimeControlError::Core(crate::Error::State("loaded alias absent from original catalog".into())))
             } else {
                 models.into_iter().next()
-                    .ok_or_else(|| ControlError::Core(crate::Error::State("load published no model registration".into())))
+                    .ok_or_else(|| RuntimeControlError::Core(crate::Error::State("load published no model registration".into())))
             }
         }, |model| RetainedValue::Models(vec![model.reference()]))
     }

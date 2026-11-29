@@ -63,6 +63,7 @@ pub use inference::{
 /// Service-wide permissions, fixed when the trusted Client creates a view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Grants {
     pub observe: bool,
     pub author: bool,
@@ -104,10 +105,12 @@ pub struct AdapterClient {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Durability {
     Ephemeral,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Capabilities {
     pub version: u32,
     pub service_id: u64,
@@ -138,6 +141,9 @@ pub struct Capabilities {
     /// Validated envelope/source/extent/SHA256 facts from trusted native imports.
     /// Does not promise finite-value/fingerprint validation, restore or task continuation.
     pub checkpoint_inspection: bool,
+    /// Listener inspection is independent of listener-management grants.
+    #[serde(default)]
+    pub listener_inspection: bool,
     pub bounded_run: bool,
     pub run_max_input_bytes: usize,
     pub run_max_result_bytes: usize,
@@ -151,6 +157,7 @@ pub struct Capabilities {
 
 /// Safe metadata from an immutable imported recording, independent of preparation support.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramInspectionCapabilities {
     pub immutable_model_revisions: bool,
     pub private_details_required: bool,
@@ -168,6 +175,7 @@ pub struct ProgramInspectionCapabilities {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DefinitionDomain {
     SerialTask,
     /// Enrollment/replacement requires a trusted native source owner.
@@ -176,6 +184,7 @@ pub enum DefinitionDomain {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum PreparationKind {
     SerialTask,
     /// Partial diagnostic preparation; bound-call execution stays native.
@@ -185,6 +194,7 @@ pub enum PreparationKind {
 /// Scalar facts about an original recording, never a source/program constructor.
 #[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramView {
     pub source_bound: bool,
     pub node_count: usize,
@@ -198,6 +208,7 @@ pub struct ProgramView {
 }
 #[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceGeometryView {
     pub vocabulary: usize,
     pub context_capacity: usize,
@@ -227,6 +238,7 @@ impl From<crate::provider::ProgramDescription> for ProgramView {
 }
 #[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MappingView {
     pub definition: MappingDefinition,
     pub program: ProgramView,
@@ -253,19 +265,21 @@ impl From<MappingDescription> for MappingView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ResourceOperation {
     Inspect,
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     EstimatePreparedRegion,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ObservationStream {
     ControlInvalidations,
 }
 /// Bounded invalidations only; raw capture, execution traces and a complete
 /// activity history are outside this observation contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ObservationCapabilities {
     pub stream: ObservationStream,
     pub retained_events: usize,
@@ -274,15 +288,13 @@ pub struct ObservationCapabilities {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum DurableCommand {
     SaveTaskRecipe,
     ActivateTask,
     DeactivateTask,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SaveModelRecipe,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SaveMappingRecipe,
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     PrepareMapping,
 }
 
@@ -438,6 +450,9 @@ pub enum Query {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+/// Feature-specific results require the corresponding decoding features locally.
+/// Capability vocabulary describes the host independently of local execution support.
 pub enum QueryResult {
     Models(ModelPage),
     Model(ModelView),
@@ -663,6 +678,8 @@ pub enum Command {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+/// Feature-specific results retain their original local feature requirements.
 pub enum CommandResult {
     SavedRecipe(RecipeRef),
     Draft(DraftRef),
@@ -676,6 +693,7 @@ pub enum CommandResult {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Cancellation {
     Requested,
     AlreadyFinished,
@@ -683,6 +701,7 @@ pub enum Cancellation {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 /// Retained preparation facts for serial tasks or partial model mappings.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct TaskOperation {
     pub id: OperationId,
     pub durability: Durability,
@@ -691,6 +710,7 @@ pub struct TaskOperation {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum TaskOperationState {
     Queued,
     Running,
@@ -857,6 +877,7 @@ impl AdapterClient {
                     feature = "model-qwen35",
                     feature = "state-checkpoint"
                 )),
+                listener_inspection: cfg!(feature = "serve"),
                 bounded_run: self.grants.run,
                 run_max_input_bytes: MAX_RUN_INPUT_BYTES,
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,

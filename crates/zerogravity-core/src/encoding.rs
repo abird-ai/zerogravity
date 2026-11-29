@@ -3,6 +3,7 @@ use crate::{Error, Result};
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum ScalarDType {
     F32,
     F16,
@@ -11,6 +12,7 @@ pub enum ScalarDType {
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum QuantScheme {
     Q4_0,
     Q4_1,
@@ -22,6 +24,7 @@ pub enum QuantScheme {
 // Declaration order preserves source encoding ordering in inventories.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum StoredTensorEncoding {
     Scalar(ScalarDType),
     Quantized(QuantScheme),

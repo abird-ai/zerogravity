@@ -21,6 +21,7 @@ pub struct ActivationRef {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ActivationIntent {
     Activate {
         name: String,
@@ -61,6 +62,7 @@ impl ActivationIntent {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ActivationFailure {
     Cancelled,
     ActivationRefused,
@@ -75,6 +77,7 @@ pub enum ActivationFailure {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ActivationState {
     Accepted,
     Started,
@@ -123,6 +126,7 @@ fn invalid() -> crate::control::ControlError {
     rename_all = "snake_case",
     deny_unknown_fields
 )]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ActivationStatus {
     Accepted,
     Started,
@@ -133,6 +137,7 @@ pub enum ActivationStatus {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ActivationSnapshot {
     pub reference: ActivationRef,
     pub state: ActivationStatus,

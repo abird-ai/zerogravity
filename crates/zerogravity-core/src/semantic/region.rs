@@ -13,6 +13,7 @@ use std::{ops::Range, sync::Arc};
 /// Logical layout, not a device allocation or storage encoding.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub struct RegionPort {
     pub value: ValueId,
     pub precision: ActivationPrecision,

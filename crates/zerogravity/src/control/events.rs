@@ -12,6 +12,7 @@ const CAPACITY: usize = OBSERVATION_CAPACITY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ReclaimStatus {
     DryRun,
     Busy,

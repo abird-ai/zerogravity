@@ -35,6 +35,7 @@ pub struct RegionReference {
 /// Partial preparation facts; no tensor values, source paths or complete route.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RegionSnapshot {
     pub reference: RegionReference,
     pub model: RevisionRef,

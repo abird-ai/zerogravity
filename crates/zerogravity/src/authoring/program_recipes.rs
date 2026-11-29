@@ -19,6 +19,7 @@ use zerogravity_core::{
 /// Content and original recording compatibility, never a source-access grant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ModelRecipe {
     pub version: u32,
     pub index_sha256: String,
@@ -85,6 +86,7 @@ impl ModelRecipe {
 /// Original node selection and cold mode; binding supplies a fresh model revision.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MappingRecipe {
     pub model: ModelRecipe,
     pub nodes: Range<usize>,

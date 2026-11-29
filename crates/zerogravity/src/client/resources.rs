@@ -29,17 +29,20 @@ impl Default for ResourceQuery {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ResourceAccountingScope {
     ServiceScheduler,
     ProcessLedger,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ResourceConsistency {
     /// Scheduler counters and the ledger are sampled components, not one atomic state.
     SampledComponents,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResourceSampleWindow {
     /// Wall-clock observation start, absent if the clock predates Unix time.
     pub started_unix_ms: Option<u64>,
@@ -48,6 +51,7 @@ pub struct ResourceSampleWindow {
     pub consistency: ResourceConsistency,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResourceLimits {
     pub max_active: usize,
     /// None removes the count ceiling; original host admission still applies.
@@ -55,6 +59,7 @@ pub struct ResourceLimits {
     pub max_input_bytes: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResourceObservation {
     pub service_id: u64,
     pub sample: ResourceSampleWindow,
@@ -69,6 +74,7 @@ pub struct ResourceObservation {
     pub ledger: ResourceSummaryPage,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SchedulerObservation {
     pub workers: usize,
     pub worker_active_limit: usize,
@@ -83,6 +89,7 @@ pub struct SchedulerObservation {
     pub counters: ResourceCounters,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ResourceQueue {
     pub limit: Option<usize>,
     pub pending: usize,
@@ -92,6 +99,7 @@ pub struct ResourceQueue {
     pub consumers: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SchedulerHostBudget {
     pub limit_bytes: u64,
     pub reserved_bytes: u64,
@@ -108,6 +116,7 @@ pub use zerogravity_engine::router::statistics::Counters as ResourceCounters;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RegionResourceEstimate {
     pub reference: RegionReference,
     pub rows: usize,

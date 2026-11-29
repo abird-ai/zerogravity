@@ -7,6 +7,7 @@ use crate::{Error, Result};
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum ActivationPrecision {
     #[default]
     F32,
@@ -31,6 +32,7 @@ impl ActivationPrecision {
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum NumericalProfile {
     #[default]
     GgufReferenceV1,
@@ -60,6 +62,7 @@ pub enum ProjectionContract {
 /// Exact historical arithmetic identity, independent of a model's source roles.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 pub enum NumericalContract {
     // Prior arithmetic name: Vllm031CudaSm86Bf16V1.
     CudaSm86Bf16ReferenceV1,

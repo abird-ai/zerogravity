@@ -203,11 +203,13 @@ pub struct ListenerReference {
     pub address: SocketAddr,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ListenerView {
     pub state: String,
     pub reference: Option<ListenerReference>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ModelView {
     pub references: Vec<ModelReference>,
     pub ready: bool,
@@ -215,11 +217,13 @@ pub struct ModelView {
     pub independent_retirement: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ModelPage {
     pub models: Vec<ModelView>,
     pub next: Option<u64>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceEntry {
     pub name: String,
     pub locator: Option<String>,
@@ -229,6 +233,7 @@ pub struct SourceEntry {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum ManagementOutcome {
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     PullPreview(AcquisitionPreview),
@@ -271,6 +276,7 @@ pub enum ManagementOutcome {
     },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ReclaimView {
     pub snapshot: String,
     pub retired: bool,

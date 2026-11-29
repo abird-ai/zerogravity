@@ -6477,6 +6477,7 @@ dependencies = [
 name = "zerogravity-engine"
 version = "0.1.0"
 dependencies = [
+ "schemars",
  "serde",
  "serde_json",
  "zerogravity-artifacts",
@@ -6549,6 +6550,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "regex-automata",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",

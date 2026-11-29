@@ -7,6 +7,9 @@ mod exact;
 pub(crate) use exact::{encode, fits};
 type JsonObject = Map<String, Value>;
 
+#[cfg(all(test, feature = "native", target_os = "linux"))]
+mod response_tests;
+
 pub(crate) fn query_native() -> &'static Value {
     static SCHEMA: OnceLock<Value> = OnceLock::new();
     SCHEMA.get_or_init(|| serde_json::to_value(schemars::schema_for!(Query)).expect("query schema"))
@@ -42,6 +45,16 @@ pub(crate) fn decode<T: serde::de::DeserializeOwned>(
 // Walk the derived schema, never field names: u64 becomes exact decimal text,
 // while page limits, node indices and other usize inputs remain JSON integers.
 fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> Result<(), String> {
+    normalize_mode(value, schema, root, to_wire, false)
+}
+
+fn normalize_mode(
+    value: &mut Value,
+    schema: &Value,
+    root: &Value,
+    to_wire: bool,
+    response: bool,
+) -> Result<(), String> {
     if schema == &Value::Bool(false) {
         return Err("unsupported value".into());
     }
@@ -50,9 +63,10 @@ fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> 
             .strip_prefix('#')
             .and_then(|path| root.pointer(path))
             .ok_or_else(|| "invalid native schema reference".to_string())?;
-        return normalize(value, referenced, root, to_wire);
+        return normalize_mode(value, referenced, root, to_wire, response);
     }
-    if schema.get("format").and_then(Value::as_str) == Some("uint64") {
+    let format = schema.get("format").and_then(Value::as_str);
+    if format == Some("uint64") || (response && format == Some("uint")) {
         if value.is_null()
             && schema
                 .get("type")
@@ -96,6 +110,7 @@ fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> 
     for keyword in ["oneOf", "anyOf"] {
         if let Some(variants) = schema.get(keyword).and_then(Value::as_array) {
             let mut last_error = "unsupported request variant".to_string();
+            let mut selected = false;
             for variant in variants {
                 if let (Some(actual), Some(expected)) =
                     (value.get("kind").and_then(Value::as_str), kind(variant))
@@ -104,20 +119,27 @@ fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> 
                     continue;
                 }
                 let mut candidate = value.clone();
-                match normalize(&mut candidate, variant, root, to_wire) {
+                match normalize_mode(&mut candidate, variant, root, to_wire, response) {
                     Ok(()) => {
                         *value = candidate;
-                        return Ok(());
+                        if !response {
+                            return Ok(());
+                        }
+                        // Flattened enums keep their shared fields beside oneOf.
+                        selected = true;
+                        break;
                     }
                     Err(error) => last_error = error,
                 }
             }
-            return Err(last_error);
+            if !selected {
+                return Err(last_error);
+            }
         }
     }
     if let Some(all) = schema.get("allOf").and_then(Value::as_array) {
         for part in all {
-            normalize(value, part, root, to_wire)?;
+            normalize_mode(value, part, root, to_wire, response)?;
         }
     }
     if let Some(expected) = schema.get("type") {
@@ -150,14 +172,14 @@ fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> 
         let properties = schema.get("properties").and_then(Value::as_object);
         for (name, child) in object {
             if let Some(property) = properties.and_then(|properties| properties.get(name)) {
-                normalize(child, property, root, to_wire)
+                normalize_mode(child, property, root, to_wire, response)
                     .map_err(|error| format!("{name}: {error}"))?;
             } else if let Some(additional) = schema.get("additionalProperties") {
                 if additional == &Value::Bool(false) {
                     return Err(format!("unknown field `{name}`"));
                 }
                 if additional.is_object() {
-                    normalize(child, additional, root, to_wire)?;
+                    normalize_mode(child, additional, root, to_wire, response)?;
                 }
             }
         }
@@ -165,12 +187,12 @@ fn normalize(value: &mut Value, schema: &Value, root: &Value, to_wire: bool) -> 
     if let Some(array) = value.as_array_mut() {
         if let Some(items) = schema.get("items") {
             for child in array.iter_mut() {
-                normalize(child, items, root, to_wire)?;
+                normalize_mode(child, items, root, to_wire, response)?;
             }
         }
         if let Some(prefix) = schema.get("prefixItems").and_then(Value::as_array) {
             for (child, item_schema) in array.iter_mut().zip(prefix) {
-                normalize(child, item_schema, root, to_wire)?;
+                normalize_mode(child, item_schema, root, to_wire, response)?;
             }
         }
     }
@@ -198,6 +220,18 @@ pub(crate) fn decode_value<T: serde::de::DeserializeOwned + schemars::JsonSchema
     let schema =
         serde_json::to_value(schemars::schema_for!(T)).map_err(|error| error.to_string())?;
     normalize(&mut value, &schema, &schema, false)?;
+    serde_json::from_value(value).map_err(|error| error.to_string())
+}
+
+/// Invert exact response encoding using the original result DTO schema.
+/// Unlike requests, serde encodes usize through serialize_u64 as well.
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(crate) fn decode_response<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
+    mut value: Value,
+) -> Result<T, String> {
+    let schema =
+        serde_json::to_value(schemars::schema_for!(T)).map_err(|error| error.to_string())?;
+    normalize_mode(&mut value, &schema, &schema, false, true)?;
     serde_json::from_value(value).map_err(|error| error.to_string())
 }
 

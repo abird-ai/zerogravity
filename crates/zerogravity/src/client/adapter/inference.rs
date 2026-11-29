@@ -27,6 +27,7 @@ pub struct RunRequest {
     pub chat: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct RunOutput {
     pub text: String,
     pub request_id: Option<u64>,

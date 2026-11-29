@@ -4,7 +4,7 @@ use super::{
     finish, tools,
     transport::{BoundedWrite, State},
 };
-use crate::client::adapter::AdapterClient;
+use crate::client::ControlClient;
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body::{Body, Frame, SizeHint};
@@ -22,7 +22,7 @@ use std::{
     fmt, io,
     net::SocketAddr,
     pin::Pin,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, atomic::Ordering},
     task::{Context, Poll},
     time::Duration,
 };
@@ -113,10 +113,10 @@ impl Server {
             .with_sse_retry(None)
             .with_cancellation_token(stop.clone());
         let host = Arc::new(Host {
-            catalogue: tools(self.adapter.grants()),
+            catalogue: tools(self.adapter.grants(), self.adapter.remote_capabilities()),
             adapter: self.adapter,
             state: Arc::new(State::default()),
-            dispatch: Arc::new(Mutex::new(())),
+            dispatch: Arc::new(RwLock::new(())),
             workers: Arc::new(RwLock::new(())),
             requests: Arc::new(Semaphore::new(MAX_IN_FLIGHT_REQUESTS)),
             authority: local_addr.to_string(),
@@ -166,10 +166,10 @@ impl Drop for RunningHttpServer {
 }
 
 struct Host {
-    adapter: AdapterClient,
+    adapter: ControlClient,
     catalogue: Vec<Tool>,
     state: Arc<State>,
-    dispatch: Arc<Mutex<()>>,
+    dispatch: Arc<RwLock<()>>,
     workers: Arc<RwLock<()>>,
     requests: Arc<Semaphore>,
     authority: String,
