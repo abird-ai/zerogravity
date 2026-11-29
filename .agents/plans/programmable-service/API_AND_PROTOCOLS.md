@@ -1416,9 +1416,10 @@ reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
-Full profiles, raw configuration replacement, listeners and acquisition remain
-unavailable in this bounded consumer. Cold partial checkpoint inventory uses the
-same fixed-host boundary described below.
+Named profile inventory and lifecycle use the original Settings boundary below.
+Raw configuration replacement, profile selection for future actions, listeners and
+acquisition remain unavailable in this bounded consumer. Cold partial checkpoint
+inventory uses the same fixed-host boundary described below.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1446,6 +1447,61 @@ registration without alias lookup. Per-request backend/device changes refuse;
 this consumer applies host policy. Explicit cancel forwards to the original native
 operation; UI exit detaches accepted load observation and skips a following run.
 A completed load remains with the Service across Web exit/reconnect.
+
+`Query::ProfileInventory { after, limit }` requires observe/manage_settings and
+a trusted named profile namespace. Portable `ProfilePage { entries, active, next }`
+contains safe names and the immutable host-selected name. Defaulted
+`Capabilities.profile_inventory` reports actual host support; MCP discovery
+intersects it with fixed grants. Validate the original profile-name grammar for
+an exclusive cursor and limit 1–64 before IO. Reuse `configuration::profiles`,
+including its 4,096-entry whole-directory bound and missing-root behavior, then
+sort all names, including synthetic default, lexically before paging. The shared
+256 KiB response bound applies. Each page is a fresh sample and creates no
+operation, retained inventory or new store.
+
+Only `ConfigurationTarget::profile_name()` proves namespace selection. Derive the
+root according to default/named layout, reconstruct `profile_in(root, name)`,
+preserve require-existing policy and require exact target equality. An arbitrary
+portable document gains no sibling authority, even at the same path. The active
+name resolves to the original configured target; other names use original
+profile construction. Inventory never changes the selected host policy.
+
+`ReadProfile`, `CreateProfile`, `CopyProfile`, `ValidateProfile`,
+`UpdateProfile` and `RemoveProfile` require manage_settings and the trusted
+namespace. Observed actions require the same Service identity, Settings kind,
+retained success and exact namespace/target/missing-file policy before admission.
+They use original Settings operations and `ManagementOutcome::Settings` or Done;
+private_details still governs returned contents. Copy preserves original relative
+model/sidecar/audit source anchoring across default/named directories. Set/Unset
+reuse original Settings change validation, hidden local-root authorization and
+exact-byte optimistic conflicts. Removal passes the immutable host configuration
+to original Settings, protecting default and the selected host profile. There is
+no activation, raw replacement or additional operation/result store.
+
+Attached Profiles accepts only an optional safe `after` name, fixes the native
+page at 32 rows, and returns `profiles, active, after, next, attached`. Duplicate,
+unknown and malformed parameters refuse. First/Next/Refresh and current-page
+search retain the existing bounded cold-read slot. Embedded inventory preserves
+its original behavior. Explicit `/zg/control/config/<safe-name>` reads project
+only allowlisted policy rows. The one retained observation binds selector, exact
+bytes and existence; a successful target switch invalidates prior authority even
+when two documents have identical bytes. `@active` keeps its original fixed-host
+ReadSettings/UpdateSettings path independently of profile inventory availability.
+
+Web lifecycle actions additionally require observe/private_details and advertised
+host support. Original action workers forward cancellation and observe native work;
+the original Service owns accepted operations across browser receipt loss or Web
+detach/reconnect. Invalid YAML/schema retains
+the native observation with no rows and a safe warning so validation/removal stay
+available; original invalid-UTF-8 refusal is unchanged. Inactive reads, edits and
+theme drafts do not alter host presentation, chat policy or future-action
+selection. Private values, paths, comments, prompts and model graphs remain
+filtered. Successful local mutations invalidate configuration views; validation
+does not. External Settings events keep their original models-only invalidation
+to avoid observation feedback loops; explicit refresh/resync samples external
+profile changes. Activating a future profile remains a separate consumer contract:
+the original Settings activation validates and cannot switch immutable host policy
+or redirect already admitted owners.
 
 `Query::CacheInventory { after, limit }` requires observe plus maintain_cache and
 an absolute fixed host cache root. Its portable `CachePage` contains safe cache

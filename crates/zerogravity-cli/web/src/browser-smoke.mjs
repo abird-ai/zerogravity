@@ -1,12 +1,14 @@
-// Explicit developer smoke against the real embedded binary and installed
+// Explicit developer smoke against embedded/attached native binaries and installed
 // Firefox. No browser or Node is required by ordinary Rust release builds.
+// node src/browser-smoke.mjs /absolute/path/zerogravity --attached-profiles
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
+import { connect } from "node:net";
 
 const binary = resolve(process.argv[2]);
 const root = await mkdtemp(join(tmpdir(), "zg-browser-"));
@@ -14,6 +16,7 @@ const residentRoot = process.argv[3] === "--resident" ? resolve(process.argv[4])
 const expected = process.argv[5];
 const downloadFixture = process.argv[3] === "--download-fixture";
 const attached = process.argv[3] === "--attached-download";
+const attachedProfiles = process.argv[3] === "--attached-profiles";
 const input = attached ? createInterface({input:process.stdin, crlfDelay:Infinity}) : null;
 const commands = input?.[Symbol.asyncIterator]();
 async function readCommand() {
@@ -66,11 +69,41 @@ try {
     ...env, HOME: residentRoot, XDG_CONFIG_HOME: join(residentRoot,"config"), XDG_CACHE_HOME: join(residentRoot,"cache"),
     ZEROGRAVITY_API_KEY: "fixture-inference-only",
   } : env;
-  const host = attached ? null : downloadFixture
-    ? child(binary, ["--ignored", "--exact", "pull::monitor::tests::monitor_child", "--nocapture"], {
-        ...hostEnv, ZG_MONITOR_FIXTURE:join(root,"cache/abird/zerogravity/models"), ZG_MONITOR_MODE:"web",
-      }, "pipe")
-    : child(binary, residentRoot ? ["--offline","--profile","local","web"] : ["--offline", "web"], hostEnv);
+  let profileFixture;
+  let host;
+  if (attachedProfiles) {
+    const hostRoot = join(root,"native");
+    const clientRoot = join(root,"observer");
+    const configuration = join(hostRoot,"config/abird/zerogravity");
+    const clientConfiguration = join(clientRoot,"config/abird/zerogravity");
+    await mkdir(hostRoot,{mode:0o700});
+    await mkdir(clientRoot,{mode:0o700});
+    await mkdir(join(configuration,"profiles"),{recursive:true,mode:0o700});
+    await mkdir(clientConfiguration,{recursive:true,mode:0o700});
+    const original = "# PRIVATE_BROWSER_PROFILE_COMMENT\nschema: zerogravity.pipeline.v2\nrun: {backend: cpu, task: {prompt: PRIVATE_BROWSER_PROFILE_PROMPT, raw: false}}\nui: {theme: light}\n";
+    const local = "schema: zerogravity.pipeline.v2\nui: {theme: dark}\n";
+    await writeFile(join(configuration,"config.yaml"),original);
+    await writeFile(join(clientConfiguration,"config.yaml"),local);
+    // Force a second real inventory page without any model/cache fixture.
+    for (let index=0; index<34; index++) {
+      await writeFile(join(configuration,"profiles",`page-${String(index).padStart(2,"0")}.yaml`),"schema: zerogravity.pipeline.v2\n");
+    }
+    const scoped = home => ({...env, HOME:home, XDG_CONFIG_HOME:join(home,"config"),
+      XDG_CACHE_HOME:join(home,"cache"), XDG_DATA_HOME:join(home,"data"),
+      XDG_STATE_HOME:join(home,"state"), XDG_RUNTIME_DIR:home});
+    const endpoint = join(hostRoot,"service.sock");
+    // An implicit default is a trusted named selection. --config would be portable.
+    const daemon = child(binary,["--offline","daemon","--endpoint",endpoint,"--allow","manage_settings,private_details"],scoped(hostRoot));
+    const serviceId = await line(daemon,/native control ready endpoint=\S+ service_id=(\d+)/);
+    host = child(binary,["web","--connect",endpoint,"--listen","127.0.0.1:0"],scoped(clientRoot));
+    profileFixture = {daemon,serviceId,endpoint,configuration,clientConfiguration,original,local};
+  } else {
+    host = attached ? null : downloadFixture
+      ? child(binary, ["--ignored", "--exact", "pull::monitor::tests::monitor_child", "--nocapture"], {
+          ...hostEnv, ZG_MONITOR_FIXTURE:join(root,"cache/abird/zerogravity/models"), ZG_MONITOR_MODE:"web",
+        }, "pipe")
+      : child(binary, residentRoot ? ["--offline","--profile","local","web"] : ["--offline", "web"], hostEnv);
+  }
   const privateUrl = attached ? await readCommand() : await line(host, /Web UI: (http:\/\/127\.0\.0\.1:\d+\/ui\/#control=[a-f0-9]{64})/);
   const origin = new URL(privateUrl).origin;
   const profile = join(root,"firefox");
@@ -122,11 +155,125 @@ try {
   const viewport = (width,height) => bidi("browsingContext.setViewport",{context,viewport:{width,height},devicePixelRatio:1});
   await viewport(1440,900);
   await bidi("browsingContext.navigate",{context,url:privateUrl,wait:"complete"});
-  await waitFor(() => evaluate("document.body.innerText.includes('Local process') && document.body.innerText.includes('connected')"), "authenticated Home");
+  await waitFor(() => evaluate(attachedProfiles
+    ? "document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"
+    : "document.body.innerText.includes('Local process') && document.body.innerText.includes('connected')"), "authenticated Home");
   assert.equal(await evaluate("location.hash"), "");
   assert.equal(await evaluate("document.querySelector('h1').textContent"), "Home");
-  if (!attached) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
-  if (attached) {
+  if (!attached && !attachedProfiles) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
+  if (attachedProfiles) {
+    const click = async label => waitFor(() => evaluate("(()=>{const button=Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()===" + JSON.stringify(label) + ");if(!button || button.disabled)return false;button.click();return true})()"),"enabled " + label);
+    const fill = (selector,value) => evaluate("(()=>{const field=document.querySelector(" + JSON.stringify(selector) + ");if(!field)throw Error('missing field');field.value=" + JSON.stringify(value) + ";field.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
+    const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");
+    const contains = text => evaluate("document.body.innerText.includes(" + JSON.stringify(text) + ")");
+    const rowPresent = name => evaluate("Array.from(document.querySelectorAll('.entries .row .row-main')).some(node=>node.textContent===" + JSON.stringify(name) + ")");
+    const open = async name => {
+      await waitFor(() => rowPresent(name),"profile row " + name);
+      await evaluate("Array.from(document.querySelectorAll('.entries .row')).find(button=>button.querySelector('.row-main')?.textContent===" + JSON.stringify(name) + ").click()");
+      await waitFor(() => evaluate("document.querySelector('.panel-title h2')?.textContent===" + JSON.stringify(name) + " && !!document.querySelector('#config-search') && document.querySelectorAll('.config-row').length>0"),"observed profile " + name);
+    };
+    const hostUnchanged = async () => {
+      assert.equal(await readFile(join(profileFixture.configuration,"config.yaml"),"utf8"),profileFixture.original);
+      assert.equal(await readFile(join(profileFixture.clientConfiguration,"config.yaml"),"utf8"),profileFixture.local);
+      assert.deepEqual(await readdir(profileFixture.clientConfiguration),["config.yaml"]);
+      assert.equal(await evaluate("document.querySelector('.theme-control').textContent.includes('Light') && document.querySelector('.shell').classList.contains('light')"),true,"inactive profile changed selected host appearance");
+      assert.equal(await contains("PRIVATE_BROWSER_PROFILE"),false,"private configuration reached rendered browser content");
+    };
+    const noActivationOrRaw = async () => {
+      assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).some(button=>['Activate profile','Edit YAML'].includes(button.textContent.trim()))"),false);
+    };
+    await go("Profiles");
+    await waitFor(() => rowPresent("default"),"attached profile inventory");
+    assert.equal(await evaluate("document.querySelectorAll('.entries .row').length"),32);
+    await click("Next profiles");
+    await waitFor(() => rowPresent("page-33"),"second native profile page");
+    assert.equal(await rowPresent("default"),false);
+    await click("First profiles");
+    await waitFor(() => rowPresent("default"),"first native profile page");
+    await open("default");
+    await waitFor(() => evaluate("document.querySelector('.theme-control').textContent.includes('Light') && document.querySelector('.shell').classList.contains('light')"),"selected host light appearance");
+    await noActivationOrRaw();
+    await hostUnchanged();
+    await go("Profiles");
+    await waitFor(() => rowPresent("default"),"return to profile inventory");
+    await fill("#profile-name","browserdesk");
+    await click("Create profile");
+    await waitFor(() => rowPresent("browserdesk"),"rendered created host profile");
+    await open("browserdesk");
+    await waitFor(() => contains("Editing a host profile"),"inactive host profile selection");
+    await noActivationOrRaw();
+    await hostUnchanged();
+    await fill("#config-search","ui.theme");
+    await click("Edit");
+    await waitFor(() => evaluate("document.querySelector('#config-draft')?.tagName==='SELECT'"),"inactive theme draft");
+    await evaluate("(()=>{const field=document.querySelector('#config-draft');field.value='dark';field.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
+    await hostUnchanged();
+    await click("Save configuration");
+    await waitFor(() => evaluate("!document.querySelector('#config-draft') && document.querySelector('.config-row > .mono')?.textContent.trim()==='dark'"),"saved inactive dark theme");
+    await waitFor(() => contains("Saved host profile"),"retained native profile save outcome");
+    assert.match(await readFile(join(profileFixture.configuration,"profiles/browserdesk.yaml"),"utf8"),/theme: dark/);
+    await hostUnchanged();
+    await click("Validate");
+    await waitFor(() => contains("Valid configuration (cold policy only)"),"rendered native validation outcome");
+    await fill("#copy-profile","browsercopy");
+    await click("Copy profile");
+    await waitFor(() => contains("Copied host profile"),"retained native copy outcome");
+    assert.match(await readFile(join(profileFixture.configuration,"profiles/browsercopy.yaml"),"utf8"),/theme: dark/);
+    await hostUnchanged();
+    await go("Profiles");
+    await open("browsercopy");
+    await waitFor(() => contains("Editing a host profile"),"copied inactive selection");
+    await noActivationOrRaw();
+    await hostUnchanged();
+    await click("Remove profile");
+    await waitFor(() => evaluate("!!document.querySelector('[aria-label=\"Confirm action\"]')"),"rendered remove confirmation");
+    await click("Cancel");
+    assert.equal(await evaluate("!!document.querySelector('[aria-label=\"Confirm action\"]')"),false);
+    assert.equal((await stat(join(profileFixture.configuration,"profiles/browsercopy.yaml"))).isFile(),true);
+    await click("Remove profile");
+    await click("Confirm");
+    await waitFor(() => contains("Removed host profile"),"rendered native remove outcome");
+    await assert.rejects(stat(join(profileFixture.configuration,"profiles/browsercopy.yaml")),{code:"ENOENT"});
+    await go("Profiles");
+    await waitFor(async () => await rowPresent("browserdesk") && !await rowPresent("browsercopy"),"removed profile inventory");
+    await hostUnchanged();
+    await bidi("browsingContext.reload",{context,wait:"complete"});
+    await waitFor(() => evaluate("document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"),"attached observer reload");
+    await go("Profiles");
+    await waitFor(async () => await rowPresent("browserdesk") && !await rowPresent("browsercopy"),"authoritative inventory after browser reload");
+    await bidi("session.end");
+    ws.close();
+    assert.equal((await fetch(origin + "/ui/")).status,200,"browser retirement closed the Web observer");
+    async function stop(process,name) {
+      const exited = new Promise(resolve => process.once("exit",resolve));
+      process.kill("SIGTERM");
+      await Promise.race([exited,delay(15000,undefined,{ref:false})]);
+      assert.equal(process.exitCode,0,name + " did not join cleanly");
+    }
+    await stop(host,"attached Web observer");
+    assert.equal(profileFixture.daemon.exitCode,null,"Web retirement stopped the original Service");
+    const info = await new Promise((resolve,reject) => {
+      const socket = connect({path:profileFixture.endpoint});
+      let response = "";
+      socket.setTimeout(5000,() => socket.destroy(new Error("Native observation timeout")));
+      socket.once("error",reject);
+      socket.once("connect",() => socket.write("GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\nConnection: close\r\n\r\n"));
+      socket.on("data",chunk => {
+        response += chunk.toString();
+        if (response.length > 65536) socket.destroy(new Error("Native observation exceeded bound"));
+      });
+      socket.once("end",() => {
+        try {
+          assert.match(response,/^HTTP\/1\.1 200 /);
+          resolve(JSON.parse(response.slice(response.indexOf("\r\n\r\n")+4)));
+        } catch (error) { reject(error); }
+      });
+    });
+    assert.equal(String(info.service_id),profileFixture.serviceId,"original native identity changed after Web retirement");
+    await stop(profileFixture.daemon,"native profile Service");
+    await assert.rejects(stat(profileFixture.endpoint),{code:"ENOENT"});
+    console.log("Attached profile browser: real paged inventory, create/open, inactive theme draft/save, native validate/copy, absent activation/raw, remove cancel/confirm, reload and independent observer retirement");
+  } else if (attached) {
     const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");
     const state = () => evaluate("document.querySelector('.panel-title .state')?.textContent");
     const operation = () => evaluate("Array.from(document.querySelectorAll('.facts dt')).find(node=>node.textContent==='Operation')?.nextElementSibling.textContent");

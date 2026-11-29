@@ -62,6 +62,26 @@ pub enum ManagementCommand {
         observed: OperationId,
         change: SettingsChange,
     },
+    ReadProfile {
+        name: String,
+    },
+    CreateProfile {
+        name: String,
+    },
+    CopyProfile {
+        observed: OperationId,
+        name: String,
+    },
+    ValidateProfile {
+        observed: OperationId,
+    },
+    UpdateProfile {
+        observed: OperationId,
+        change: SettingsChange,
+    },
+    RemoveProfile {
+        observed: OperationId,
+    },
     #[cfg(feature = "serve")]
     StartListener {
         reference: ModelReference,
@@ -100,7 +120,10 @@ impl ManagementCommand {
             "inspect_repository" => {
                 grants.manage_sources && grants.online_sources && grants.private_details
             }
-            "read_settings" | "update_settings" => grants.manage_settings,
+            "read_settings" | "update_settings" | "read_profile" | "create_profile"
+            | "copy_profile" | "validate_profile" | "update_profile" | "remove_profile" => {
+                grants.manage_settings
+            }
             #[cfg(feature = "serve")]
             "start_listener" | "stop_listener" => grants.manage_listeners,
             "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache" => {
@@ -129,7 +152,14 @@ impl ManagementCommand {
             Self::InspectRepository { .. } => {
                 grants.manage_sources && grants.online_sources && grants.private_details
             }
-            Self::ReadSettings | Self::UpdateSettings { .. } => grants.manage_settings,
+            Self::ReadSettings
+            | Self::UpdateSettings { .. }
+            | Self::ReadProfile { .. }
+            | Self::CreateProfile { .. }
+            | Self::CopyProfile { .. }
+            | Self::ValidateProfile { .. }
+            | Self::UpdateProfile { .. }
+            | Self::RemoveProfile { .. } => grants.manage_settings,
             #[cfg(feature = "serve")]
             Self::StartListener { .. } | Self::StopListener { .. } => grants.manage_listeners,
             Self::InspectCache { .. }
@@ -418,7 +448,7 @@ impl AdapterClient {
             address: binding.address,
         }
     }
-    fn configuration_target(&self) -> Result<ConfigurationTarget> {
+    pub(super) fn configuration_target(&self) -> Result<ConfigurationTarget> {
         self.management
             .configuration
             .clone()
@@ -450,6 +480,44 @@ impl AdapterClient {
             ));
         }
         Ok(())
+    }
+    pub(super) fn update_configuration(
+        &self,
+        target: ConfigurationTarget,
+        snapshot: &crate::client::ConfigurationSnapshot,
+        change: SettingsChange,
+    ) -> Result<CommandResult> {
+        let change = match change {
+            SettingsChange::Set { path, yaml } => {
+                self.management_text(&path, false)?;
+                self.management_text(&yaml, true)?;
+                SettingChange::Set { path, yaml }
+            }
+            SettingsChange::Unset { path } => {
+                self.management_text(&path, false)?;
+                SettingChange::Unset { path }
+            }
+        };
+        let edit = match &change {
+            SettingChange::Set { path, yaml } => crate::configuration::Change::Set { path, yaml },
+            SettingChange::Unset { path } => crate::configuration::Change::Unset { path },
+            _ => unreachable!("adapter exposes set and unset only"),
+        };
+        let proposed = crate::configuration::changed(snapshot.path(), snapshot.bytes(), edit)
+            .and_then(|bytes| crate::pipelines::parse_document(&bytes))
+            .map_err(|error| self.error(error.into(), None))?;
+        let previous = snapshot
+            .document()
+            .map_err(|error| self.error(error.into(), None))?;
+        self.require_existing_local_roots(
+            &crate::discovery::sources(&previous),
+            &crate::discovery::sources(&proposed),
+        )?;
+        self.accept_task_operation(
+            self.client
+                .settings(target)
+                .update(snapshot.clone(), change),
+        )
     }
     pub(super) fn cache_maintenance_available(&self) -> bool {
         cfg!(all(feature = "cache", target_os = "linux"))
@@ -491,6 +559,12 @@ impl AdapterClient {
     pub(super) fn management_command(&self, command: ManagementCommand) -> Result<CommandResult> {
         self.require(command.is_allowed(self.grants))?;
         match command {
+            command @ (ManagementCommand::ReadProfile { .. }
+            | ManagementCommand::CreateProfile { .. }
+            | ManagementCommand::CopyProfile { .. }
+            | ManagementCommand::ValidateProfile { .. }
+            | ManagementCommand::UpdateProfile { .. }
+            | ManagementCommand::RemoveProfile { .. }) => self.profile_command(command),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             ManagementCommand::PreviewPull { request, offline } => {
                 self.preview_acquisition(request, offline)
@@ -628,46 +702,13 @@ impl AdapterClient {
             ManagementCommand::ReadSettings => self
                 .accept_task_operation(self.client.settings(self.configuration_target()?).read()),
             ManagementCommand::UpdateSettings { observed, change } => {
-                let change = match change {
-                    SettingsChange::Set { path, yaml } => {
-                        self.management_text(&path, false)?;
-                        self.management_text(&yaml, true)?;
-                        SettingChange::Set { path, yaml }
-                    }
-                    SettingsChange::Unset { path } => {
-                        self.management_text(&path, false)?;
-                        SettingChange::Unset { path }
-                    }
-                };
                 let value = self.observed_value(observed)?;
                 let RetainedValue::Settings(snapshot) = value.as_ref() else {
                     return Err(self.invalid_management(
                         "settings edits require an observed configuration snapshot",
                     ));
                 };
-                let edit = match &change {
-                    SettingChange::Set { path, yaml } => {
-                        crate::configuration::Change::Set { path, yaml }
-                    }
-                    SettingChange::Unset { path } => crate::configuration::Change::Unset { path },
-                    _ => unreachable!("adapter exposes set and unset only"),
-                };
-                let proposed =
-                    crate::configuration::changed(snapshot.path(), snapshot.bytes(), edit)
-                        .and_then(|bytes| crate::pipelines::parse_document(&bytes))
-                        .map_err(|error| self.error(error.into(), None))?;
-                let previous = snapshot
-                    .document()
-                    .map_err(|error| self.error(error.into(), None))?;
-                self.require_existing_local_roots(
-                    &crate::discovery::sources(&previous),
-                    &crate::discovery::sources(&proposed),
-                )?;
-                self.accept_task_operation(
-                    self.client
-                        .settings(self.configuration_target()?)
-                        .update(snapshot.as_ref().clone(), change),
-                )
+                self.update_configuration(self.configuration_target()?, snapshot, change)
             }
             #[cfg(feature = "serve")]
             ManagementCommand::StartListener { reference, address } => {

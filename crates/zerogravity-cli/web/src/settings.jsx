@@ -14,15 +14,21 @@ export function Profiles(props) {
   const [name, setName] = createSignal("");
   const [search, setSearch] = createSignal("");
   const rows = createMemo(() => (data()?.profiles ?? []).filter(name => name.includes(search().trim().toLowerCase())));
+  const ready = () => props.work.ready() && props.inventory.state() === "ready";
   const create = async () => {
     if (await props.work.dispatch(settings({command:"create",name:name()}))) setName("");
   };
   return <section class="panel">
     <div class="panel-title"><h2>Profiles</h2><span class="subtle">One configuration schema</span></div>
-    <p class="note">Open a document to edit, validate, copy, activate or remove it. Activation affects future actions only, not admitted models or listeners.</p>
+    <p class="note">{props.attached ? "Open a host profile to edit, validate, copy or remove it. The host keeps its selected configuration." : "Open a document to edit, validate, copy, activate or remove it. Activation affects future actions only, not admitted models or listeners."}</p>
     <Notice inventory={props.inventory}/>
     <Show when={data()} fallback={<p class="subtle">Waiting for profile inventory…</p>}>
-      <label for="profile-search" class="field-label">Search profiles</label>
+      <Show when={data().attached}><div class="form-actions">
+        <button disabled={!ready() || data().after == null} onClick={()=>props.inventory.page(null)}>First profiles</button>
+        <button disabled={!ready() || data().next == null} onClick={()=>props.inventory.page(data().next)}>Next profiles</button>
+        <span class="subtle">Up to 32 profiles per page</span>
+      </div></Show>
+      <label for="profile-search" class="field-label">{data().attached ? "Search this page" : "Search profiles"}</label>
       <input id="profile-search" value={search()} onInput={event=>setSearch(event.currentTarget.value)}/>
       <Show when={data().active == null}><button class="row" onClick={()=>props.open("@active")}>Portable configuration · active</button></Show>
       <div class="entries"><For each={rows()}>{name=><button class="row" onClick={()=>props.open(name)}>
@@ -31,7 +37,7 @@ export function Profiles(props) {
       <Show when={!rows().length}><p class="subtle">No matching profiles.</p></Show>
       <label class="field-label" for="profile-name">New profile name</label>
       <input id="profile-name" value={name()} onInput={event=>setName(event.currentTarget.value)} placeholder="workstation"/>
-      <div class="form-actions"><button class="primary" disabled={!nameValid(name()) || !props.work.ready()} onClick={create}>Create profile</button></div>
+      <div class="form-actions"><button class="primary" disabled={!nameValid(name()) || !ready()} onClick={create}>Create profile</button></div>
     </Show>
   </section>;
 }
@@ -50,7 +56,7 @@ export function Config(props) {
     value:row?.key === "ui.theme" ? (row.value?.trim() || "auto") : row ? (row.explicit ? row.value ?? "" : "") : data().raw});
   createEffect(() => {
     const editing = draft();
-    props.previewTheme(editing?.key === "ui.theme" ? editing.value : null);
+    props.previewTheme(data()?.active && editing?.key === "ui.theme" ? editing.value : null);
   });
   onCleanup(() => props.previewTheme(null));
   const save = async () => {
@@ -83,12 +89,12 @@ export function Config(props) {
     <div class="panel-title"><h2>{data()?.profile ?? (props.target() === "@active" ? "Active configuration" : props.target())}</h2><button class="quiet" onClick={()=>props.open("@active")}>Open active</button></div>
     <Notice inventory={props.inventory}/>
     <Show when={data()} fallback={<p class="subtle">Waiting for document observation…</p>}>
-      <p class="note">{data().active ? "Active for future actions." : "Editing only; not active."} {data().exists ? "Stored document." : "Built-in defaults; no file created yet."}</p>
+      <p class="note">{data().attached ? (data().active ? "Selected host configuration." : "Editing a host profile; the host keeps its selected configuration.") : (data().active ? "Active for future actions." : "Editing only; not active.")} {data().exists ? "Stored document." : "Built-in defaults; no file created yet."}</p>
       <Show when={data().warning}><p class="notice">{data().warning}</p></Show>
-      <Show when={!data().attached}>
+      <Show when={!data().attached || data().profile_actions}>
       <div class="form-actions">
-        <button disabled={!ready() || !data().valid} onClick={()=>props.work.dispatch(request("validate"))}>Validate</button>
-        <button disabled={!ready() || !data().valid || data().active} onClick={()=>props.work.dispatch(request("activate"))}>Activate profile</button>
+        <button disabled={!ready() || (!data().attached && !data().valid)} onClick={()=>props.work.dispatch(request("validate"))}>Validate</button>
+        <Show when={!data().attached}><button disabled={!ready() || !data().valid || data().active} onClick={()=>props.work.dispatch(request("activate"))}>Activate profile</button></Show>
         <ConfirmButton work={props.work} disabled={!ready() || !data().removable} request={()=>request("remove",{confirm:true})}
           label={"Remove profile " + data().profile + "? Existing runtime owners remain unchanged."}>Remove profile</ConfirmButton>
       </div>
@@ -96,7 +102,7 @@ export function Config(props) {
       <input id="copy-profile" value={copy()} onInput={event=>setCopy(event.currentTarget.value)}/>
       <div class="form-actions"><button disabled={!nameValid(copy()) || !data().valid || !ready()} onClick={async()=>{if(await props.work.dispatch(request("copy",{name:copy()})))setCopy("");}}>Copy profile</button></div>
       </Show>
-      <p class="field-hint">Local paths, model graphs, prompt text and unrestricted YAML are native-only. Protected values are not disclosed. Browser-safe raw YAML is normalized without comments.</p>
+      <p class="field-hint">Local paths, model graphs, prompt text and unrestricted YAML are native-only. Protected values are not disclosed.{data().attached ? "" : " Browser-safe raw YAML is normalized without comments."}</p>
       <Show when={data().raw != null}><div class="form-actions"><button disabled={!ready() || !!draft()} onClick={()=>openDraft(null)}>Edit YAML</button></div></Show>
       <Show when={draft()}>{editing=>
         <div class="confirmation" role="group" aria-label="Configuration draft">
@@ -109,7 +115,7 @@ export function Config(props) {
               <option value="dark">Dark</option>
               <option value="light">Light</option>
             </select>
-            <p class="field-hint">Preview only until Save. Editing an inactive profile does not change the active host appearance.</p>
+            <p class="field-hint">{data().active ? "Preview only until Save." : "The selected host appearance stays unchanged while editing this profile."}</p>
           </Show>
           <Show when={stale()}><p class="notice">Document observation changed. Cancel and reopen the draft before saving.</p></Show>
           <div class="form-actions">

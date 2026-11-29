@@ -73,7 +73,7 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         "capabilities":{"serve":false,"cache":cache_actions.iter().any(|available| *available),
             "cache_actions":{"inspect":cache_actions[0],"verify":cache_actions[1],"alias":cache_actions[2],"reclaim":cache_actions[3]},"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
-            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory || caps.partial_inventory),
+            "load":load,"profiles":control.profile_management_available(),"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory || caps.partial_inventory),
             "cache_inventory":capabilities.is_some_and(|caps| caps.cache_inventory),
             "partial_inventory":capabilities.is_some_and(|caps| caps.partial_inventory),
             "source_inventory":capabilities.is_some_and(|caps| caps.source_inventory),

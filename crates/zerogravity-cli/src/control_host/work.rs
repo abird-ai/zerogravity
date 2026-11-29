@@ -154,6 +154,35 @@ impl From<SourceEdit> for zerogravity::discovery::Source {
     }
 }
 
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum AttachedProfile {
+    Create(String),
+    Copy {
+        observed: zerogravity::client::OperationId,
+        name: String,
+    },
+    Validate(zerogravity::client::OperationId),
+    Remove(zerogravity::client::OperationId),
+    Update {
+        observed: zerogravity::client::OperationId,
+        key: String,
+        value: Option<String>,
+    },
+}
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+impl AttachedProfile {
+    fn title(&self) -> &'static str {
+        match self {
+            Self::Create(_) => "Create profile",
+            Self::Copy { .. } => "Copy profile",
+            Self::Validate(_) => "Validate config",
+            Self::Remove(_) => "Remove profile",
+            Self::Update { .. } => "Save config",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Load {
@@ -175,6 +204,8 @@ pub(crate) enum Request {
         key: String,
         value: Option<String>,
     },
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    AttachedProfile(AttachedProfile),
     #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
     ReadSources,
     #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
@@ -230,6 +261,8 @@ impl Request {
             Self::Settings(action) => action.title(),
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
             Self::AttachedSettings { .. } => "Update host configuration",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::AttachedProfile(action) => action.title(),
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
             Self::ReadSources => "Read sources",
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
@@ -723,6 +756,7 @@ fn execute(
         }
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
         Request::AttachedSettings { .. }
+        | Request::AttachedProfile(_)
         | Request::ReadSources
         | Request::ReplaceSources { .. } => Err(Error::Unsupported(
             "Attached configuration requires its original host".into(),

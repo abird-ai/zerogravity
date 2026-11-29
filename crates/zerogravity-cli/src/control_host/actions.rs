@@ -324,7 +324,11 @@ impl Actions {
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
-        let settings = settings || matches!(&request, Request::AttachedSettings { .. });
+        let settings = settings
+            || matches!(
+                &request,
+                Request::AttachedSettings { .. } | Request::AttachedProfile(_)
+            );
         join(slot.finished.take())?;
         let client = slot.client.clone();
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]

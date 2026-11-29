@@ -32,6 +32,9 @@ mod repository;
 #[path = "support/web_partials.rs"]
 mod partials;
 
+#[path = "support/web_profiles.rs"]
+mod profiles;
+
 struct Fixture {
     root: PathBuf,
     host: PathBuf,

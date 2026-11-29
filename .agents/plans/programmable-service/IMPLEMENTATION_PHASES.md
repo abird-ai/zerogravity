@@ -476,13 +476,24 @@ browser strings/BigInt. Cache and partial cursors stay independent, partial fail
 have a separate safe warning, and original invalidations reset both. Read-only
 rows distinguish duplicate keys without treating them as snapshot/live-transfer
 identities. Original payload, admission and owner checks remain with actual recovery.
+Attached Profiles now pages original named inventory and projects read/create/
+copy/validate/allowlisted update/remove through original Settings operations. Only
+an exact named ConfigurationTarget proves sibling namespace authority; portable
+same-path documents do not. Retained observations bind Service, kind, target and
+policy, with original private-root checks, source anchoring and exact conflicts.
+Default and the immutable selected host remain protected. One Web observation
+binds selector/bytes/existence; inactive reads and edits never change selected-host
+presentation or chat policy. Fixed-host @active reads/edits remain independent of
+sibling inventory, and invalid YAML keeps safe validation/removal. Paging, original
+action ownership and reconnect add no store or runtime. Future-action profile
+selection and raw replacement remain outside this unit.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Full profile/listener/acquisition controls, execution overrides,
+Future-action profile selection, listener/acquisition controls, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

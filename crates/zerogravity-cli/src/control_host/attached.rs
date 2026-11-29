@@ -131,6 +131,25 @@ impl Attached {
                             .any(|command| command == "load_configured")
                 })
     }
+    pub fn profile_management_available(&self) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.manage_settings
+            && grants.private_details
+            && self.client.remote_capabilities().is_some_and(|caps| {
+                caps.profile_inventory
+                    && [
+                        "read_profile",
+                        "create_profile",
+                        "copy_profile",
+                        "validate_profile",
+                        "update_profile",
+                        "remove_profile",
+                    ]
+                    .iter()
+                    .all(|command| caps.management_commands.iter().any(|kind| kind == command))
+            })
+    }
     pub fn cache_command_available(&self, command: &str) -> bool {
         let grants = self.client.grants();
         grants.observe
@@ -769,19 +788,82 @@ impl Attached {
                         _ => Err(Error::State("Unexpected unload outcome".into()).into()),
                     }
                 }
+                Request::AttachedProfile(action) => {
+                    use work::AttachedProfile;
+                    if !self.profile_management_available() {
+                        return Err(Error::Unsupported("Host profiles are unavailable".into()).into());
+                    }
+                    let changes = !matches!(&action, AttachedProfile::Validate(_));
+                    let removes = matches!(&action, AttachedProfile::Remove(_));
+                    let (command, message) = match action {
+                        AttachedProfile::Create(name) => (
+                            ManagementCommand::CreateProfile { name },
+                            "Created host profile",
+                        ),
+                        AttachedProfile::Copy { observed, name } => (
+                            ManagementCommand::CopyProfile { observed, name },
+                            "Copied host profile",
+                        ),
+                        AttachedProfile::Validate(observed) => (
+                            ManagementCommand::ValidateProfile { observed },
+                            "Valid configuration (cold policy only)",
+                        ),
+                        AttachedProfile::Remove(observed) => (
+                            ManagementCommand::RemoveProfile { observed },
+                            "Removed host profile",
+                        ),
+                        AttachedProfile::Update { observed, key, value } => (
+                            ManagementCommand::UpdateProfile {
+                                observed,
+                                change: match value {
+                                    Some(yaml) => SettingsChange::Set { path: key, yaml },
+                                    None => SettingsChange::Unset { path: key },
+                                },
+                            },
+                            "Saved host profile",
+                        ),
+                    };
+                    let result = async {
+                        let id = self.management(command).await?;
+                        let outcome = self.outcome(id, Some(cancellation.flag().as_ref()), Some(cancellation.observer_stop())).await;
+                        if changes {
+                            selection.configuration_changed();
+                        }
+                        match outcome? {
+                            Some(ManagementOutcome::Done) if removes => Ok(Completed::Message(message.into())),
+                            Some(ManagementOutcome::Settings { .. }) if !removes => Ok(Completed::Message(message.into())),
+                            None => Ok(Completed::Message("Detached; accepted profile work remains with the original Service".into())),
+                            _ => Err(Error::State("Unexpected profile outcome".into()).into()),
+                        }
+                    }.await;
+                    result.map_err(|error: ServiceError| {
+                        if error.code == "native_transport" { error } else {
+                            ServiceError::new(error.status, "native_profile",
+                                "Profile work failed or its observation expired; refresh the selected host document before retrying.")
+                        }
+                    })
+                }
                 Request::AttachedSettings { observed, key, value } => {
                     let change = match value {
                         Some(yaml) => SettingsChange::Set { path: key, yaml },
                         None => SettingsChange::Unset { path: key },
                     };
-                    let id = self.management(ManagementCommand::UpdateSettings { observed, change }).await?;
-                    let outcome = self.outcome(id, Some(cancellation.flag().as_ref()), Some(cancellation.observer_stop())).await;
-                    selection.configuration_changed();
-                    match outcome? {
-                        Some(ManagementOutcome::Settings { .. }) => Ok(Completed::Message("Updated host configuration for future actions".into())),
-                        None => Ok(Completed::Message("Detached; accepted configuration work remains with the original Service".into())),
-                        _ => Err(Error::State("Unexpected settings outcome".into()).into()),
-                    }
+                    let result = async {
+                        let id = self.management(ManagementCommand::UpdateSettings { observed, change }).await?;
+                        let outcome = self.outcome(id, Some(cancellation.flag().as_ref()), Some(cancellation.observer_stop())).await;
+                        selection.configuration_changed();
+                        match outcome? {
+                            Some(ManagementOutcome::Settings { .. }) => Ok(Completed::Message("Updated host configuration for future actions".into())),
+                            None => Ok(Completed::Message("Detached; accepted configuration work remains with the original Service".into())),
+                            _ => Err(Error::State("Unexpected settings outcome".into()).into()),
+                        }
+                    }.await;
+                    result.map_err(|error: ServiceError| {
+                        if error.code == "native_transport" { error } else {
+                            ServiceError::new(error.status, "native_settings",
+                                "Configuration work failed or its observation expired; refresh the host document before retrying.")
+                        }
+                    })
                 }
                 _ => Err(Error::Unsupported("This action is unavailable through the attached Web view".into()).into()),
             }

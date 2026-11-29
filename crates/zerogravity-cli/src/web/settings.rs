@@ -214,27 +214,79 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
 #[cfg(all(feature = "native", target_os = "linux"))]
 pub(super) struct AttachedObserved {
     token: String,
+    target: String,
     observed: zerogravity::client::OperationId,
     contents: String,
     exists: bool,
-    node: Yaml,
+    active: bool,
+    node: Option<Yaml>,
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) fn profiles_attached(
+    control: &crate::control_host::attached::Attached,
+    after: Option<&str>,
+) -> Result<Value> {
+    use zerogravity::client::adapter::{Query, QueryResult};
+    if !control.profile_management_available() {
+        return Err(Error::Unsupported("Host profiles are unavailable".into()));
+    }
+    let QueryResult::ProfileInventory(page) = control
+        .block_on(control.client.query(Query::ProfileInventory {
+            after: after.map(str::to_owned),
+            limit: 32,
+        }))
+        .map_err(|_| Error::State("Original host profile inventory unavailable".into()))?
+    else {
+        return Err(Error::State("Unexpected host profile inventory".into()));
+    };
+    if !profile(&page.active)
+        || page.entries.len() > 32
+        || page.entries.iter().any(|name| !profile(name))
+        || page.next.as_ref().is_some_and(|name| !profile(name))
+    {
+        return Err(Error::State("Invalid host profile inventory".into()));
+    }
+    Ok(
+        json!({"profiles":page.entries,"active":page.active,"after":after,"next":page.next,"attached":true}),
+    )
 }
 
 #[cfg(all(feature = "native", target_os = "linux"))]
 pub(super) fn observe_attached(
     shared: &Shared,
     control: &crate::control_host::attached::Attached,
+    target: &str,
 ) -> Result<Value> {
     use zerogravity::client::adapter::{ManagementCommand, ManagementOutcome};
     let grants = control.client.grants();
-    if !grants.manage_settings || !grants.private_details {
+    if !grants.observe || !grants.manage_settings || !grants.private_details {
         return Err(Error::Unsupported(
             "Host settings are unavailable to this connection".into(),
         ));
     }
+    let profile_actions = control.profile_management_available();
+    let active_profile = if target != "@active" && profile_actions {
+        profiles_attached(control, None)?["active"]
+            .as_str()
+            .map(str::to_owned)
+    } else {
+        None
+    };
+    let command = if target == "@active" {
+        ManagementCommand::ReadSettings
+    } else if profile_actions && profile(target) {
+        ManagementCommand::ReadProfile {
+            name: target.into(),
+        }
+    } else {
+        return Err(Error::Unsupported(
+            "Host profile selection is unavailable".into(),
+        ));
+    };
     let (id, outcome) = control
         .block_on(async {
-            let id = control.management(ManagementCommand::ReadSettings).await?;
+            let id = control.management(command).await?;
             let outcome = control.outcome(id, None, Some(&shared.stop)).await?;
             Ok::<_, zerogravity::runtime::text::ServiceError>((id, outcome))
         })
@@ -248,57 +300,80 @@ pub(super) fn observe_attached(
             "Original settings contents are unavailable".into(),
         ));
     };
-    // Diagnostic name only: these pure parsers never read the browser host filesystem.
+    // Pure parsers use a diagnostic name; browser-host files are never read.
     let diagnostic = std::path::Path::new("/native-host/config.yaml");
-    let node = zerogravity::configuration::document_value(diagnostic, contents.as_bytes())?;
-    let effective = zerogravity::configuration::explain(diagnostic, contents.as_bytes())?;
-    let rows = effective.into_iter().map(|(key, setting)| {
-        let explicit = lookup(&node, &key);
-        let value = explicit.unwrap_or(&setting.value);
-        let allowed = editable(&key) && safe_value(&key, value);
-        json!({"key":key,"value":allowed.then(|| encode(value).ok()).flatten(),
-            "explicit":explicit.is_some(),"editable":allowed,
-            "origin":if explicit.is_some() {"document"} else if setting.origin == "unset" {"unset"} else {"built-in"},
-            "help":"Host configuration; existing native validation applies."})
-    }).collect::<Vec<_>>();
+    let parsed = zerogravity::configuration::document_value(diagnostic, contents.as_bytes())
+        .and_then(|node| {
+            zerogravity::configuration::explain(diagnostic, contents.as_bytes())
+                .map(|rows| (node, rows))
+        });
+    let (node, rows) = match parsed {
+        Ok((node, effective)) => {
+            let rows = effective.into_iter().map(|(key, setting)| {
+                let explicit = lookup(&node, &key);
+                let value = explicit.unwrap_or(&setting.value);
+                let allowed = editable(&key) && safe_value(&key, value);
+                json!({"key":key,"value":allowed.then(|| encode(value).ok()).flatten(),
+                    "explicit":explicit.is_some(),"editable":allowed,
+                    "origin":if explicit.is_some() {"document"} else if setting.origin == "unset" {"unset"} else {"built-in"},
+                    "help":"Host configuration; existing native validation applies."})
+            }).collect::<Vec<_>>();
+            (Some(node), rows)
+        }
+        Err(_) => (None, Vec::new()),
+    };
+    let valid = node.is_some();
+    let active = target == "@active" || active_profile.as_deref() == Some(target);
+    let name = if target == "@active" {
+        active_profile
+    } else {
+        Some(target.into())
+    };
+    let removable = target != "@active" && target != "default" && !active;
     let mut retained = shared
         .attached_config
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let changed = retained
-        .as_ref()
-        .is_none_or(|previous| previous.contents != contents || previous.exists != exists);
-    let mut presentation = shared.selection.snapshot();
-    presentation.ui.theme = lookup(&node, "ui.theme")
-        .and_then(Yaml::as_str)
-        .and_then(zerogravity::configuration::ThemeMode::parse);
-    presentation.chat = lookup(&node, "run.task.raw").and_then(Yaml::as_bool) != Some(true);
-    let token = if let Some(previous) = retained
-        .as_ref()
-        .filter(|previous| previous.contents == contents && previous.exists == exists)
-    {
-        previous.token.clone()
+    let unchanged = retained.as_ref().is_some_and(|previous| {
+        previous.target == target && previous.contents == contents && previous.exists == exists
+    });
+    let token = if unchanged {
+        retained
+            .as_ref()
+            .expect("retained observation")
+            .token
+            .clone()
     } else {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes)
             .map_err(|_| Error::State("configuration observation identity".into()))?;
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     };
-    *retained = Some(AttachedObserved {
-        token: token.clone(),
-        observed: id,
-        contents,
-        exists,
-        node,
-    });
-    drop(retained);
-    if changed {
+    if active
+        && !unchanged
+        && let Some(node) = &node
+    {
+        let mut presentation = shared.selection.snapshot();
+        presentation.ui.theme = lookup(node, "ui.theme")
+            .and_then(Yaml::as_str)
+            .and_then(zerogravity::configuration::ThemeMode::parse);
+        presentation.chat = lookup(node, "run.task.raw").and_then(Yaml::as_bool) != Some(true);
         shared.selection.update(presentation);
         shared.selection.configuration_changed();
     }
+    *retained = Some(AttachedObserved {
+        token: token.clone(),
+        target: target.into(),
+        observed: id,
+        contents,
+        exists,
+        active,
+        node,
+    });
     Ok(
-        json!({"snapshot":token,"profile":null,"active":true,"exists":exists,"removable":false,
-        "valid":true,"raw":null,"rows":rows,"warning":null,"attached":true}),
+        json!({"snapshot":token,"profile":name,"active":active,"exists":exists,"removable":removable,
+        "valid":valid,"raw":null,"rows":rows,"warning":(!valid).then_some("Invalid configuration; repair in the native editor."),
+        "attached":true,"profile_actions":profile_actions}),
     )
 }
 
@@ -344,33 +419,91 @@ impl Input {
         shared: &Shared,
         control: &crate::control_host::attached::Attached,
     ) -> std::result::Result<crate::control_host::work::Request, &'static str> {
+        use crate::control_host::work::{AttachedProfile, Request};
         let grants = control.client.grants();
-        if !grants.manage_settings || !grants.private_details {
+        if !grants.observe || !grants.manage_settings || !grants.private_details {
             return Err("403 Forbidden");
         }
-        let (snapshot, key, value) = match self {
-            Self::Set {
-                snapshot,
-                key,
-                value,
-            } => (snapshot, key, Some(value)),
-            Self::Unset {
-                snapshot,
-                key,
-                confirm: true,
-            } => (snapshot, key, None),
+        let profiles = control.profile_management_available();
+        if !profiles
+            && matches!(
+                &self,
+                Self::Create { .. }
+                    | Self::Copy { .. }
+                    | Self::Remove { .. }
+                    | Self::Validate { .. }
+            )
+        {
+            return Err("403 Forbidden");
+        }
+        let safe_name = |name: String| {
+            if profile(&name) && name != "default" {
+                Ok(name)
+            } else {
+                Err("400 Bad Request")
+            }
+        };
+        if let Self::Create { name } = self {
+            if !profiles {
+                return Err("403 Forbidden");
+            }
+            return Ok(Request::AttachedProfile(AttachedProfile::Create(
+                safe_name(name)?,
+            )));
+        }
+        let snapshot = match &self {
+            Self::Copy { snapshot, .. }
+            | Self::Remove { snapshot, .. }
+            | Self::Validate { snapshot }
+            | Self::Set { snapshot, .. }
+            | Self::Unset { snapshot, .. } => snapshot,
             _ => return Err("403 Forbidden"),
         };
+        if snapshot.len() != 32
+            || !snapshot
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("400 Bad Request");
+        }
         let retained = shared
             .attached_config
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let file = retained
             .as_ref()
-            .filter(|file| file.token == snapshot)
+            .filter(|file| &file.token == snapshot)
             .ok_or("409 Conflict")?;
-        if !editable(&key) || lookup(&file.node, &key).is_some_and(|value| !safe_value(&key, value))
-        {
+        let profile_action = |action| {
+            if profiles {
+                Ok(Request::AttachedProfile(action))
+            } else {
+                Err("403 Forbidden")
+            }
+        };
+        let (key, value) = match self {
+            Self::Copy { name, .. } => {
+                return profile_action(AttachedProfile::Copy {
+                    observed: file.observed,
+                    name: safe_name(name)?,
+                });
+            }
+            Self::Validate { .. } => {
+                return profile_action(AttachedProfile::Validate(file.observed));
+            }
+            Self::Remove { confirm: true, .. }
+                if !file.active && file.target != "default" && file.target != "@active" =>
+            {
+                return profile_action(AttachedProfile::Remove(file.observed));
+            }
+            Self::Set { key, value, .. } => (key, Some(value)),
+            Self::Unset {
+                key, confirm: true, ..
+            } => (key, None),
+            _ => return Err("403 Forbidden"),
+        };
+        let node = file.node.as_ref().ok_or("400 Bad Request")?;
+        if !editable(&key) || lookup(node, &key).is_some_and(|value| !safe_value(&key, value)) {
             return Err("403 Forbidden");
         }
         let value = match value {
@@ -386,12 +519,21 @@ impl Input {
             }
             None => None,
         };
-        Ok(crate::control_host::work::Request::AttachedSettings {
-            observed: file.observed,
-            key,
-            value,
-        })
+        if file.target == "@active" {
+            Ok(Request::AttachedSettings {
+                observed: file.observed,
+                key,
+                value,
+            })
+        } else {
+            profile_action(AttachedProfile::Update {
+                observed: file.observed,
+                key,
+                value,
+            })
+        }
     }
+
     pub(super) fn action(self, shared: &Shared) -> std::result::Result<Action, &'static str> {
         let bad = "400 Bad Request";
         let observed = |token: &str| {

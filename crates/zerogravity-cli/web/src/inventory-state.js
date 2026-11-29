@@ -30,7 +30,7 @@ export function createInventory(key, control, view, unauthorized, configTarget) 
     let partialOffset = null;
     let revision = 0;
     page = cursor => {
-      if (kind !== "models" || inFlight || abort.signal.aborted) return;
+      if (!["models", "profiles"].includes(kind) || inFlight || abort.signal.aborted) return;
       after = cursor;
       revision++;
       void refresh();

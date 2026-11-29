@@ -485,7 +485,8 @@ pub(super) fn submit(
                     }
                     Request::Unload(_) if grants.observe && grants.manage_models => {}
                     Request::AttachedSettings { .. }
-                        if grants.manage_settings && grants.private_details => {}
+                        if grants.observe && grants.manage_settings && grants.private_details => {}
+                    Request::AttachedProfile(_) if control.profile_management_available() => {}
                     _ => return Err("403 Forbidden"),
                 }
             }

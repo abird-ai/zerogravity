@@ -1,6 +1,7 @@
 // No provider credentials or inference bearer on this transport.
 const STORAGE_KEY = "zg-control-session";
 export const validKey = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+export const validProfile = value => typeof value === "string" && /^[a-z0-9._-]{1,128}$/.test(value) && ![".",".."].includes(value);
 
 export function takeKey(location, history, storage) {
   // The private URL fragment never crosses the HTTP request boundary.
@@ -113,7 +114,7 @@ export async function actionResult(key, signal, id) {
 // An authenticated cold read, deliberately separate from hot runtime snapshots.
 export async function inventory(key, signal, kind, after = null, partialOffset = null) {
   if (!["models", "devices", "profiles", "logs"].includes(kind)) throw new Error("Unknown inventory.");
-  if (after != null && (kind !== "models" || !/^[0-9a-f]{64}$/.test(after))) throw new Error("Invalid inventory cursor.");
+  if (after != null && !(kind === "models" ? /^[0-9a-f]{64}$/.test(after) : kind === "profiles" && validProfile(after))) throw new Error("Invalid inventory cursor.");
   if (partialOffset != null && (kind !== "models" || typeof partialOffset !== "string" || !/^(0|[1-9][0-9]{0,3})$/.test(partialOffset) || BigInt(partialOffset) > 4096n)) throw new Error("Invalid partial inventory cursor.");
   const query = [after == null ? null : "after=" + after, partialOffset == null ? null : "partial_offset=" + partialOffset].filter(value => value != null).join("&");
   const response = await request("/zg/control/inventory/" + kind + (query ? "?" + query : ""), key, signal);
@@ -121,7 +122,7 @@ export async function inventory(key, signal, kind, after = null, partialOffset =
 }
 
 export async function config(key, signal, profile) {
-  if (profile !== "@active" && (!/^[a-z0-9._-]{1,128}$/.test(profile) || [".",".."].includes(profile))) throw new Error("Invalid profile identity.");
+  if (profile !== "@active" && !validProfile(profile)) throw new Error("Invalid profile identity.");
   const response = await request("/zg/control/config/" + profile, key, signal);
   return response.json();
 }

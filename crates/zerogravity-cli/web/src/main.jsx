@@ -188,6 +188,7 @@ function App() {
   const observation = control.value;
   const availableViews = createMemo(() => views.filter(([name]) => !observation()?.attached ||
     ["Home","Running","Logs"].includes(name) || (name === "Config" && observation()?.capabilities.settings) ||
+    (name === "Profiles" && observation()?.capabilities.profiles) ||
     (name === "Models" && observation()?.capabilities.model_inventory) || (name === "Devices" && observation()?.capabilities.devices)));
   createEffect(() => { if (!availableViews().some(([name]) => name === view())) setView("Home"); });
   const mode = () => previewTheme() ?? observation()?.configuration.theme ?? "auto";
@@ -223,7 +224,7 @@ function App() {
             <Match when={view() === "Running"}><Running value={row()} selection={selection} select={select} work={work}/></Match>
             <Match when={view() === "Serve"}><Serve value={row()} work={work}/></Match>
             <Match when={view() === "Downloads"}><Download value={row()} work={work}/><Show when={row().capabilities.acquisition}><button class="quiet" onClick={() => navigate("Models")}>Acquire or resume from Models</button></Show></Match>
-            <Match when={view() === "Profiles"}><Profiles inventory={inventory} work={work} open={openConfig}/></Match>
+            <Match when={view() === "Profiles"}><Profiles inventory={inventory} work={work} open={openConfig} attached={row().attached}/></Match>
             <Match when={view() === "Config"}><Config inventory={inventory} work={work} target={configTarget[0]} open={openConfig} appearanceRequest={appearanceRequest} clearAppearance={()=>setAppearanceRequest(false)} previewTheme={setPreviewTheme}/></Match>
             <Match when={view() === "Models"}><Models value={row()} inventory={inventory} work={work} navigate={navigate}/></Match>
             <Match when={view() === "Devices"}><Devices value={row()} inventory={inventory} work={work} source={deviceSource}/></Match>

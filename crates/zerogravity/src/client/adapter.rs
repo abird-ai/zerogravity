@@ -47,10 +47,12 @@ pub use control_snapshot::{
     ControlRuntime, ControlSnapshot, ControlStatus,
 };
 mod inventory;
+mod profiles;
 pub use inventory::{
     CacheEntry, CachePage, CacheSourceLayout, CatalogEntry, DeviceInventory, DeviceObservation,
     DiscoverySource, PartialEntry, PartialPage, SourceInventory,
 };
+pub use profiles::ProfilePage;
 mod management;
 pub use management::{
     ListenerReference, ListenerView, MAX_MANAGEMENT_METADATA_BYTES, MAX_MANAGEMENT_PAGE,
@@ -167,6 +169,8 @@ pub struct Capabilities {
     pub device_inventory: bool,
     #[serde(default)]
     pub source_inventory: bool,
+    #[serde(default)]
+    pub profile_inventory: bool,
     /// Explicit provider metadata browsing; never an acquisition permit.
     #[serde(default)]
     pub source_browse_online: bool,
@@ -339,6 +343,10 @@ pub enum Query {
     },
     DeviceInventory {},
     SourceInventory {},
+    ProfileInventory {
+        after: Option<String>,
+        limit: usize,
+    },
     Models {
         after: Option<u64>,
         limit: usize,
@@ -496,6 +504,7 @@ pub enum QueryResult {
     PartialInventory(PartialPage),
     DeviceInventory(DeviceInventory),
     SourceInventory(SourceInventory),
+    ProfileInventory(ProfilePage),
     Models(ModelPage),
     Model(ModelView),
     #[cfg(feature = "serve")]
@@ -925,6 +934,7 @@ impl AdapterClient {
                 partial_inventory: self.cache_inventory_available(),
                 device_inventory: self.grants.observe,
                 source_inventory: self.source_inventory_available(),
+                profile_inventory: self.profile_inventory_available(),
                 source_browse_online: self.source_inventory_available()
                     && self.grants.online_sources
                     && cfg!(all(feature = "acquisition", target_os = "linux")),
@@ -949,6 +959,12 @@ impl AdapterClient {
                     "replace_sources",
                     "read_settings",
                     "update_settings",
+                    "read_profile",
+                    "create_profile",
+                    "copy_profile",
+                    "validate_profile",
+                    "update_profile",
+                    "remove_profile",
                     #[cfg(feature = "serve")]
                     "start_listener",
                     #[cfg(feature = "serve")]
@@ -964,6 +980,17 @@ impl AdapterClient {
                 ]
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
+                .filter(|kind| {
+                    !matches!(
+                        *kind,
+                        "read_profile"
+                            | "create_profile"
+                            | "copy_profile"
+                            | "validate_profile"
+                            | "update_profile"
+                            | "remove_profile"
+                    ) || self.profile_namespace().is_ok()
+                })
                 .filter(|kind| {
                     !matches!(
                         *kind,
@@ -1031,6 +1058,9 @@ impl AdapterClient {
                 .map(QueryResult::PartialInventory),
             Query::DeviceInventory {} => self.device_inventory().map(QueryResult::DeviceInventory),
             Query::SourceInventory {} => self.source_inventory().map(QueryResult::SourceInventory),
+            Query::ProfileInventory { after, limit } => self
+                .profile_inventory(after, limit)
+                .map(QueryResult::ProfileInventory),
             Query::Models { after, limit } => {
                 self.models_page(after, limit).map(QueryResult::Models)
             }

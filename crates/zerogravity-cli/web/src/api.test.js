@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { takeKey, eventDecoder, inventory } from "./api.js";
+import { takeKey, eventDecoder, inventory, config } from "./api.js";
 
 test("private fragment consumed without query or persistent local authority", () => {
   const data = new Map();
@@ -86,5 +86,37 @@ test("partial pages carry an independent bounded position without number coercio
     await assert.rejects(inventory(credential, undefined, "devices", null, "0"), /Invalid partial inventory cursor/);
     assert.equal(calls.length, 3);
     assert.ok(calls.every(call => call.options.method === "GET" && call.options.cache === "no-store"));
+  } finally { globalThis.fetch = original; }
+});
+
+
+test("profile pages and document reads accept names without path or query authority", async () => {
+  const original = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (path, options) => {
+    calls.push({path, options});
+    return {ok:true, json:async () => ({profiles:[], active:"default", next:null})};
+  };
+  try {
+    const credential = "a".repeat(64);
+    await inventory(credential, undefined, "profiles");
+    await inventory(credential, undefined, "profiles", "default");
+    await inventory(credential, undefined, "profiles", "work.station-2");
+    await config(credential, undefined, "@active");
+    await config(credential, undefined, "work.station-2");
+    assert.deepEqual(calls.map(call => call.path), [
+      "/zg/control/inventory/profiles",
+      "/zg/control/inventory/profiles?after=default",
+      "/zg/control/inventory/profiles?after=work.station-2",
+      "/zg/control/config/@active",
+      "/zg/control/config/work.station-2",
+    ]);
+    for (const name of ["", ".", "..", "../host", "/host/config.yaml", "%2e%2e", "work&after=default", "work?root=/host", "UPPER", "a".repeat(129), null]) {
+      if (name != null) await assert.rejects(inventory(credential, undefined, "profiles", name), /Invalid inventory cursor/);
+      await assert.rejects(config(credential, undefined, name), /Invalid profile identity/);
+    }
+    await assert.rejects(inventory(credential, undefined, "profiles", "default", "0"), /Invalid partial inventory cursor/);
+    assert.equal(calls.length, 5);
+    assert.ok(calls.every(call => call.options.method === "GET" && call.options.credentials === "omit"));
   } finally { globalThis.fetch = original; }
 });

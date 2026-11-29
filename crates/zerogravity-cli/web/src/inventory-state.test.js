@@ -25,19 +25,21 @@ if (!process.execArgv.includes("--conditions=browser")) {
       requests.push({path, options, resolve:data => resolve({ok:true, json:async () => data}), reject});
     });
     try {
-      let inventory, invalidate, setView, setKey;
+      let inventory, invalidate, setView, setKey, setTarget;
       createRoot(cleanup => {
         dispose = cleanup;
         const [key, changeKey] = createSignal(credential);
         const [view, changeView] = createSignal("Models");
+        const [target, changeTarget] = createSignal("@active");
         const [revision, changeRevision] = createSignal(0);
         setView = changeView;
         setKey = changeKey;
+        setTarget = changeTarget;
         invalidate = () => changeRevision(value => value + 1);
-        inventory = createInventory(key, {inventoryRevision:revision}, view, () => assert.fail("unexpected unauthorized response"), () => "@active");
+        inventory = createInventory(key, {inventoryRevision:revision}, view, () => assert.fail("unexpected unauthorized response"), target);
       });
       await settled();
-      await run({inventory, requests, invalidate, setView, setKey});
+      await run({inventory, requests, invalidate, setView, setKey, setTarget});
     } finally {
       dispose?.();
       globalThis.fetch = original;
@@ -117,4 +119,57 @@ if (!process.execArgv.includes("--conditions=browser")) {
       assert.equal(requests.length, 3);
     });
   });
+
+  test("profile page refresh resets its safe-name cursor and suppresses superseded pages", async () => {
+    await fixture(async ({inventory, requests, invalidate, setView}) => {
+      setView("Profiles");
+      assert.equal(requests[0].options.signal.aborted, true);
+      assert.equal(requests[1].path, "/zg/control/inventory/profiles");
+      const first = {profiles:["default","work"], active:"default", next:"work", attached:true};
+      requests[1].resolve(first);
+      await settled();
+      inventory.page("work");
+      assert.equal(requests[2].path, "/zg/control/inventory/profiles?after=work");
+      invalidate();
+      invalidate();
+      requests[2].resolve({profiles:["later"], active:"default", after:"work", next:null, attached:true});
+      await settled();
+      assert.equal(inventory.value("profiles"), first);
+      assert.equal(requests[3].path, "/zg/control/inventory/profiles");
+      requests[3].resolve(first);
+      await settled();
+      inventory.page("work");
+      requests[4].resolve({profiles:["later"], active:"default", after:"work", next:null, attached:true});
+      await settled();
+      inventory.page(null);
+      assert.equal(requests[5].path, "/zg/control/inventory/profiles");
+      requests[5].resolve(first);
+      await settled();
+      assert.equal(inventory.state(), "ready");
+      assert.equal(requests.length, 6);
+    });
+  });
+
+  test("changing the observed profile aborts and discards another target's late read", async () => {
+    await fixture(async ({inventory, requests, setView, setTarget}) => {
+      setView("Config");
+      assert.equal(requests[1].path, "/zg/control/config/@active");
+      setTarget("work");
+      assert.equal(requests[1].options.signal.aborted, true);
+      assert.equal(requests[2].path, "/zg/control/config/work");
+      requests[1].resolve({snapshot:"old", profile:"default", active:true});
+      const selected = {snapshot:"current", profile:"work", active:false};
+      requests[2].resolve(selected);
+      await settled();
+      assert.equal(inventory.value("config"), selected);
+      setTarget("default");
+      assert.equal(inventory.value("config"), undefined);
+      assert.equal(requests[3].path, "/zg/control/config/default");
+      requests[3].resolve({snapshot:"default", profile:"default", active:true});
+      await settled();
+      assert.equal(inventory.value("config").snapshot, "default");
+      assert.equal(requests.length, 4);
+    });
+  });
+
 }

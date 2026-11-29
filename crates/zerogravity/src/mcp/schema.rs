@@ -25,6 +25,7 @@ pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonOb
                     && (!matches!(kind, "cache_inventory" | "partial_inventory")
                         || grants.maintain_cache)
                     && (kind != "source_inventory" || grants.manage_sources)
+                    && (kind != "profile_inventory" || grants.manage_settings)
                     && (grants.private_details
                         || !matches!(
                             kind,
@@ -164,6 +165,7 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "partial_inventory" => caps.partial_inventory,
         "device_inventory" => caps.device_inventory,
         "source_inventory" => caps.source_inventory,
+        "profile_inventory" => caps.profile_inventory,
         _ => true,
     }
 }
@@ -296,6 +298,145 @@ mod tests {
             .iter()
             .filter_map(kind)
             .collect()
+    }
+    #[tokio::test]
+    async fn profile_schema_intersects_named_host_support_and_original_settings_grants() {
+        use crate::client::{
+            ConfigurationTarget,
+            adapter::{ManagementContext, QueryResult},
+        };
+        let service = crate::Service::embedded().await.unwrap();
+        let grants = Grants {
+            observe: true,
+            manage_settings: true,
+            ..Default::default()
+        };
+        let adapter = service.client().restricted(grants);
+        let QueryResult::Capabilities(mut remote) = adapter.query(Query::Capabilities).unwrap()
+        else {
+            panic!("capabilities")
+        };
+        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"profile_inventory"));
+        let mut old_capabilities = serde_json::to_value(&remote).unwrap();
+        old_capabilities
+            .as_object_mut()
+            .unwrap()
+            .remove("profile_inventory");
+        let old_capabilities: Capabilities = serde_json::from_value(old_capabilities).unwrap();
+        assert!(!old_capabilities.profile_inventory);
+        let root = std::env::temp_dir().join("zg-profile-schema-no-io");
+        let target = ConfigurationTarget::profile_in(&root, "default").unwrap();
+        let kinds = [
+            "read_profile",
+            "create_profile",
+            "copy_profile",
+            "validate_profile",
+            "update_profile",
+            "remove_profile",
+        ];
+        for target in [
+            ConfigurationTarget::new(target.path().to_owned(), true).unwrap(),
+            target,
+        ] {
+            let expected = target.profile_name().is_some();
+            let fixed = service
+                .client()
+                .restricted(grants)
+                .with_management(ManagementContext {
+                    configuration: Some(target),
+                    cache_root: None,
+                });
+            let catalogue = super::super::Server::from_adapter(fixed)
+                .tool_catalogue()
+                .await
+                .unwrap();
+            let catalogue = serde_json::to_string(&catalogue).unwrap();
+            assert_eq!(catalogue.contains("profile_inventory"), expected);
+            for kind in kinds {
+                assert_eq!(catalogue.contains(kind), expected, "{kind}");
+            }
+        }
+        // The DTO remains usable with a capable unlike-feature remote host.
+        remote.profile_inventory = true;
+        remote.management_commands = kinds.iter().map(|kind| (*kind).into()).collect();
+        assert!(variants(&query_for(grants, Some(&remote))).contains(&"profile_inventory"));
+        let commands = command_for(grants, Some(&remote));
+        let management = commands["$defs"]["ManagementCommand"].to_string();
+        for kind in kinds {
+            assert!(management.contains(kind), "{kind}");
+        }
+        assert!(!management.contains("activate_profile"));
+        for denied in [
+            Grants {
+                observe: false,
+                ..grants
+            },
+            Grants {
+                manage_settings: false,
+                ..grants
+            },
+        ] {
+            assert!(!variants(&query_for(denied, Some(&remote))).contains(&"profile_inventory"));
+        }
+        let denied = command_for(
+            Grants {
+                manage_settings: false,
+                ..grants
+            },
+            Some(&remote),
+        );
+        assert!(
+            !serde_json::to_string(&denied)
+                .unwrap()
+                .contains("read_profile")
+        );
+        let query = decode_query(arguments(serde_json::json!({
+            "kind":"profile_inventory", "after":"default", "limit":64
+        })))
+        .unwrap();
+        assert!(matches!(query, Query::ProfileInventory { limit: 64, .. }));
+        for invalid in [
+            serde_json::json!({"kind":"profile_inventory","after":null,"limit":"1"}),
+            serde_json::json!({"kind":"profile_inventory","after":null,"limit":1,"root":"/private"}),
+            serde_json::json!({"kind":"management","command":{
+                "kind":"read_profile","name":"default","path":"/private"}}),
+            serde_json::json!({"kind":"management","command":{
+                "kind":"activate_profile","observed":{"service":"1","sequence":"1"}}}),
+            serde_json::json!({"kind":"management","command":{
+                "kind":"update_profile","observed":{"service":"1","sequence":"1"},
+                "change":{"kind":"replace","yaml":"version: 2"}}}),
+        ] {
+            if invalid["kind"] == "profile_inventory" {
+                assert!(decode_query(arguments(invalid)).is_err());
+            } else {
+                assert!(decode_command(arguments(invalid)).is_err());
+            }
+        }
+        let id = serde_json::from_value(serde_json::json!({
+            "service": u64::MAX, "sequence": u64::MAX - 1,
+        }))
+        .unwrap();
+        let encoded = encode(&Command::Management {
+            command: ManagementCommand::ValidateProfile { observed: id },
+        })
+        .unwrap();
+        assert_eq!(
+            encoded["command"]["observed"]["service"],
+            u64::MAX.to_string()
+        );
+        assert!(matches!(decode_command(arguments(encoded)).unwrap(),
+            Command::Management { command: ManagementCommand::ValidateProfile { observed } }
+            if observed == id));
+        assert!(
+            service
+                .client()
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown().await.unwrap();
     }
     #[tokio::test]
     async fn partial_inventory_schema_intersects_actual_host_support_and_original_grants() {

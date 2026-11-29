@@ -182,6 +182,15 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
             };
             ("/zg/control/inventory/models", after, partial_offset)
         }
+        Some(("/zg/control/inventory/profiles", query)) => {
+            let Some(("after", after)) = query.split_once('=') else {
+                return error(&mut socket, "400 Bad Request");
+            };
+            if zerogravity::run::config::validate_profile_name(after).is_err() {
+                return error(&mut socket, "400 Bad Request");
+            }
+            ("/zg/control/inventory/profiles", Some(after), None)
+        }
         _ => (target, None, None),
     };
     let post = request.method == Some("POST");
@@ -314,8 +323,18 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                 let Ok(_read) = shared.inventory_read.try_lock() else {
                     return error(&mut socket, "503 Service Unavailable");
                 };
-                if runtime.is_none() {
-                    return error(&mut socket, "403 Forbidden");
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let super::Backend::Attached(control) = &shared.backend {
+                    if !control.profile_management_available() {
+                        return error(&mut socket, "403 Forbidden");
+                    }
+                    return match settings::profiles_attached(control, inventory_after) {
+                        Ok(value) => json_response(&mut socket, "200 OK", &value),
+                        Err(_) => error(&mut socket, "503 Service Unavailable"),
+                    };
+                }
+                if inventory_after.is_some() {
+                    return error(&mut socket, "400 Bad Request");
                 }
                 match settings::profiles(shared) {
                     Ok(value) => json_response(&mut socket, "200 OK", &value),
@@ -325,13 +344,19 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
             _ if config_name.is_some() => {
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 if let super::Backend::Attached(control) = &shared.backend {
-                    if config_name != Some("@active") {
+                    let name = config_name.expect("config route");
+                    if name != "@active"
+                        && zerogravity::run::config::validate_profile_name(name).is_err()
+                    {
+                        return error(&mut socket, "400 Bad Request");
+                    }
+                    if name != "@active" && !control.profile_management_available() {
                         return error(&mut socket, "403 Forbidden");
                     }
                     let Ok(_read) = shared.inventory_read.try_lock() else {
                         return error(&mut socket, "503 Service Unavailable");
                     };
-                    return match settings::observe_attached(shared, control) {
+                    return match settings::observe_attached(shared, control, name) {
                         Ok(value) => json_response(&mut socket, "200 OK", &value),
                         Err(_) => error(&mut socket, "403 Forbidden"),
                     };
