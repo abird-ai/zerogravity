@@ -58,10 +58,22 @@ is refused; incomplete removal reports partial work rather than success. Aliases
 are never silently retargeted. These actions use the original host cache and
 retained operations, including across browser disconnect and Web reconnect.
 
-Cache/model owner changes and observation gaps refresh the relevant visible
-shelf; token activity does not scan it. Full profiles, provider/catalog/partial
-inventories, listener/acquisition controls and device placement actions remain
-unavailable. The host remains the policy authority.
+With observe/manage_sources and a fixed host configuration, Discover lists the
+host's source names and model catalog independently of cache access. Local folders
+show metadata from preconfigured roots, with all paths kept private. Browse
+recommendations uses the host's curated entries. Search online is a separate
+explicit action and requires the host's online_sources grant and provider support.
+Neither selection nor refresh performs a network search or downloads weights.
+
+Browse pages preserve the exact source, query and pagination through retained
+native operations. Payload holds and catalog support remain visible; metadata
+does not grant acquisition or loading. Source edits and repository-file inspection
+remain unavailable in this attached consumer.
+
+Relevant cache/model/source/settings owner changes and observation gaps refresh
+the cold shelf; token activity does not scan it or clear a pending browse.
+Full profiles, partial inventories, listener/acquisition controls and device
+placement remain unavailable. The host remains the policy authority.
 
 Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management

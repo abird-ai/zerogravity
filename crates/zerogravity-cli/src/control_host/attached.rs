@@ -16,7 +16,8 @@ use zerogravity::{
         ControlClient, ControlError, ModelReference, OperationId,
         adapter::{
             Command, CommandResult, ControlRunEvent, ManagementCommand, ManagementOutcome, Query,
-            QueryResult, RunRequest, RunTarget, SettingsChange, TaskOperationState,
+            QueryResult, RunRequest, RunTarget, SettingsChange, SourceBrowseRequest, SourceEntry,
+            SourceKind, TaskOperationState,
         },
     },
     runtime::text::ServiceError,
@@ -144,6 +145,121 @@ impl Attached {
                             .iter()
                             .any(|available| available == command)
                 })
+    }
+    pub fn source_browse_available(&self, online: bool) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.manage_sources
+            && self.client.remote_capabilities().is_some_and(|caps| {
+                caps.source_inventory
+                    && caps
+                        .management_commands
+                        .iter()
+                        .any(|kind| kind == "browse_sources")
+                    && (!online || (grants.online_sources && caps.source_browse_online))
+            })
+    }
+    async fn browse(
+        &self,
+        query: SourceBrowseRequest,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        if !self.source_browse_available(query.online) {
+            return Err(Error::Unsupported(
+                "Source browsing is unavailable to this connection".into(),
+            )
+            .into());
+        }
+        let QueryResult::SourceInventory(inventory) = self
+            .client
+            .query(Query::SourceInventory {})
+            .await
+            .map_err(failure)?
+        else {
+            return Err(Error::State("Unexpected source inventory".into()).into());
+        };
+        let source = inventory
+            .sources
+            .into_iter()
+            .find(|source| source.name == query.source && source.enabled)
+            .ok_or_else(|| Error::State("Selected discovery source is no longer enabled".into()))?;
+        if matches!(source.kind, SourceKind::Local) && (query.online || !source.configured) {
+            return Err(Error::Unsupported(
+                "Local discovery requires a configured host source".into(),
+            )
+            .into());
+        }
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before request admission".into(),
+            ));
+        }
+        let id = self
+            .management(ManagementCommand::BrowseSources {
+                query: query.clone(),
+            })
+            .await?;
+        let Some(outcome) = self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        else {
+            return Ok(Completed::Message(
+                "Detached; accepted discovery remains with the original Service".into(),
+            ));
+        };
+        let ManagementOutcome::Browse {
+            source: observed,
+            query: returned,
+            entries,
+            more,
+            next_cursor,
+        } = outcome
+        else {
+            return Err(Error::State("Unexpected source browse outcome".into()).into());
+        };
+        let same_kind = matches!(
+            (source.kind, observed.kind),
+            (SourceKind::Local, SourceKind::Local)
+                | (SourceKind::HuggingFace, SourceKind::HuggingFace)
+                | (SourceKind::Github, SourceKind::Github)
+        );
+        if observed.name != query.source
+            || !observed.enabled
+            || !same_kind
+            || returned.source != query.source
+            || returned.query != query.query
+            || returned.page != query.page
+            || returned.cursor != query.cursor
+            || returned.online != query.online
+            || returned.offline != query.offline
+        {
+            return Err(Error::State(
+                "Source browse outcome does not match the exact request".into(),
+            )
+            .into());
+        }
+        let entries = entries
+            .into_iter()
+            .map(|entry| browser_source_entry(source.kind, entry))
+            .collect::<zerogravity::Result<Vec<_>>>()?;
+        Ok(Completed::Discovery(Box::new(
+            work::DiscoveryResult::Page {
+                source: query.source,
+                query: query.query,
+                page: query.page,
+                cursor: query.cursor,
+                online: query.online,
+                result: zerogravity::discovery::Page {
+                    entries,
+                    more,
+                    next_cursor,
+                },
+            },
+        )))
     }
     async fn cache(
         &self,
@@ -423,6 +539,14 @@ impl Attached {
             }
             match request {
                 request @ (Request::Inspect(_) | Request::Verify(_) | Request::Alias {..} | Request::Reclaim {..}) => self.cache(request,cancellation,progress).await,
+                Request::Browse {source,query,page,cursor,online} => self.browse(SourceBrowseRequest {
+                    source,query,page,cursor,online,offline:!online,
+                },cancellation).await.map_err(|error| {
+                    if error.code == "native_transport" { error } else {
+                        ServiceError::new(error.status, "native_discovery",
+                            "Original discovery failed or its outcome was not observed; refresh the original host before any further action.")
+                    }
+                }),
                 Request::Load {source,prompt,execution} => {
                     let grants = self.client.grants();
                     if execution != super::execution::Execution::default()
@@ -488,4 +612,60 @@ impl Attached {
             }
         })
     }
+}
+
+// Browser observations never carry local selectors, even with private_details.
+pub(crate) fn browser_source_entry(
+    kind: SourceKind,
+    entry: SourceEntry,
+) -> zerogravity::Result<zerogravity::discovery::Entry> {
+    let component = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 240
+            && !matches!(value, "." | "..")
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    let remote = !matches!(kind, SourceKind::Local);
+    let valid_name = if remote {
+        entry
+            .name
+            .split_once('/')
+            .is_some_and(|(owner, name)| component(owner) && component(name))
+    } else {
+        !entry.name.is_empty()
+            && entry.name.len() <= 512
+            && !entry
+                .name
+                .chars()
+                .any(|ch| ch.is_control() || matches!(ch, '/' | '\\'))
+            && !matches!(entry.name.as_str(), "." | "..")
+    };
+    if !valid_name {
+        return Err(Error::State(
+            "Source observation has an invalid display name".into(),
+        ));
+    }
+    let locator = if remote {
+        let prefix = if matches!(kind, SourceKind::HuggingFace) {
+            "hf"
+        } else {
+            "gh"
+        };
+        let expected = format!("{prefix}:{}", entry.name);
+        entry
+            .locator
+            .filter(|locator| locator == &expected)
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Ok(zerogravity::discovery::Entry {
+        name: entry.name,
+        locator,
+        curated: entry.curated.filter(|slug| component(slug)),
+        payload_hold: entry.payload_hold,
+        bytes: entry.bytes,
+    })
 }

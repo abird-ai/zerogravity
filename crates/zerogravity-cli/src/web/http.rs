@@ -334,7 +334,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                             .remote_capabilities()
                             .is_some_and(|capabilities| {
                                 if models {
-                                    capabilities.cache_inventory
+                                    capabilities.cache_inventory || capabilities.source_inventory
                                 } else {
                                     capabilities.device_inventory
                                 }

@@ -548,6 +548,9 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             "load",
             "profiles",
             "model_inventory",
+            "source_inventory",
+            "browse_sources",
+            "source_browse_online",
         ] {
             assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
         }
@@ -560,6 +563,7 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             json!({"kind":"alias","digest":"a".repeat(64),"name":"refused"}),
             json!({"kind":"removal_preview","digest":"a".repeat(64)}),
             json!({"kind":"remove","digest":"a".repeat(64),"confirm":true}),
+            json!({"kind":"browse","source":"hf","query":"","page":0,"cursor":null,"online":false}),
         ] {
             assert_eq!(browser.post(&request).status, 403);
         }
@@ -1540,6 +1544,207 @@ fn attached_cache_maintenance_preserves_exact_host_effects_and_reader_holds() {
         if let Ok((original, digest)) = &exercise {
             assert!(matches!(reconnected.operation(*original).await.unwrap().state,
                 TaskOperationState::ManagementSucceeded(ManagementOutcome::CacheAlias {snapshot:Some(snapshot),changed:true,..}) if snapshot == *digest));
+        }
+        drop(reconnected);
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(LIMIT, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(service_cleanup.unwrap().is_ok(), "original Service cleanup failed");
+        exercise.unwrap();
+    });
+}
+
+#[test]
+fn attached_discovery_uses_host_sources_and_retained_pages_without_acquisition() {
+    use zerogravity::{
+        Service,
+        client::{
+            ConfigurationTarget, ControlClient,
+            adapter::{Grants, ManagementContext, ManagementOutcome, TaskOperationState},
+        },
+        discovery::{Kind, Source},
+        native::{Endpoint, Server},
+        service::OperationKind,
+    };
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let input = fixture.host.join("PRIVATE_DISCOVERY_ROOT");
+    std::fs::create_dir(&input).unwrap();
+    for index in 0..34 {
+        let directory = input.join(format!("model-{index:02}"));
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("config.json"), b"{}\n").unwrap();
+    }
+    std::os::unix::fs::symlink(input.join("model-00"), input.join("ignored-link")).unwrap();
+    let held = zerogravity::targets::MODEL_TARGETS
+        .iter()
+        .find(|target| target.payload_hold && target.repository.is_some())
+        .unwrap();
+    let sources = vec![
+        Source {
+            name: "host-local".into(),
+            kind: Kind::Local,
+            scope: Some(input.to_str().unwrap().into()),
+            enabled: true,
+        },
+        Source {
+            name: "approved".into(),
+            kind: Kind::HuggingFace,
+            scope: Some("Qwen".into()),
+            enabled: true,
+        },
+        Source {
+            name: "held".into(),
+            kind: Kind::HuggingFace,
+            scope: Some(held.repository.unwrap().into()),
+            enabled: true,
+        },
+        Source {
+            name: "disabled".into(),
+            kind: Kind::Local,
+            scope: Some(input.to_str().unwrap().into()),
+            enabled: false,
+        },
+        Source {
+            name: "missing".into(),
+            kind: Kind::Local,
+            scope: Some(input.join("PRIVATE_MISSING_ROOT").to_str().unwrap().into()),
+            enabled: true,
+        },
+    ];
+    let mut document: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&fixture.config).unwrap()).unwrap();
+    document["sources"] = serde_yaml::to_value(&sources).unwrap();
+    let configured = serde_yaml::to_string(&document).unwrap();
+    std::fs::write(&fixture.config, &configured).unwrap();
+    let target = ConfigurationTarget::new(fixture.config.clone(), false).unwrap();
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let endpoint = Endpoint::new(fixture.endpoint.clone()).unwrap();
+        let host = Server::from_adapter(client.restricted(Grants {
+            observe: true, manage_sources: true, private_details: true, ..Default::default()
+        }).with_management(ManagementContext {
+            configuration: Some(target), cache_root: None,
+        })).serve(endpoint.clone()).await.unwrap();
+        let test_fixture = fixture.clone();
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["source_inventory"], true);
+            assert_eq!(snapshot["capabilities"]["acquisition"], false);
+            assert_eq!(snapshot["capabilities"]["cache"], false);
+            let safe = |value: &Value| {
+                let text = value.to_string();
+                for private in [PRIVATE, "PRIVATE_DISCOVERY_ROOT", "PRIVATE_MISSING_ROOT", test_fixture.config.to_str().unwrap(), test_fixture.client.to_str().unwrap()] {
+                    assert!(!text.contains(private), "private host detail in browser: {value}");
+                }
+            };
+            let inventory = browser.get("/zg/control/inventory/models");
+            assert_eq!(inventory.status, 200);
+            let inventory = inventory.json();
+            safe(&inventory);
+            assert_eq!(inventory["sources_available"], true);
+            assert!(inventory["cached"].as_array().unwrap().is_empty());
+            assert!(inventory["partial"].as_array().unwrap().is_empty());
+            let local = inventory["sources"].as_array().unwrap().iter().find(|row| row["name"] == "host-local").unwrap();
+            assert_eq!(local["configured"], true);
+            assert!(local.get("scope").is_none());
+            assert_eq!(inventory["catalog"].as_array().unwrap().len(), zerogravity::targets::MODEL_TARGETS.len());
+            assert!(inventory["catalog"].as_array().unwrap().iter().any(|row| row["slug"] == held.slug && row["payload_hold"] == true));
+            assert!(inventory["catalog"].as_array().unwrap().iter().all(|row| row.get("recipe").is_none_or(Value::is_null)));
+            assert_eq!(browser.get("/zg/control/inventory/models").status, 200);
+            assert!(test_client.operations().list(None, 64).unwrap().entries.is_empty(), "cold inventory retained operations");
+            let browse = |source: &str, query: &str, page: usize, online: bool| json!({
+                "kind":"browse","source":source,"query":query,"page":page,"cursor":null,"online":online
+            });
+            for request in [
+                browse("approved", "", 0, true),
+                json!({"kind":"repository","locator":"hf:Qwen/Qwen3.5-0.8B"}),
+                json!({"kind":"save_sources","expected":[],"entries":[]}),
+            ] {
+                assert_eq!(browser.post(&request).status, 403, "{request}");
+            }
+            assert_eq!(browser.request("/zg/control/actions", Some(&browse("host-local", "", 0, false)), false, &format!("http://{}", browser.address)).status, 401);
+            assert_eq!(browser.request("/zg/control/actions", Some(&browse("host-local", "", 0, false)), true, "http://127.0.0.1:1").status, 403);
+            assert!(test_client.operations().list(None, 64).unwrap().entries.is_empty());
+            let perform = |request: Value| {
+                let accepted = browser.post(&request);
+                assert_eq!(accepted.status, 202, "{request}: {:?}", accepted.body);
+                let result = browser.terminal(accepted.json()["id"].as_str().unwrap());
+                safe(&result);
+                result
+            };
+            let first = perform(browse("host-local", "", 0, false));
+            assert_eq!(first["state"], "completed", "{first}");
+            assert_eq!(first["discovery"]["source"], "host-local");
+            assert_eq!(first["discovery"]["page"], 0);
+            assert_eq!(first["discovery"]["online"], false);
+            let entries = first["discovery"]["result"]["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 30);
+            assert_eq!(entries[0]["name"], "model-00");
+            assert_eq!(entries[29]["name"], "model-29");
+            assert!(entries.iter().all(|row| row["locator"] == "" && row["payload_hold"] == false));
+            assert_eq!(first["discovery"]["result"]["more"], true);
+            let second = perform(browse("host-local", "", 1, false));
+            assert_eq!(second["state"], "completed", "{second}");
+            let entries = second["discovery"]["result"]["entries"].as_array().unwrap();
+            assert_eq!(entries.len(), 4);
+            assert_eq!(entries[0]["name"], "model-30");
+            assert_eq!(entries[3]["name"], "model-33");
+            assert_eq!(second["discovery"]["result"]["more"], false);
+            let filtered = perform(browse("host-local", "model-33", 0, false));
+            assert_eq!(filtered["discovery"]["query"], "model-33");
+            assert_eq!(filtered["discovery"]["result"]["entries"].as_array().unwrap().len(), 1);
+            let held_page = perform(browse("held", "", 0, false));
+            assert_eq!(held_page["state"], "completed", "{held_page}");
+            assert_eq!(held_page["discovery"]["result"]["entries"][0]["payload_hold"], true);
+            assert_eq!(held_page["discovery"]["result"]["entries"][0]["name"], held.repository.unwrap());
+            for source in ["disabled", "missing"] {
+                let failed = perform(browse(source, "", 0, false));
+                assert_eq!(failed["state"], "failed", "{failed}");
+                assert!(failed["discovery"].is_null());
+            }
+            // A lost browser receipt never repeats the accepted native browse.
+            let before = test_client.operations().list(None, 64).unwrap().entries;
+            browser.lose_receipt(&browse("host-local", "model-32", 0, false));
+            let receipt = browser.snapshot()["web_action"].as_str().unwrap().to_owned();
+            let recovered = browser.terminal(&receipt);
+            safe(&recovered);
+            assert_eq!(recovered["state"], "completed", "{recovered}");
+            assert_eq!(recovered["discovery"]["query"], "model-32");
+            let after = test_client.operations().list(None, 64).unwrap().entries;
+            assert_eq!(after.len(), before.len() + 1);
+            let original = after.iter().find(|row| !before.iter().any(|old| old.id == row.id)).unwrap();
+            assert_eq!(original.kind, OperationKind::Browse);
+            let original = original.id;
+            let ids: Vec<_> = after.into_iter().map(|row| row.id).collect();
+            web.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            let mut reconnected = test_fixture.web();
+            let browser = reconnected.browser();
+            assert_eq!(browser.snapshot()["service_id"], snapshot["service_id"]);
+            assert_eq!(browser.get("/zg/control/inventory/models").status, 200);
+            assert_eq!(test_client.operations().list(None, 64).unwrap().entries.into_iter().map(|row| row.id).collect::<Vec<_>>(), ids);
+            assert_eq!(test_client.inspect().unwrap().runtime.status.loaded_models, 0);
+            assert_eq!(std::fs::read_to_string(&test_fixture.config).unwrap(), configured);
+            assert_eq!(std::fs::read_dir(&input).unwrap().count(), 35);
+            test_fixture.local_untouched();
+            reconnected.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            original
+        }).await;
+        let reconnected = ControlClient::connect(&endpoint).await.unwrap();
+        if let Ok(original) = &exercise {
+            assert!(matches!(reconnected.operation(*original).await.unwrap().state,
+                TaskOperationState::ManagementSucceeded(ManagementOutcome::Browse { query, entries, .. })
+                    if query.query == "model-32" && entries.len() == 1 && entries[0].locator.as_ref().is_some_and(|path| path.contains("PRIVATE_DISCOVERY_ROOT"))));
         }
         drop(reconnected);
         let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;

@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, loads configured or explicitly cached routes under fixed host policy, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Attached Models pages fixed-host cache metadata, loads exact observed digests and projects explicit native inspect/verify/alias/reclamation; Devices exposes original read-only host facts through portable bounded queries. Broader TUI/Web data/action parity and UI attach-or-embed, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, loads configured or explicitly cached routes under fixed host policy, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Attached Models pages fixed-host cache metadata, loads exact observed digests and projects explicit native inspect/verify/alias/reclamation; Devices exposes original read-only host facts through portable bounded queries. Attached Discover now projects fixed-host source/catalog metadata and original local, curated or explicitly online browsing, with private paths filtered and retained operations across reconnect. Broader TUI/Web data/action parity and UI attach-or-embed, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -1370,7 +1370,7 @@ attach-or-embed. Execution overrides, borrowed/collected handles, artifact strea
 and broader unlike-feature metadata remain with their actual consumers. Preserve
 independent backend, StateRoot, scheduler, source/resource and receipt owners.
 
-### Attached cache maintenance — 29 Nov implementation
+### `0aa8dd89` — Attached cache maintenance
 
 - [x] Make existing InspectCache/VerifyCache/AliasCache/ReclaimCache requests
   portable for minimal attached clients. Preserve original cache/Linux execution,
@@ -1416,6 +1416,51 @@ Next: broader TUI/Web attachment, provider/catalog/partial inventories, full
 profiles, listener/acquisition controls and serialized UI attach-or-embed.
 Execution overrides, borrowed/collected handles, artifact streams and broader
 unlike-feature metadata remain with their actual consumers.
+
+### Attached source discovery — 29 Nov implementation
+
+- [x] Add portable SourceInventory over the original fixed configuration snapshot,
+  curated discovery and target catalog. Require observe/manage_sources and fixed
+  host context; bound sources, catalog and curated pages to 64 plus the shared
+  256 KiB metadata limit. No local folder scan, retained operation or new owner.
+- [x] Preserve host target status, payload holds and source kind/enabled/configured
+  facts without paths, scopes, recipes or inferred execution/acquisition permits.
+  Keep minimal clients independent of local model/cache/acquisition features.
+- [x] Expose read-only attached Discover beside independently authorized cache
+  shelves. Local and curated browsing use existing BrowseSources operations;
+  online metadata needs explicit intent, immutable online_sources and actual host
+  support. Repository files, source edits and acquisition remain separate.
+- [x] Bind each page to its exact source/kind/query/page/cursor/online intent.
+  Strip local selectors and private failures before browser results/logs, preserve
+  cancellation and detach through original operation IDs, and never replay on
+  reconnect. Hot snapshots retain pending/results; cold inventory invalidation
+  resets stale pages. Sources/Settings owner events refresh the cold view.
+
+Focused qualification: strict minimal Web/native/TUI all-target Clippy passed.
+Four minimal SDK inventory tests and six acquisition-enabled source-inventory
+checks passed; six frontend tests and the offline production build passed.
+Seven actual Web/native process tests passed in 1.81 s (67.111 s including build),
+including two exact local pages, filtering, payload holds, source-only grants,
+private-native/browser-safe results, refused online/deferred actions, lost browser
+receipt recovery and native operation retention without replay across reconnect.
+Original host configuration and browser-local files remain unchanged; no models
+were loaded or weights acquired. All executed focused scopes passed initially.
+
+Independent review corrected a live-snapshot dependency that could clear a pending
+browse, and removed private native causes from the complete browser failure path
+before validation. Reuse unchanged provider cancellation, acquisition/publication
+and physical model/run evidence. The required final isolated assembled `scripts/check.sh` passed in 1,215.182 s:
+3,034 passed, 0 failed and 126 ignored across 369 Rust test scopes. Formatting,
+architecture/dependency and feature boundaries, strict Clippy, native/MCP/cache/
+acquisition/serving tests, the portable release CLI, TUI/Web shell and installer
+fixtures, shell/Nix checks and qualification-script self-tests passed.
+All executed scopes passed initially; no new physical GPU qualification is inferred.
+Evidence directory: `tmp/ps-m2-source-discovery-20261129-6473/`.
+
+Next: broader TUI/Web attachment, source edits/repository-file inspection, partial
+inventories, full profiles, listener/acquisition controls and serialized UI
+attach-or-embed. Execution overrides, borrowed/collected handles, artifact streams
+and broader unlike-feature metadata remain with their actual consumers.
 
 ## Uncommitted
 
@@ -1656,9 +1701,12 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] Project existing cache inspect/verify/alias/reclamation through attached Web,
   with portable requests, exact typed outcomes, explicit confirmation, original
   reader/reference checks and bounded retained ownership across reconnect.
+- [x] Add bounded fixed-host source/catalog inventory and attached local/curated/
+  explicitly online BrowseSources, retaining original grants, private-path filtering,
+  exact page intent, native operations and reconnect ownership.
 - [ ] Extend broader TUI/Web attachment and serialized UI attach-or-embed with
-  native data/action parity: provider/catalog/partial inventories, full profiles,
-  listeners and acquisition. Add explicit upload/import only when an actual
+  native data/action parity: source edits/repository files, partial inventories,
+  full profiles, listeners and acquisition. Add explicit upload/import only when an actual
   client-local data consumer needs that boundary.
 - [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;
   owned control SDK/MCP operations, reconnect and host shutdown are implemented.

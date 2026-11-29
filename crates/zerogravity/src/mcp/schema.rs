@@ -23,6 +23,7 @@ pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonOb
             && (kind == "capabilities"
                 || (grants.observe
                     && (kind != "cache_inventory" || grants.maintain_cache)
+                    && (kind != "source_inventory" || grants.manage_sources)
                     && (grants.private_details
                         || !matches!(
                             kind,
@@ -157,6 +158,7 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "control_snapshot" => caps.control_snapshot,
         "cache_inventory" => caps.cache_inventory,
         "device_inventory" => caps.device_inventory,
+        "source_inventory" => caps.source_inventory,
         _ => true,
     }
 }

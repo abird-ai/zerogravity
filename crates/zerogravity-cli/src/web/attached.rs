@@ -73,7 +73,11 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         "capabilities":{"serve":false,"cache":cache_actions.iter().any(|available| *available),
             "cache_actions":{"inspect":cache_actions[0],"verify":cache_actions[1],"alias":cache_actions[2],"reclaim":cache_actions[3]},"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
-            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory)},
+            "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory),
+            "cache_inventory":capabilities.is_some_and(|caps| caps.cache_inventory),
+            "source_inventory":capabilities.is_some_and(|caps| caps.source_inventory),
+            "browse_sources":control.source_browse_available(false),
+            "source_browse_online":control.source_browse_available(true)},
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},
         "execution_default":"Host policy",
         "runtime":{"status":owner.runtime.status,"models":models,"scheduler":scheduler},
@@ -82,21 +86,56 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
 }
 
 pub(super) fn models(control: &Attached, after: Option<&str>) -> Result<Value> {
-    let QueryResult::CacheInventory(page) = control
-        .block_on(control.client.query(Query::CacheInventory {
-            after: after.map(str::to_owned),
-            limit: 32,
-        }))
-        .map_err(|_| Error::State("Original host cache inventory unavailable".into()))?
-    else {
-        return Err(Error::State(
-            "Original host returned an unexpected cache inventory".into(),
-        ));
-    };
-    Ok(
-        json!({"cached":page.entries,"after":after,"next":page.next,"catalog":[],"partial":[],
-        "sources":[],"curated":{},"sources_available":false,"warning":null}),
-    )
+    let caps = control.client.remote_capabilities();
+    let cache_available = caps.is_some_and(|caps| caps.cache_inventory);
+    let sources_available = caps.is_some_and(|caps| caps.source_inventory);
+    let mut result = json!({"cached":[],"after":after,"next":null,"catalog":[],"partial":[],
+        "sources":[],"curated":{},"sources_available":sources_available,"cache_available":cache_available,"warning":null});
+    if cache_available {
+        let QueryResult::CacheInventory(page) = control
+            .block_on(control.client.query(Query::CacheInventory {
+                after: after.map(str::to_owned),
+                limit: 32,
+            }))
+            .map_err(|_| Error::State("Original host cache inventory unavailable".into()))?
+        else {
+            return Err(Error::State("Unexpected host cache inventory".into()));
+        };
+        result["cached"] = json!(page.entries);
+        result["next"] = json!(page.next);
+    }
+    if sources_available {
+        let QueryResult::SourceInventory(inventory) = control
+            .block_on(control.client.query(Query::SourceInventory {}))
+            .map_err(|_| Error::State("Original host source inventory unavailable".into()))?
+        else {
+            return Err(Error::State("Unexpected host source inventory".into()));
+        };
+        let mut curated = serde_json::Map::new();
+        for source in &inventory.sources {
+            let entries = inventory
+                .curated
+                .get(&source.name)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(|entry| {
+                    crate::control_host::attached::browser_source_entry(source.kind, entry)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            curated.insert(source.name.clone(), json!(entries));
+        }
+        result["sources"] = json!(inventory.sources.iter().map(|source| json!({
+            "name":source.name,"kind":source.kind,"enabled":source.enabled,"configured":source.configured,
+        })).collect::<Vec<_>>());
+        result["curated"] = Value::Object(curated);
+        result["catalog"] = json!(inventory.catalog.iter().map(|target| json!({
+            "slug":target.slug,"task":target.task,"repository":target.repository,
+            "source_layout":target.source_layout,"source_status":target.source_status,
+            "execution_status":target.execution_status,"payload_hold":target.payload_hold,"note":target.note,
+        })).collect::<Vec<_>>());
+    }
+    Ok(result)
 }
 
 pub(super) fn devices(control: &Attached) -> Result<Value> {
@@ -159,6 +198,14 @@ pub(super) fn events(
                     | zerogravity::control::ReclaimStatus::Incomplete
             ),
             ObservationKind::DownloadChanged { status, .. } => status.terminal(),
+            ObservationKind::OperationFinished { kind, success, .. } => {
+                *success
+                    && matches!(
+                        kind,
+                        zerogravity::service::OperationKind::Sources
+                            | zerogravity::service::OperationKind::Settings
+                    )
+            }
             _ => false,
         });
         let devices_changed = page.events.iter().any(|event| {

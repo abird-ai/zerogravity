@@ -1,6 +1,6 @@
 // Model/cache/device presentation over original, separately observed owners.
 // Selection and drafts are client-local; all effects use the shared slot.
-import { createEffect, createMemo, createSignal, For, Show, Switch, Match } from "solid-js";
+import { createEffect, createMemo, createSignal, on, For, Show, Switch, Match } from "solid-js";
 import { ConfirmButton, PromptField } from "./resident.jsx";
 
 const digestValid = value => /^[0-9a-f]{64}$/.test(value);
@@ -163,10 +163,12 @@ function Discover(props) {
   const [kind,setKind] = createSignal("hugging_face");
   const [scope,setScope] = createSignal("");
   const [notice,setNotice] = createSignal("");
+  const attached = () => !!props.value.attached;
   const sources = () => props.inventory()?.sources ?? [];
   const current = () => sources().find(row=>row.name===source() && row.enabled);
   const ready = () => props.work.ready() && props.inventory()?.sources_available !== false;
-  const remote = () => props.value.capabilities.acquisition && !props.value.configuration.offline;
+  const remote = () => attached() ? props.value.capabilities.source_browse_online : props.value.capabilities.acquisition && !props.value.configuration.offline;
+  const browsable = () => ready() && (!attached() || props.value.capabilities.browse_sources) && (!local() || (attached() ? current()?.configured : true));
   const local = () => current()?.kind==="local";
   const curated = () => props.inventory()?.curated?.[source()] ?? [];
   const rows = () => {
@@ -177,6 +179,9 @@ function Discover(props) {
   createEffect(() => {
     if (source() && !current()) selectSource("");
   });
+  createEffect(on(() => props.inventory(), () => {
+    if (attached()) { setPage(null); setRepo(null); setFiles([]); setPending(""); }
+  }, {defer:true}));
   async function submit(request) {
     setPending("");
     setNotice("");
@@ -194,8 +199,8 @@ function Discover(props) {
     else if(result.title==="Update sources") { setEdit(false); setEditingName(""); setName(""); setScope(""); setNotice("Sources updated."); }
     setPending("");
   });
-  const browse = (number=0) => {
-    return submit({kind:"browse",source:source(),query:number?page()?.query??query():query(),page:number,cursor:number?page()?.result.next_cursor??null:null,online:!local()});
+  const browse = (number=0,online=attached()?false:!local()) => {
+    return submit({kind:"browse",source:source(),query:number?page()?.query??query():query(),page:number,cursor:number?page()?.result.next_cursor??null:null,online:number?page()?.online??online:online});
   };
   const open = locator => submit({kind:"repository",locator});
   const recipe = row => props.inventory()?.catalog?.find(c=>c.slug===row.curated)?.recipe;
@@ -205,9 +210,10 @@ function Discover(props) {
     return selected.some(f=>f.bytes==null) ? null : selected.reduce((n,f)=>n+f.bytes,0);
   };
   return <section class="panel">
-    <div class="panel-title"><h2>Discover</h2><button disabled={!ready()} onClick={()=>setEdit(!edit())}>{edit()?"Done":"Manage sources"}</button></div>
+    <div class="panel-title"><h2>Discover</h2><Show when={!attached()}><button disabled={!ready()} onClick={()=>setEdit(!edit())}>{edit()?"Done":"Manage sources"}</button></Show></div>
+    <Show when={attached()}><p class="field-hint">Host source observations and catalog metadata. Browsing does not download model weights or grant execution. Local roots remain private.</p></Show>
     <Show when={notice()}><p class="notice">{notice()}</p></Show>
-    <Show when={edit()}>
+    <Show when={!attached() && edit()}>
       <div class="stack">
         <For each={sources()}>{s=><div class="form-actions"><span class="mono wrap">{s.name} · {s.kind}{s.scope?" · "+s.scope:""}</span>
           <button disabled={!ready()} onClick={()=>save(sources().map(row=>row.name===s.name?{...row,enabled:!row.enabled}:row))}>{s.enabled?"Disable":"Enable"}</button>
@@ -231,21 +237,24 @@ function Discover(props) {
       </div>
       <div>
         <Show when={current()} fallback={<p class="subtle">Select a source to browse repositories or folders.</p>}>
-          <div class="form-actions"><input aria-label="Repository query" placeholder={local()?"Filter folder":"Search repositories"} value={query()} onInput={e=>setQuery(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter" && ready() && (local()||remote())) browse();}}/>
-            <button disabled={!ready() || !(local()||remote())} onClick={()=>browse()}>{local()?"Browse folder":"Search"}</button></div>
-          <Show when={local()&&!current().scope}><p class="field-hint">Configure a local directory using the native client or CLI.</p></Show>
+          <div class="form-actions"><input aria-label="Repository query" placeholder={local()?"Filter folder":"Search repositories"} value={query()} onInput={e=>setQuery(e.currentTarget.value)} onKeyDown={e=>{if(e.key==="Enter" && browsable() && (attached()||local()||remote())) browse();}}/>
+            <button disabled={!browsable() || !(attached()||local()||remote())} onClick={()=>browse()}>{local()?"Browse folder":attached()?"Browse recommendations":"Search"}</button>
+            <Show when={attached()&&!local()}><button disabled={!browsable()||!remote()} onClick={()=>browse(0,true)}>Search online</button></Show></div>
+          <Show when={local() && !(attached()?current().configured:current().scope)}><p class="field-hint">Configure a local directory using the native client or CLI.</p></Show>
+          <Show when={attached() && page()}><p class="field-hint">{page().online?"Online metadata":"Local metadata"} · page {page().page+1} · query {page().query || "(all)"}</p></Show>
           <For each={rows()}>{row=><div class="row">
             <span class="row-main wrap">{row.name}</span><span class="subtle">{row.payload_hold?"Payload hold":row.curated?"Recommended":row.bytes==null?"":amount(row.bytes)}</span>
             <div class="form-actions">
-              <Show when={!local()}><button disabled={!ready()||!remote()} onClick={()=>open(row.locator)}>Browse files</button></Show>
-              <Show when={!row.payload_hold && recipe(row)}><button disabled={!ready()} onClick={()=>props.choose(row.curated,"")}>Use approved recipe</button></Show>
-              <Show when={local()}><span class="subtle">Load from the native client</span></Show>
+              <Show when={!attached()&&!local()}><button disabled={!ready()||!remote()} onClick={()=>open(row.locator)}>Browse files</button></Show>
+              <Show when={!attached()&&!row.payload_hold && recipe(row)}><button disabled={!ready()} onClick={()=>props.choose(row.curated,"")}>Use approved recipe</button></Show>
+              <Show when={local()}><span class="subtle">{attached()?"Host metadata only":"Load from the native client"}</span></Show>
             </div>
           </div>}</For>
-          <Show when={page()?.result.more}><button disabled={!ready()} onClick={()=>browse(page().page+1)}>Next page</button></Show>
+          <Show when={page()?.result.more}><button disabled={!browsable() || (page()?.online && !remote())} onClick={()=>browse(page().page+1)}>Next page</button></Show>
         </Show>
       </div>
     </div>
+    <Show when={!attached()}>
     <div class="form-actions"><input aria-label="Open repository URL" placeholder="Repository URL or hf:/gh: locator" value={direct()} onInput={e=>setDirect(e.currentTarget.value)}/>
       <button disabled={!ready()||!remote()||!direct().trim()} onClick={()=>open(direct().trim())}>Open source</button></div>
     <Show when={repo()}>{r=><section>
@@ -265,6 +274,16 @@ function Discover(props) {
       <div class="form-actions"><button disabled={!ready()||r().payload_hold||!files().length} onClick={()=>props.choose(r().locator,files().join("\n"))}>Use selected files</button><span class="subtle">{files().length} selected · {amount(total())} observed</span></div>
       <p class="field-hint">File listing is metadata only. The original resolver validates exact selection and closure before acquisition. Select a complete model or use an approved recipe.</p>
     </section>}</Show>
+    </Show>
+    <Show when={attached() && props.inventory()?.catalog?.length}>
+      <h3>Host catalog</h3>
+      <p class="field-hint">Original target descriptions. Listed support is advisory; loading and acquisition require their own native operations.</p>
+      <For each={props.inventory()?.catalog}>{target=><details class="panel">
+        <summary>{target.slug} · {target.task}{target.payload_hold?" · Payload hold":""}</summary>
+        <Facts items={[["Repository",target.repository??"Unverified"],["Source layout",target.source_layout],["Source status",target.source_status],["Execution",target.execution_status]]}/>
+        <p class="note">{target.note}</p>
+      </details>}</For>
+    </Show>
   </section>;
 }
 export function Models(props) {
@@ -276,6 +295,10 @@ export function Models(props) {
   const [selectionDraft,setSelectionDraft] = createSignal("");
   const choose = (locator,selection) => { source[1](locator); setSelectionDraft(selection); bumpRecipe(n=>n+1); document.getElementById("pull-source")?.focus(); };
   const inventory = () => props.inventory.value("models");
+  const shelves = () => props.value.attached
+    ? [...(props.value.capabilities.cache_inventory?["cached"]:[]),...(props.value.capabilities.source_inventory?["catalog"]:[])]
+    : ["cached","catalog","partial"];
+  createEffect(() => { if (!shelves().includes(shelf())) setShelf(shelves()[0]??"cached"); });
   const key = row => row.digest ?? row.slug ?? row.key;
   const title = row => row.slug ?? row.repository ?? "Partial checkpoint";
   const rows = createMemo(() => (inventory()?.[shelf()] ?? []).filter(row => {
@@ -290,10 +313,8 @@ export function Models(props) {
   return <>
     <InventoryNotice inventory={props.inventory}/>
     <Show when={inventory()?.warning}><p class="notice">{inventory().warning}</p></Show>
-    <Show when={!props.value.attached}>
-    <div class="shelves" role="group" aria-label="Model shelf"><For each={["cached","catalog","partial"]}>{name => <button classList={{selected:shelf() === name}} aria-pressed={shelf() === name} onClick={() => { setShelf(name); setSelected(""); setQuery(""); }}>{({cached:"Local",catalog:"Discover",partial:"Transfers"})[name]}</button>}</For></div>
+    <div class="shelves" role="group" aria-label="Model shelf"><For each={shelves()}>{name => <button classList={{selected:shelf() === name}} aria-pressed={shelf() === name} onClick={() => { setShelf(name); setSelected(""); setQuery(""); }}>{({cached:"Local",catalog:"Discover",partial:"Transfers"})[name]}</button>}</For></div>
     <div hidden={shelf()!=="catalog"}><Discover value={props.value} work={props.work} inventory={inventory} choose={choose}/></div>
-    </Show>
     <Show when={shelf()!=="catalog"}>
     <div class="split">
       <section class="panel entries">

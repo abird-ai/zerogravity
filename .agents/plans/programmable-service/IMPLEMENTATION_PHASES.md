@@ -450,13 +450,20 @@ reclamation. Portable requests preserve actual host support/grants, original
 reader/reference checks and retained outcomes; busy or incomplete work is never
 reported as successful deletion. Relevant owner events or an observation gap
 refresh cold views; token activity does not scan them.
+Attached Discover now reads bounded fixed-host source/catalog metadata and routes
+local, curated and explicitly online browsing through original BrowseSources
+operations. Portable scope-free inventory preserves target status/payload holds;
+private local selectors and failures stay outside browser results/logs. Source-only
+grants need no cache context. Exact page intent, original cancellation/detach and
+cold owner invalidations preserve source and operation ownership without another
+store. Routine live snapshots do not reset a pending browse.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Provider/catalog/partial inventories, full profile/listener/acquisition controls,
+Source edits/repository-file inspection, partial inventories, full profile/listener/acquisition controls,
 execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

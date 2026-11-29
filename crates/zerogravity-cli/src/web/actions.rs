@@ -314,7 +314,16 @@ impl Input {
                 page,
                 cursor,
                 online,
-            } if part(&source) && query.len() <= 256 && !query.chars().any(char::is_control) => {
+            } if part(&source)
+                && query.len() <= 256
+                && !query.chars().any(char::is_control)
+                && page <= 1_000_000
+                && cursor.as_ref().is_none_or(|cursor| {
+                    !cursor.is_empty()
+                        && cursor.len() <= zerogravity::client::adapter::MAX_MANAGEMENT_TEXT_BYTES
+                        && !cursor.chars().any(char::is_control)
+                }) =>
+            {
                 Request::Browse {
                     source,
                     query,
@@ -431,6 +440,7 @@ pub(super) fn submit(
                         && control.configured_load_available()
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
+                    Request::Browse { online, .. } if control.source_browse_available(*online) => {}
                     Request::Inspect(_) if control.cache_command_available("inspect_cache") => {}
                     Request::Verify(_) if control.cache_command_available("verify_cache") => {}
                     Request::Alias { .. } if control.cache_command_available("alias_cache") => {}

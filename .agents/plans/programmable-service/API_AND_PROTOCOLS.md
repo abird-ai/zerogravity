@@ -1415,8 +1415,9 @@ ID as their optimistic observation; the UI neither reads local configuration nor
 reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
-slot. Full profiles, raw replace, provider/catalog/partial inventories, listeners
-and acquisition remain unavailable in this bounded consumer.
+slot. Source/catalog observations and browsing use the same fixed host below.
+Full profiles, raw replace, source edits/repository-file inspection, partial
+inventories, listeners and acquisition remain unavailable in this bounded consumer.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1501,6 +1502,36 @@ Broader TUI/Web parity and serialized UI attach-or-embed, borrowed Client/ModelH
 parity, collected foreground handles and artifact streams remain open.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
+
+`Query::SourceInventory {}` requires observe/manage_sources and a fixed host
+configuration. It reads the original SourceSnapshot without an operation record
+or local directory scan, then projects original curated entries and MODEL_TARGETS.
+Portable DiscoverySource fields are name/kind/enabled/configured; no scope crosses
+this boundary even with private_details. CatalogEntry carries original task/layout/
+source/execution status, repository, payload hold and note, with no recipe or permit.
+Sources, catalog and each curated list are capped at 64; the existing 256 KiB
+management metadata bound applies. Missing host context never selects local defaults.
+
+Defaulted source_inventory/source_browse_online capabilities report actual context,
+grants and compiled support. Source command advertisement requires fixed configuration.
+Online metadata additionally needs immutable online_sources and acquisition/Linux
+support. MCP query discovery intersects these same native capabilities.
+
+Attached Models combines independently authorized cache and source observations;
+source-only grants need no cache context. Discover exposes read-only host sources
+and catalog, plus local folders, curated recommendations and a separate explicit
+online search. Selection/refresh performs no network discovery or acquisition.
+Existing BrowseSources records the original Service operation; the Web adapter
+matches every returned request field and source kind, filters local locators, and
+replaces private failures before presentation/logging. Requests bound page/cursor
+before the action slot. No client path, source edit or file-listing authority is added.
+
+The existing latest Web receipt retains one page. Lost browser receipts recover
+that same action; Web exit detaches accepted management work, explicit cancellation
+targets its original operation, and reconnect never resubmits it. Successful native
+Sources/Settings events and ring gaps invalidate cold inventory; Browse/token/request
+events do not scan it. Routine live snapshots preserve pending/results, while a
+new cold observation clears stale source pages.
 
 ### Compatibility
 

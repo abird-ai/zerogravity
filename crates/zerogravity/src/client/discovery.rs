@@ -19,7 +19,7 @@ pub struct SourceSnapshot {
     entries: Vec<Source>,
 }
 impl SourceSnapshot {
-    fn read(target: ConfigurationTarget) -> crate::Result<Self> {
+    pub(crate) fn read(target: ConfigurationTarget) -> crate::Result<Self> {
         let configuration = ConfigurationSnapshot::read(target)?;
         let entries = discovery::sources(&configuration.document()?);
         discovery::validate(&entries)?;

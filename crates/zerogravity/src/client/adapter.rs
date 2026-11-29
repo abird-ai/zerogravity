@@ -47,7 +47,10 @@ pub use control_snapshot::{
     ControlRuntime, ControlSnapshot, ControlStatus,
 };
 mod inventory;
-pub use inventory::{CacheEntry, CachePage, CacheSourceLayout, DeviceInventory, DeviceObservation};
+pub use inventory::{
+    CacheEntry, CachePage, CacheSourceLayout, CatalogEntry, DeviceInventory, DeviceObservation,
+    DiscoverySource, SourceInventory,
+};
 mod management;
 pub use management::{
     ListenerReference, ListenerView, MAX_MANAGEMENT_METADATA_BYTES, MAX_MANAGEMENT_PAGE,
@@ -159,6 +162,11 @@ pub struct Capabilities {
     pub cache_inventory: bool,
     #[serde(default)]
     pub device_inventory: bool,
+    #[serde(default)]
+    pub source_inventory: bool,
+    /// Explicit provider metadata browsing; never an acquisition permit.
+    #[serde(default)]
+    pub source_browse_online: bool,
     pub bounded_run: bool,
     pub run_max_input_bytes: usize,
     pub run_max_result_bytes: usize,
@@ -323,6 +331,7 @@ pub enum Query {
         limit: usize,
     },
     DeviceInventory {},
+    SourceInventory {},
     Models {
         after: Option<u64>,
         limit: usize,
@@ -478,6 +487,7 @@ pub enum QueryResult {
     ControlSnapshot(Box<ControlSnapshot>),
     CacheInventory(CachePage),
     DeviceInventory(DeviceInventory),
+    SourceInventory(SourceInventory),
     Models(ModelPage),
     Model(ModelView),
     #[cfg(feature = "serve")]
@@ -905,6 +915,10 @@ impl AdapterClient {
                 control_snapshot: self.grants.observe,
                 cache_inventory: self.cache_inventory_available(),
                 device_inventory: self.grants.observe,
+                source_inventory: self.source_inventory_available(),
+                source_browse_online: self.source_inventory_available()
+                    && self.grants.online_sources
+                    && cfg!(all(feature = "acquisition", target_os = "linux")),
                 bounded_run: self.grants.run,
                 run_max_input_bytes: MAX_RUN_INPUT_BYTES,
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
@@ -939,6 +953,10 @@ impl AdapterClient {
                 ]
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
+                .filter(|kind| {
+                    !matches!(*kind, "read_sources" | "browse_sources" | "replace_sources")
+                        || self.management.configuration.is_some()
+                })
                 .filter(|kind| {
                     !matches!(
                         *kind,
@@ -993,6 +1011,7 @@ impl AdapterClient {
                 .cache_inventory(after, limit)
                 .map(QueryResult::CacheInventory),
             Query::DeviceInventory {} => self.device_inventory().map(QueryResult::DeviceInventory),
+            Query::SourceInventory {} => self.source_inventory().map(QueryResult::SourceInventory),
             Query::Models { after, limit } => {
                 self.models_page(after, limit).map(QueryResult::Models)
             }
