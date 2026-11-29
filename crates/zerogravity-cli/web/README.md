@@ -67,8 +67,18 @@ Neither selection nor refresh performs a network search or downloads weights.
 
 Browse pages preserve the exact source, query and pagination through retained
 native operations. Payload holds and catalog support remain visible; metadata
-does not grant acquisition or loading. Source edits and repository-file inspection
-remain unavailable in this attached consumer.
+does not grant acquisition or loading. Repository-file inspection remains separate.
+
+Manage sources additionally requires the host's private_details grant and supported
+native source management. Add or edit Hugging Face/GitHub definitions, or enable,
+disable and remove existing sources; changes stay in the editor until Save changes.
+Local directory roots remain private and can only be configured from the native
+client or CLI. Removing a source never deletes its files or cached models.
+
+Saving uses the original observed host document. An intervening edit, expired
+observation or lost outcome leaves the draft visible and refuses automatic rebasing
+or retry. Refresh sources explicitly replaces the draft with a new host observation.
+Ordinary inventory/status updates do not discard the editor.
 
 Relevant cache/model/source/settings owner changes and observation gaps refresh
 the cold shelf; token activity does not scan it or clear a pending browse.

@@ -158,6 +158,9 @@ function Discover(props) {
   const [files,setFiles] = createSignal([]);
   const [pending,setPending] = createSignal("");
   const [edit,setEdit] = createSignal(false);
+  const [editor,setEditor] = createSignal(null);
+  const [editorPending,setEditorPending] = createSignal("");
+  const [editorAction,setEditorAction] = createSignal("");
   const [name,setName] = createSignal("");
   const [editingName,setEditingName] = createSignal("");
   const [kind,setKind] = createSignal("hugging_face");
@@ -166,6 +169,9 @@ function Discover(props) {
   const attached = () => !!props.value.attached;
   const sources = () => props.inventory()?.sources ?? [];
   const current = () => sources().find(row=>row.name===source() && row.enabled);
+  const editingSources = () => attached() ? editor()?.entries ?? [] : sources();
+  const editorReady = () => ready() && (!attached() || !!editor());
+  const canManage = () => !attached() || props.value.capabilities.source_management;
   const ready = () => props.work.ready() && props.inventory()?.sources_available !== false;
   const remote = () => attached() ? props.value.capabilities.source_browse_online : props.value.capabilities.acquisition && !props.value.configuration.offline;
   const browsable = () => ready() && (!attached() || props.value.capabilities.browse_sources) && (!local() || (attached() ? current()?.configured : true));
@@ -199,34 +205,75 @@ function Discover(props) {
     else if(result.title==="Update sources") { setEdit(false); setEditingName(""); setName(""); setScope(""); setNotice("Sources updated."); }
     setPending("");
   });
+  async function manage(request) {
+    setEditorPending("");
+    setEditorAction(request.kind);
+    setNotice("");
+    const receipt = await props.work.dispatch(request);
+    if (receipt) setEditorPending(receipt.id);
+  }
+  const resetForm = () => { setEditingName(""); setName(""); setScope(""); };
+  const readSources = () => manage({kind:"read_sources"});
+  const toggleEditor = () => {
+    if (edit()) { setEdit(false); setEditor(null); resetForm(); }
+    else { setEdit(true); if (attached()) readSources(); }
+  };
+  createEffect(() => {
+    const result = props.work.result();
+    if (!result || result.id!==editorPending() || result.state==="running") return;
+    if (result.state==="completed" && result.discovery?.kind==="sources") {
+      setEditor({observed:result.discovery.observed,entries:result.discovery.entries.map(row=>({
+        name:row.name,kind:row.kind,enabled:row.enabled,...(row.kind!=="local"&&row.scope?{scope:row.scope}:{})
+      }))});
+      setEdit(true); resetForm(); setNotice("Source configuration observed. Apply edits, then save changes.");
+    } else if (result.state==="completed" && editorAction()==="replace_sources" && result.message==="Discovery sources updated") {
+      setEdit(false); setEditor(null); resetForm(); setNotice("Sources updated.");
+    } else if (result.state!=="completed") {
+      setNotice((result.message??"Source configuration action refused.")+" Your draft is retained; use Refresh sources to read the host again.");
+    } else {
+      setNotice(result.message??"Original source outcome was not observed. Refresh sources before continuing.");
+    }
+    setEditorPending("");
+  });
   const browse = (number=0,online=attached()?false:!local()) => {
     return submit({kind:"browse",source:source(),query:number?page()?.query??query():query(),page:number,cursor:number?page()?.result.next_cursor??null:null,online:number?page()?.online??online:online});
   };
   const open = locator => submit({kind:"repository",locator});
   const recipe = row => props.inventory()?.catalog?.find(c=>c.slug===row.curated)?.recipe;
-  const save = entries => submit({kind:"save_sources",expected:sources(),entries});
+  const save = entries => {
+    if (attached()) { setEditor(previous=>({...previous,entries})); resetForm(); }
+    else submit({kind:"save_sources",expected:sources(),entries});
+  };
+  const saveChanges = () => manage({kind:"replace_sources",observed:editor().observed,entries:editor().entries.map(row=>({
+    name:row.name,kind:row.kind,enabled:row.enabled,...(row.kind!=="local"&&row.scope?{scope:row.scope}:{})
+  }))});
   const total = () => {
     const selected=repo()?.files.filter(f=>files().includes(f.path)) ?? [];
     return selected.some(f=>f.bytes==null) ? null : selected.reduce((n,f)=>n+f.bytes,0);
   };
   return <section class="panel">
-    <div class="panel-title"><h2>Discover</h2><Show when={!attached()}><button disabled={!ready()} onClick={()=>setEdit(!edit())}>{edit()?"Done":"Manage sources"}</button></Show></div>
+    <div class="panel-title"><h2>Discover</h2><Show when={canManage()}><button disabled={!ready()} onClick={toggleEditor}>{edit()?"Done":"Manage sources"}</button></Show></div>
     <Show when={attached()}><p class="field-hint">Host source observations and catalog metadata. Browsing does not download model weights or grant execution. Local roots remain private.</p></Show>
     <Show when={notice()}><p class="notice">{notice()}</p></Show>
-    <Show when={!attached() && edit()}>
+    <Show when={canManage() && edit()}>
       <div class="stack">
-        <For each={sources()}>{s=><div class="form-actions"><span class="mono wrap">{s.name} · {s.kind}{s.scope?" · "+s.scope:""}</span>
-          <button disabled={!ready()} onClick={()=>save(sources().map(row=>row.name===s.name?{...row,enabled:!row.enabled}:row))}>{s.enabled?"Disable":"Enable"}</button>
-          <Show when={s.kind!=="local"}><button disabled={!ready()} onClick={()=>{setEditingName(s.name);setName(s.name);setKind(s.kind);setScope(s.scope??"");}}>Edit</button></Show>
-          <button disabled={!ready()} onClick={()=>save(sources().filter(row=>row.name!==s.name))}>Remove</button></div>}</For>
+        <Show when={attached()}>
+          <div class="form-actions"><button disabled={!editorReady()} onClick={saveChanges}>Save changes</button><button disabled={!ready()} onClick={readSources}>Refresh sources</button></div>
+          <p class="field-hint">Edits stay in this form until Save changes. Refresh sources replaces the draft with a new host observation. Local directory roots remain private.</p>
+          <Show when={!editor()}><p class="subtle">Waiting for an explicit source configuration observation.</p></Show>
+        </Show>
+        <For each={editingSources()}>{s=><div class="form-actions"><span class="mono wrap">{s.name} · {s.kind}{s.scope?" · "+s.scope:""}</span>
+          <button disabled={!editorReady()} onClick={()=>save(editingSources().map(row=>row.name===s.name?{...row,enabled:!row.enabled}:row))}>{s.enabled?"Disable":"Enable"}</button>
+          <Show when={s.kind!=="local"}><button disabled={!editorReady()} onClick={()=>{setEditingName(s.name);setName(s.name);setKind(s.kind);setScope(s.scope??"");}}>Edit</button></Show>
+          <button disabled={!editorReady()} onClick={()=>save(editingSources().filter(row=>row.name!==s.name))}>Remove</button></div>}</For>
         <label class="field-label" for="discovery-name">Source name</label><input id="discovery-name" value={name()} onInput={e=>setName(e.currentTarget.value)} placeholder="my-model-hub"/>
         <label class="field-label" for="discovery-kind">Provider</label><select id="discovery-kind" value={kind()} onChange={e=>setKind(e.currentTarget.value)}><option value="hugging_face">Hugging Face</option><option value="github">GitHub</option></select>
         <label class="field-label" for="discovery-scope">Namespace or repository (optional)</label><input id="discovery-scope" value={scope()} onInput={e=>setScope(e.currentTarget.value)} placeholder="Qwen"/>
-        <div class="form-actions"><button disabled={!ready() || !name().trim() || sources().some(s=>s.name===name().trim()&&s.name!==editingName())} onClick={()=>{
-          const previous=sources().find(s=>s.name===editingName());
+        <div class="form-actions"><button disabled={!editorReady() || !name().trim() || editingSources().some(s=>s.name===name().trim()&&s.name!==editingName())} onClick={()=>{
+          const previous=editingSources().find(s=>s.name===editingName());
           const next={name:name().trim(),kind:kind(),...(scope().trim()?{scope:scope().trim()}:{}),enabled:previous?.enabled??true};
-          save(previous?sources().map(s=>s.name===previous.name?next:s):[...sources(),next]);
-        }}>{editingName()?"Save source":"Add source"}</button><Show when={editingName()}><button onClick={()=>{setEditingName("");setName("");setScope("");}}>Cancel edit</button></Show></div>
+          save(previous?editingSources().map(s=>s.name===previous.name?next:s):[...editingSources(),next]);
+        }}>{editingName()?(attached()?"Apply source":"Save source"):"Add source"}</button><Show when={editingName()}><button onClick={()=>{setEditingName("");setName("");setScope("");}}>Cancel edit</button></Show></div>
         <p class="field-hint">Local directory roots are configured from the native client or CLI. Removing a source does not delete models.</p>
       </div>
     </Show>

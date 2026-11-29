@@ -567,6 +567,9 @@ impl Actions {
 fn safe_error(error: &ServiceError) -> &'static str {
     // The original native error is useful locally but may contain paths,
     // provider URLs or arbitrary artifact text. Never forward it verbatim.
+    if error.code == "native_sources" {
+        return "Source configuration changed, its observation expired, or the action was refused; refresh sources before retrying.";
+    }
     if error.code == "native_transport" {
         return "Native exchange interrupted; command acceptance may be unknown. Refresh the original host before retrying.";
     }

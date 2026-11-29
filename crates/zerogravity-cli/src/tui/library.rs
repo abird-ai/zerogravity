@@ -306,6 +306,8 @@ impl Library {
         use crate::control_host::work::DiscoveryResult;
         self.catalog.set_query(String::new());
         match result {
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            DiscoveryResult::Sources { .. } => {}
             DiscoveryResult::Page {
                 source,
                 query,

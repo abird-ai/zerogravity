@@ -132,6 +132,28 @@ pub(crate) struct Prompt {
     pub chat: bool,
 }
 
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceEdit {
+    pub name: String,
+    pub kind: zerogravity::discovery::Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub enabled: bool,
+}
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+impl From<SourceEdit> for zerogravity::discovery::Source {
+    fn from(source: SourceEdit) -> Self {
+        Self {
+            name: source.name,
+            kind: source.kind,
+            scope: source.scope,
+            enabled: source.enabled,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Load {
@@ -152,6 +174,13 @@ pub(crate) enum Request {
         observed: zerogravity::client::OperationId,
         key: String,
         value: Option<String>,
+    },
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    ReadSources,
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    ReplaceSources {
+        observed: zerogravity::client::OperationId,
+        entries: Vec<SourceEdit>,
     },
     Inspect(String),
     Browse {
@@ -201,6 +230,10 @@ impl Request {
             Self::Settings(action) => action.title(),
             #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
             Self::AttachedSettings { .. } => "Update host configuration",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::ReadSources => "Read sources",
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::ReplaceSources { .. } => "Update sources",
             Self::Inspect(_) => "Inspect snapshot",
             Self::Browse { .. } => "Browse source",
             Self::Repository { .. } => "Inspect repository",
@@ -269,6 +302,11 @@ impl Response {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum DiscoveryResult {
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    Sources {
+        observed: String,
+        entries: Vec<SourceEdit>,
+    },
     Page {
         source: String,
         query: String,
@@ -681,7 +719,9 @@ fn execute(
             }
         }
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
-        Request::AttachedSettings { .. } => Err(Error::Unsupported(
+        Request::AttachedSettings { .. }
+        | Request::ReadSources
+        | Request::ReplaceSources { .. } => Err(Error::Unsupported(
             "Attached configuration requires its original host".into(),
         )
         .into()),

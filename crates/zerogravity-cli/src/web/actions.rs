@@ -61,6 +61,13 @@ enum Input {
         expected: Vec<zerogravity::discovery::Source>,
         entries: Vec<zerogravity::discovery::Source>,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    ReadSources,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    ReplaceSources {
+        observed: String,
+        entries: Vec<crate::control_host::work::SourceEdit>,
+    },
     Verify {
         digest: String,
     },
@@ -340,6 +347,33 @@ impl Input {
                 zerogravity::discovery::validate(&entries).ok()?;
                 Request::SaveSources { expected, entries }
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::ReadSources => Request::ReadSources,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::ReplaceSources { observed, entries } => {
+                if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE
+                    || observed.len() != 32
+                    || !observed
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                    || entries.iter().any(|entry| {
+                        entry.kind == zerogravity::discovery::Kind::Local && entry.scope.is_some()
+                    })
+                {
+                    return None;
+                }
+                let service = u64::from_str_radix(&observed[..16], 16).ok()?;
+                let sequence = u64::from_str_radix(&observed[16..], 16).ok()?;
+                if service == 0 || sequence == 0 {
+                    return None;
+                }
+                let observed =
+                    serde_json::from_value(json!({"service":service,"sequence":sequence})).ok()?;
+                let sources: Vec<zerogravity::discovery::Source> =
+                    entries.iter().cloned().map(Into::into).collect();
+                zerogravity::discovery::validate(&sources).ok()?;
+                Request::ReplaceSources { observed, entries }
+            }
             Self::Verify { digest: value } => Request::Verify(digest(value)?),
             Self::RemovalPreview { digest: value } => Request::Reclaim {
                 digest: digest(value)?,
@@ -441,6 +475,8 @@ pub(super) fn submit(
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
                     Request::Browse { online, .. } if control.source_browse_available(*online) => {}
+                    Request::ReadSources | Request::ReplaceSources { .. }
+                        if control.source_management_available() => {}
                     Request::Inspect(_) if control.cache_command_available("inspect_cache") => {}
                     Request::Verify(_) if control.cache_command_available("verify_cache") => {}
                     Request::Alias { .. } if control.cache_command_available("alias_cache") => {}
@@ -451,6 +487,15 @@ pub(super) fn submit(
                         if grants.manage_settings && grants.private_details => {}
                     _ => return Err("403 Forbidden"),
                 }
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if runtime.is_some()
+                && matches!(
+                    &request,
+                    Request::ReadSources | Request::ReplaceSources { .. }
+                )
+            {
+                return Err("403 Forbidden");
             }
             if runtime.is_some()
                 && !cfg!(all(feature = "cache", target_os = "linux"))

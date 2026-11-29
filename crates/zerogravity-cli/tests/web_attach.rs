@@ -533,7 +533,12 @@ fn attached_web_uses_host_settings_and_keeps_native_host_alive() {
 
 #[test]
 fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
-    for grants in [None, Some("manage_settings"), Some("private_details")] {
+    for grants in [
+        None,
+        Some("manage_settings"),
+        Some("private_details"),
+        Some("manage_sources"),
+    ] {
         let fixture = Fixture::new();
         let mut daemon = fixture.daemon(grants);
         let info = fixture.ready(&mut daemon);
@@ -547,25 +552,37 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             "unload",
             "load",
             "profiles",
-            "model_inventory",
-            "source_inventory",
-            "browse_sources",
+            "source_management",
             "source_browse_online",
         ] {
             assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
         }
+        let source_read = grants == Some("manage_sources");
+        for capability in ["model_inventory", "source_inventory", "browse_sources"] {
+            assert_eq!(
+                snapshot["capabilities"][capability], source_read,
+                "{capability}"
+            );
+        }
         assert_eq!(snapshot["capabilities"]["devices"], true);
         assert_eq!(browser.get("/zg/control/inventory/devices").status, 200);
-        assert_eq!(browser.get("/zg/control/inventory/models").status, 403);
+        assert_eq!(
+            browser.get("/zg/control/inventory/models").status,
+            if source_read { 200 } else { 403 }
+        );
         for request in [
             json!({"kind":"inspect","digest":"a".repeat(64)}),
             json!({"kind":"verify","digest":"a".repeat(64)}),
             json!({"kind":"alias","digest":"a".repeat(64),"name":"refused"}),
             json!({"kind":"removal_preview","digest":"a".repeat(64)}),
             json!({"kind":"remove","digest":"a".repeat(64),"confirm":true}),
-            json!({"kind":"browse","source":"hf","query":"","page":0,"cursor":null,"online":false}),
+            json!({"kind":"read_sources"}),
+            json!({"kind":"replace_sources","observed":"00000000000000010000000000000001","entries":[]}),
         ] {
             assert_eq!(browser.post(&request).status, 403);
+        }
+        if !source_read {
+            assert_eq!(browser.post(&json!({"kind":"browse","source":"hf","query":"","page":0,"cursor":null,"online":false})).status,403);
         }
         assert_eq!(browser.get("/zg/control/config/@active").status, 403);
         assert_eq!(
@@ -1745,6 +1762,251 @@ fn attached_discovery_uses_host_sources_and_retained_pages_without_acquisition()
             assert!(matches!(reconnected.operation(*original).await.unwrap().state,
                 TaskOperationState::ManagementSucceeded(ManagementOutcome::Browse { query, entries, .. })
                     if query.query == "model-32" && entries.len() == 1 && entries[0].locator.as_ref().is_some_and(|path| path.contains("PRIVATE_DISCOVERY_ROOT"))));
+        }
+        drop(reconnected);
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(LIMIT, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(service_cleanup.unwrap().is_ok(), "original Service cleanup failed");
+        exercise.unwrap();
+    });
+}
+
+#[test]
+fn attached_source_management_preserves_roots_and_original_document_observations() {
+    use zerogravity::{
+        Service,
+        client::{
+            ConfigurationTarget, ControlClient, SourceQuery,
+            adapter::{Grants, ManagementContext, ManagementOutcome, TaskOperationState},
+        },
+        discovery::{Kind, Source},
+        native::{Endpoint, Server},
+        service::{OperationKind, OperationRetention},
+    };
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let kept = fixture.host.join("PRIVATE_KEPT_ROOT");
+    let removed = fixture.host.join("PRIVATE_REMOVED_ROOT");
+    for root in [&kept, &removed] {
+        std::fs::create_dir(root).unwrap();
+        std::fs::write(
+            root.join("retained-user-file"),
+            b"preserve original source bytes\n",
+        )
+        .unwrap();
+    }
+    let cached = fixture.host.join("existing-cache");
+    std::fs::create_dir(&cached).unwrap();
+    std::fs::write(
+        cached.join("retained-reference"),
+        b"preserve original cache reference\n",
+    )
+    .unwrap();
+    let original_sources = vec![
+        Source {
+            name: "kept".into(),
+            kind: Kind::Local,
+            scope: Some(kept.to_str().unwrap().into()),
+            enabled: true,
+        },
+        Source {
+            name: "removed".into(),
+            kind: Kind::Local,
+            scope: Some(removed.to_str().unwrap().into()),
+            enabled: true,
+        },
+        Source {
+            name: "upstream".into(),
+            kind: Kind::HuggingFace,
+            scope: Some("Qwen".into()),
+            enabled: true,
+        },
+    ];
+    let mut document: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&fixture.config).unwrap()).unwrap();
+    document["sources"] = serde_yaml::to_value(&original_sources).unwrap();
+    std::fs::write(&fixture.config, serde_yaml::to_string(&document).unwrap()).unwrap();
+    let target = ConfigurationTarget::new(fixture.config.clone(), false).unwrap();
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::builder().operation_retention(OperationRetention {
+            max_count: 8, max_bytes: 4 * 1024 * 1024, ttl: Duration::from_secs(600),
+        }).build().await.unwrap();
+        let client = service.client();
+        let endpoint = Endpoint::new(fixture.endpoint.clone()).unwrap();
+        let host = Server::from_adapter(client.restricted(Grants {
+            observe: true, manage_sources: true, private_details: true, ..Default::default()
+        }).with_management(ManagementContext {
+            configuration: Some(target.clone()), cache_root: None,
+        })).serve(endpoint.clone()).await.unwrap();
+        let test_fixture = fixture.clone();
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["source_management"], true);
+            assert_eq!(snapshot["capabilities"]["acquisition"], false);
+            let safe = |value: &Value| {
+                let text = value.to_string();
+                for private in [PRIVATE, "PRIVATE_KEPT_ROOT", "PRIVATE_REMOVED_ROOT", test_fixture.config.to_str().unwrap(), test_fixture.client.to_str().unwrap()] {
+                    assert!(!text.contains(private), "private source detail in browser: {value}");
+                }
+            };
+            let perform = |browser: &Browser, request: Value| {
+                let accepted = browser.post(&request);
+                assert_eq!(accepted.status, 202, "{request}: {:?}", accepted.body);
+                let result = browser.terminal(accepted.json()["id"].as_str().unwrap());
+                safe(&result);
+                result
+            };
+            let read = |browser: &Browser| {
+                let result = perform(browser, json!({"kind":"read_sources"}));
+                assert_eq!(result["state"], "completed", "{result}");
+                assert_eq!(result["discovery"]["kind"], "sources");
+                assert_eq!(result["discovery"]["observed"].as_str().unwrap().len(), 32);
+                result["discovery"].clone()
+            };
+            let replace = |observed: &Value, entries: Value| json!({"kind":"replace_sources","observed":observed,"entries":entries});
+            let source_rows = || {
+                let document: serde_yaml::Value = serde_yaml::from_slice(&std::fs::read(&test_fixture.config).unwrap()).unwrap();
+                assert_eq!(document["run"]["task"]["prompt"].as_str(), Some(PRIVATE));
+                serde_yaml::from_value::<Vec<Source>>(document["sources"].clone()).unwrap()
+            };
+            let observed = read(&browser);
+            let rows = observed["entries"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert!(rows.iter().filter(|row| row["kind"]=="local").all(|row| row["scope"].is_null()));
+            assert_eq!(rows[2]["scope"], "Qwen");
+            let before = std::fs::read(&test_fixture.config).unwrap();
+            let operations_before = test_client.operations().list(None, 8).unwrap().entries.len();
+            for request in [
+                json!({"kind":"replace_sources","observed":"BAD","entries":[]}),
+                json!({"kind":"replace_sources","observed":observed["observed"],"entries":[{"name":"kept","kind":"local","enabled":true,"configured":true}]}),
+                json!({"kind":"replace_sources","observed":observed["observed"],"entries":(0..65).map(|index| json!({"name":format!("source-{index}"),"kind":"hugging_face","enabled":true})).collect::<Vec<_>>()}),
+            ] {
+                assert_eq!(browser.post(&request).status, 400, "{request}");
+            }
+            assert_eq!(browser.request("/zg/control/actions", Some(&json!({"kind":"read_sources"})), false, &format!("http://{}",browser.address)).status, 401);
+            assert_eq!(browser.request("/zg/control/actions", Some(&json!({"kind":"read_sources"})), true, "http://127.0.0.1:1").status, 403);
+            for entry in [
+                json!({"name":"new-local","kind":"local","enabled":true}),
+                json!({"name":"renamed-local","kind":"local","enabled":true}),
+                json!({"name":"kept","kind":"local","scope":"/not-authorized","enabled":true}),
+                json!({"name":"kept","kind":"github","scope":"owner/repository","enabled":true}),
+                json!({"name":"upstream","kind":"local","enabled":true}),
+            ] {
+                let response = browser.post(&replace(&observed["observed"], json!([entry])));
+                if response.status == 202 {
+                    let refused = browser.terminal(response.json()["id"].as_str().unwrap());
+                    safe(&refused);
+                    assert_eq!(refused["state"], "failed", "{refused}");
+                } else {
+                    assert!(matches!(response.status, 400 | 403));
+                }
+                assert_eq!(std::fs::read(&test_fixture.config).unwrap(), before);
+            }
+            assert_eq!(test_client.operations().list(None, 8).unwrap().entries.len(), operations_before, "invalid source edit admitted a native mutation");
+            let proposed = json!([
+                {"name":"kept","kind":"local","enabled":false},
+                {"name":"removed","kind":"local","enabled":true},
+                {"name":"renamed-upstream","kind":"github","scope":"owner/repository","enabled":true},
+                {"name":"extra","kind":"hugging_face","scope":"Qwen","enabled":true}
+            ]);
+            let updated = perform(&browser, replace(&observed["observed"], proposed.clone()));
+            assert_eq!(updated["state"], "completed", "{updated}");
+            let rows = source_rows();
+            assert_eq!(rows.len(), 4);
+            assert_eq!(rows[0].scope.as_deref(), kept.to_str());
+            assert!(!rows[0].enabled);
+            assert_eq!(rows[1].scope.as_deref(), removed.to_str());
+            assert_eq!(rows[2].name, "renamed-upstream");
+            assert_eq!(rows[2].kind, Kind::Github);
+            let after = std::fs::read(&test_fixture.config).unwrap();
+            let stale = perform(&browser, replace(&observed["observed"], proposed.clone()));
+            assert_eq!(stale["state"], "failed", "{stale}");
+            assert_eq!(std::fs::read(&test_fixture.config).unwrap(), after);
+
+            let pinned = read(&browser);
+            let external = [std::fs::read(&test_fixture.config).unwrap(), b"\n# external exact-byte edit\n".to_vec()].concat();
+            std::fs::write(&test_fixture.config, &external).unwrap();
+            let stale = perform(&browser, replace(&pinned["observed"], proposed.clone()));
+            assert_eq!(stale["state"], "failed", "{stale}");
+            assert_eq!(std::fs::read(&test_fixture.config).unwrap(), external);
+            let wrong = test_client.sources(target.clone()).browse(SourceQuery { source:"extra".into(), ..Default::default() });
+            let wrong_id = wrong.id().unwrap();
+            wrong.wait().unwrap();
+            let wrong_token = json!(format!("{:016x}{:016x}",wrong_id.service_id(),wrong_id.sequence()));
+            let wrong = perform(&browser, replace(&wrong_token, proposed.clone()));
+            assert_eq!(wrong["state"], "failed", "{wrong}");
+            let foreign_token = json!(format!("{:016x}{:016x}",wrong_id.service_id()^1,wrong_id.sequence()));
+            let foreign = perform(&browser, replace(&foreign_token, proposed.clone()));
+            assert_eq!(foreign["state"], "failed", "{foreign}");
+            assert_eq!(std::fs::read(&test_fixture.config).unwrap(), external);
+
+            let expired = read(&browser);
+            for _ in 0..8 {
+                test_client.sources(target.clone()).list().wait().unwrap();
+            }
+            let count = test_client.operations().list(None, 8).unwrap().entries.len();
+            assert_eq!(count, 8);
+            let refused = perform(&browser, replace(&expired["observed"], proposed.clone()));
+            assert_eq!(refused["state"], "failed", "{refused}");
+            assert_eq!(test_client.operations().list(None, 8).unwrap().entries.len(), count);
+            assert_eq!(std::fs::read(&test_fixture.config).unwrap(), external);
+
+            let fresh = read(&browser);
+            let final_rows = json!([
+                {"name":"kept","kind":"local","enabled":true},
+                {"name":"renamed-upstream","kind":"github","scope":"another/repository","enabled":false},
+                {"name":"extra","kind":"hugging_face","scope":"Qwen","enabled":true}
+            ]);
+            let before = test_client.operations().list(None, 8).unwrap().entries;
+            browser.lose_receipt(&replace(&fresh["observed"], final_rows));
+            let receipt = browser.snapshot()["web_action"].as_str().unwrap().to_owned();
+            let recovered = browser.terminal(&receipt);
+            safe(&recovered);
+            assert_eq!(recovered["state"], "completed", "{recovered}");
+            let after = test_client.operations().list(None, 8).unwrap().entries;
+            let admitted: Vec<_> = after.iter().filter(|row| !before.iter().any(|old| old.id==row.id)).collect();
+            assert_eq!(admitted.len(), 1, "lost receipt replayed source replacement");
+            assert_eq!(admitted[0].kind, OperationKind::Sources);
+            let original = admitted[0].id;
+            let ids: Vec<_> = after.iter().map(|row| row.id).collect();
+            let rows = source_rows();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0].scope.as_deref(), kept.to_str());
+            assert!(rows[0].enabled);
+            assert!(!rows.iter().any(|row| row.name=="removed"));
+            assert_eq!(rows[1].scope.as_deref(), Some("another/repository"));
+            assert!(!rows[1].enabled);
+            for root in [&kept, &removed] {
+                assert_eq!(std::fs::read(root.join("retained-user-file")).unwrap(), b"preserve original source bytes\n");
+            }
+            assert_eq!(std::fs::read(cached.join("retained-reference")).unwrap(), b"preserve original cache reference\n");
+            assert_eq!(test_client.inspect().unwrap().runtime.status.loaded_models, 0);
+            test_fixture.local_untouched();
+            web.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            let mut reconnected = test_fixture.web();
+            let browser = reconnected.browser();
+            assert_eq!(browser.snapshot()["service_id"], snapshot["service_id"]);
+            assert_eq!(browser.get("/zg/control/inventory/models").status, 200);
+            assert_eq!(test_client.operations().list(None, 8).unwrap().entries.into_iter().map(|row| row.id).collect::<Vec<_>>(), ids);
+            test_fixture.local_untouched();
+            reconnected.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            (original, kept)
+        }).await;
+        let reconnected = ControlClient::connect(&endpoint).await.unwrap();
+        if let Ok((original, root)) = &exercise {
+            assert!(matches!(reconnected.operation(*original).await.unwrap().state,
+                TaskOperationState::ManagementSucceeded(ManagementOutcome::Sources(entries))
+                    if entries.len()==3 && entries[0].scope.as_deref()==root.to_str()));
         }
         drop(reconnected);
         let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;

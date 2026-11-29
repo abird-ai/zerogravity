@@ -1416,7 +1416,7 @@ reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
-Full profiles, raw replace, source edits/repository-file inspection, partial
+Full profiles, raw configuration replacement, repository-file inspection, partial
 inventories, listeners and acquisition remain unavailable in this bounded consumer.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
@@ -1524,7 +1524,8 @@ online search. Selection/refresh performs no network discovery or acquisition.
 Existing BrowseSources records the original Service operation; the Web adapter
 matches every returned request field and source kind, filters local locators, and
 replaces private failures before presentation/logging. Requests bound page/cursor
-before the action slot. No client path, source edit or file-listing authority is added.
+before the action slot. These read/browse paths add no client path, source-edit
+or file-listing authority.
 
 The existing latest Web receipt retains one page. Lost browser receipts recover
 that same action; Web exit detaches accepted management work, explicit cancellation
@@ -1532,6 +1533,30 @@ targets its original operation, and reconnect never resubmits it. Successful nat
 Sources/Settings events and ring gaps invalidate cold inventory; Browse/token/request
 events do not scan it. Routine live snapshots preserve pending/results, while a
 new cold observation clears stale source pages.
+
+Attached source management separately requires observe/manage_sources/private_details
+and advertised read_sources/replace_sources with fixed host context. The existing
+Actions slot submits ReadSources and exposes safe rows plus the exact retained
+OperationId as 32 lowercase hex characters (Service and sequence u64 halves).
+Remote scopes remain validated editable metadata; local scopes are always omitted.
+No browser/server snapshot registry or additional SDK command is introduced.
+
+Browser replace_sources accepts that original observation and at most 64 SourceEdit
+rows, rejecting unknown fields, malformed IDs, invalid names/scopes and supplied
+local paths before admission. The Web adapter retrieves only the original successful
+Sources outcome and restores hidden local roots by exact original name/kind.
+New/renamed local sources and local/provider conversions refuse. Original
+ReplaceSources receives the same observation ID and enforces target identity and
+exact configuration bytes; foreign, wrong-kind or expired observations cannot
+trigger automatic rereading or rebasing. Removing a definition changes only the
+configuration, preserving acquired snapshots, aliases, transfers and source files.
+
+Manage sources stages changes until Save changes. Its pinned observation/draft and
+pending receipt are independent of browse pages and cold inventory refreshes,
+including invalidations emitted by the ReadSources operation itself. Failed or
+unobserved saves retain the draft; explicit Refresh sources replaces it. Successful
+native replacement closes the editor. Cancellation and Web exit reuse original
+cancel/detach behavior, and private failures are filtered before browser logs/results.
 
 ### Compatibility
 

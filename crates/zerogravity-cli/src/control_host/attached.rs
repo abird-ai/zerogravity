@@ -159,6 +159,112 @@ impl Attached {
                     && (!online || (grants.online_sources && caps.source_browse_online))
             })
     }
+    pub fn source_management_available(&self) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.manage_sources
+            && grants.private_details
+            && self.client.remote_capabilities().is_some_and(|caps| {
+                caps.source_inventory
+                    && ["read_sources", "replace_sources"].iter().all(|kind| {
+                        caps.management_commands
+                            .iter()
+                            .any(|available| available == kind)
+                    })
+            })
+    }
+    async fn sources(
+        &self,
+        request: Request,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        if !self.source_management_available() {
+            return Err(Error::Unsupported(
+                "Source management is unavailable to this connection".into(),
+            )
+            .into());
+        }
+        let replacement = match request {
+            Request::ReadSources => None,
+            Request::ReplaceSources { observed, entries } => Some((observed, entries)),
+            _ => {
+                return Err(
+                    Error::Unsupported("Unexpected source management request".into()).into(),
+                );
+            }
+        };
+        let command = if let Some((observed, entries)) = replacement {
+            if observed.service_id() != self.client.service_id() {
+                return Err(
+                    Error::State("Source observation belongs to another Service".into()).into(),
+                );
+            }
+            let original = self.client.operation(observed).await.map_err(failure)?;
+            let TaskOperationState::ManagementSucceeded(ManagementOutcome::Sources(original)) =
+                original.state
+            else {
+                return Err(Error::State(
+                    "Source edit requires its original completed source observation".into(),
+                )
+                .into());
+            };
+            let entries = restore_source_roots(&original, entries)?;
+            ManagementCommand::ReplaceSources { observed, entries }
+        } else {
+            ManagementCommand::ReadSources
+        };
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before request admission".into(),
+            ));
+        }
+        let replacing = matches!(command, ManagementCommand::ReplaceSources { .. });
+        let id = self.management(command).await?;
+        let Some(outcome) = self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        else {
+            return Ok(Completed::Message(
+                "Detached; accepted source configuration work remains with the original Service"
+                    .into(),
+            ));
+        };
+        let ManagementOutcome::Sources(entries) = outcome else {
+            return Err(Error::State("Unexpected source configuration outcome".into()).into());
+        };
+        if replacing {
+            return Ok(Completed::Message("Discovery sources updated".into()));
+        }
+        if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
+            return Err(Error::Limit("Source observation exceeds its entry limit".into()).into());
+        }
+        let entries = entries
+            .into_iter()
+            .map(|source| {
+                let local = matches!(source.kind, SourceKind::Local);
+                work::SourceEdit {
+                    name: source.name,
+                    kind: match source.kind {
+                        SourceKind::Local => zerogravity::discovery::Kind::Local,
+                        SourceKind::HuggingFace => zerogravity::discovery::Kind::HuggingFace,
+                        SourceKind::Github => zerogravity::discovery::Kind::Github,
+                    },
+                    scope: if local { None } else { source.scope },
+                    enabled: source.enabled,
+                }
+            })
+            .collect();
+        Ok(Completed::Discovery(Box::new(
+            work::DiscoveryResult::Sources {
+                observed: format!("{:016x}{:016x}", id.service_id(), id.sequence()),
+                entries,
+            },
+        )))
+    }
     async fn browse(
         &self,
         query: SourceBrowseRequest,
@@ -547,6 +653,12 @@ impl Attached {
                             "Original discovery failed or its outcome was not observed; refresh the original host before any further action.")
                     }
                 }),
+                request @ (Request::ReadSources | Request::ReplaceSources {..}) => self.sources(request,cancellation).await.map_err(|error| {
+                    if error.code == "native_transport" { error } else {
+                        ServiceError::new(error.status,"native_sources",
+                            "Source configuration could not be updated or its observation expired; refresh sources before retrying.")
+                    }
+                }),
                 Request::Load {source,prompt,execution} => {
                     let grants = self.client.grants();
                     if execution != super::execution::Execution::default()
@@ -668,4 +780,40 @@ pub(crate) fn browser_source_entry(
         payload_hold: entry.payload_hold,
         bytes: entry.bytes,
     })
+}
+
+fn restore_source_roots(
+    original: &[zerogravity::client::adapter::SourceDefinition],
+    entries: Vec<work::SourceEdit>,
+) -> zerogravity::Result<Vec<zerogravity::client::adapter::SourceDefinition>> {
+    use zerogravity::discovery::Kind;
+    if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
+        return Err(Error::Limit("Too many discovery sources".into()));
+    }
+    let mut sources: Vec<zerogravity::discovery::Source> =
+        entries.into_iter().map(Into::into).collect();
+    for source in &mut sources {
+        let previous = original.iter().find(|old| old.name == source.name);
+        if source.kind == Kind::Local {
+            let old = previous
+                .filter(|old| matches!(old.kind, SourceKind::Local))
+                .ok_or_else(|| {
+                    Error::Unsupported(
+                        "Configure local sources from the native client or CLI".into(),
+                    )
+                })?;
+            if source.scope.is_some() {
+                return Err(Error::Unsupported(
+                    "Local source roots remain with the original host".into(),
+                ));
+            }
+            source.scope.clone_from(&old.scope);
+        } else if previous.is_some_and(|old| matches!(old.kind, SourceKind::Local)) {
+            return Err(Error::Unsupported(
+                "Local sources cannot change provider through the browser".into(),
+            ));
+        }
+    }
+    zerogravity::discovery::validate(&sources)?;
+    Ok(sources.into_iter().map(Into::into).collect())
 }

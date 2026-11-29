@@ -456,14 +456,18 @@ operations. Portable scope-free inventory preserves target status/payload holds;
 private local selectors and failures stay outside browser results/logs. Source-only
 grants need no cache context. Exact page intent, original cancellation/detach and
 cold owner invalidations preserve source and operation ownership without another
-store. Routine live snapshots do not reset a pending browse.
+store. Routine live snapshots do not reset a pending browse. Attached source
+management now reuses original ReadSources/ReplaceSources: fixed grants, an exact
+retained observation, private local-root reconstruction and original document
+conflicts protect staged remote edits and existing-source enable/removal. No new
+SDK command, snapshot registry or source/cache owner is introduced.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Source edits/repository-file inspection, partial inventories, full profile/listener/acquisition controls,
+Repository-file inspection, partial inventories, full profile/listener/acquisition controls,
 execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
