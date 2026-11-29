@@ -59,11 +59,19 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         && grants.private_details
         && capabilities.is_some_and(|caps| caps.configuration_available);
     let load = control.configured_load_available();
+    let cache_actions = [
+        "inspect_cache",
+        "verify_cache",
+        "alias_cache",
+        "reclaim_cache",
+    ]
+    .map(|command| control.cache_command_available(command));
     let (action, web_action) = wire::action(&shared.actions);
     let presentation = shared.selection.snapshot();
     Ok(json!({
         "schema":"zerogravity.control.v1","attached":true,"service_id":owner.service_id.to_string(),
-        "capabilities":{"serve":false,"cache":false,"acquisition":false,"actions":true,
+        "capabilities":{"serve":false,"cache":cache_actions.iter().any(|available| *available),
+            "cache_actions":{"inspect":cache_actions[0],"verify":cache_actions[1],"alias":cache_actions[2],"reclaim":cache_actions[3]},"acquisition":false,"actions":true,
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
             "load":load,"profiles":false,"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory)},
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},

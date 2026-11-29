@@ -1,7 +1,7 @@
 //! Authenticated local HTTP/1 hosting; rmcp owns MCP framing and dispatch.
 use super::{
     Error, Handler, MAX_FRAME_BYTES, MAX_IN_FLIGHT_REQUESTS, MAX_OUTPUT_FRAME_BYTES, Server,
-    finish, tools,
+    finish,
     transport::{BoundedWrite, State},
 };
 use crate::client::ControlClient;
@@ -113,7 +113,7 @@ impl Server {
             .with_sse_retry(None)
             .with_cancellation_token(stop.clone());
         let host = Arc::new(Host {
-            catalogue: tools(self.adapter.grants(), self.adapter.remote_capabilities()),
+            catalogue: self.tool_catalogue().await?,
             adapter: self.adapter,
             state: Arc::new(State::default()),
             dispatch: Arc::new(RwLock::new(())),

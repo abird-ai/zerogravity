@@ -940,6 +940,12 @@ impl AdapterClient {
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
                 .filter(|kind| {
+                    !matches!(
+                        *kind,
+                        "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache"
+                    ) || self.cache_maintenance_available()
+                })
+                .filter(|kind| {
                     *kind != "load_configured"
                         || (crate::client::native_load::CONFIGURED_LOADING_COMPILED
                             && self.management.configuration.is_some()

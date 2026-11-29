@@ -130,6 +130,202 @@ impl Attached {
                             .any(|command| command == "load_configured")
                 })
     }
+    pub fn cache_command_available(&self, command: &str) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.maintain_cache
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|capabilities| {
+                    capabilities.cache_context_available
+                        && capabilities
+                            .management_commands
+                            .iter()
+                            .any(|available| available == command)
+                })
+    }
+    async fn cache(
+        &self,
+        request: Request,
+        cancellation: &Cancellation,
+        progress: &Observer,
+    ) -> ActionResult<Completed> {
+        let (command, kind, digest) = match &request {
+            Request::Inspect(digest) => (
+                ManagementCommand::InspectCache {
+                    selector: format!("sha256:{digest}"),
+                },
+                "inspect_cache",
+                digest,
+            ),
+            Request::Verify(digest) => (
+                ManagementCommand::VerifyCache {
+                    selector: format!("sha256:{digest}"),
+                },
+                "verify_cache",
+                digest,
+            ),
+            Request::Alias { digest, name } => (
+                ManagementCommand::AliasCache {
+                    digest: digest.clone(),
+                    name: name.clone(),
+                },
+                "alias_cache",
+                digest,
+            ),
+            Request::Reclaim { digest, apply } => (
+                ManagementCommand::ReclaimCache {
+                    digest: digest.clone(),
+                    apply: *apply,
+                },
+                "reclaim_cache",
+                digest,
+            ),
+            _ => return Err(Error::Unsupported("Unsupported cache request".into()).into()),
+        };
+        if !self.cache_command_available(kind) {
+            return Err(Error::Unsupported(
+                "Cache operation is unavailable to this connection".into(),
+            )
+            .into());
+        }
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before request admission".into(),
+            ));
+        }
+        if matches!(request, Request::Reclaim { apply: true, .. }) {
+            progress::stage(progress, Stage::Retiring);
+        }
+        let id = self.management(command).await?;
+        let Some(outcome) = self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        else {
+            return Ok(Completed::Message(
+                "Detached; accepted cache work remains with the original Service".into(),
+            ));
+        };
+        let mismatch = || {
+            ServiceError::new(
+                502,
+                "native_cache_result",
+                "Original cache result does not match the exact request",
+            )
+        };
+        let (succeeded, message) = match (&request, &outcome) {
+            (
+                Request::Inspect(_) | Request::Verify(_),
+                ManagementOutcome::Cached {
+                    snapshot,
+                    bytes,
+                    files,
+                    payload_verified,
+                },
+            ) if snapshot == digest
+                && (!matches!(request, Request::Verify(_)) || *payload_verified) =>
+            {
+                (
+                    true,
+                    format!(
+                        "{}\nSnapshot: sha256:{snapshot}\n{files} files · {bytes} bytes\nNo execution or remote freshness qualification.",
+                        if *payload_verified {
+                            "Payloads verified"
+                        } else {
+                            "Manifest identity checked; payloads not verified"
+                        }
+                    ),
+                )
+            }
+            (
+                Request::Alias { name, .. },
+                ManagementOutcome::CacheAlias {
+                    name: returned,
+                    snapshot: Some(snapshot),
+                    changed,
+                    projection_warning,
+                },
+            ) if name == returned && snapshot == digest => (
+                true,
+                format!(
+                    "Alias by-name:{name} {}\nSnapshot: sha256:{snapshot}{}",
+                    if *changed { "created" } else { "already bound" },
+                    if *projection_warning {
+                        "\nBy-name projection needs refresh"
+                    } else {
+                        ""
+                    }
+                ),
+            ),
+            (
+                Request::Reclaim { apply, .. },
+                ManagementOutcome::Reclaimed {
+                    status,
+                    report,
+                    references,
+                },
+            ) => {
+                if report
+                    .as_ref()
+                    .is_some_and(|report| report.snapshot != *digest)
+                {
+                    return Err(mismatch());
+                }
+                match (status.as_str(), *apply, report) {
+                    ("dry_run", false, Some(report)) => (
+                        true,
+                        format!(
+                            "Removal preview; no mutation\nSnapshot: sha256:{digest}\n{} candidate files · {} candidate directories\nApply revalidates exact target.",
+                            report.candidate_files, report.candidate_directories
+                        ),
+                    ),
+                    ("durable", true, Some(report)) => (
+                        true,
+                        format!(
+                            "Removal durable\nSnapshot: sha256:{digest}\n{} removed files · {} removed directories{}",
+                            report.removed_files,
+                            report.removed_directories,
+                            if report.projection_warning {
+                                "\nBy-name projection needs refresh"
+                            } else {
+                                ""
+                            }
+                        ),
+                    ),
+                    ("busy", _, _) => (
+                        false,
+                        "Cache removal busy; retry after active readers close".into(),
+                    ),
+                    ("referenced", _, _) => (
+                        false,
+                        format!(
+                            "Snapshot retained by {} references; none removed",
+                            references.ok_or_else(mismatch)?
+                        ),
+                    ),
+                    ("incomplete", true, Some(report)) => (
+                        false,
+                        format!(
+                            "Removal incomplete; {} removed files · {} removed directories. Completed changes were not rolled back; inspect and retry the same digest",
+                            report.removed_files, report.removed_directories
+                        ),
+                    ),
+                    _ => return Err(mismatch()),
+                }
+            }
+            _ => return Err(mismatch()),
+        };
+        Ok(Completed::Cache {
+            outcome: Box::new(outcome),
+            message,
+            succeeded,
+        })
+    }
     async fn invoke(
         &self,
         reference: ModelReference,
@@ -226,6 +422,7 @@ impl Attached {
                 return Ok(Completed::Message("Stopped before request admission".into()));
             }
             match request {
+                request @ (Request::Inspect(_) | Request::Verify(_) | Request::Alias {..} | Request::Reclaim {..}) => self.cache(request,cancellation,progress).await,
                 Request::Load {source,prompt,execution} => {
                     let grants = self.client.grants();
                     if execution != super::execution::Execution::default()

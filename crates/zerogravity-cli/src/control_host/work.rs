@@ -285,6 +285,12 @@ pub(crate) enum DiscoveryResult {
 
 pub(crate) enum Completed {
     Message(String),
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    Cache {
+        outcome: Box<zerogravity::client::adapter::ManagementOutcome>,
+        message: String,
+        succeeded: bool,
+    },
     Discovery(Box<DiscoveryResult>),
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     ConfirmPull {

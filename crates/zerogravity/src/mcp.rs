@@ -175,6 +175,17 @@ impl Server {
     pub fn from_control(adapter: ControlClient) -> Self {
         Self { adapter }
     }
+    async fn tool_catalogue(&self) -> Result<Vec<Tool>, Error> {
+        let capabilities = match self.adapter.remote_capabilities() {
+            Some(capabilities) => capabilities.clone(),
+            None => self
+                .adapter
+                .capabilities()
+                .await
+                .map_err(|_| Error::Protocol("native_capabilities_unavailable"))?,
+        };
+        Ok(tools(self.adapter.grants(), Some(&capabilities)))
+    }
     /// Negotiate and start one bounded standard MCP byte-stream connection.
     pub async fn serve<R, W>(self, read: R, write: W) -> Result<RunningServer, Error>
     where
@@ -184,7 +195,7 @@ impl Server {
         let state = Arc::new(State::default());
         let dispatch = Arc::new(RwLock::new(()));
         let handler = Handler {
-            tools: tools(self.adapter.grants(), self.adapter.remote_capabilities()),
+            tools: self.tool_catalogue().await?,
             adapter: self.adapter,
             state: state.clone(),
             dispatch: dispatch.clone(),

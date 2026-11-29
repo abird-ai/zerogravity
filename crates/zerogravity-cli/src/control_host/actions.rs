@@ -86,6 +86,8 @@ pub(crate) struct WebResult {
     pub message: Option<String>,
     pub response: Option<Response>,
     pub discovery: Option<Box<work::DiscoveryResult>>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub cache: Option<Box<zerogravity::client::adapter::ManagementOutcome>>,
 }
 
 #[derive(Default)]
@@ -149,6 +151,18 @@ impl Slot {
                 }
                 (false, None, causes)
             }
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Ok(Completed::Cache {
+                message, succeeded, ..
+            }) => (
+                *succeeded,
+                None,
+                if *succeeded {
+                    Vec::new()
+                } else {
+                    vec![crate::output::operational::bounded_message(message)]
+                },
+            ),
             _ => (true, None, Vec::new()),
         };
         self.logs().task(task, Some((success, details, causes)));
@@ -183,12 +197,19 @@ impl Slot {
                 let response = job.sample(None);
                 let settings = job.settings;
                 let mut discovery = None;
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                let mut cache = None;
                 let (state, message) = match result {
             Ok(Completed::Discovery(result)) => {
                 discovery = Some(result);
                 ("completed", "Source observations ready".into())
             }
             Ok(Completed::Message(message)) => ("completed", message),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Ok(Completed::Cache {outcome,message,succeeded}) => {
+                cache = Some(outcome);
+                (if succeeded {"completed"} else {"failed"}, message)
+            },
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Ok(Completed::ConfirmPull { intent, message }) => { let _ = intent; ("completed", message) },
             #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -220,6 +241,8 @@ impl Slot {
                     message: Some(message),
                     response,
                     discovery,
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    cache,
                 });
             }
         }
@@ -504,6 +527,8 @@ impl Actions {
                 message: None,
                 response: job.sample(None),
                 discovery: None,
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                cache: None,
             });
         }
         slot.latest

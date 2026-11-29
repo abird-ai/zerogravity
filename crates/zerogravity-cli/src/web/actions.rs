@@ -147,9 +147,7 @@ fn execution(value: Option<ExecutionInput>) -> Option<Execution> {
 }
 
 fn digest(value: String) -> Option<String> {
-    (cfg!(all(feature = "cache", target_os = "linux"))
-        && SourceSelector::is_snapshot_digest(&value))
-    .then_some(value)
+    SourceSelector::is_snapshot_digest(&value).then_some(value)
 }
 fn device(value: String) -> Option<String> {
     // Only an exact physical inventory identity. No ordinal remapping, node
@@ -433,11 +431,29 @@ pub(super) fn submit(
                         && control.configured_load_available()
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
+                    Request::Inspect(_) if control.cache_command_available("inspect_cache") => {}
+                    Request::Verify(_) if control.cache_command_available("verify_cache") => {}
+                    Request::Alias { .. } if control.cache_command_available("alias_cache") => {}
+                    Request::Reclaim { .. } if control.cache_command_available("reclaim_cache") => {
+                    }
                     Request::Unload(_) if grants.observe && grants.manage_models => {}
                     Request::AttachedSettings { .. }
                         if grants.manage_settings && grants.private_details => {}
                     _ => return Err("403 Forbidden"),
                 }
+            }
+            if runtime.is_some()
+                && !cfg!(all(feature = "cache", target_os = "linux"))
+                && (matches!(
+                    &request,
+                    Request::Inspect(_)
+                        | Request::Verify(_)
+                        | Request::Alias { .. }
+                        | Request::Reclaim { .. }
+                        | Request::CheckFit { .. }
+                ) || matches!(&request, Request::Load {source,execution,..} if source.starts_with("sha256:") && execution.device.is_some()))
+            {
+                return Err("403 Forbidden");
             }
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             if matches!(&request, Request::Pull(_)) && shared.selection.snapshot().offline {
@@ -479,6 +495,18 @@ pub(super) fn submit(
 pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static str> {
     let id = id(identity).ok_or("404 Not Found")?;
     let result = shared.actions.web_result(id).ok_or("404 Not Found")?;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let cache = result.cache.and_then(|outcome| {
+        use zerogravity::client::adapter::ManagementOutcome;
+        match *outcome {
+            ManagementOutcome::Cached {snapshot,bytes,files,payload_verified} => Some(json!({"kind":"cached","snapshot":snapshot,"bytes":bytes,"files":files,"payload_verified":payload_verified})),
+            ManagementOutcome::CacheAlias {name,snapshot,changed,projection_warning} => Some(json!({"kind":"cache_alias","name":name,"snapshot":snapshot,"changed":changed,"projection_warning":projection_warning})),
+            ManagementOutcome::Reclaimed {status,report,references} => Some(json!({"kind":"reclaimed","status":status,"report":report,"references":references})),
+            _ => None,
+        }
+    });
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    let cache: Option<Value> = None;
     let response = result.response.map(|response| json!({
         "revision": response.revision.to_string(),
         "owner": response.owner.map(|owner| json!({"alias": owner.alias, "registration_id": owner.registration.to_string()})),
@@ -494,6 +522,7 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
         "message": result.message,
         "response": response,
         "discovery": result.discovery,
+        "cache": cache,
     }))
 }
 

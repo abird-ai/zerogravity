@@ -106,7 +106,7 @@ pub(super) fn has_management(grants: Grants) -> bool {
         || grants.manage_sources
         || grants.manage_settings
         || (grants.manage_listeners && cfg!(feature = "serve"))
-        || (grants.maintain_cache && cfg!(all(feature = "cache", target_os = "linux")))
+        || grants.maintain_cache
 }
 
 // Attached discovery intersects the peer's pinned support with local DTOs/grants.
@@ -290,6 +290,94 @@ mod tests {
             .filter_map(kind)
             .collect()
     }
+    #[tokio::test]
+    async fn maintenance_schema_uses_host_support_even_without_local_cache_execution() {
+        let service = crate::Service::embedded().await.unwrap();
+        let grants = Grants {
+            observe: true,
+            maintain_cache: true,
+            ..Default::default()
+        };
+        let adapter = service.client().restricted(grants);
+        let crate::client::adapter::QueryResult::Capabilities(mut remote) =
+            adapter.query(Query::Capabilities).unwrap()
+        else {
+            panic!("capabilities result")
+        };
+        let cache_kinds = [
+            "inspect_cache",
+            "verify_cache",
+            "alias_cache",
+            "reclaim_cache",
+        ];
+        remote.management_commands = cache_kinds.iter().map(|kind| (*kind).into()).collect();
+        let attached = command_for(grants, Some(&remote));
+        let definition = attached["$defs"]["ManagementCommand"].to_string();
+        for kind in cache_kinds {
+            assert!(definition.contains(kind), "{kind}");
+        }
+        let arguments = serde_json::json!({
+            "kind": "management",
+            "command": {"kind": "reclaim_cache", "digest": "a".repeat(64), "apply": true},
+        });
+        assert!(matches!(
+            decode_command(arguments.as_object().unwrap().clone()).unwrap(),
+            Command::Management {
+                command: ManagementCommand::ReclaimCache { apply: true, .. }
+            }
+        ));
+        let denied = command_for(
+            Grants {
+                observe: true,
+                ..Default::default()
+            },
+            Some(&remote),
+        );
+        assert!(
+            !serde_json::to_string(&denied)
+                .unwrap()
+                .contains("reclaim_cache")
+        );
+        let direct = super::super::Server::from_adapter(adapter)
+            .tool_catalogue()
+            .await
+            .unwrap();
+        let direct = serde_json::to_string(&direct).unwrap();
+        for kind in cache_kinds {
+            assert!(
+                !direct.contains(kind),
+                "rootless direct host advertised {kind}"
+            );
+        }
+        let fixed = service.client().restricted(grants).with_management(
+            crate::client::adapter::ManagementContext {
+                configuration: None,
+                cache_root: Some(std::env::temp_dir().join("zg-schema-host-cache-not-opened")),
+            },
+        );
+        let fixed = super::super::Server::from_adapter(fixed)
+            .tool_catalogue()
+            .await
+            .unwrap();
+        let fixed = serde_json::to_string(&fixed).unwrap();
+        for kind in cache_kinds {
+            assert_eq!(
+                fixed.contains(kind),
+                cfg!(all(feature = "cache", target_os = "linux"))
+            );
+        }
+        assert!(
+            service
+                .client()
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        service.shutdown().await.unwrap();
+    }
+
     #[tokio::test]
     async fn attached_discovery_intersects_remote_support_and_local_grants() {
         let service = crate::Service::embedded().await.unwrap();

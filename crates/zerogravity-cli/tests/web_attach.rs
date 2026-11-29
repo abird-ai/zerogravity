@@ -554,6 +554,15 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
         assert_eq!(snapshot["capabilities"]["devices"], true);
         assert_eq!(browser.get("/zg/control/inventory/devices").status, 200);
         assert_eq!(browser.get("/zg/control/inventory/models").status, 403);
+        for request in [
+            json!({"kind":"inspect","digest":"a".repeat(64)}),
+            json!({"kind":"verify","digest":"a".repeat(64)}),
+            json!({"kind":"alias","digest":"a".repeat(64),"name":"refused"}),
+            json!({"kind":"removal_preview","digest":"a".repeat(64)}),
+            json!({"kind":"remove","digest":"a".repeat(64),"confirm":true}),
+        ] {
+            assert_eq!(browser.post(&request).status, 403);
+        }
         assert_eq!(browser.get("/zg/control/config/@active").status, 403);
         assert_eq!(
             browser.post(&set(&json!("0".repeat(32)), "dark")).status,
@@ -1246,7 +1255,7 @@ fn attached_inventory_pages_host_cache_and_preserves_read_only_authority() {
             let snapshot = browser.snapshot();
             assert_eq!(snapshot["capabilities"]["model_inventory"], true);
             assert_eq!(snapshot["capabilities"]["devices"], true);
-            assert_eq!(snapshot["capabilities"]["cache"], false);
+            assert_eq!(snapshot["capabilities"]["cache"], true);
             assert_eq!(snapshot["capabilities"]["load"], false);
             assert_eq!(snapshot["capabilities"]["invoke"], false);
             let first = browser.get("/zg/control/inventory/models");
@@ -1320,11 +1329,6 @@ fn attached_inventory_pages_host_cache_and_preserves_read_only_authority() {
                 );
             }
             for request in [
-                json!({"kind":"inspect","digest":digests[0]}),
-                json!({"kind":"verify","digest":digests[0]}),
-                json!({"kind":"alias","digest":digests[0],"name":"not-authorized-here"}),
-                json!({"kind":"removal_preview","digest":digests[0]}),
-                json!({"kind":"remove","digest":digests[0],"confirm":true}),
                 json!({"kind":"check_fit","digest":digests[0],"device":"cpu:0"}),
                 json!({"kind":"load_on_device","digest":digests[0],"device":"cpu:0"}),
             ] {
@@ -1356,6 +1360,193 @@ fn attached_inventory_pages_host_cache_and_preserves_read_only_authority() {
             service_cleanup.unwrap().is_ok(),
             "original Service cleanup failed"
         );
+        exercise.unwrap();
+    });
+}
+
+#[cfg(feature = "cache")]
+#[test]
+fn attached_cache_maintenance_preserves_exact_host_effects_and_reader_holds() {
+    use zerogravity::{
+        Service,
+        cache::{CacheOptions, CacheStore, FileRole, ManifestSource},
+        client::{
+            ControlClient,
+            adapter::{Grants, ManagementContext, ManagementOutcome, TaskOperationState},
+        },
+        native::{Endpoint, Server},
+        service::{OperationKind, OperationState},
+    };
+    let fixture = std::sync::Arc::new(Fixture::new());
+    let input = fixture.root.join("controlled-maintenance");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::write(input.join("config.json"), b"{}\n").unwrap();
+    let (store, memory) = cache_fixture::cache_store(&fixture.root);
+    let mut digests = Vec::new();
+    for index in 0..3 {
+        digests.push(cache_fixture::commit_components(
+            &input,
+            &store,
+            &memory,
+            ManifestSource::new("local", "/private/maintenance-input", format!("v{index}"))
+                .unwrap(),
+            &[("config.json", FileRole::Config)],
+            (index == 2).then_some("protected"),
+        ));
+    }
+    drop(store);
+    drop(memory);
+    let cache_root = fixture.root.join("cache/abird/zerogravity/models");
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let adapter = client.restricted(Grants {
+            observe: true, maintain_cache: true, ..Default::default()
+        }).with_management(ManagementContext {
+            cache_root: Some(cache_root.clone()), configuration: None,
+        });
+        let endpoint = Endpoint::new(fixture.endpoint.clone()).unwrap();
+        let host = Server::from_adapter(adapter).serve(endpoint.clone()).await.unwrap();
+        let test_fixture = std::sync::Arc::clone(&fixture);
+        let test_client = client.clone();
+        let exercise = tokio::task::spawn_blocking(move || {
+            let store = CacheStore::open_existing(CacheOptions::new(Some(cache_root), 16 * 1024u64.pow(3))).unwrap();
+            let (victim, alias_target, protected) = (&digests[0], &digests[1], &digests[2]);
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["cache"], true);
+            for action in ["inspect", "verify", "alias", "reclaim"] {
+                assert_eq!(snapshot["capabilities"]["cache_actions"][action], true);
+            }
+            assert_eq!(snapshot["capabilities"]["load"], false);
+            assert_eq!(snapshot["capabilities"]["invoke"], false);
+            let perform = |browser: &Browser, request: Value| {
+                let receipt = browser.post(&request);
+                assert_eq!(receipt.status, 202, "{request}: {:?}", receipt.body);
+                let result = browser.terminal(receipt.json()["id"].as_str().unwrap());
+                let rendered = result.to_string();
+                assert!(!rendered.contains("/private/maintenance-input"));
+                assert!(!rendered.contains(test_fixture.client.to_str().unwrap()));
+                assert!(!rendered.contains(test_fixture.host.to_str().unwrap()));
+                result
+            };
+            for request in [
+                json!({"kind":"remove","digest":victim}),
+                json!({"kind":"remove","digest":victim,"confirm":false}),
+                json!({"kind":"inspect","digest":"../private"}),
+                json!({"kind":"verify","digest":"A".repeat(64)}),
+                json!({"kind":"alias","digest":victim,"name":"../alias"}),
+            ] {
+                assert_eq!(browser.post(&request).status, 400);
+            }
+            let inspect = json!({"kind":"inspect","digest":victim});
+            assert_eq!(browser.request("/zg/control/actions", Some(&inspect), false, &format!("http://{}", browser.address)).status, 401);
+            assert_eq!(browser.request("/zg/control/actions", Some(&inspect), true, "http://127.0.0.1:1").status, 403);
+            assert!(test_client.operations().list(None, 64).unwrap().entries.is_empty());
+            let inspected = perform(&browser, inspect);
+            assert_eq!(inspected["state"], "completed", "{inspected}");
+            assert_eq!(inspected["cache"]["kind"], "cached");
+            assert_eq!(inspected["cache"]["snapshot"], *victim);
+            assert_eq!(inspected["cache"]["payload_verified"], false);
+            assert_eq!(inspected["cache"]["files"], 1);
+            assert_eq!(inspected["cache"]["bytes"], 3);
+            let verified = perform(&browser, json!({"kind":"verify","digest":victim}));
+            assert_eq!(verified["state"], "completed", "{verified}");
+            assert_eq!(verified["cache"]["snapshot"], *victim);
+            assert_eq!(verified["cache"]["payload_verified"], true);
+            let inventory = browser.get("/zg/control/inventory/models").json();
+            assert!(inventory["cached"].as_array().unwrap().iter().all(|row| row["payload_verified"] == false));
+
+            let preview = perform(&browser, json!({"kind":"removal_preview","digest":victim}));
+            assert_eq!(preview["state"], "completed", "{preview}");
+            assert_eq!(preview["cache"]["status"], "dry_run");
+            assert_eq!(preview["cache"]["report"]["snapshot"], *victim);
+            assert_eq!(preview["cache"]["report"]["retired"], false);
+            // A new original reader after preview must still prevent applying removal.
+            let held = store.open_snapshot_descriptors(victim).unwrap();
+            let busy = perform(&browser, json!({"kind":"remove","digest":victim,"confirm":true}));
+            assert_eq!(busy["state"], "failed", "{busy}");
+            assert_eq!(busy["cache"]["status"], "busy");
+            assert!(store.list_snapshots().unwrap().contains(victim));
+            drop(held);
+            let referenced = perform(&browser, json!({"kind":"remove","digest":protected,"confirm":true}));
+            assert_eq!(referenced["state"], "failed", "{referenced}");
+            assert_eq!(referenced["cache"]["status"], "referenced");
+            assert!(referenced["cache"]["references"].as_u64().unwrap() > 0);
+            assert!(store.list_snapshots().unwrap().contains(protected));
+
+            let alias = json!({"kind":"alias","digest":alias_target,"name":"observed-host"});
+            browser.lose_receipt(&alias);
+            let deadline = Instant::now() + LIMIT;
+            let aliased = loop {
+                let snapshot = browser.snapshot();
+                if let Some(id) = snapshot["web_action"].as_str() {
+                    let result = browser.terminal(id);
+                    if result["cache"]["kind"] == "cache_alias" {
+                        break result;
+                    }
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(aliased["state"], "completed", "{aliased}");
+            assert_eq!(aliased["cache"]["snapshot"], *alias_target);
+            assert_eq!(aliased["cache"]["changed"], true);
+            let aliases: Vec<_> = test_client.operations().list(None, 64).unwrap().entries.into_iter()
+                .filter(|operation| operation.kind == OperationKind::CacheAlias).collect();
+            assert_eq!(aliases.len(), 1, "lost browser receipt replayed native mutation");
+            let original = aliases[0].id;
+            assert!(matches!(test_client.operations().get(original).unwrap().state, OperationState::Completed(_)));
+            let repeated = perform(&browser, alias);
+            assert_eq!(repeated["state"], "completed", "{repeated}");
+            assert_eq!(repeated["cache"]["changed"], false);
+            let conflict = perform(&browser, json!({"kind":"alias","digest":victim,"name":"observed-host"}));
+            assert_eq!(conflict["state"], "failed", "{conflict}");
+            let before_reconnect: Vec<_> = test_client.operations().list(None, 64).unwrap().entries
+                .into_iter().map(|operation| operation.id).collect();
+            test_fixture.local_untouched();
+            web.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            let mut reconnected = test_fixture.web();
+            let browser = reconnected.browser();
+            assert_eq!(browser.snapshot()["service_id"], snapshot["service_id"]);
+            assert_eq!(
+                test_client.operations().list(None, 64).unwrap().entries.into_iter().map(|operation| operation.id).collect::<Vec<_>>(),
+                before_reconnect,
+                "reconnect must not replay accepted operations"
+            );
+            let preview = perform(&browser, json!({"kind":"removal_preview","digest":victim}));
+            assert_eq!(preview["cache"]["status"], "dry_run");
+            let removed = perform(&browser, json!({"kind":"remove","digest":victim,"confirm":true}));
+            assert_eq!(removed["state"], "completed", "{removed}");
+            assert_eq!(removed["cache"]["status"], "durable");
+            assert_eq!(removed["cache"]["report"]["snapshot"], *victim);
+            assert_eq!(removed["cache"]["report"]["retired"], true);
+            assert!(!store.list_snapshots().unwrap().contains(victim));
+            assert!(store.list_snapshots().unwrap().contains(alias_target));
+            assert!(store.list_snapshots().unwrap().contains(protected));
+            assert_eq!(test_client.inspect().unwrap().runtime.status.loaded_models, 0);
+            test_fixture.local_untouched();
+            reconnected.signal();
+            assert_eq!(native(&test_fixture.endpoint).unwrap().status, 200);
+            (original, alias_target.clone())
+        }).await;
+        let reconnected = ControlClient::connect(&endpoint).await.unwrap();
+        if let Ok((original, digest)) = &exercise {
+            assert!(matches!(reconnected.operation(*original).await.unwrap().state,
+                TaskOperationState::ManagementSucceeded(ManagementOutcome::CacheAlias {snapshot:Some(snapshot),changed:true,..}) if snapshot == *digest));
+        }
+        drop(reconnected);
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(client);
+        let service_cleanup = tokio::time::timeout(LIMIT, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(service_cleanup.unwrap().is_ok(), "original Service cleanup failed");
         exercise.unwrap();
     });
 }

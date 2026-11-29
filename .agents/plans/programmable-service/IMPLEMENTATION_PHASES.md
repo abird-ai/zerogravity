@@ -444,8 +444,12 @@ acquisition or per-request backend/device overrides are implied. One process
 reactor drives the existing synchronous Web/action workers. Portable bounded
 cache/device queries now expose original cold observations. Attached Models keeps
 one 32-row cache page, sanitizes source labels and loads exact observed digests;
-Devices displays host facts without placement actions. Relevant owner events or
-an observation gap refresh cold views; token activity does not scan them.
+Devices displays host facts without placement actions. Attached Models now also
+projects original cache inspection, verification, aliases and explicit confirmed
+reclamation. Portable requests preserve actual host support/grants, original
+reader/reference checks and retained outcomes; busy or incomplete work is never
+reported as successful deletion. Relevant owner events or an observation gap
+refresh cold views; token activity does not scan them.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
@@ -453,7 +457,7 @@ are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
 Provider/catalog/partial inventories, full profile/listener/acquisition controls,
-cache maintenance, execution overrides,
+execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

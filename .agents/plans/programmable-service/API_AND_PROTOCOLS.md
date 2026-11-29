@@ -1414,8 +1414,9 @@ private_details), exact unload (manage_models), and fixed-host allowlisted setti
 ID as their optimistic observation; the UI neither reads local configuration nor
 reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
-below. Full profiles, raw replace, provider/catalog/partial inventories, cache
-maintenance, listeners and acquisition remain unavailable in this bounded consumer.
+below. Existing native cache maintenance is projected through the same action
+slot. Full profiles, raw replace, provider/catalog/partial inventories, listeners
+and acquisition remain unavailable in this bounded consumer.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1471,6 +1472,23 @@ Devices is read-only. Shelf entry, explicit refresh, relevant original cache/mod
 owner events and observation gaps refresh cold views; generic request/token
 activity does not. Page changes and invalidations retain the original bounded
 cold-read slot and abort superseded client reads. No cache or device store is added.
+
+Attached cache maintenance uses the existing portable InspectCache, VerifyCache,
+AliasCache and ReclaimCache commands and Cached/CacheAlias/Reclaimed outcomes.
+Execution remains cache/Linux-gated and uses only an absolute fixed host root.
+Observe plus maintain_cache and the host's advertised command are required by
+Web. Direct and attached MCP discovery intersect actual host capabilities; no
+local cache execution is needed merely to encode an attached request.
+
+The browser accepts only exact digests and validated alias names. Removal needs
+explicit confirm=true; its preview is advisory, bound to the returned digest and
+current receipt, and cleared when selection/inventory changes. Original apply
+rechecks readers and canonical references. The latest bounded Web receipt projects
+only the safe cache outcome subset. Busy/referenced/incomplete are failed UI
+outcomes, preserving typed status and any partial-work report; only dry_run or
+durable reclamation establishes its corresponding success. Unknown/mismatched
+outcomes refuse. Verification does not turn later metadata listings into verified
+payload observations. No new cache, operation or result store is introduced.
 
 Browser disconnect leaves the shared action worker running. Explicit action cancel
 requests native cancellation. UI shutdown detaches management observers without

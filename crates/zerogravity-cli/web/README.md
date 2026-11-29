@@ -50,10 +50,18 @@ verification. Devices displays the host's read-only physical observations with
 unknown values preserved. Neither view reads the browser process's local cache
 or device inventory.
 
+When the host advertises the corresponding maintenance commands, Models also
+supports Inspect, Verify payloads, Create alias, and Preview/Remove snapshot.
+Removal requires explicit confirmation and rechecks active readers and canonical
+references when applied. A preview grants no reservation. Busy/referenced removal
+is refused; incomplete removal reports partial work rather than success. Aliases
+are never silently retargeted. These actions use the original host cache and
+retained operations, including across browser disconnect and Web reconnect.
+
 Cache/model owner changes and observation gaps refresh the relevant visible
 shelf; token activity does not scan it. Full profiles, provider/catalog/partial
-inventories, cache maintenance, listener/acquisition controls and device placement
-actions remain unavailable. The host remains the policy authority.
+inventories, listener/acquisition controls and device placement actions remain
+unavailable. The host remains the policy authority.
 
 Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management

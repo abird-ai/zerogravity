@@ -18,7 +18,7 @@ function InventoryNotice(props) {
 }
 function CachedActions(props) {
   const [alias, setAlias] = createSignal("");
-  const [previewId, setPreviewId] = createSignal("");
+  const [previewReceipt, setPreviewReceipt] = createSignal(null);
   const [execution, setExecution] = createSignal(null);
   const choiceKey = choice => JSON.stringify(choice.execution);
   const choices = createMemo(() => {
@@ -40,7 +40,14 @@ function CachedActions(props) {
   const digest = () => props.digest;
   const source = () => "sha256:" + digest();
   const request = kind => ({kind, digest:digest()});
-  const preview = () => props.work.result()?.id === previewId() && props.work.result()?.state === "completed" && !props.work.result()?.cancel_requested;
+  const available = kind => !props.value.attached || props.value.capabilities.cache_actions?.[kind] === true;
+  createEffect(() => { void props.digest; void props.observation; setPreviewReceipt(null); });
+  const preview = () => {
+    const receipt = previewReceipt();
+    const result = props.work.result();
+    return receipt && receipt.digest === digest() && result?.id === receipt.id && result.state === "completed" && !result.cancel_requested &&
+      (!props.value.attached || (result.cache?.kind === "reclaimed" && result.cache.status === "dry_run" && result.cache.report?.snapshot === digest()));
+  };
   return <>
     <Show when={!props.value.attached}>
     <div class="execution-field">
@@ -55,10 +62,8 @@ function CachedActions(props) {
     </Show>
     <Show when={props.value.attached}><p class="field-hint">Host policy selects execution. The original loader revalidates source and admission when loading.</p></Show>
     <div class="form-actions">
-      <Show when={!props.value.attached}>
-      <button disabled={!ready()} onClick={() => props.work.dispatch(request("inspect"))}>Inspect</button>
-      <button disabled={!ready()} onClick={() => props.work.dispatch(request("verify"))}>Verify payloads</button>
-      </Show>
+      <Show when={available("inspect")}><button disabled={!ready()} onClick={() => props.work.dispatch(request("inspect"))}>Inspect</button></Show>
+      <Show when={available("verify")}><button disabled={!ready()} onClick={() => props.work.dispatch(request("verify"))}>Verify payloads</button></Show>
       <button disabled={!ready() || !runnable() || props.value.capabilities.load === false} onClick={() => props.work.dispatch({kind:"load",source:source(),...placement()})}>Load</button>
       <Show when={!props.value.attached}>
       <button disabled={!ready() || !runnable() || !props.value.capabilities.serve} onClick={async () => {
@@ -70,18 +75,21 @@ function CachedActions(props) {
     <Show when={props.refusal}><p class="notice">{props.refusal}</p></Show>
     <Show when={!empty()}><p class="field-hint">Retire the current route set or invoke its exact owner from Running.</p></Show>
     <PromptField id="cached-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={!props.ready || !runnable() || props.value.capabilities.load === false || props.value.capabilities.invoke === false} submit={(prompt,chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat,...placement()})}/>
-    <Show when={!props.value.attached}>
+    <Show when={available("alias")}>
     <label class="field-label" for="cache-alias">Add a by-name alias</label>
     <input id="cache-alias" placeholder="my-model" value={alias()} onInput={event => setAlias(event.currentTarget.value)}/>
     <div class="form-actions">
       <button disabled={!ready() || !aliasValid(alias())} onClick={() => props.work.dispatch({...request("alias"),name:alias()})}>Create alias</button>
       <span class="subtle">Existing aliases are never retargeted.</span>
     </div>
+    </Show>
+    <Show when={available("reclaim")}>
     <div class="form-actions">
       <button disabled={!ready()} onClick={async () => {
-        setPreviewId("");
-        const receipt = await props.work.dispatch(request("removal_preview"));
-        if (receipt) setPreviewId(receipt.id);
+        setPreviewReceipt(null);
+        const target = digest();
+        const receipt = await props.work.dispatch({kind:"removal_preview",digest:target});
+        if (receipt) setPreviewReceipt({id:receipt.id,digest:target});
       }}>Preview removal</button>
     </div>
     <Show when={preview()}>
@@ -315,7 +323,7 @@ export function Models(props) {
           <Switch>
             <Match when={shelf() === "cached"}>
               <Facts items={[["Snapshot", "sha256:"+identity],["Provider", chosen().provider],["Repository",chosen().repository],["Revision",chosen().revision],["Files",chosen().files],["Bytes",amount(chosen().bytes)],["Execution",chosen().route ?? "Unobserved"],["Verification","Payloads not verified by listing"]]}/>
-              <CachedActions digest={identity} refusal={chosen().route_refusal} ready={observed()} value={props.value} work={props.work} navigate={props.navigate} executionChoices={chosen().execution_choices ?? inventory()?.execution_choices}/>
+              <CachedActions digest={identity} observation={inventory()} refusal={chosen().route_refusal} ready={observed()} value={props.value} work={props.work} navigate={props.navigate} executionChoices={chosen().execution_choices ?? inventory()?.execution_choices}/>
             </Match>
             <Match when={shelf() === "catalog"}>
               <Facts items={[["Target",identity],["Task",chosen().task],["Repository",chosen().repository ?? "Unverified"],["Source layout",chosen().source_layout],["Source status",chosen().source_status],["Execution",chosen().execution_status]]}/>

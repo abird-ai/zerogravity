@@ -66,20 +66,16 @@ pub enum ManagementCommand {
     StopListener {
         reference: ListenerReference,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     InspectCache {
         selector: String,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     VerifyCache {
         selector: String,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     AliasCache {
         digest: String,
         name: String,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ReclaimCache {
         digest: String,
         apply: bool,
@@ -99,7 +95,6 @@ impl ManagementCommand {
             "read_settings" | "update_settings" => grants.manage_settings,
             #[cfg(feature = "serve")]
             "start_listener" | "stop_listener" => grants.manage_listeners,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
             "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache" => {
                 grants.maintain_cache
             }
@@ -126,7 +121,6 @@ impl ManagementCommand {
             Self::ReadSettings | Self::UpdateSettings { .. } => grants.manage_settings,
             #[cfg(feature = "serve")]
             Self::StartListener { .. } | Self::StopListener { .. } => grants.manage_listeners,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
             Self::InspectCache { .. }
             | Self::VerifyCache { .. }
             | Self::AliasCache { .. }
@@ -445,12 +439,24 @@ impl AdapterClient {
         }
         Ok(())
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    pub(super) fn cache_maintenance_available(&self) -> bool {
+        cfg!(all(feature = "cache", target_os = "linux"))
+            && self.grants.maintain_cache
+            && self
+                .management
+                .cache_root
+                .as_ref()
+                .is_some_and(|root| root.is_absolute())
+    }
     fn cache_root(&self) -> Result<PathBuf> {
-        self.management
-            .cache_root
-            .clone()
-            .ok_or_else(|| self.invalid_management("host has not configured a management cache"))
+        let root =
+            self.management.cache_root.clone().ok_or_else(|| {
+                self.invalid_management("host has not configured a management cache")
+            })?;
+        if !root.is_absolute() {
+            return Err(self.invalid_management("explicit cache root must be absolute"));
+        }
+        Ok(root)
     }
     pub(super) fn observed_value(
         &self,
@@ -650,6 +656,22 @@ impl AdapterClient {
                     ));
                 }
                 self.accept_task_operation(self.client.stop_serving(reference.generation))
+            }
+            #[cfg(not(all(feature = "cache", target_os = "linux")))]
+            ManagementCommand::InspectCache { .. }
+            | ManagementCommand::VerifyCache { .. }
+            | ManagementCommand::AliasCache { .. }
+            | ManagementCommand::ReclaimCache { .. } => {
+                self.cache_root()?;
+                Err(self.error(
+                    ServiceError::new(
+                        400,
+                        "cache_not_compiled",
+                        "cache maintenance is not compiled",
+                    )
+                    .into(),
+                    None,
+                ))
             }
             #[cfg(all(feature = "cache", target_os = "linux"))]
             ManagementCommand::InspectCache { selector } => {
@@ -914,6 +936,123 @@ mod tests {
             },
         )
     }
+    fn cache_commands() -> Vec<ManagementCommand> {
+        let digest = "a".repeat(64);
+        vec![
+            ManagementCommand::InspectCache {
+                selector: format!("sha256:{digest}"),
+            },
+            ManagementCommand::VerifyCache {
+                selector: format!("sha256:{digest}"),
+            },
+            ManagementCommand::AliasCache {
+                digest: digest.clone(),
+                name: "cached-model".into(),
+            },
+            ManagementCommand::ReclaimCache {
+                digest: digest.clone(),
+                apply: false,
+            },
+            ManagementCommand::ReclaimCache {
+                digest,
+                apply: true,
+            },
+        ]
+    }
+    #[test]
+    fn cache_maintenance_requests_remain_portable_closed_and_grant_bound() {
+        let grants = Grants {
+            maintain_cache: true,
+            ..Default::default()
+        };
+        for command in cache_commands() {
+            let value = serde_json::to_value(&command).unwrap();
+            let decoded: ManagementCommand = serde_json::from_value(value.clone()).unwrap();
+            assert!(decoded.is_allowed(grants));
+            assert!(!decoded.is_allowed(Grants::default()));
+            assert!(ManagementCommand::kind_allowed(
+                value["kind"].as_str().unwrap(),
+                grants
+            ));
+            assert_eq!(serde_json::to_value(decoded).unwrap(), value);
+            let mut extra = value;
+            extra["cache_root"] = serde_json::json!("/client-selected/root");
+            assert!(serde_json::from_value::<ManagementCommand>(extra).is_err());
+        }
+    }
+
+    #[test]
+    fn cache_maintenance_context_and_support_refuse_before_operation_admission() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, mut context) = context();
+        context.cache_root = Some(root.join("host-cache"));
+        let grants = Grants {
+            maintain_cache: true,
+            ..Default::default()
+        };
+        let capability = |adapter: &AdapterClient| {
+            let QueryResult::Capabilities(value) = adapter.query(Query::Capabilities).unwrap()
+            else {
+                panic!("capabilities result")
+            };
+            value.management_commands
+        };
+        let available = client.restricted(grants).with_management(context.clone());
+        for kind in [
+            "inspect_cache",
+            "verify_cache",
+            "alias_cache",
+            "reclaim_cache",
+        ] {
+            assert_eq!(
+                capability(&available).iter().any(|item| item == kind),
+                cfg!(all(feature = "cache", target_os = "linux"))
+            );
+        }
+        let no_grants = client
+            .restricted(Grants::default())
+            .with_management(context);
+        let missing = client.restricted(grants);
+        let relative = client
+            .restricted(grants)
+            .with_management(ManagementContext {
+                configuration: None,
+                cache_root: Some("relative-cache".into()),
+            });
+        for adapter in [&no_grants, &missing, &relative] {
+            for kind in [
+                "inspect_cache",
+                "verify_cache",
+                "alias_cache",
+                "reclaim_cache",
+            ] {
+                assert!(!capability(adapter).iter().any(|item| item == kind));
+            }
+            for command in cache_commands() {
+                assert!(adapter.command(Command::Management { command }).is_err());
+            }
+        }
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        for command in cache_commands() {
+            let error = available
+                .command(Command::Management { command })
+                .unwrap_err();
+            assert_eq!(error.code.as_ref(), "cache_not_compiled");
+            assert!(error.operation.is_none());
+        }
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(!root.exists());
+        service.shutdown_blocking().unwrap();
+    }
+
     #[test]
     fn configured_loading_requires_model_grant_fixed_roots_and_cached_selectors_before_dispatch() {
         let service = crate::Service::embedded_blocking().unwrap();
