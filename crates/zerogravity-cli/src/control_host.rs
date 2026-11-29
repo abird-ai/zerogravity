@@ -1,5 +1,7 @@
 //! Foreground interactive host policy, shared by native and browser clients.
 mod actions;
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+pub(crate) mod attached;
 pub(crate) mod execution;
 pub(crate) mod inventory;
 pub(crate) use crate::output::operational::ring as logs;

@@ -100,7 +100,7 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
         }
         Topic::Completion => println!("USAGE: zerogravity completion bash|zsh|fish|powershell"),
         Topic::Web => println!(
-            "USAGE: zerogravity [--profile NAME | --config FILE] [--offline] web [--listen IP:PORT]\nStarts the embedded local control UI (default 127.0.0.1:0). Open the printed private URL in your browser. Control authentication is independent of inference API authentication. Ctrl-C stops the foreground host."
+            "USAGE: zerogravity [--profile NAME | --config FILE] [--offline] web [--listen IP:PORT]\n       zerogravity web --connect PATH [--listen IP:PORT]\nStarts the local control UI (default 127.0.0.1:0). Explicit attachment requires Linux/native and observes the host configuration and fixed grants; host creation options are refused. Attached controls cover loaded-model observation, invocation, unload and fixed-host settings. Open the printed private URL in your browser. Control authentication is independent of inference API authentication. Ctrl-C closes this UI; an attached Service stays running."
         ),
         Topic::Doctor => println!(
             "USAGE: zerogravity [--profile NAME | --config FILE] doctor [--format json]\nCold local configuration, cache metadata, device and source-path observations. No model load, remote access or execution qualification."

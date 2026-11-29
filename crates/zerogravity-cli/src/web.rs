@@ -1,6 +1,8 @@
 //! Loopback-only embedded control transport. The process host, not a browser
 //! connection, owns the runtime and the shared action slot.
 mod actions;
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod attached;
 mod http;
 mod settings;
 mod wire;
@@ -21,7 +23,23 @@ use zerogravity::{Error, Result, Runtime};
 const CONNECTIONS: usize = 8;
 const EVENT_STREAMS: usize = 4;
 
+enum Backend {
+    Embedded(Runtime),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Attached(crate::control_host::attached::Attached),
+}
+impl Backend {
+    fn runtime(&self) -> Option<&Runtime> {
+        match self {
+            Self::Embedded(runtime) => Some(runtime),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::Attached(_) => None,
+        }
+    }
+}
+
 struct Shared {
+    backend: Backend,
     address: SocketAddr,
     authority: String,
     key: String,
@@ -29,6 +47,8 @@ struct Shared {
     streams: AtomicUsize,
     inventory_read: std::sync::Mutex<()>,
     config_snapshot: std::sync::Mutex<settings::Observed>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    attached_config: std::sync::Mutex<Option<settings::AttachedObserved>>,
     selection: Selection,
     actions: Actions,
 }
@@ -41,6 +61,30 @@ pub(crate) struct Host {
 impl Host {
     pub fn start(
         runtime: &Runtime,
+        address: SocketAddr,
+        selection: Selection,
+        actions: Actions,
+    ) -> Result<Self> {
+        Self::start_backend(
+            Backend::Embedded(runtime.clone()),
+            address,
+            selection,
+            actions,
+        )
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub(crate) fn start_attached(
+        control: crate::control_host::attached::Attached,
+        address: SocketAddr,
+        selection: Selection,
+        actions: Actions,
+    ) -> Result<Self> {
+        Self::start_backend(Backend::Attached(control), address, selection, actions)
+    }
+
+    fn start_backend(
+        backend: Backend,
         address: SocketAddr,
         selection: Selection,
         actions: Actions,
@@ -65,6 +109,7 @@ impl Host {
             address.to_string()
         };
         let shared = Arc::new(Shared {
+            backend,
             address,
             authority,
             key,
@@ -72,14 +117,15 @@ impl Host {
             streams: AtomicUsize::new(0),
             inventory_read: std::sync::Mutex::new(()),
             config_snapshot: std::sync::Mutex::new(None),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            attached_config: std::sync::Mutex::new(None),
             selection,
             actions,
         });
-        let runtime = runtime.clone();
         let state = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("zg-web-host".into())
-            .spawn(move || accept(listener, &runtime, &state))?;
+            .spawn(move || accept(listener, &state))?;
         Ok(Self {
             shared,
             worker: Some(worker),
@@ -129,7 +175,7 @@ fn require_loopback(address: SocketAddr) -> Result<()> {
     Ok(())
 }
 
-fn accept(listener: TcpListener, runtime: &Runtime, shared: &Shared) -> Result<()> {
+fn accept(listener: TcpListener, shared: &Shared) -> Result<()> {
     thread::scope(|scope| {
         let mut clients = Vec::<thread::ScopedJoinHandle<'_, ()>>::new();
         let result = (|| {
@@ -150,7 +196,7 @@ fn accept(listener: TcpListener, runtime: &Runtime, shared: &Shared) -> Result<(
                         let worker = thread::Builder::new()
                             .name("zg-web-client".into())
                             .spawn_scoped(scope, move || {
-                                let _ = http::connection(socket, runtime, shared);
+                                let _ = http::connection(socket, shared);
                             })?;
                         clients.push(worker);
                     }
@@ -174,7 +220,7 @@ fn accept(listener: TcpListener, runtime: &Runtime, shared: &Shared) -> Result<(
     })
 }
 
-fn listen(args: &[String]) -> Result<SocketAddr> {
+pub(crate) fn listen(args: &[String]) -> Result<SocketAddr> {
     let raw = match args {
         [] => "127.0.0.1:0",
         [flag, value] if flag == "--listen" => value.as_str(),
@@ -192,8 +238,113 @@ fn listen(args: &[String]) -> Result<SocketAddr> {
     Ok(address)
 }
 
+fn connect_options(args: &[String]) -> Result<(Option<String>, Vec<String>)> {
+    let mut connect = None;
+    let mut browser = Vec::new();
+    let mut arguments = args.iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--connect" || argument.starts_with("--connect=") {
+            if connect.is_some() {
+                return Err(Error::Malformed("duplicate web --connect".into()));
+            }
+            let endpoint = argument
+                .strip_prefix("--connect=")
+                .map(str::to_owned)
+                .or_else(|| arguments.next().cloned())
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    Error::Malformed("web --connect requires a private endpoint path".into())
+                })?;
+            connect = Some(endpoint);
+        } else {
+            browser.push(argument.clone());
+        }
+    }
+    Ok((connect, browser))
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(crate) fn run_control(
+    control: zerogravity::client::ControlClient,
+    address: SocketAddr,
+    handle: tokio::runtime::Handle,
+    stop: Stop,
+) -> Result<()> {
+    if stop.requested() {
+        return Ok(());
+    }
+    let control = crate::control_host::attached::Attached {
+        client: control,
+        handle,
+    };
+    let capabilities = control
+        .block_on(control.client.capabilities())
+        .map_err(|_| Error::State("Original host capabilities are unavailable".into()))?;
+    if !capabilities.control_snapshot || !capabilities.grants.observe {
+        return Err(Error::Unsupported(
+            "Original host does not expose control snapshots to this connection".into(),
+        ));
+    }
+    // Presentation defaults only. The selected Service keeps every execution/configuration owner.
+    let selection = Selection::new(Document {
+        target: crate::control_host::Target {
+            path: std::path::PathBuf::new(),
+            profile: None,
+            allow_missing: false,
+        },
+        ui: Default::default(),
+        chat: true,
+        offline: false,
+        execution_default: "Host policy".into(),
+    });
+    let actions = Actions::attached(control.clone());
+    crate::output::operational::start(crate::output::operational::Mode::Web);
+    let result = (|| {
+        // Fail before exposing a browser endpoint when the original observation is unavailable.
+        control
+            .block_on(
+                control
+                    .client
+                    .query(zerogravity::client::adapter::Query::ControlSnapshot {}),
+            )
+            .map_err(|_| Error::State("Original host control snapshot is unavailable".into()))?;
+        if stop.requested() {
+            return Ok(());
+        }
+        let host = Host::start_attached(control, address, selection, actions.clone())?;
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        writeln!(output, "Web UI: {}", host.private_url())?;
+        output.flush()?;
+        drop(output);
+        while !stop.requested() && !host.finished() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        host.close()
+    })();
+    control_host::combine(result, actions.shutdown())
+}
+
 pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
-    let address = listen(args)?;
+    let (connect, browser_args) = connect_options(args)?;
+    let address = listen(&browser_args)?;
+    if let Some(endpoint) = connect {
+        if selection.is_some() || offline {
+            return Err(Error::Malformed(
+                "web --connect cannot apply host creation options".into(),
+            ));
+        }
+        let stop = Stop::install()?;
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        return crate::process_host::web_connect(&endpoint, address, stop);
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            let _ = (endpoint, stop);
+            return Err(Error::Unsupported(
+                "Web attachment requires Linux and the native feature".into(),
+            ));
+        }
+    }
     let document = Selection::new(Document::new(selection, offline)?);
     let stop = Stop::install()?;
     crate::output::operational::start(crate::output::operational::Mode::Web);

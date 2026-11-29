@@ -169,6 +169,8 @@ if [[ "$(uname -s)" == Linux ]]; then
   cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features native --all-targets -- -D warnings
   cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features mcp --all-targets -- -D warnings
   cargo test --locked --offline -p zerogravity-cli --no-default-features --features mcp --test process
+  cargo clippy --locked --offline -p zerogravity-cli --no-default-features --features web,native,tui --all-targets -- -D warnings
+  cargo test --locked --offline -p zerogravity-cli --no-default-features --features web,native --test web_attach
   cargo check --locked --offline -p zerogravity-cli --no-default-features --features cpu,model-qwen35,text,tui,web,acquisition
   cargo clippy --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets -- -D warnings
   cargo test --locked --offline -p zerogravity-artifacts --no-default-features --features acquisition,diagnostic-acquisition,diagnostic-cache --all-targets

@@ -107,6 +107,34 @@ pub struct SchedulerHostBudget {
     /// A view within reserved_bytes, not an additional allocation.
     pub serving_reserved_bytes: u64,
 }
+impl From<zerogravity_engine::router::worker::SchedulerSnapshot> for SchedulerObservation {
+    fn from(snapshot: zerogravity_engine::router::worker::SchedulerSnapshot) -> Self {
+        Self {
+            workers: snapshot.config.workers,
+            worker_active_limit: snapshot.config.active,
+            active_limit: snapshot.active_limit,
+            cohort_width: snapshot.cohort_width,
+            context_tokens: snapshot.config.context,
+            output_tokens: snapshot.config.output,
+            queue: ResourceQueue {
+                limit: snapshot.queue.limit,
+                pending: snapshot.queue.pending,
+                in_progress: snapshot.queue.in_progress,
+                capacity: snapshot.queue.capacity,
+                backing_bytes: snapshot.queue.backing_bytes,
+                consumers: snapshot.queue.consumers,
+            },
+            host: snapshot.host.map(|host| SchedulerHostBudget {
+                limit_bytes: host.limit_bytes,
+                reserved_bytes: host.reserved_bytes,
+                remaining_bytes: host.remaining_bytes,
+                serving_reserved_bytes: host.serving_reserved_bytes,
+            }),
+            counters: snapshot.counters,
+        }
+    }
+}
+
 /// Original fixed-size native counters, with their original coverage and reset scope.
 pub use zerogravity_engine::router::statistics::Counters as ResourceCounters;
 
@@ -169,29 +197,7 @@ impl Resources<'_> {
             .shared
             .runtime
             .scheduler_snapshot()?
-            .map(|snapshot| SchedulerObservation {
-                workers: snapshot.config.workers,
-                worker_active_limit: snapshot.config.active,
-                active_limit: snapshot.active_limit,
-                cohort_width: snapshot.cohort_width,
-                context_tokens: snapshot.config.context,
-                output_tokens: snapshot.config.output,
-                queue: ResourceQueue {
-                    limit: snapshot.queue.limit,
-                    pending: snapshot.queue.pending,
-                    in_progress: snapshot.queue.in_progress,
-                    capacity: snapshot.queue.capacity,
-                    backing_bytes: snapshot.queue.backing_bytes,
-                    consumers: snapshot.queue.consumers,
-                },
-                host: snapshot.host.map(|host| SchedulerHostBudget {
-                    limit_bytes: host.limit_bytes,
-                    reserved_bytes: host.reserved_bytes,
-                    remaining_bytes: host.remaining_bytes,
-                    serving_reserved_bytes: host.serving_reserved_bytes,
-                }),
-                counters: snapshot.counters,
-            });
+            .map(SchedulerObservation::from);
         let ledger = self
             .client
             .shared

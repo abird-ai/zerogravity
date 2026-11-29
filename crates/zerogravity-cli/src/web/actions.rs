@@ -391,7 +391,7 @@ impl Input {
 }
 
 pub(super) fn submit(
-    runtime: &Runtime,
+    runtime: Option<&Runtime>,
     shared: &Shared,
     body: &[u8],
 ) -> Result<(&'static str, Value), &'static str> {
@@ -404,12 +404,35 @@ pub(super) fn submit(
         return Err("503 Service Unavailable");
     }
     let intent = match intent {
-        Intent::Settings(input) => Intent::Start(Request::Settings(input.action(shared)?)),
+        Intent::Settings(input) => {
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if let super::Backend::Attached(control) = &shared.backend {
+                Intent::Start(input.attached_action(shared, control)?)
+            } else {
+                Intent::Start(Request::Settings(input.action(shared)?))
+            }
+            #[cfg(not(all(feature = "native", target_os = "linux")))]
+            {
+                Intent::Start(Request::Settings(input.action(shared)?))
+            }
+        }
         other => other,
     };
     match intent {
         Intent::Settings(_) => unreachable!("settings resolved before admission"),
         Intent::Start(request) => {
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if let super::Backend::Attached(control) = &shared.backend {
+                let grants = control.client.grants();
+                match &request {
+                    Request::Invoke { .. }
+                        if grants.observe && grants.run && grants.private_details => {}
+                    Request::Unload(_) if grants.observe && grants.manage_models => {}
+                    Request::AttachedSettings { .. }
+                        if grants.manage_settings && grants.private_details => {}
+                    _ => return Err("403 Forbidden"),
+                }
+            }
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             if matches!(&request, Request::Pull(_)) && shared.selection.snapshot().offline {
                 return Err("403 Forbidden");
@@ -428,6 +451,7 @@ pub(super) fn submit(
             // Direct control of the original active transfer, independent of
             // the shared action slot and its private native/Web receipts.
             runtime
+                .ok_or("403 Forbidden")?
                 .control()
                 .control_download(id, command)
                 .map_err(|_| "409 Conflict")?;

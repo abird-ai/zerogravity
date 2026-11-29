@@ -1,4 +1,4 @@
-# Embedded Web control UI
+# Local Web control UI
 
 SolidJS / Vite, no Node runtime in the product. The optional Rust CLI
 feature **web** embeds exactly the committed production assets in
@@ -18,6 +18,32 @@ URL without launching a second runtime. Closing a browser tab does not
 retire its host. Ctrl-C/SIGTERM or confirmed native process quit joins
 the Web connections, cancel/join the shared action worker, then retire
 inference transport and runtime.
+
+## Explicit native attachment
+
+With Linux and the `web,native` features, run:
+
+    zerogravity web --connect /absolute/private/host.sock
+
+The existing native host supplies fixed grants and configuration. Attachment
+does not read the client's local config/cache or accept local --config, --profile
+or --offline options. An unavailable, incompatible or replaced host is an error;
+there is no automatic fallback or mutation retry.
+
+This bounded consumer supports live loaded-model status/performance, invocation,
+exact-model unload and allowlisted settings in the host's fixed document.
+Unsupported load, profile, source/cache/device, listener and acquisition controls
+are unavailable. Native run output needs run and private_details grants; unload
+needs manage_models; settings need manage_settings, private_details and a host
+configuration context. The host remains the policy authority.
+
+Closing the browser leaves its process-owned action running. Closing the Web
+process releases observers and its foreground run receipt; accepted management
+work and the original Service remain with the native host. A foreground cancel
+requests cancellation without claiming a terminal that was not observed.
+Default `zerogravity web` continues to embed its own Service.
+
+## Browser control boundary
 
 The random 256-bit control credential is transferred in the URL fragment,
 removed from the visible URL, and held in tab-scoped session storage until

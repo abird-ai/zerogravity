@@ -120,23 +120,7 @@ pub(super) fn snapshot(
     });
     #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
     let download: Option<Value> = None;
-    let (_, action, last_web) = actions.observe();
-    let action = action.map(|job| {
-        let value = json!({
-            "id": job.action.id.to_string(), "origin": job.action.origin, "title": job.action.title,
-            "cancel_requested": job.action.cancel_requested,
-            "stage": job.progress.stage,
-            "elapsed_ms": job.started.elapsed().as_millis(),
-        });
-        #[cfg(all(feature = "cache", target_os = "linux"))]
-        {
-            let mut value = value;
-            value["verification"] = json!(job.progress.verification);
-            value
-        }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
-        value
-    });
+    let (action, last_web) = action(actions);
     Ok(json!({
         "schema": "zerogravity.control.v1",
         "capabilities": {
@@ -152,7 +136,7 @@ pub(super) fn snapshot(
         "serving": serving,
         "download": download,
         "action": action,
-        "web_action": last_web.map(|id| id.to_string()),
+        "web_action": last_web,
     }))
 }
 
@@ -268,4 +252,25 @@ pub(super) fn devices(runtime: &Runtime) -> Result<Value> {
             "provenance": row.provenance, "exclusion": row.exclusion,
         })).collect::<Vec<_>>(),
     }))
+}
+
+pub(super) fn action(actions: &Actions) -> (Option<Value>, Option<String>) {
+    let (_, action, last_web) = actions.observe();
+    let action = action.map(|job| {
+        let value = json!({
+            "id": job.action.id.to_string(), "origin": job.action.origin, "title": job.action.title,
+            "cancel_requested": job.action.cancel_requested,
+            "stage": job.progress.stage,
+            "elapsed_ms": job.started.elapsed().as_millis(),
+        });
+        #[cfg(all(feature = "cache", target_os = "linux"))]
+        {
+            let mut value = value;
+            value["verification"] = json!(job.progress.verification);
+            value
+        }
+        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        value
+    });
+    (action, last_web.map(|id| id.to_string()))
 }

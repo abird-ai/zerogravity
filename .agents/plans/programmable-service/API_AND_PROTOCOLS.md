@@ -1390,9 +1390,42 @@ then releases endpoint ownership. A peer closing an attached MCP connection leav
 its foreign Service alive. Native task failure and failed startup retain the lock
 until owned Service cleanup completes. No detached daemon is created.
 
-TUI/Web attachment, borrowed Client/ModelHandle parity, collected foreground
-handles and artifact streams remain separate consumers; their current embedded behavior
-is unchanged.
+On Linux, CLI `web,native` adds explicit `zerogravity web --connect PATH`
+with the existing private loopback UI. It authenticates before binding the Web
+listener and refuses local `--config`/`--profile`/`--offline` policy.
+Connection/authentication/version/capability failures never create a Service.
+One process-owned Tokio reactor drives native IO while the existing synchronous
+Web host and action workers use its handle. The original signal owner spans
+authentication and UI lifetime; closing this UI never retires its foreign Service.
+
+The bounded `ControlSnapshot` query requires `observe` and advertises
+`Capabilities.control_snapshot`. It projects original runtime status, exact
+registrations, lifecycle/performance and basic capability facts, plus the existing
+owned scheduler observation. Its metadata uses the existing management byte bound.
+No SourceIdentity, executable handle, raw configuration path or private failure
+cause crosses this observation boundary. Counters remain sampled original facts;
+missing capability/memory/placement data is not a zero or a fabricated claim.
+
+Attached Web uses its original browser-safe projection, bearer/Origin checks and
+shared Actions/Response slot. Available workflows are loaded-owner observation,
+foreground invoke (run plus private_details), exact unload (manage_models), and
+fixed-host allowlisted settings (manage_settings plus private_details and an
+advertised configuration context). Settings keep the original retained operation
+ID as their optimistic observation; the UI neither reads local configuration nor
+reconstructs a ConfigFile authority. Host YAML is filtered through the existing
+safe policy-field projection. Full profiles, raw replace, source/cache/device
+inventory, loading/routes, listeners and acquisition remain unavailable in this
+bounded attached consumer.
+
+Browser disconnect leaves the shared action worker running. Explicit action cancel
+requests native cancellation. UI shutdown detaches management observers without
+cancelling accepted host work; foreground stream close requests original receipt
+cancellation and reports an unobserved outcome rather than inventing a terminal.
+Transport loss and a replaced Service/grant context refuse without replay or silent
+reconnection. Plain embedded Web and TUI retain their existing behavior.
+
+Broader TUI/Web parity and serialized UI attach-or-embed, borrowed Client/ModelHandle
+parity, collected foreground handles and artifact streams remain open.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
 

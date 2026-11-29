@@ -21,7 +21,7 @@ const SCRIPT: &[u8] = include_bytes!("../../web/dist/app.js");
 const STYLE: &[u8] = include_bytes!("../../web/dist/style.css");
 const LICENSES: &[u8] = include_bytes!("../../web/dist/.vite/license.md");
 
-const SECURITY: &str = concat!(
+pub(super) const SECURITY: &str = concat!(
     "Cache-Control: no-store\r\n",
     "Referrer-Policy: no-referrer\r\n",
     "X-Content-Type-Options: nosniff\r\n",
@@ -49,7 +49,7 @@ fn response(
     socket.write_all(body)
 }
 
-fn error(socket: &mut TcpStream, status: &str) -> io::Result<()> {
+pub(super) fn error(socket: &mut TcpStream, status: &str) -> io::Result<()> {
     response(
         socket,
         status,
@@ -82,11 +82,8 @@ fn bearer(value: Option<&[u8]>, key: &str) -> bool {
             == 0
 }
 
-pub(super) fn connection(
-    mut socket: TcpStream,
-    runtime: &Runtime,
-    shared: &Shared,
-) -> io::Result<()> {
+pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<()> {
+    let runtime = shared.backend.runtime();
     socket.set_write_timeout(Some(IO_BOUND))?;
     let mut buffer = [0u8; HEADERS];
     let mut used = 0;
@@ -233,9 +230,26 @@ pub(super) fn connection(
             };
         }
         return match path {
-            "/zg/events" => events(&mut socket, runtime, shared),
+            "/zg/events" => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let super::Backend::Attached(control) = &shared.backend {
+                    return super::attached::events(&mut socket, shared, control);
+                }
+                events(&mut socket, runtime.expect("embedded runtime"), shared)
+            }
             "/zg/control/snapshot" => {
-                match wire::snapshot(runtime, &shared.selection, &shared.actions) {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let super::Backend::Attached(control) = &shared.backend {
+                    return match super::attached::snapshot(control, shared) {
+                        Ok(value) => json_response(&mut socket, "200 OK", &value),
+                        Err(_) => error(&mut socket, "503 Service Unavailable"),
+                    };
+                }
+                match wire::snapshot(
+                    runtime.expect("embedded runtime"),
+                    &shared.selection,
+                    &shared.actions,
+                ) {
                     Ok(value) => json_response(&mut socket, "200 OK", &value),
                     Err(_) => error(&mut socket, "503 Service Unavailable"),
                 }
@@ -262,12 +276,28 @@ pub(super) fn connection(
                 let Ok(_read) = shared.inventory_read.try_lock() else {
                     return error(&mut socket, "503 Service Unavailable");
                 };
+                if runtime.is_none() {
+                    return error(&mut socket, "403 Forbidden");
+                }
                 match settings::profiles(shared) {
                     Ok(value) => json_response(&mut socket, "200 OK", &value),
                     Err(_) => error(&mut socket, "503 Service Unavailable"),
                 }
             }
             _ if config_name.is_some() => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let super::Backend::Attached(control) = &shared.backend {
+                    if config_name != Some("@active") {
+                        return error(&mut socket, "403 Forbidden");
+                    }
+                    let Ok(_read) = shared.inventory_read.try_lock() else {
+                        return error(&mut socket, "503 Service Unavailable");
+                    };
+                    return match settings::observe_attached(shared, control) {
+                        Ok(value) => json_response(&mut socket, "200 OK", &value),
+                        Err(_) => error(&mut socket, "403 Forbidden"),
+                    };
+                }
                 let Some(target) = settings::target(config_name.expect("config route"), shared)
                 else {
                     return error(&mut socket, "400 Bad Request");
@@ -281,6 +311,9 @@ pub(super) fn connection(
                 }
             }
             "/zg/control/inventory/models" | "/zg/control/inventory/devices" => {
+                let Some(runtime) = runtime else {
+                    return error(&mut socket, "403 Forbidden");
+                };
                 // Bound cold IO across Web clients independently of the
                 // action slot. Native and Web borrow the same original owners.
                 let Ok(_read) = shared.inventory_read.try_lock() else {
@@ -337,7 +370,7 @@ fn json_response(
     }
 }
 
-struct StreamSlot<'a>(&'a std::sync::atomic::AtomicUsize);
+pub(super) struct StreamSlot<'a>(pub(super) &'a std::sync::atomic::AtomicUsize);
 impl Drop for StreamSlot<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);

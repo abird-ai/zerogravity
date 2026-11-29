@@ -91,6 +91,8 @@ pub(crate) struct WebResult {
 #[derive(Default)]
 struct Slot {
     client: Option<Client>,
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    attached: Option<super::attached::Attached>,
     next: u64,
     closed: bool,
     revision: u64,
@@ -201,7 +203,9 @@ impl Slot {
                 let _ = outcome.editor;
                 ("completed", outcome.message)
             }
-            Err(error) => ("failed", if settings {
+            Err(error) => ("failed", if error.code == "native_transport" {
+                safe_error(&error)
+            } else if settings {
                 match error.details().category {
                     FailureCategory::State => "Configuration changed, already exists, or publication is uncertain; refresh before retrying.",
                     FailureCategory::Unsupported => "Configuration action refused; default and active profiles are protected.",
@@ -243,7 +247,7 @@ fn join(worker: Option<JoinHandle<()>>) -> Result<()> {
 impl Drop for Slot {
     fn drop(&mut self) {
         if let Some(mut job) = self.active.take() {
-            job.cancel.request();
+            job.cancel.retire();
             let _ = join(job.worker.take());
         }
         let _ = join(self.finished.take());
@@ -259,6 +263,12 @@ impl Actions {
         let mut slot = Slot::default();
         slot.client = Some(client.clone());
         slot.logs = Arc::new(Mutex::new(Ring::with_log(client.operational())));
+        Self(Arc::new(Mutex::new(slot)))
+    }
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    pub fn attached(control: super::attached::Attached) -> Self {
+        let mut slot = Slot::default();
+        slot.attached = Some(control);
         Self(Arc::new(Mutex::new(slot)))
     }
     fn lock(&self) -> MutexGuard<'_, Slot> {
@@ -290,14 +300,29 @@ impl Actions {
         let generates = request.generates();
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
+        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        let settings = settings || matches!(&request, Request::AttachedSettings { .. });
         join(slot.finished.take())?;
-        let client = slot
-            .client
-            .clone()
-            .ok_or_else(|| Error::State("Action host has no native Service".into()))?;
+        let client = slot.client.clone();
+        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        let attached = slot.attached.clone();
+        if client.is_none() {
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            if attached.is_none() {
+                return Err(Error::State("Action host has no control client".into()));
+            }
+            #[cfg(not(all(feature = "web", feature = "native", target_os = "linux")))]
+            return Err(Error::State("Action host has no native Service".into()));
+        }
         let selection = selection.clone();
         let document = selection.snapshot();
-        let cancel = work::Cancellation::new(client.clone());
+        let cancel = match &client {
+            Some(client) => work::Cancellation::new(client.clone()),
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            None => work::Cancellation::attached(),
+            #[cfg(not(all(feature = "web", feature = "native", target_os = "linux")))]
+            None => unreachable!("checked native client"),
+        };
         let response = Arc::new(Mutex::new(Response::default()));
         let task = Task::new(
             ActionSummary {
@@ -323,8 +348,20 @@ impl Actions {
             .name("zg-control-action".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+                    if let Some(attached) = &attached {
+                        return attached.perform(
+                            &selection,
+                            request,
+                            &cancellation,
+                            work::Observation {
+                                response: &output,
+                                progress: &observation,
+                            },
+                        );
+                    }
                     work::perform(
-                        &client,
+                        client.as_ref().expect("checked native client"),
                         &selection,
                         &document,
                         request,
@@ -480,7 +517,7 @@ impl Actions {
             let mut slot = self.lock();
             slot.closed = true;
             if let Some(job) = slot.active.as_mut() {
-                job.cancel.request();
+                job.cancel.retire();
                 (job.worker.take(), Some(Arc::clone(&job.terminal)))
             } else {
                 (slot.finished.take(), None)
@@ -505,6 +542,9 @@ impl Actions {
 fn safe_error(error: &ServiceError) -> &'static str {
     // The original native error is useful locally but may contain paths,
     // provider URLs or arbitrary artifact text. Never forward it verbatim.
+    if error.code == "native_transport" {
+        return "Native exchange interrupted; command acceptance may be unknown. Refresh the original host before retrying.";
+    }
     match error.details().category {
         FailureCategory::Io => {
             "Source or local I/O unavailable; inspect the selected cache/configuration in the native client."

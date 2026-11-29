@@ -51,7 +51,7 @@ export function QuickRun(props) {
   });
   const empty = () => props.value.runtime.status.phase === "empty";
   return <section class="panel">
-    <div class="panel-title"><h2>Quick run</h2><span class="subtle">Local / cached only</span></div>
+    <div class="panel-title"><h2>Quick run</h2><span class="subtle">{props.value.attached ? "Attached Service" : "Local / cached only"}</span></div>
     <Show when={empty()} fallback={
       <Show when={chosen()} fallback={<p class="subtle">No ready registration. Wait for the current route transition or retire it first.</p>}>{model =>
         <>
@@ -59,18 +59,20 @@ export function QuickRun(props) {
           <select id="quick-owner" value={model().registration_id} onChange={event => props.select(event.currentTarget.value)}>
             <For each={ready()}>{owner => <option value={owner.registration_id}>{owner.aliases.join(", ")} · #{owner.registration_id}</option>}</For>
           </select>
-          <PromptField id="quick-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Run" submit={(prompt, chat) => {
+          <PromptField id="quick-prompt" work={props.work} disabled={props.value.capabilities.invoke === false} defaultChat={props.value.configuration.chat} label="Run" submit={(prompt, chat) => {
             const owner = model();
             props.work.dispatch({kind:"invoke", alias:owner.aliases[0], registration_id:owner.registration_id, prompt, chat});
           }}/>
         </>
       }</Show>
     }>
+      <Show when={props.value.capabilities.load !== false} fallback={<p class="subtle">No model owners are loaded on the attached Service. Load models from its native host.</p>}>
       <label for="quick-source" class="field-label">Model source</label>
       <input id="quick-source" value={source()} onInput={event => setSource(event.currentTarget.value)} placeholder="Cached model, sha256:… or ID=MODEL"/>
       <p class="field-hint">Leave blank to load the selected configuration's routes. No automatic download or arbitrary browser file paths.</p>
       <div class="form-actions"><button disabled={!props.work.ready() || textBytes(source()) > 4096} onClick={() => props.work.dispatch({kind:"load",source:source()})}>Load model</button></div>
       <PromptField id="quick-prompt" work={props.work} defaultChat={props.value.configuration.chat} label="Load and run" disabled={textBytes(source()) > 4096} submit={(prompt, chat) => props.work.dispatch({kind:"run_source",source:source(),prompt,chat})}/>
+      </Show>
     </Show>
   </section>;
 }
@@ -78,8 +80,8 @@ export function QuickRun(props) {
 export function OwnerActions(props) {
   const request = () => ({alias:props.model.aliases[0],registration_id:props.model.registration_id});
   return <Show when={props.model.lifecycle === "ready"}>
-    <PromptField id="owner-prompt" work={props.work} defaultChat={props.chat} label="Run" submit={(prompt, chat) => props.work.dispatch({kind:"invoke",...request(),prompt,chat})}/>
-    <ConfirmButton work={props.work} request={() => ({kind:"unload",...request(),confirm:true})}
+    <PromptField id="owner-prompt" work={props.work} disabled={props.capabilities?.invoke === false} defaultChat={props.chat} label="Run" submit={(prompt, chat) => props.work.dispatch({kind:"invoke",...request(),prompt,chat})}/>
+    <ConfirmButton work={props.work} disabled={props.capabilities?.unload === false} request={() => ({kind:"unload",...request(),confirm:true})}
       label={"Retire registration " + props.model.registration_id + " and all aliases (" + props.model.aliases.join(", ") + ")? The inference listener stays unchanged."}>Unload owner</ConfirmButton>
   </Show>;
 }

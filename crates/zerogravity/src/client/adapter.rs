@@ -41,6 +41,11 @@ use crate::{
     },
 };
 use serde::{Deserialize, Serialize};
+mod control_snapshot;
+pub use control_snapshot::{
+    ControlModel, ControlModelCapabilities, ControlPerformance, ControlRequestPerformance,
+    ControlRuntime, ControlSnapshot, ControlStatus,
+};
 mod management;
 pub use management::{
     ListenerReference, ListenerView, MAX_MANAGEMENT_METADATA_BYTES, MAX_MANAGEMENT_PAGE,
@@ -145,6 +150,9 @@ pub struct Capabilities {
     /// Listener inspection is independent of listener-management grants.
     #[serde(default)]
     pub listener_inspection: bool,
+    /// Portable live runtime and registration observations without source authority.
+    #[serde(default)]
+    pub control_snapshot: bool,
     pub bounded_run: bool,
     pub run_max_input_bytes: usize,
     pub run_max_result_bytes: usize,
@@ -303,6 +311,7 @@ pub enum DurableCommand {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
+    ControlSnapshot {},
     Models {
         after: Option<u64>,
         limit: usize,
@@ -455,6 +464,7 @@ pub enum Query {
 /// Feature-specific results require the corresponding decoding features locally.
 /// Capability vocabulary describes the host independently of local execution support.
 pub enum QueryResult {
+    ControlSnapshot(Box<ControlSnapshot>),
     Models(ModelPage),
     Model(ModelView),
     #[cfg(feature = "serve")]
@@ -879,6 +889,7 @@ impl AdapterClient {
                     feature = "state-checkpoint"
                 )),
                 listener_inspection: cfg!(feature = "serve"),
+                control_snapshot: self.grants.observe,
                 bounded_run: self.grants.run,
                 run_max_input_bytes: MAX_RUN_INPUT_BYTES,
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
@@ -943,6 +954,9 @@ impl AdapterClient {
         }
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            Query::ControlSnapshot {} => self
+                .control_snapshot()
+                .map(|value| QueryResult::ControlSnapshot(Box::new(value))),
             Query::Models { after, limit } => {
                 self.models_page(after, limit).map(QueryResult::Models)
             }

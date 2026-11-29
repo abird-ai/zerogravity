@@ -85,6 +85,7 @@ export function Config(props) {
     <Show when={data()} fallback={<p class="subtle">Waiting for document observation…</p>}>
       <p class="note">{data().active ? "Active for future actions." : "Editing only; not active."} {data().exists ? "Stored document." : "Built-in defaults; no file created yet."}</p>
       <Show when={data().warning}><p class="notice">{data().warning}</p></Show>
+      <Show when={!data().attached}>
       <div class="form-actions">
         <button disabled={!ready() || !data().valid} onClick={()=>props.work.dispatch(request("validate"))}>Validate</button>
         <button disabled={!ready() || !data().valid || data().active} onClick={()=>props.work.dispatch(request("activate"))}>Activate profile</button>
@@ -94,6 +95,7 @@ export function Config(props) {
       <label class="field-label" for="copy-profile">Copy to a named profile</label>
       <input id="copy-profile" value={copy()} onInput={event=>setCopy(event.currentTarget.value)}/>
       <div class="form-actions"><button disabled={!nameValid(copy()) || !data().valid || !ready()} onClick={async()=>{if(await props.work.dispatch(request("copy",{name:copy()})))setCopy("");}}>Copy profile</button></div>
+      </Show>
       <p class="field-hint">Local paths, model graphs, prompt text and unrestricted YAML are native-only. Protected values are not disclosed. Browser-safe raw YAML is normalized without comments.</p>
       <Show when={data().raw != null}><div class="form-actions"><button disabled={!ready() || !!draft()} onClick={()=>openDraft(null)}>Edit YAML</button></div></Show>
       <Show when={draft()}>{editing=>
@@ -143,8 +145,8 @@ export function Logs(props) {
     (!level() || row.level === level()) && (!component() || row.component === component()) &&
     [row.message,row.correlation,row.component,row.level,row.sequence,row.stage].join(" ").toLowerCase().includes(search().toLowerCase())));
   return <section class="panel">
-    <div class="panel-title"><h2>Operational logs</h2><button disabled={!data()} onClick={()=>setPaused(paused() ? null : data().revision)}>{paused() ? "Follow logs" : "Pause logs"}</button></div>
-    <p class="note">Recent safe host observations. Full operational history remains in the local log destination. {paused() ? "Paused view; collection continues." : "Following."} {data()?.dropped ?? "0"} older rows dropped.</p>
+    <div class="panel-title"><h2>{props.attached ? "Web observer activity" : "Operational logs"}</h2><button disabled={!data()} onClick={()=>setPaused(paused() ? null : data().revision)}>{paused() ? "Follow logs" : "Pause logs"}</button></div>
+    <p class="note">{props.attached ? "Activity observed by this Web process. Remote host operational logs are not transported." : "Recent safe host observations. Full operational history remains in the local log destination."} {paused() ? "Paused view; collection continues." : "Following."} {data()?.dropped ?? "0"} older rows dropped.</p>
     <Notice inventory={props.inventory}/>
     <Show when={data()?.sink_available === false}><p class="note">Local log destination unavailable; inspect host diagnostics.</p></Show>
     <div class="form-actions">

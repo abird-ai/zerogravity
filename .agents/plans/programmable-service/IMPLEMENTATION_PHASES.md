@@ -433,9 +433,19 @@ the complete original terminal; fixed output grants, bounded framing, cancellati
 on owner loss and explicit transport uncertainty preserve request ownership.
 No operation record, collector, Runtime or run store is added.
 
-Next: actual TUI/Web attachment and its remaining native data needs. Borrowed
-`Client::connect`/ModelHandle parity, collected `.start()`/drainable cancellation,
-artifact transport and fully feature-independent result metadata remain open.
+Explicit Web attachment now consumes this owned boundary with the existing
+browser presentation and action slot: original live model/performance/scheduler
+observations, foreground invocation, exact unload and fixed-host allowlisted
+settings. One process reactor drives the existing synchronous Web/action workers.
+Browser closure leaves accepted actions with their process owner. UI exit closes
+foreground request ownership and joins its observers; it does not cancel accepted
+host management work or shut down the foreign Service. Unsupported attached controls
+are unavailable, and native failures never create a local fallback.
+
+Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
+Configured load/routes, cold inventories, full profile/listener/acquisition controls,
+borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
+cancellation, artifact transport and fully feature-independent metadata remain open.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

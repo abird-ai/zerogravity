@@ -263,7 +263,7 @@ pub(super) const TREE: &[Node] = &[
     Node {
         topic: Topic::Web,
         name: "web",
-        description: "Start the embedded local control UI",
+        description: "Start the local Web UI, embedded or attached to a native host",
         children: &[],
     },
     Node {

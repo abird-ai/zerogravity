@@ -1,0 +1,882 @@
+//! Actual Web/native processes retain host authority and independent lifetimes.
+#![cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+
+use serde_json::{Value, json};
+use std::{
+    fs::{File, Permissions},
+    io::{BufRead, BufReader, Read, Write},
+    net::{SocketAddr, TcpStream},
+    os::unix::{
+        fs::{MetadataExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const LIMIT: Duration = Duration::from_secs(10);
+const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
+const PRIVATE: &str = "PRIVATE_HOST_PROMPT_NOT_IN_BROWSER";
+
+struct Fixture {
+    root: PathBuf,
+    host: PathBuf,
+    client: PathBuf,
+    endpoint: PathBuf,
+    config: PathBuf,
+    local_config: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "zg-web-attach-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let host = root.join("host");
+        let client = root.join("client");
+        for directory in [&root, &host, &client] {
+            std::fs::create_dir(directory).unwrap();
+            std::fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
+        }
+        let config = host.join("host.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "{}ui: {{theme: light}}\nrun: {{task: {{prompt: {PRIVATE}}}}}\n",
+                zerogravity::configuration::INITIAL
+            ),
+        )
+        .unwrap();
+        let local_config = client.join("config/abird/zerogravity/config.yaml");
+        std::fs::create_dir_all(local_config.parent().unwrap()).unwrap();
+        std::fs::write(&local_config, LOCAL_SETTINGS).unwrap();
+        Self {
+            endpoint: host.join("service.sock"),
+            root,
+            host,
+            client,
+            config,
+            local_config,
+        }
+    }
+
+    fn spawn(&self, home: &Path, args: &[&str]) -> Process {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stderr = self
+            .root
+            .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut child = Command::new(env!("CARGO_BIN_EXE_zerogravity"))
+            .args(args)
+            .current_dir(home)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("XDG_CACHE_HOME", home.join("cache"))
+            .env("XDG_STATE_HOME", home.join("state"))
+            .env("XDG_RUNTIME_DIR", home)
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (send, output) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if send.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Process {
+            child,
+            output,
+            reader: Some(reader),
+            stderr,
+        }
+    }
+
+    fn daemon(&self, grants: Option<&str>) -> Process {
+        let mut args = vec![
+            "daemon",
+            "--endpoint",
+            self.endpoint.to_str().unwrap(),
+            "--config",
+            self.config.to_str().unwrap(),
+        ];
+        if let Some(grants) = grants {
+            args.extend(["--allow", grants]);
+        }
+        self.spawn(&self.host, &args)
+    }
+
+    fn ready(&self, process: &mut Process) -> Value {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            if let Ok(response) = native(&self.endpoint)
+                && response.status == 200
+            {
+                return response.json();
+            }
+            assert!(
+                process.child.try_wait().unwrap().is_none(),
+                "native host exited: {}",
+                process.errors()
+            );
+            assert!(Instant::now() < deadline, "{}", process.errors());
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn web(&self) -> Process {
+        self.spawn(
+            &self.client,
+            &[
+                "web",
+                "--connect",
+                self.endpoint.to_str().unwrap(),
+                "--listen",
+                "127.0.0.1:0",
+            ],
+        )
+    }
+
+    fn local_untouched(&self) {
+        assert_eq!(std::fs::read(&self.local_config).unwrap(), LOCAL_SETTINGS);
+        assert_eq!(
+            std::fs::read_dir(self.local_config.parent().unwrap())
+                .unwrap()
+                .count(),
+            1,
+            "attachment created local profiles"
+        );
+        for name in ["data", "cache", "abird"] {
+            assert!(!self.client.join(name).exists(), "local {name} created");
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Process {
+    child: Child,
+    output: Receiver<String>,
+    reader: Option<thread::JoinHandle<()>>,
+    stderr: PathBuf,
+}
+impl Process {
+    fn errors(&self) -> String {
+        std::fs::read_to_string(&self.stderr).unwrap()
+    }
+
+    fn wait(&mut self) -> ExitStatus {
+        let deadline = Instant::now() + LIMIT;
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                if let Some(reader) = self.reader.take() {
+                    reader.join().unwrap();
+                }
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "exit deadline: {}",
+                self.errors()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn signal(&mut self) {
+        assert!(
+            Command::new("python3")
+                .args([
+                    "-B",
+                    "-c",
+                    "import os,signal,sys; os.kill(int(sys.argv[1]),signal.SIGTERM)",
+                    &self.child.id().to_string(),
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        // Keep stdin open; process shutdown must join without peer EOF.
+        assert!(self.wait().success(), "{}", self.errors());
+    }
+
+    fn browser(&mut self) -> Browser {
+        let line = self
+            .output
+            .recv_timeout(LIMIT)
+            .unwrap_or_else(|error| panic!("Web endpoint: {error}; {}", self.errors()));
+        let url = line
+            .strip_prefix("Web UI: http://")
+            .expect("private Web URL");
+        let (address, key) = url.split_once("/ui/#control=").unwrap();
+        let address: SocketAddr = address.parse().unwrap();
+        assert!(address.ip().is_loopback());
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+        Browser {
+            address,
+            key: key.to_owned(),
+        }
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.child.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+struct Response {
+    status: u16,
+    body: Vec<u8>,
+}
+impl Response {
+    fn json(&self) -> Value {
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|error| panic!("HTTP {} JSON: {error}: {:?}", self.status, self.body))
+    }
+}
+
+fn response(mut stream: impl Read) -> Result<Response, String> {
+    let mut bytes = Vec::new();
+    stream
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    assert!(bytes.len() < 5 * 1024 * 1024, "bounded HTTP response");
+    let end = bytes
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .ok_or("HTTP response headers")?;
+    let head = std::str::from_utf8(&bytes[..end]).unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    Ok(Response {
+        status,
+        body: bytes[end + 4..].to_vec(),
+    })
+}
+
+fn native(endpoint: &Path) -> Result<Response, String> {
+    let mut stream = UnixStream::connect(endpoint).map_err(|error| error.to_string())?;
+    stream.set_read_timeout(Some(LIMIT)).unwrap();
+    stream.set_write_timeout(Some(LIMIT)).unwrap();
+    stream
+        .write_all(
+            b"GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\nConnection: close\r\n\r\n",
+        )
+        .unwrap();
+    response(stream)
+}
+
+struct Browser {
+    address: SocketAddr,
+    key: String,
+}
+impl Browser {
+    fn request(&self, route: &str, body: Option<&Value>, auth: bool, origin: &str) -> Response {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream.set_write_timeout(Some(LIMIT)).unwrap();
+        stream
+            .write_all(&self.request_bytes(route, body, auth, origin))
+            .unwrap();
+        response(stream).unwrap()
+    }
+
+    fn request_bytes(
+        &self,
+        route: &str,
+        body: Option<&Value>,
+        auth: bool,
+        origin: &str,
+    ) -> Vec<u8> {
+        let method = if body.is_some() { "POST" } else { "GET" };
+        let body = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .unwrap()
+            .unwrap_or_default();
+        let mut headers = format!(
+            "{method} {route} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+            self.address,
+            body.len()
+        );
+        if auth {
+            headers.push_str(&format!("Authorization: Bearer {}\r\n", self.key));
+        }
+        if !origin.is_empty() {
+            headers.push_str(&format!("Origin: {origin}\r\n"));
+        }
+        headers.push_str("\r\n");
+        let mut bytes = headers.into_bytes();
+        bytes.extend(body);
+        bytes
+    }
+
+    fn get(&self, route: &str) -> Response {
+        self.request(route, None, true, "")
+    }
+
+    fn snapshot(&self) -> Value {
+        let response = self.get("/zg/control/snapshot");
+        assert_eq!(response.status, 200);
+        assert!(!String::from_utf8_lossy(&response.body).contains(PRIVATE));
+        assert!(!String::from_utf8_lossy(&response.body).contains(&self.key));
+        response.json()
+    }
+
+    fn post(&self, value: &Value) -> Response {
+        self.request(
+            "/zg/control/actions",
+            Some(value),
+            true,
+            &format!("http://{}", self.address),
+        )
+    }
+
+    fn terminal(&self, id: &str) -> Value {
+        self.terminal_with_limit(id, LIMIT)
+    }
+
+    fn terminal_with_limit(&self, id: &str, limit: Duration) -> Value {
+        let deadline = Instant::now() + limit;
+        loop {
+            let response = self.get(&format!("/zg/control/actions/{id}"));
+            assert_eq!(response.status, 200);
+            let value = response.json();
+            assert_eq!(value["id"], id);
+            if value["state"] != "running" {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "{value}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn config(&self) -> Value {
+        let response = self.get("/zg/control/config/@active");
+        assert_eq!(response.status, 200, "{:?}", response.body);
+        let value = response.json();
+        assert!(
+            value["raw"].is_null(),
+            "attached raw document must stay private"
+        );
+        assert!(!value.to_string().contains(PRIVATE));
+        value
+    }
+
+    fn lose_receipt(&self, value: &Value) {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream.set_read_timeout(Some(LIMIT)).unwrap();
+        stream.set_write_timeout(Some(LIMIT)).unwrap();
+        stream
+            .write_all(&self.request_bytes(
+                "/zg/control/actions",
+                Some(value),
+                true,
+                &format!("http://{}", self.address),
+            ))
+            .unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.extend(byte);
+            assert!(head.len() < 8192);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 202 "));
+        // Drop before receiving the action receipt; the process still owns work.
+    }
+}
+
+fn set(snapshot: &Value, theme: &str) -> Value {
+    json!({"kind":"settings","action":{
+        "command":"set", "snapshot":snapshot, "key":"ui.theme", "value":theme,
+    }})
+}
+
+fn theme(config: &Value) -> &str {
+    config["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == "ui.theme")
+        .unwrap()["value"]
+        .as_str()
+        .unwrap()
+        .trim()
+}
+
+#[test]
+fn attached_web_uses_host_settings_and_keeps_native_host_alive() {
+    let fixture = Fixture::new();
+    let mut daemon = fixture.daemon(Some("manage_settings,private_details"));
+    let info = fixture.ready(&mut daemon);
+    let mut web = fixture.web();
+    let browser = web.browser();
+    let snapshot = browser.snapshot();
+    assert_eq!(snapshot["attached"], true);
+    assert_eq!(snapshot["service_id"], info["service_id"]);
+    assert_eq!(snapshot["runtime"]["models"], json!([]));
+    assert_eq!(snapshot["capabilities"]["settings"], true);
+    assert_eq!(snapshot["capabilities"]["invoke"], false);
+    assert_eq!(browser.request("/ui/", None, false, "").status, 200);
+    for route in [
+        "/zg/control/snapshot",
+        "/zg/control/config/@active",
+        "/zg/events",
+    ] {
+        assert_eq!(browser.request(route, None, false, "").status, 401);
+        assert_eq!(
+            browser
+                .request(route, None, true, "http://127.0.0.1:1")
+                .status,
+            403
+        );
+    }
+    let config = browser.config();
+    assert_eq!(theme(&config), "light");
+    assert_eq!(config["active"], true);
+    assert_eq!(config["removable"], false);
+    assert_eq!(config["snapshot"].as_str().unwrap().len(), 32);
+    let edit = set(&config["snapshot"], "dark");
+    assert_eq!(
+        browser
+            .request(
+                "/zg/control/actions",
+                Some(&edit),
+                false,
+                &format!("http://{}", browser.address),
+            )
+            .status,
+        401
+    );
+    assert_eq!(
+        browser
+            .request(
+                "/zg/control/actions",
+                Some(&edit),
+                true,
+                "http://127.0.0.1:1",
+            )
+            .status,
+        403
+    );
+    browser.lose_receipt(&edit);
+    let deadline = Instant::now() + LIMIT;
+    let completed = loop {
+        let snapshot = browser.snapshot();
+        if let Some(id) = snapshot["web_action"].as_str() {
+            break browser.terminal(id);
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(completed["state"], "completed", "{completed}");
+    let written = std::fs::read_to_string(&fixture.config).unwrap();
+    assert!(written.contains(PRIVATE));
+    assert_eq!(
+        serde_yaml::from_str::<serde_yaml::Value>(&written).unwrap()["ui"]["theme"].as_str(),
+        Some("dark")
+    );
+    assert_eq!(theme(&browser.config()), "dark");
+    let stale = browser.post(&edit);
+    if stale.status == 202 {
+        let result = browser.terminal(stale.json()["id"].as_str().unwrap());
+        assert_eq!(result["state"], "failed", "{result}");
+    } else {
+        assert_eq!(stale.status, 409);
+    }
+    assert_eq!(theme(&browser.config()), "dark");
+    for action in [
+        json!({"command":"create","name":"client-profile"}),
+        json!({"command":"validate","snapshot":config["snapshot"]}),
+        json!({"command":"replace","snapshot":config["snapshot"],"yaml":zerogravity::configuration::INITIAL}),
+    ] {
+        assert_eq!(
+            browser
+                .post(&json!({"kind":"settings","action":action}))
+                .status,
+            403
+        );
+    }
+    fixture.local_untouched();
+    web.signal();
+    assert_eq!(
+        native(&fixture.endpoint).unwrap().json()["service_id"],
+        info["service_id"]
+    );
+    assert!(daemon.child.try_wait().unwrap().is_none());
+    fixture.local_untouched();
+    daemon.signal();
+    assert!(!fixture.endpoint.exists());
+}
+
+#[test]
+fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
+    for grants in [None, Some("manage_settings"), Some("private_details")] {
+        let fixture = Fixture::new();
+        let mut daemon = fixture.daemon(grants);
+        let info = fixture.ready(&mut daemon);
+        let mut web = fixture.web();
+        let browser = web.browser();
+        let snapshot = browser.snapshot();
+        assert_eq!(snapshot["service_id"], info["service_id"]);
+        for capability in [
+            "settings",
+            "invoke",
+            "unload",
+            "load",
+            "profiles",
+            "devices",
+            "model_inventory",
+        ] {
+            assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
+        }
+        assert_eq!(browser.get("/zg/control/config/@active").status, 403);
+        assert_eq!(
+            browser.post(&set(&json!("0".repeat(32)), "dark")).status,
+            403
+        );
+        assert!(
+            std::fs::read_to_string(&fixture.config)
+                .unwrap()
+                .contains("theme: light")
+        );
+        fixture.local_untouched();
+        daemon.signal();
+        let mut replacement = fixture.daemon(Some("manage_settings,private_details"));
+        let replacement_info = fixture.ready(&mut replacement);
+        assert_ne!(replacement_info["service_id"], info["service_id"]);
+        assert_eq!(browser.get("/zg/control/snapshot").status, 503);
+        assert_ne!(browser.get("/zg/control/config/@active").status, 200);
+        fixture.local_untouched();
+        web.signal();
+        assert_eq!(
+            native(&fixture.endpoint).unwrap().json()["service_id"],
+            replacement_info["service_id"]
+        );
+        replacement.signal();
+        assert!(!fixture.endpoint.exists());
+    }
+}
+
+#[test]
+fn attachment_errors_never_create_local_service_or_replace_foreign_socket() {
+    let fixture = Fixture::new();
+    let mut absent = fixture.web();
+    assert!(!absent.wait().success());
+    assert!(absent.output.try_iter().next().is_none());
+    assert!(!fixture.endpoint.exists());
+    fixture.local_untouched();
+
+    let mut daemon = fixture.daemon(None);
+    let info = fixture.ready(&mut daemon);
+    daemon.signal();
+    for (status, mut value, expected) in [
+        (200, info.clone(), "unsupported_native_version"),
+        (200, info, "native_grant_context_unavailable"),
+        (
+            503,
+            json!({"result":null,"error":{"status":503,"code":"starting","message":"starting"}}),
+            "starting",
+        ),
+    ] {
+        if expected == "unsupported_native_version" {
+            value["version"] = 2.into();
+        } else if expected == "native_grant_context_unavailable" {
+            value["grant_context"] = false.into();
+        }
+        let listener = UnixListener::bind(&fixture.endpoint).unwrap();
+        std::fs::set_permissions(&fixture.endpoint, Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let inode = std::fs::metadata(&fixture.endpoint).unwrap().ino();
+        let reply = thread::spawn(move || {
+            let deadline = Instant::now() + LIMIT;
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(error) => panic!("foreign native listener: {error}"),
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "native discovery never connected"
+                );
+                thread::sleep(Duration::from_millis(5));
+            };
+            stream.set_read_timeout(Some(LIMIT)).unwrap();
+            stream.set_write_timeout(Some(LIMIT)).unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.extend(byte);
+                assert!(head.len() < 8192);
+            }
+            assert!(head.starts_with(b"GET /zg/v1/info HTTP/1.1\r\n"));
+            let body = serde_json::to_vec(&value).unwrap();
+            write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+            listener
+        });
+        let mut web = fixture.web();
+        assert!(!web.wait().success());
+        assert!(web.errors().contains(expected), "{}", web.errors());
+        assert!(web.output.try_iter().next().is_none());
+        let listener = reply.join().unwrap();
+        assert_eq!(std::fs::metadata(&fixture.endpoint).unwrap().ino(), inode);
+        let probe = UnixStream::connect(&fixture.endpoint).unwrap();
+        assert!(listener.accept().is_ok(), "foreign listener was retired");
+        drop(probe);
+        fixture.local_untouched();
+        drop(listener);
+        std::fs::remove_file(&fixture.endpoint).unwrap();
+    }
+    let listener = UnixListener::bind(&fixture.endpoint).unwrap();
+    std::fs::set_permissions(&fixture.endpoint, Permissions::from_mode(0o666)).unwrap();
+    let inode = std::fs::metadata(&fixture.endpoint).unwrap().ino();
+    let mut unsafe_peer = fixture.web();
+    assert!(!unsafe_peer.wait().success());
+    assert!(
+        unsafe_peer.errors().contains("unsafe_endpoint_socket"),
+        "{}",
+        unsafe_peer.errors()
+    );
+    assert!(unsafe_peer.output.try_iter().next().is_none());
+    assert_eq!(std::fs::metadata(&fixture.endpoint).unwrap().ino(), inode);
+    fixture.local_untouched();
+    drop(listener);
+}
+
+#[cfg(all(
+    feature = "cpu",
+    feature = "text",
+    feature = "cache",
+    feature = "model-qwen35"
+))]
+#[test]
+#[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
+fn learned_attached_web_preserves_original_registration_output_and_retirement() {
+    use zerogravity::{
+        Service,
+        client::adapter::Grants,
+        models::ModelLoadRequest,
+        native::{Endpoint, Server},
+        runtime::TextConfig,
+    };
+
+    const INFERENCE: Duration = Duration::from_secs(180);
+    const PROMPT: &str = "Continue: 1, 2, 3,";
+    let source = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../target/models/qwen35-0.8b/model.gguf"
+    ));
+    assert!(
+        source.is_file(),
+        "existing authorized Qwen 0.8B GGUF required"
+    );
+    let source_path = std::fs::canonicalize(&source).unwrap();
+    let reactor = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    reactor.block_on(async {
+        let fixture = std::sync::Arc::new(Fixture::new());
+        let service = Service::embedded().await.unwrap();
+        let client = service.client();
+        let model = tokio::time::timeout(
+            INFERENCE,
+            client.load(ModelLoadRequest::CpuText {
+                declared: vec![("foreground".into(), source)],
+                config: TextConfig {
+                    max_context: 64,
+                    max_output: 2,
+                    host_mib: 8192,
+                    ..Default::default()
+                },
+            }),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let reference = model.reference();
+        let expected = tokio::time::timeout(INFERENCE, model.run(PROMPT).chat(false).max_tokens(2))
+            .await
+            .unwrap()
+            .unwrap();
+        let original = model.inspect().unwrap();
+        let before_completed = original.performance.completed_requests;
+        let before_output = original.performance.output_tokens;
+        drop(original);
+        let endpoint = Endpoint::new(fixture.endpoint.clone()).unwrap();
+        let host = tokio::time::timeout(
+            LIMIT,
+            Server::from_adapter(client.restricted(Grants {
+                observe: true,
+                run: true,
+                manage_models: true,
+                private_details: true,
+                ..Default::default()
+            }))
+            .serve(endpoint),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let test_fixture = std::sync::Arc::clone(&fixture);
+        let test_client = client.clone();
+        // Blocking HTTP/process supervision leaves the single native reactor live.
+        let exercise = tokio::task::spawn_blocking(move || {
+            let mut web = test_fixture.web();
+            let browser = web.browser();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["attached"], true);
+            assert_eq!(snapshot["service_id"], reference.service_id().to_string());
+            assert_eq!(snapshot["capabilities"]["invoke"], true);
+            assert_eq!(snapshot["capabilities"]["unload"], true);
+            assert_eq!(snapshot["capabilities"]["settings"], false);
+            assert_eq!(snapshot["runtime"]["status"]["loaded_models"], 1);
+            assert_eq!(snapshot["runtime"]["status"]["loaded_owners"], 1);
+            assert_eq!(snapshot["runtime"]["scheduler"]["context"], 64);
+            assert_eq!(snapshot["runtime"]["scheduler"]["output"], 2);
+            let owners = snapshot["runtime"]["models"].as_array().unwrap();
+            assert_eq!(owners.len(), 1);
+            assert_eq!(
+                owners[0]["registration_id"],
+                reference.registration_id.to_string()
+            );
+            assert_eq!(owners[0]["aliases"], json!([reference.alias]));
+            assert_eq!(owners[0]["lifecycle"], "ready");
+            assert_eq!(
+                owners[0]["performance"]["completed_requests"],
+                before_completed
+            );
+            assert!(owners[0]["capabilities"]["vocabulary"].as_u64().unwrap() > 0);
+            for private in [
+                source_path.to_str().unwrap(),
+                test_fixture.config.to_str().unwrap(),
+                "source_identity",
+                PRIVATE,
+            ] {
+                assert!(
+                    !snapshot.to_string().contains(private),
+                    "private native metadata exposed"
+                );
+            }
+            let invoke = json!({
+                "kind":"invoke", "alias":reference.alias,
+                "registration_id":reference.registration_id.to_string(),
+                "prompt":PROMPT, "chat":false,
+            });
+            let mut stale = invoke.clone();
+            stale["registration_id"] = json!(reference.registration_id.wrapping_add(1).to_string());
+            let receipt = browser.post(&stale);
+            assert_eq!(receipt.status, 202);
+            let refused = browser.terminal(receipt.json()["id"].as_str().unwrap());
+            assert_eq!(refused["state"], "failed", "{refused}");
+            assert!(test_client.model(reference.clone()).is_ok());
+            assert_eq!(
+                browser.snapshot()["runtime"]["models"][0]["performance"]["completed_requests"],
+                before_completed
+            );
+
+            let receipt = browser.post(&invoke);
+            assert_eq!(receipt.status, 202);
+            let completed =
+                browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE);
+            assert_eq!(completed["state"], "completed", "{completed}");
+            let response = &completed["response"];
+            assert_eq!(response["owner"]["alias"], reference.alias);
+            assert_eq!(
+                response["owner"]["registration_id"],
+                reference.registration_id.to_string()
+            );
+            assert_eq!(response["text"], expected.text());
+            assert_eq!(response["clipped"], false);
+            assert_eq!(
+                response["usage"]["prompt_tokens"],
+                expected.usage().prompt_tokens
+            );
+            assert_eq!(
+                response["usage"]["completion_tokens"],
+                expected.usage().completion_tokens
+            );
+            assert_eq!(response["usage"]["finish_reason"], expected.finish_reason);
+            let observed = browser.snapshot();
+            let performance = &observed["runtime"]["models"][0]["performance"];
+            assert_eq!(performance["completed_requests"], before_completed + 1);
+            assert_eq!(
+                performance["output_tokens"],
+                before_output + expected.usage().completion_tokens as u64
+            );
+            assert_eq!(
+                performance["last_completed"]["output_tokens"],
+                expected.usage().completion_tokens
+            );
+            assert_eq!(observed["runtime"]["scheduler"]["active"], 0);
+
+            web.signal();
+            assert!(test_client.model(reference.clone()).is_ok());
+            assert_eq!(
+                native(&test_fixture.endpoint).unwrap().json()["service_id"],
+                reference.service_id().to_string()
+            );
+            test_fixture.local_untouched();
+
+            let mut reattached = test_fixture.web();
+            let browser = reattached.browser();
+            assert_eq!(
+                browser.snapshot()["runtime"]["models"][0]["registration_id"],
+                reference.registration_id.to_string()
+            );
+            let receipt = browser.post(&json!({
+                "kind":"unload", "alias":reference.alias,
+                "registration_id":reference.registration_id.to_string(), "confirm":true,
+            }));
+            assert_eq!(receipt.status, 202);
+            let retired =
+                browser.terminal_with_limit(receipt.json()["id"].as_str().unwrap(), INFERENCE);
+            assert_eq!(retired["state"], "completed", "{retired}");
+            assert!(test_client.model(reference.clone()).is_err());
+            assert_eq!(browser.snapshot()["runtime"]["models"], json!([]));
+            reattached.signal();
+            assert_eq!(
+                native(&test_fixture.endpoint).unwrap().json()["service_id"],
+                reference.service_id().to_string()
+            );
+            test_fixture.local_untouched();
+        })
+        .await;
+        let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
+        drop(model);
+        drop(client);
+        let service_cleanup = tokio::time::timeout(INFERENCE, service.shutdown()).await;
+        assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
+        assert!(!fixture.endpoint.exists());
+        assert!(
+            service_cleanup.unwrap().is_ok(),
+            "original Service cleanup failed"
+        );
+        exercise.unwrap();
+    });
+}

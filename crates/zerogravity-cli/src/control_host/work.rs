@@ -38,19 +38,46 @@ impl Owner {
 #[derive(Clone)]
 pub(super) struct Cancellation(Arc<CancellationState>);
 struct CancellationState {
-    client: Client,
+    client: Option<Client>,
     flag: Arc<AtomicBool>,
+    detached: AtomicBool,
     operation: Mutex<Option<zerogravity::client::OperationId>>,
     worker: Mutex<Option<std::thread::Thread>>,
 }
 impl Cancellation {
     pub fn new(client: Client) -> Self {
         Self(Arc::new(CancellationState {
-            client,
+            client: Some(client),
             flag: Arc::new(AtomicBool::new(false)),
+            detached: AtomicBool::new(false),
             operation: Mutex::new(None),
             worker: Mutex::new(None),
         }))
+    }
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    pub fn attached() -> Self {
+        Self(Arc::new(CancellationState {
+            client: None,
+            flag: Arc::new(AtomicBool::new(false)),
+            detached: AtomicBool::new(false),
+            operation: Mutex::new(None),
+            worker: Mutex::new(None),
+        }))
+    }
+    pub(super) fn retire(&self) {
+        if self.0.client.is_some() {
+            self.request();
+        } else {
+            self.0.detached.store(true, Ordering::Release);
+        }
+    }
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    pub(super) fn detached(&self) -> bool {
+        self.0.detached.load(Ordering::Acquire)
+    }
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    pub(super) fn observer_stop(&self) -> &AtomicBool {
+        &self.0.detached
     }
     pub fn flag(&self) -> &Arc<AtomicBool> {
         &self.0.flag
@@ -63,8 +90,9 @@ impl Cancellation {
             .operation
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            && let Some(client) = &self.0.client
         {
-            let _ = self.0.client.operations().cancel(id);
+            let _ = client.operations().cancel(id);
         }
         if let Some(worker) = &*self
             .0
@@ -119,6 +147,12 @@ pub(crate) enum Request {
     Start(String),
     Stop(u64),
     Settings(settings::Action),
+    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    AttachedSettings {
+        observed: zerogravity::client::OperationId,
+        key: String,
+        value: Option<String>,
+    },
     Inspect(String),
     Browse {
         source: String,
@@ -165,6 +199,8 @@ impl Request {
             Self::Start(_) => "Start listener",
             Self::Stop(_) => "Stop listener",
             Self::Settings(action) => action.title(),
+            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            Self::AttachedSettings { .. } => "Update host configuration",
             Self::Inspect(_) => "Inspect snapshot",
             Self::Browse { .. } => "Browse source",
             Self::Repository { .. } => "Inspect repository",
@@ -206,12 +242,12 @@ pub(crate) struct Response {
 #[cfg(feature = "web")]
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct Usage {
-    prompt_tokens: usize,
-    completion_tokens: usize,
-    finish_reason: &'static str,
+    pub(super) prompt_tokens: usize,
+    pub(super) completion_tokens: usize,
+    pub(super) finish_reason: String,
 }
 impl Response {
-    fn append(&mut self, text: &str) {
+    pub(super) fn append(&mut self, text: &str) {
         let limit = text
             .len()
             .min(MAX_DISPLAY_BYTES.saturating_sub(self.text.len()));
@@ -223,7 +259,7 @@ impl Response {
         self.clipped |= end != text.len();
         self.revision = self.revision.wrapping_add(1);
     }
-    fn done(&mut self, text: &str) {
+    pub(super) fn done(&mut self, text: &str) {
         self.text.clear();
         self.clipped = false;
         self.append(text);
@@ -638,6 +674,11 @@ fn execute(
                 .into())
             }
         }
+        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        Request::AttachedSettings { .. } => Err(Error::Unsupported(
+            "Attached configuration requires its original host".into(),
+        )
+        .into()),
         Request::Invoke { owner, prompt } => {
             progress::stage(progress, Stage::Generating);
             invoke(client, owner, prompt, cancellation, output)
@@ -941,7 +982,7 @@ fn invoke(
                     response.usage = Some(Usage {
                         prompt_tokens: usage.prompt_tokens,
                         completion_tokens: usage.completion_tokens,
-                        finish_reason: result.finish_reason,
+                        finish_reason: result.finish_reason.into(),
                     });
                 }
                 return Ok(format!(

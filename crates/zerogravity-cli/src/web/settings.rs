@@ -211,6 +211,97 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
     )
 }
 
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) struct AttachedObserved {
+    token: String,
+    observed: zerogravity::client::OperationId,
+    contents: String,
+    exists: bool,
+    node: Yaml,
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) fn observe_attached(
+    shared: &Shared,
+    control: &crate::control_host::attached::Attached,
+) -> Result<Value> {
+    use zerogravity::client::adapter::{ManagementCommand, ManagementOutcome};
+    let grants = control.client.grants();
+    if !grants.manage_settings || !grants.private_details {
+        return Err(Error::Unsupported(
+            "Host settings are unavailable to this connection".into(),
+        ));
+    }
+    let (id, outcome) = control
+        .block_on(async {
+            let id = control.management(ManagementCommand::ReadSettings).await?;
+            let outcome = control.outcome(id, None, Some(&shared.stop)).await?;
+            Ok::<_, zerogravity::runtime::text::ServiceError>((id, outcome))
+        })
+        .map_err(zerogravity::runtime::text::ServiceError::into_core)?;
+    let Some(ManagementOutcome::Settings {
+        exists,
+        contents: Some(contents),
+    }) = outcome
+    else {
+        return Err(Error::State(
+            "Original settings contents are unavailable".into(),
+        ));
+    };
+    // Diagnostic name only: these pure parsers never read the browser host filesystem.
+    let diagnostic = std::path::Path::new("/native-host/config.yaml");
+    let node = zerogravity::configuration::document_value(diagnostic, contents.as_bytes())?;
+    let effective = zerogravity::configuration::explain(diagnostic, contents.as_bytes())?;
+    let rows = effective.into_iter().map(|(key, setting)| {
+        let explicit = lookup(&node, &key);
+        let value = explicit.unwrap_or(&setting.value);
+        let allowed = editable(&key) && safe_value(&key, value);
+        json!({"key":key,"value":allowed.then(|| encode(value).ok()).flatten(),
+            "explicit":explicit.is_some(),"editable":allowed,
+            "origin":if explicit.is_some() {"document"} else if setting.origin == "unset" {"unset"} else {"built-in"},
+            "help":"Host configuration; existing native validation applies."})
+    }).collect::<Vec<_>>();
+    let mut retained = shared
+        .attached_config
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let changed = retained
+        .as_ref()
+        .is_none_or(|previous| previous.contents != contents || previous.exists != exists);
+    let mut presentation = shared.selection.snapshot();
+    presentation.ui.theme = lookup(&node, "ui.theme")
+        .and_then(Yaml::as_str)
+        .and_then(zerogravity::configuration::ThemeMode::parse);
+    presentation.chat = lookup(&node, "run.task.raw").and_then(Yaml::as_bool) != Some(true);
+    let token = if let Some(previous) = retained
+        .as_ref()
+        .filter(|previous| previous.contents == contents && previous.exists == exists)
+    {
+        previous.token.clone()
+    } else {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| Error::State("configuration observation identity".into()))?;
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    };
+    *retained = Some(AttachedObserved {
+        token: token.clone(),
+        observed: id,
+        contents,
+        exists,
+        node,
+    });
+    drop(retained);
+    if changed {
+        shared.selection.update(presentation);
+        shared.selection.configuration_changed();
+    }
+    Ok(
+        json!({"snapshot":token,"profile":null,"active":true,"exists":exists,"removable":false,
+        "valid":true,"raw":null,"rows":rows,"warning":null,"attached":true}),
+    )
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Input {
@@ -247,6 +338,60 @@ pub(super) enum Input {
     },
 }
 impl Input {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub(super) fn attached_action(
+        self,
+        shared: &Shared,
+        control: &crate::control_host::attached::Attached,
+    ) -> std::result::Result<crate::control_host::work::Request, &'static str> {
+        let grants = control.client.grants();
+        if !grants.manage_settings || !grants.private_details {
+            return Err("403 Forbidden");
+        }
+        let (snapshot, key, value) = match self {
+            Self::Set {
+                snapshot,
+                key,
+                value,
+            } => (snapshot, key, Some(value)),
+            Self::Unset {
+                snapshot,
+                key,
+                confirm: true,
+            } => (snapshot, key, None),
+            _ => return Err("403 Forbidden"),
+        };
+        let retained = shared
+            .attached_config
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = retained
+            .as_ref()
+            .filter(|file| file.token == snapshot)
+            .ok_or("409 Conflict")?;
+        if !editable(&key) || lookup(&file.node, &key).is_some_and(|value| !safe_value(&key, value))
+        {
+            return Err("403 Forbidden");
+        }
+        let value = match value {
+            Some(value) => {
+                if value.len() > 8192 {
+                    return Err("400 Bad Request");
+                }
+                let node: Yaml = serde_yaml::from_str(&value).map_err(|_| "400 Bad Request")?;
+                if !safe_value(&key, &node) {
+                    return Err("403 Forbidden");
+                }
+                Some(encode(&node).map_err(|_| "400 Bad Request")?)
+            }
+            None => None,
+        };
+        Ok(crate::control_host::work::Request::AttachedSettings {
+            observed: file.observed,
+            key,
+            value,
+        })
+    }
     pub(super) fn action(self, shared: &Shared) -> std::result::Result<Action, &'static str> {
         let bad = "400 Bad Request";
         let observed = |token: &str| {

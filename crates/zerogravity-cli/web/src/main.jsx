@@ -41,7 +41,7 @@ function Serve(props) {
   const serving = () => props.value.serving;
   return <section class="panel">
     <div class="panel-title"><h2>OpenAI-compatible API</h2><State text={serving().state} good={serving().state === "listening"}/></div>
-    <Show when={serving().address} fallback={<p class="subtle">{serving().state === "unavailable" ? "Inference serving is not compiled into this binary." : "No listening endpoint is reported."}</p>}>
+    <Show when={serving().address} fallback={<p class="subtle">{serving().state === "unavailable" ? (props.value.attached ? "Inference serving is unavailable on the attached Service." : "Inference serving is not compiled into this binary.") : "No listening endpoint is reported."}</p>}>
       <div class="endpoint">http://{serving().address}/v1</div>
       <Facts items={[["Listener generation", serving().generation], ["Accepted requests", count(serving().accepted_requests)], ["Connections", count(serving().active_connections)]]}/>
     </Show>
@@ -80,17 +80,17 @@ function Home(props) {
   const scheduler = () => props.value.runtime.scheduler;
   return <>
     <div class="stats">
-      <Stat label="Runtime" value={human(status().phase)} detail={status().failed ? "Owner reports failure" : "Local process"}/>
+      <Stat label="Runtime" value={human(status().phase)} detail={status().failed ? "Owner reports failure" : props.value.attached ? "Attached Service" : "Local process"}/>
       <Stat label="Model owners" value={count(status().loaded_owners)} detail={count(status().loaded_models) + " registered aliases"}/>
       <Stat label="Active / queued" value={scheduler() ? count(scheduler().active) + " / " + count(scheduler().queued) : "—"} detail={scheduler() ? "Admitted scheduler" : "No scheduler installed"}/>
       <Stat label="Generated tokens" value={count(scheduler()?.output_tokens)} detail="Observed runtime counter"/>
     </div>
     <QuickRun value={props.value} work={props.work} selection={props.selection} select={props.select}/>
     <ActionPanel value={props.value} work={props.work}/>
-    <div class="overview"><Serve value={props.value}/><Download value={props.value}/></div>
+    <div class="overview"><Serve value={props.value}/><Show when={!props.value.attached}><Download value={props.value}/></Show></div>
     <section class="panel">
       <div class="panel-title"><h2>Registered models</h2><button class="quiet" onClick={() => props.navigate("Running")}>Inspect</button></div>
-      <Show when={props.value.runtime.models.length} fallback={<p class="subtle">No registered model owners. Load a model above.</p>}>
+      <Show when={props.value.runtime.models.length} fallback={<p class="subtle">No registered model owners on this Service.</p>}>
         <For each={props.value.runtime.models}>{model => <div class="model-line"><span>{model.aliases.join(", ")}</span><State text={model.lifecycle} good={model.lifecycle === "ready"}/></div>}</For>
       </Show>
     </section>
@@ -102,7 +102,7 @@ function Running(props) {
   createEffect(() => {
     if (!chosen()) props.select(models()[0]?.registration_id ?? "");
   });
-  return <Show when={models().length} fallback={<Empty title="No model owners">The runtime has not registered a model. Use Home to load or run a cached source.</Empty>}>
+  return <Show when={models().length} fallback={<Empty title="No model owners">The Service has not registered a model. Attached views use models loaded by the original host.</Empty>}>
     <div class="split running-split">
       <section class="panel entries"><h2>Owners</h2><For each={models()}>{model =>
         <button classList={{ row: true, selected: model.registration_id === props.selection() }} onClick={() => props.select(model.registration_id)}>
@@ -112,7 +112,7 @@ function Running(props) {
       <Show when={chosen()}>{model => <section class="panel">
         <h2>{modelName(model())}</h2>
         <Performance model={model()} bytes={bytes}/>
-        <OwnerActions model={model()} chat={props.value.configuration.chat} work={props.work}/>
+        <OwnerActions model={model()} chat={props.value.configuration.chat} capabilities={props.value.capabilities} work={props.work}/>
       </section>}</Show>
     </div>
   </Show>;
@@ -120,7 +120,7 @@ function Running(props) {
 function Palette(props) {
   const [query, setQuery] = createSignal("");
   const [cursor, setCursor] = createSignal(0);
-  const matches = createMemo(() => views.filter(([name, description]) => (name + " " + description).toLowerCase().includes(query().toLowerCase())));
+  const matches = createMemo(() => (props.views ?? views).filter(([name, description]) => (name + " " + description).toLowerCase().includes(query().toLowerCase())));
   let input;
   queueMicrotask(() => input?.focus());
   const choose = name => { props.navigate(name); props.close(); };
@@ -186,23 +186,26 @@ function App() {
     window.removeEventListener("hashchange", newLaunch);
   });
   const observation = control.value;
+  const availableViews = createMemo(() => views.filter(([name]) => !observation()?.attached ||
+    ["Home","Running","Logs"].includes(name) || (name === "Config" && observation()?.capabilities.settings)));
+  createEffect(() => { if (!availableViews().some(([name]) => name === view())) setView("Home"); });
   const mode = () => previewTheme() ?? observation()?.configuration.theme ?? "auto";
   const light = () => mode() === "light" || (mode() === "auto" && systemLight());
   return <div classList={{ shell: true, light: light() }}>
     <header>
       <button class="brand" onClick={() => navigate("Home")}><span class="mark">Z</span>ZeroGravity</button>
       <button class="nav-toggle" onClick={() => setNav(!nav())} aria-expanded={nav()} aria-label="Toggle navigation">☰</button>
-      <div class="header-context"><span class="subtle">Local control</span><Show when={observation()}>{row => <span class="profile">{row().configuration.profile ?? "Portable config"}{row().configuration.offline ? " · offline" : ""}</span>}</Show></div>
-      <div class="header-actions"><button class="quiet" onClick={openPalette} aria-label="Open command palette">⌕ <span>Go to</span></button><button class="quiet theme-control" onClick={openAppearance} disabled={!observation()} aria-label="Appearance settings" title="Open appearance settings"><span>Theme: {mode() === "auto" ? "Auto" : mode() === "light" ? "Light" : "Dark"}</span></button><State text={control.status()} good={control.status() === "connected"}/></div>
+      <div class="header-context"><span class="subtle">Local control</span><Show when={observation()}>{row => <span class="profile">{row().configuration.profile ?? (row().attached ? "Host configuration" : "Portable config")}{row().configuration.offline ? " · offline" : ""}</span>}</Show></div>
+      <div class="header-actions"><button class="quiet" onClick={openPalette} aria-label="Open command palette">⌕ <span>Go to</span></button><button class="quiet theme-control" onClick={openAppearance} disabled={!observation() || (observation().attached && !observation().capabilities.settings)} aria-label="Appearance settings" title="Open appearance settings"><span>Theme: {mode() === "auto" ? "Auto" : mode() === "light" ? "Light" : "Dark"}</span></button><State text={control.status()} good={control.status() === "connected"}/></div>
     </header>
     <aside classList={{ rail: true, "nav-open": nav() }} aria-label="Workspace navigation">
       <div class="eyebrow rail-heading">Workspace</div>
-      <nav><For each={views}>{([name, description, glyph]) =>
+      <nav><For each={availableViews()}>{([name, description, glyph]) =>
         <button title={name} aria-current={view() === name ? "page" : undefined} classList={{ selected: view() === name }} onClick={() => navigate(name)}>
           <span class="glyph" aria-hidden="true">{glyph}</span><span class="nav-label">{name}<small>{description}</small></span>
         </button>
       }</For></nav>
-      <div class="rail-bottom"><span class="dot"/> Same-process runtime</div>
+      <div class="rail-bottom"><span class="dot"/> {observation()?.attached ? "Attached Service" : "Same-process runtime"}</div>
     </aside>
     <main>
       <div class="workspace-title"><div><div class="eyebrow">ZeroGravity / {view()}</div><h1>{view()}</h1></div><button class="quiet" onClick={() => { control.refresh(); control.refreshInventory(); }} disabled={!key()}>Refresh</button></div>
@@ -223,14 +226,14 @@ function App() {
             <Match when={view() === "Config"}><Config inventory={inventory} work={work} target={configTarget[0]} open={openConfig} appearanceRequest={appearanceRequest} clearAppearance={()=>setAppearanceRequest(false)} previewTheme={setPreviewTheme}/></Match>
             <Match when={view() === "Models"}><Models value={row()} inventory={inventory} work={work} navigate={navigate}/></Match>
             <Match when={view() === "Devices"}><Devices value={row()} inventory={inventory} work={work} source={deviceSource}/></Match>
-            <Match when={view() === "Logs"}><Logs inventory={inventory}/></Match>
+            <Match when={view() === "Logs"}><Logs inventory={inventory} attached={row().attached}/></Match>
           </Switch>
           <Show when={["Running","Serve","Models","Downloads","Devices","Profiles","Config"].includes(view())}><ActionPanel value={row()} work={work}/></Show></>
         }</Show>
       </Show>
     </main>
     <footer><span>Explicit local actions · no implicit acquisition</span><a class="license" href="/ui/licenses.txt" target="_blank" rel="noopener noreferrer">Licenses</a><span class="footer-detail">Events: {control.eventStatus()} · {control.updated() ? control.updated().toLocaleTimeString() : "No observation"}</span><Show when={key()}><button class="quiet" onClick={lock}>Lock</button></Show></footer>
-    <Show when={palette()}><Palette navigate={navigate} close={closePalette}/></Show>
+    <Show when={palette()}><Palette views={availableViews()} navigate={navigate} close={closePalette}/></Show>
   </div>;
 }
 render(() => <App/>, document.getElementById("root"));

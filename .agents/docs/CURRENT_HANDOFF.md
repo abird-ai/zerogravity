@@ -75,10 +75,22 @@ text and the complete native terminal. Fixed output grants, shared bounded IO an
 cancellation on owner loss preserve the original foreground stream contract; no
 run store or retained operation is added. Reconnect never resubmits a lost run.
 
-Next PS-M unit: actual TUI/Web attachment and its remaining native data needs.
-Borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
-cancellation, artifact transport and broader unlike-feature result DTOs remain open. M1 extensions and broader resource invalidations retain their actual
-consumers.
+Explicit `zerogravity web --connect PATH` now uses the same authenticated owned
+control client and the existing Web/action presentation. Live model status,
+performance and scheduler limits project the original owners; invocation retains
+the original foreground receipt, unload targets the exact registration, and
+allowlisted settings use the host's retained observation and fixed document.
+One process reactor drives transport for the existing synchronous workers.
+Browser authentication remains independent and native grants control availability.
+UI exit drops its foreground request and joins its observers while accepted
+management work and the foreign Service remain owned by the host.
+
+Next PS-M unit: broader TUI/Web attachment and native data parity, including
+configured load/route selection, cold inventories, profile/listener/acquisition
+controls and serialized UI attach-or-embed. Borrowed
+`Client::connect`/ModelHandle parity, collected `.start()`/drainable cancellation,
+artifact transport and broader unlike-feature result DTOs remain open. M1 extensions
+and broader resource invalidations retain their actual consumers.
 Ready ROCm, CUDA and memory/capability lanes keep their existing owners.
 The current source, owning TODO and full implementation plan govern.
 

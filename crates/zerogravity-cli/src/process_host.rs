@@ -47,6 +47,57 @@ pub(crate) fn run(
     }
 }
 
+/// Drive one native reactor while the existing synchronous Web host and action
+/// workers borrow its handle. Attachment never creates or retires a Service.
+#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+pub(crate) fn web_connect(
+    path: &str,
+    address: std::net::SocketAddr,
+    stop: crate::control_host::Stop,
+) -> zerogravity::Result<()> {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    {
+        use zerogravity::{Error, client::ControlClient, native::Endpoint};
+        let endpoint = Endpoint::new(path).map_err(|e| Error::State(e.to_string()))?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async move {
+            // The original signal owner is installed before authentication and
+            // transferred into the Web loop; no startup signal gap exists.
+            let control = tokio::select! {
+                biased;
+                () = async {
+                    loop {
+                        if stop.requested() {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                } => return Ok(()),
+                result = ControlClient::connect(&endpoint) =>
+                    result.map_err(|e| Error::State(e.to_string()))?,
+            };
+            if stop.requested() {
+                return Ok(());
+            }
+            let handle = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || {
+                crate::web::run_control(control, address, handle, stop)
+            })
+            .await
+            .map_err(|e| Error::State(format!("attached Web host failed: {e}")))?
+        })
+    }
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    {
+        let _ = (path, address, stop);
+        Err(zerogravity::Error::Unsupported(
+            "Web attachment requires Linux and the native feature".into(),
+        ))
+    }
+}
+
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod host {
     use std::{

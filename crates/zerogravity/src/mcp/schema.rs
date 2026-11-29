@@ -153,6 +153,7 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         }
         "saved_mapping_recipe" => caps.recipe_store.is_some() && domain(DefinitionDomain::Mapping),
         "listener" => caps.listener_inspection,
+        "control_snapshot" => caps.control_snapshot,
         _ => true,
     }
 }
