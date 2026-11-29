@@ -78,6 +78,7 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
             "source_inventory":capabilities.is_some_and(|caps| caps.source_inventory),
             "browse_sources":control.source_browse_available(false),
             "source_management":control.source_management_available(),
+            "source_repository":control.repository_available(),
             "source_browse_online":control.source_browse_available(true)},
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},
         "execution_default":"Host policy",

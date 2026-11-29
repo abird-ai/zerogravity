@@ -24,6 +24,10 @@ const LIMIT: Duration = Duration::from_secs(10);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
 const PRIVATE: &str = "PRIVATE_HOST_PROMPT_NOT_IN_BROWSER";
 
+#[cfg(feature = "acquisition")]
+#[path = "support/web_repository.rs"]
+mod repository;
+
 struct Fixture {
     root: PathBuf,
     host: PathBuf,
@@ -554,6 +558,7 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             "profiles",
             "source_management",
             "source_browse_online",
+            "source_repository",
         ] {
             assert_eq!(snapshot["capabilities"][capability], false, "{capability}");
         }
@@ -577,6 +582,7 @@ fn attached_web_respects_grants_and_does_not_adopt_restarted_service() {
             json!({"kind":"removal_preview","digest":"a".repeat(64)}),
             json!({"kind":"remove","digest":"a".repeat(64),"confirm":true}),
             json!({"kind":"read_sources"}),
+            json!({"kind":"repository","locator":"hf:fixture/model"}),
             json!({"kind":"replace_sources","observed":"00000000000000010000000000000001","entries":[]}),
         ] {
             assert_eq!(browser.post(&request).status, 403);

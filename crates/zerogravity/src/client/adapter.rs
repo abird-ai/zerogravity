@@ -935,6 +935,8 @@ impl AdapterClient {
                     "unload_model",
                     "read_sources",
                     "browse_sources",
+                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    "inspect_repository",
                     "replace_sources",
                     "read_settings",
                     "update_settings",
@@ -954,8 +956,13 @@ impl AdapterClient {
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
                 .filter(|kind| {
-                    !matches!(*kind, "read_sources" | "browse_sources" | "replace_sources")
-                        || self.management.configuration.is_some()
+                    !matches!(
+                        *kind,
+                        "read_sources"
+                            | "browse_sources"
+                            | "replace_sources"
+                            | "inspect_repository"
+                    ) || self.management.configuration.is_some()
                 })
                 .filter(|kind| {
                     !matches!(

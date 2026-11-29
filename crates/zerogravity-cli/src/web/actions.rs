@@ -339,9 +339,9 @@ impl Input {
                     online,
                 }
             }
-            Self::Repository { locator } if locator.len() <= 4096 => {
-                Request::Repository { locator }
-            }
+            Self::Repository { locator } => Request::Repository {
+                locator: crate::control_host::work::repository_locator(&locator)?,
+            },
             Self::SaveSources { expected, entries } => {
                 zerogravity::discovery::validate(&expected).ok()?;
                 zerogravity::discovery::validate(&entries).ok()?;
@@ -475,6 +475,7 @@ pub(super) fn submit(
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
                     Request::Browse { online, .. } if control.source_browse_available(*online) => {}
+                    Request::Repository { .. } if control.repository_available() => {}
                     Request::ReadSources | Request::ReplaceSources { .. }
                         if control.source_management_available() => {}
                     Request::Inspect(_) if control.cache_command_available("inspect_cache") => {}
@@ -562,6 +563,26 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
     });
     #[cfg(not(all(feature = "native", target_os = "linux")))]
     let cache: Option<Value> = None;
+    let discovery = result.discovery.map(|discovery| {
+        let value = json!(discovery);
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            let mut value = value;
+            if matches!(&shared.backend, super::Backend::Attached(_))
+                && value["kind"] == "repository"
+                && let Some(files) = value["result"]["files"].as_array_mut()
+            {
+                for file in files {
+                    if let Some(bytes) = file["bytes"].as_u64() {
+                        file["bytes"] = json!(bytes.to_string());
+                    }
+                }
+            }
+            value
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        value
+    });
     let response = result.response.map(|response| json!({
         "revision": response.revision.to_string(),
         "owner": response.owner.map(|owner| json!({"alias": owner.alias, "registration_id": owner.registration.to_string()})),
@@ -576,7 +597,7 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
         "cancel_requested": result.summary.cancel_requested,
         "message": result.message,
         "response": response,
-        "discovery": result.discovery,
+        "discovery": discovery,
         "cache": cache,
     }))
 }

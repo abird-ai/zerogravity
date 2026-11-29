@@ -187,9 +187,25 @@ impl Sources {
     }
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     pub fn repository(&self, locator: String, offline: bool) -> Operation<discovery::Repository> {
+        self.repository_with_transport(locator, offline, None)
+    }
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    pub(crate) fn repository_with_transport(
+        &self,
+        locator: String,
+        offline: bool,
+        transport: Option<Arc<dyn crate::acquisition::http::HttpTransport>>,
+    ) -> Operation<discovery::Repository> {
         self.client.shared.submit_recorded(
             OperationKind::Repository,
-            move |_, cancel| Ok(discovery::files(&locator, offline, cancel)?),
+            move |_, cancel| {
+                Ok(discovery::files_with_transport(
+                    &locator,
+                    offline,
+                    transport.as_deref(),
+                    cancel,
+                )?)
+            },
             |value| RetainedValue::Repository(Arc::new(value.clone())),
         )
     }

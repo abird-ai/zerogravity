@@ -461,14 +461,20 @@ management now reuses original ReadSources/ReplaceSources: fixed grants, an exac
 retained observation, private local-root reconstruction and original document
 conflicts protect staged remote edits and existing-source enable/removal. No new
 SDK command, snapshot registry or source/cache owner is introduced.
+Explicit repository-file inspection now adds portable original File/Repository
+metadata over the retained Sources repository operation. Fixed source/online/private
+and observe grants, immutable pin checks, original resolver limits and safe errors
+protect a read-only table; optional byte sizes remain exact across browser JSON.
+Metadata-only trusted transport reuse introduces no acquisition, cache publication
+or new owner. Dedicated pending/results survive cold refresh and reconnect never
+replays inspection.
 Browser closure leaves accepted actions with their process owner. UI exit closes
 foreground request ownership and joins its observers; it does not cancel accepted
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
 Next: broader TUI/Web native data/action parity and serialized UI attach-or-embed.
-Repository-file inspection, partial inventories, full profile/listener/acquisition controls,
-execution overrides,
+Partial inventories, full profile/listener/acquisition controls, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

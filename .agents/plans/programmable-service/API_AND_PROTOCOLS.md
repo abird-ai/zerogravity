@@ -1416,8 +1416,8 @@ reconstructs a ConfigFile authority. Host YAML is filtered through the existing
 safe policy-field projection. Attached Models and Devices use the cold queries
 below. Existing native cache maintenance is projected through the same action
 slot. Source/catalog observations and browsing use the same fixed host below.
-Full profiles, raw configuration replacement, repository-file inspection, partial
-inventories, listeners and acquisition remain unavailable in this bounded consumer.
+Full profiles, raw configuration replacement, partial inventories, listeners and
+acquisition remain unavailable in this bounded consumer.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
 `manage_models`, a fixed host configuration and an absolute cache root, plus
@@ -1557,6 +1557,38 @@ including invalidations emitted by the ReadSources operation itself. Failed or
 unobserved saves retain the draft; explicit Refresh sources replaces it. Successful
 native replacement closes the editor. Cancellation and Web exit reuse original
 cancel/detach behavior, and private failures are filtered before browser logs/results.
+
+Portable `ManagementCommand::InspectRepository { locator, offline }` and
+`ManagementOutcome::Repository(discovery::Repository)` reuse the original pure
+File/Repository DTOs. Only acquisition/Linux hosts execute the command; fixed host
+configuration and manage_sources/online_sources/private_details are required.
+The existing command list advertises actual support, including to attached MCP.
+Operation lookup/cancel enforce the same grants. No acquisition grant or cache
+context is implied; offline requests refuse before HTTP.
+
+Execution retains the original Sources repository operation, provider pin/tree
+resolver, metadata-only transfer admission and bounded retained outcome. The
+existing trusted AcquisitionContext may supply its optional HttpTransport; default
+execution retains original fixed-provider HTTPS/credential ownership. Wire input
+cannot replace endpoints or transport. Original 4,096-file and resolver metadata
+limits remain; the 256 KiB control bound refuses a complete oversized result without
+truncation or a second inventory store.
+
+Attached Discover requires observe and advertised source_repository support.
+Browse files or an explicit provider repository locator requests inspection; cold
+inventory/status reads never do. Browser input excludes local paths, object URLs,
+credentials and invalid refs. Returned provider/repository must match, the resolved
+revision must be an immutable commit, and an explicitly pinned request must match
+that commit. The read-only table retains relative paths, roles, payload holds and
+catalog tags. Optional sizes cross this browser boundary as exact decimal strings;
+unknown remains null. Native metadata and embedded Web encoding are unchanged.
+Sizes and roles are observations, not payload verification or execution eligibility.
+
+Repository pending/result state is independent of browsing and cold inventory
+refresh. Original cancellation, observer detach and reconnect ownership remain;
+lost receipts never resubmit inspection. Private failures are reduced before Web
+logs/results. This action performs no payload GET/HEAD, cache publication, pull,
+load or recipe activation.
 
 ### Compatibility
 

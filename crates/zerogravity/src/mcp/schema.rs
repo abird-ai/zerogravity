@@ -84,6 +84,9 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
                 variants.retain(|variant| {
                     kind(variant).is_some_and(|kind| {
                         ManagementCommand::kind_allowed(kind, grants)
+                            && (kind != "inspect_repository"
+                                || remote.is_some()
+                                || cfg!(all(feature = "acquisition", target_os = "linux")))
                             && remote.is_none_or(|caps| {
                                 caps.management_commands
                                     .iter()
@@ -573,6 +576,66 @@ mod tests {
                 .pointer("/PipelinePatch/properties/name")
                 .is_some()
         );
+    }
+    #[test]
+    fn repository_discovery_intersects_compilation_remote_support_and_detail_grants() {
+        let grants = Grants {
+            observe: true,
+            manage_sources: true,
+            online_sources: true,
+            private_details: true,
+            ..Default::default()
+        };
+        let exposes = |schema: JsonObject| {
+            schema
+                .get("$defs")
+                .and_then(|defs| defs.get("ManagementCommand"))
+                .is_some_and(|definition| {
+                    ["oneOf", "anyOf"].iter().any(|keyword| {
+                        definition
+                            .get(*keyword)
+                            .and_then(Value::as_array)
+                            .is_some_and(|variants| {
+                                variants
+                                    .iter()
+                                    .any(|variant| kind(variant) == Some("inspect_repository"))
+                            })
+                    })
+                })
+        };
+        assert_eq!(
+            exposes(command_for(grants, None)),
+            cfg!(all(feature = "acquisition", target_os = "linux"))
+        );
+        let service = crate::Service::embedded_blocking().unwrap();
+        let crate::client::adapter::QueryResult::Capabilities(mut caps) = service
+            .client()
+            .restricted(grants)
+            .query(Query::Capabilities)
+            .unwrap()
+        else {
+            panic!("capabilities")
+        };
+        assert!(!exposes(command_for(grants, Some(&caps))));
+        caps.management_commands.push("inspect_repository".into());
+        assert!(exposes(command_for(grants, Some(&caps))));
+        for denied in [
+            Grants {
+                manage_sources: false,
+                ..grants
+            },
+            Grants {
+                online_sources: false,
+                ..grants
+            },
+            Grants {
+                private_details: false,
+                ..grants
+            },
+        ] {
+            assert!(!exposes(command_for(denied, Some(&caps))));
+        }
+        service.shutdown_blocking().unwrap();
     }
     #[test]
     fn input_preserves_full_u64_and_rejects_lossy_or_noncanonical_ids() {

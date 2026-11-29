@@ -265,6 +265,63 @@ impl Attached {
             },
         )))
     }
+    pub fn repository_available(&self) -> bool {
+        let grants = self.client.grants();
+        grants.observe
+            && grants.manage_sources
+            && grants.online_sources
+            && grants.private_details
+            && self.client.remote_capabilities().is_some_and(|caps| {
+                caps.management_commands
+                    .iter()
+                    .any(|kind| kind == "inspect_repository")
+            })
+    }
+    async fn repository(
+        &self,
+        locator: String,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        if !self.repository_available() {
+            return Err(Error::Unsupported(
+                "Repository inspection is unavailable to this connection".into(),
+            )
+            .into());
+        }
+        let locator = work::repository_locator(&locator).ok_or_else(|| {
+            Error::Malformed("Expected a supported remote repository locator".into())
+        })?;
+        if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+            return Ok(Completed::Message(
+                "Stopped before request admission".into(),
+            ));
+        }
+        let id = self
+            .management(ManagementCommand::InspectRepository {
+                locator: locator.clone(),
+                offline: false,
+            })
+            .await?;
+        let Some(outcome) = self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        else {
+            return Ok(Completed::Message(
+                "Detached; accepted repository inspection remains with the original Service".into(),
+            ));
+        };
+        let ManagementOutcome::Repository(result) = outcome else {
+            return Err(Error::State("Unexpected repository inspection outcome".into()).into());
+        };
+        validate_repository_result(&locator, &result)?;
+        Ok(Completed::Discovery(Box::new(
+            work::DiscoveryResult::Repository { result },
+        )))
+    }
     async fn browse(
         &self,
         query: SourceBrowseRequest,
@@ -653,6 +710,12 @@ impl Attached {
                             "Original discovery failed or its outcome was not observed; refresh the original host before any further action.")
                     }
                 }),
+                Request::Repository {locator} => self.repository(locator,cancellation).await.map_err(|error| {
+                    if error.code == "native_transport" { error } else {
+                        ServiceError::new(error.status,"native_repository",
+                            "Original repository inspection failed or its outcome was not observed; refresh before any further action.")
+                    }
+                }),
                 request @ (Request::ReadSources | Request::ReplaceSources {..}) => self.sources(request,cancellation).await.map_err(|error| {
                     if error.code == "native_transport" { error } else {
                         ServiceError::new(error.status,"native_sources",
@@ -816,4 +879,84 @@ fn restore_source_roots(
     }
     zerogravity::discovery::validate(&sources)?;
     Ok(sources.into_iter().map(Into::into).collect())
+}
+
+fn validate_repository_result(
+    request: &str,
+    result: &zerogravity::discovery::Repository,
+) -> zerogravity::Result<()> {
+    let invalid = || {
+        Error::State(
+            "Repository observation does not match the exact request or metadata bounds".into(),
+        )
+    };
+    let (provider, repository, requested) =
+        work::repository_identity(request).ok_or_else(invalid)?;
+    let (observed_provider, observed_repository, revision) =
+        work::repository_identity(&result.locator).ok_or_else(invalid)?;
+    let revision = revision.ok_or_else(invalid)?;
+    let pin = |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if provider != observed_provider
+        || repository != observed_repository
+        || !pin(revision)
+        || requested
+            .is_some_and(|requested| pin(requested) && !requested.eq_ignore_ascii_case(revision))
+        || work::repository_locator(&result.locator).as_deref() != Some(result.locator.as_str())
+        || result.files.len() > 4096
+        || result.curated.as_ref().is_some_and(|slug| {
+            slug.is_empty()
+                || slug.len() > 240
+                || !slug
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        })
+    {
+        return Err(invalid());
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    for file in &result.files {
+        validate_repository_path(&file.path)?;
+        if !paths.insert(&file.path)
+            || file.role.len() > zerogravity::client::adapter::MAX_MANAGEMENT_TEXT_BYTES
+            || file.role.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+    }
+    let encoded = serde_json::to_vec(result).map_err(|_| invalid())?;
+    let display_bytes = encoded.len().saturating_add(
+        result
+            .files
+            .iter()
+            .filter(|file| file.bytes.is_some())
+            .count()
+            .saturating_mul(2),
+    );
+    if display_bytes > zerogravity::client::adapter::MAX_MANAGEMENT_METADATA_BYTES {
+        return Err(invalid());
+    }
+    Ok(())
+}
+fn validate_repository_path(path: &str) -> zerogravity::Result<()> {
+    #[cfg(all(feature = "cache", target_os = "linux"))]
+    {
+        zerogravity::cache::paths::validate_relative_path(path)
+    }
+    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+    {
+        // Same logical path policy for portable metadata-only clients.
+        let parts = path.split('/').collect::<Vec<_>>();
+        if path.is_empty()
+            || path.len() > 4096
+            || path.contains('\\')
+            || path.chars().any(char::is_control)
+            || parts.len() > 64
+            || parts
+                .iter()
+                .any(|part| part.is_empty() || matches!(*part, "." | "..") || part.len() > 255)
+        {
+            return Err(Error::Malformed("Invalid repository-relative path".into()));
+        }
+        Ok(())
+    }
 }

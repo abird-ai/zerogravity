@@ -48,6 +48,11 @@ pub enum ManagementCommand {
     BrowseSources {
         query: SourceBrowseRequest,
     },
+    InspectRepository {
+        locator: String,
+        #[serde(default)]
+        offline: bool,
+    },
     ReplaceSources {
         observed: OperationId,
         entries: Vec<SourceDefinition>,
@@ -92,6 +97,9 @@ impl ManagementCommand {
             "load_acquired" => grants.acquire && grants.manage_models,
             "load_model" | "load_configured" | "unload_model" => grants.manage_models,
             "read_sources" | "browse_sources" | "replace_sources" => grants.manage_sources,
+            "inspect_repository" => {
+                grants.manage_sources && grants.online_sources && grants.private_details
+            }
             "read_settings" | "update_settings" => grants.manage_settings,
             #[cfg(feature = "serve")]
             "start_listener" | "stop_listener" => grants.manage_listeners,
@@ -117,6 +125,9 @@ impl ManagementCommand {
             Self::ReadSources | Self::ReplaceSources { .. } => grants.manage_sources,
             Self::BrowseSources { query } => {
                 grants.manage_sources && (!query.online || grants.online_sources)
+            }
+            Self::InspectRepository { .. } => {
+                grants.manage_sources && grants.online_sources && grants.private_details
             }
             Self::ReadSettings | Self::UpdateSettings { .. } => grants.manage_settings,
             #[cfg(feature = "serve")]
@@ -251,6 +262,7 @@ pub enum ManagementOutcome {
         contents: Option<String>,
     },
     Sources(Vec<SourceDefinition>),
+    Repository(crate::discovery::Repository),
     Browse {
         source: SourceDefinition,
         query: SourceBrowseRequest,
@@ -584,6 +596,35 @@ impl AdapterClient {
                         .replace(snapshot.as_ref().clone(), entries),
                 )
             }
+            ManagementCommand::InspectRepository { locator, offline } => {
+                self.management_text(&locator, false)?;
+                let target = self.configuration_target()?;
+                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                {
+                    let transport = self
+                        .acquisition
+                        .as_ref()
+                        .and_then(|context| context.transport.clone());
+                    self.accept_task_operation(
+                        self.client
+                            .sources(target)
+                            .repository_with_transport(locator, offline, transport),
+                    )
+                }
+                #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+                {
+                    let _ = (target, offline);
+                    Err(self.error(
+                        ServiceError::new(
+                            400,
+                            "acquisition_not_compiled",
+                            "repository metadata inspection is not compiled",
+                        )
+                        .into(),
+                        None,
+                    ))
+                }
+            }
             ManagementCommand::ReadSettings => self
                 .accept_task_operation(self.client.settings(self.configuration_target()?).read()),
             ManagementCommand::UpdateSettings { observed, change } => {
@@ -744,6 +785,11 @@ impl AdapterClient {
             }
             OperationKind::Settings => self.grants.manage_settings,
             OperationKind::Sources | OperationKind::Browse => self.grants.manage_sources,
+            OperationKind::Repository => {
+                self.grants.manage_sources
+                    && self.grants.online_sources
+                    && self.grants.private_details
+            }
             OperationKind::Serve | OperationKind::StopServing => self.grants.manage_listeners,
             OperationKind::CacheInspection
             | OperationKind::CacheVerification
@@ -846,6 +892,10 @@ impl AdapterClient {
                     next_cursor: page.result.next_cursor.clone(),
                 }
             }
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            RetainedValue::Repository(repository) => {
+                ManagementOutcome::Repository(repository.as_ref().clone())
+            }
             #[cfg(all(feature = "cache", target_os = "linux"))]
             RetainedValue::Cached(detail) => ManagementOutcome::Cached {
                 snapshot: detail.snapshot.clone(),
@@ -899,6 +949,315 @@ impl AdapterClient {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn repository_inspection_requires_combined_grants_and_fixed_context_before_admission() {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, context) = context();
+        let full = Grants {
+            observe: true,
+            manage_sources: true,
+            online_sources: true,
+            private_details: true,
+            ..Default::default()
+        };
+        for grants in [
+            Grants {
+                manage_sources: false,
+                ..full
+            },
+            Grants {
+                online_sources: false,
+                ..full
+            },
+            Grants {
+                private_details: false,
+                ..full
+            },
+        ] {
+            let adapter = client.restricted(grants).with_management(context.clone());
+            let error = adapter
+                .command(Command::Management {
+                    command: ManagementCommand::InspectRepository {
+                        locator: "hf:owner/repository".into(),
+                        offline: false,
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(error.status, 403);
+            let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap()
+            else {
+                panic!("capabilities")
+            };
+            assert!(
+                !caps
+                    .management_commands
+                    .iter()
+                    .any(|kind| kind == "inspect_repository")
+            );
+        }
+        let missing = client.restricted(full);
+        assert!(
+            missing
+                .command(Command::Management {
+                    command: ManagementCommand::InspectRepository {
+                        locator: "hf:owner/repository".into(),
+                        offline: false
+                    },
+                })
+                .is_err()
+        );
+        let adapter = client.restricted(full).with_management(context);
+        let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap() else {
+            panic!("capabilities")
+        };
+        assert_eq!(
+            caps.management_commands
+                .iter()
+                .any(|kind| kind == "inspect_repository"),
+            cfg!(all(feature = "acquisition", target_os = "linux"))
+        );
+        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        assert!(
+            adapter
+                .command(Command::Management {
+                    command: ManagementCommand::InspectRepository {
+                        locator: "hf:owner/repository".into(),
+                        offline: false
+                    },
+                })
+                .is_err()
+        );
+        assert!(
+            client
+                .operations()
+                .list(None, 64)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        assert!(!root.exists());
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn repository_request_and_exact_metadata_decode_without_execution_features() {
+        let command = Command::Management {
+            command: ManagementCommand::InspectRepository {
+                locator: "gh:owner/repository@refs/heads/main".into(),
+                offline: false,
+            },
+        };
+        let encoded = crate::wire::request_command(&command).unwrap();
+        let restored = crate::wire::decode_command(encoded.as_object().unwrap().clone()).unwrap();
+        assert!(matches!(
+            restored,
+            Command::Management {
+                command: ManagementCommand::InspectRepository { .. }
+            }
+        ));
+        let outcome = ManagementOutcome::Repository(crate::discovery::Repository {
+            locator: format!("hf:owner/repository@{}", "1".repeat(40)),
+            files: vec![
+                crate::discovery::File {
+                    path: "nested/model.gguf".into(),
+                    bytes: Some(u64::MAX),
+                    role: "weights".into(),
+                },
+                crate::discovery::File {
+                    path: "unknown.bin".into(),
+                    bytes: None,
+                    role: "auxiliary".into(),
+                },
+            ],
+            payload_hold: true,
+            curated: None,
+        });
+        let encoded = crate::wire::encode(&outcome).unwrap();
+        assert_eq!(encoded["value"]["files"][0]["bytes"], u64::MAX.to_string());
+        let restored: ManagementOutcome = crate::wire::decode_response(encoded).unwrap();
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(outcome).unwrap()
+        );
+    }
+
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[test]
+    fn repository_inspection_reuses_original_pinned_metadata_and_retained_operation_without_cache()
+    {
+        use crate::acquisition::http::{HttpRequest, HttpResponse, HttpTransport};
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, AtomicUsize},
+        };
+        struct Metadata {
+            repository: String,
+            calls: AtomicUsize,
+        }
+        impl HttpTransport for Metadata {
+            fn get(&self, request: &HttpRequest, _: &AtomicBool) -> crate::Result<HttpResponse> {
+                assert!(request.range.is_none());
+                let pin = "1".repeat(40);
+                let body = match self.calls.fetch_add(1, Ordering::AcqRel) {
+                    0 => {
+                        assert_eq!(
+                            request.url,
+                            format!(
+                                "https://huggingface.co/api/models/{}/revision/main",
+                                self.repository
+                            )
+                        );
+                        serde_json::json!({"sha":pin})
+                    }
+                    1 => {
+                        assert_eq!(
+                            request.url,
+                            format!(
+                                "https://huggingface.co/api/models/{}/tree/{pin}?recursive=true&expand=false&limit=1000",
+                                self.repository
+                            )
+                        );
+                        serde_json::Value::Array((0..65).map(|index| {
+                            if index == 0 {serde_json::json!({"type":"file","path":format!("model-{index:02}.gguf"),"size":u64::MAX})}
+                            else {serde_json::json!({"type":"file","path":format!("model-{index:02}.gguf")})}
+                        }).collect())
+                    }
+                    _ => panic!("unexpected metadata/payload request"),
+                };
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: Default::default(),
+                    body: Box::new(std::io::Cursor::new(serde_json::to_vec(&body).unwrap())),
+                })
+            }
+            fn head(&self, _: &HttpRequest, _: &AtomicBool) -> crate::Result<HttpResponse> {
+                panic!("repository inspection cannot HEAD payloads")
+            }
+        }
+        let service = crate::Service::embedded_blocking().unwrap();
+        let client = service.client();
+        let (root, context) = context();
+        let held = crate::targets::MODEL_TARGETS
+            .iter()
+            .find(|target| target.payload_hold && target.repository.is_some())
+            .unwrap();
+        let repository = held.repository.unwrap();
+        let metadata = Arc::new(Metadata {
+            repository: repository.into(),
+            calls: AtomicUsize::new(0),
+        });
+        let mut acquisition = AcquisitionContext::new(crate::cache::CacheOptions::new(
+            Some(root.join("unused-cache")),
+            1024 * 1024,
+        ));
+        acquisition.transport = Some(metadata.clone());
+        let grants = Grants {
+            observe: true,
+            manage_sources: true,
+            online_sources: true,
+            private_details: true,
+            ..Default::default()
+        };
+        let adapter = client
+            .restricted(grants)
+            .with_management(context.clone())
+            .with_acquisition(acquisition);
+        let id = accepted(
+            &adapter,
+            ManagementCommand::InspectRepository {
+                locator: format!("hf:{repository}"),
+                offline: false,
+            },
+        );
+        let TaskOperationState::ManagementSucceeded(ManagementOutcome::Repository(result)) =
+            terminal(&adapter, id)
+        else {
+            panic!("repository result")
+        };
+        assert_eq!(
+            result.locator,
+            format!("hf:{repository}@{}", "1".repeat(40))
+        );
+        assert_eq!(result.files.len(), 65);
+        assert_eq!(result.files[0].bytes, Some(u64::MAX));
+        assert_eq!(result.files[1].bytes, None);
+        assert!(result.payload_hold);
+        assert_eq!(result.curated.as_deref(), Some(held.slug));
+        assert_eq!(metadata.calls.load(Ordering::Acquire), 2);
+        assert!(!root.exists());
+        assert_eq!(
+            client.operations().get(id).unwrap().kind,
+            OperationKind::Repository
+        );
+        for grants in [
+            Grants {
+                manage_sources: false,
+                ..grants
+            },
+            Grants {
+                online_sources: false,
+                ..grants
+            },
+            Grants {
+                private_details: false,
+                ..grants
+            },
+        ] {
+            let denied = client.restricted(grants).with_management(context.clone());
+            assert_eq!(
+                denied.query(Query::Operation { id }).unwrap_err().status,
+                403
+            );
+            assert_eq!(
+                denied
+                    .command(Command::CancelOperation { id })
+                    .unwrap_err()
+                    .status,
+                403
+            );
+        }
+        assert!(matches!(
+            terminal(&adapter, id),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Repository(_))
+        ));
+        assert_eq!(metadata.calls.load(Ordering::Acquire), 2);
+        let offline = accepted(
+            &adapter,
+            ManagementCommand::InspectRepository {
+                locator: format!("hf:{repository}"),
+                offline: true,
+            },
+        );
+        assert!(matches!(
+            terminal(&adapter, offline),
+            TaskOperationState::Failed(_)
+        ));
+        assert_eq!(metadata.calls.load(Ordering::Acquire), 2);
+        let large = crate::discovery::Repository {
+            locator: format!("hf:{repository}@{}", "1".repeat(40)),
+            files: vec![crate::discovery::File {
+                path: "x".repeat(MAX_MANAGEMENT_METADATA_BYTES),
+                bytes: None,
+                role: "auxiliary".into(),
+            }],
+            payload_hold: true,
+            curated: None,
+        };
+        assert!(
+            adapter
+                .management_outcome(&RetainedValue::Repository(Arc::new(large)))
+                .is_err()
+        );
+        service.shutdown_blocking().unwrap();
+        assert!(matches!(
+            terminal(&adapter, id),
+            TaskOperationState::ManagementSucceeded(ManagementOutcome::Repository(_))
+        ));
+        assert!(!root.exists());
+    }
 
     fn accepted(adapter: &AdapterClient, command: ManagementCommand) -> OperationId {
         match adapter.command(Command::Management { command }).unwrap() {

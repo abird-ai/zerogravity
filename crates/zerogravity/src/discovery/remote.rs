@@ -177,26 +177,24 @@ pub fn browse(
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct File {
-    pub path: String,
-    pub bytes: Option<u64>,
-    pub role: String,
-}
-#[derive(Clone, Debug, Serialize)]
-pub struct Repository {
-    pub locator: String,
-    pub files: Vec<File>,
-    pub payload_hold: bool,
-    pub curated: Option<String>,
-}
 /// Resolve current branch/default or explicitly selected revision, then use the
 /// original pinned tree resolver. No weight data or cache publication.
 pub fn files(locator: &str, offline: bool, cancel: &AtomicBool) -> Result<Repository> {
+    files_with_transport(locator, offline, None, cancel)
+}
+pub(crate) fn files_with_transport(
+    locator: &str,
+    offline: bool,
+    transport: Option<&dyn HttpTransport>,
+    cancel: &AtomicBool,
+) -> Result<Repository> {
     if offline {
         return Err(Error::Unsupported(
             "offline mode prohibits remote discovery".into(),
         ));
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::State("discovery canceled".into()));
     }
     let (kind, value) = match crate::run_policy::SourceSelector::parse(&normalize_locator(locator))?
     {
@@ -210,7 +208,13 @@ pub fn files(locator: &str, offline: bool, cancel: &AtomicBool) -> Result<Reposi
     };
     let (p, origin, _) = provider(kind)?;
     let loc = crate::cache::provenance::ProviderLocator::parse(p.label(), &value)?;
-    let client = client(kind)?;
+    let native = if transport.is_none() {
+        Some(client(kind)?)
+    } else {
+        None
+    };
+    let client =
+        MetadataTransport(transport.unwrap_or_else(|| native.as_ref().expect("native transport")));
     let revision = match loc.revision {
         Some(revision) => revision,
         None if p == Provider::HuggingFace => "main".into(),
@@ -250,4 +254,50 @@ pub fn files(locator: &str, offline: bool, cancel: &AtomicBool) -> Result<Reposi
         payload_hold: e.payload_hold,
         curated: e.curated,
     })
+}
+
+struct MetadataTransport<'a>(&'a dyn HttpTransport);
+impl HttpTransport for MetadataTransport<'_> {
+    fn get(
+        &self,
+        request: &HttpRequest,
+        cancel: &AtomicBool,
+    ) -> Result<crate::acquisition::http::HttpResponse> {
+        self.0.get(request, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct NoRequests;
+    impl HttpTransport for NoRequests {
+        fn get(
+            &self,
+            _: &HttpRequest,
+            _: &AtomicBool,
+        ) -> Result<crate::acquisition::http::HttpResponse> {
+            panic!("refused repository inspection must not issue a request")
+        }
+    }
+    #[test]
+    fn repository_offline_cancellation_and_nonprovider_locators_refuse_before_transport() {
+        for (locator, offline, canceled) in [
+            ("hf:owner/repository", true, false),
+            ("gh:owner/repository", false, true),
+            ("/private/model.gguf", false, false),
+            ("https://example.invalid/model.gguf", false, false),
+            ("hf:../repository", false, false),
+        ] {
+            assert!(
+                files_with_transport(
+                    locator,
+                    offline,
+                    Some(&NoRequests),
+                    &AtomicBool::new(canceled)
+                )
+                .is_err()
+            );
+        }
+    }
 }

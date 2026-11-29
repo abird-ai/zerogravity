@@ -67,7 +67,16 @@ Neither selection nor refresh performs a network search or downloads weights.
 
 Browse pages preserve the exact source, query and pagination through retained
 native operations. Payload holds and catalog support remain visible; metadata
-does not grant acquisition or loading. Repository-file inspection remains separate.
+does not grant acquisition or loading.
+
+Browse files or Inspect repository explicitly reads remote repository metadata when
+observe/manage_sources/online_sources/private_details and host support are present.
+The read-only table shows the resolved immutable source, relative filenames, roles,
+exact byte counts or Unknown, and original payload holds. Provider repository URLs
+and hf:/gh: locators may select a branch or commit; local paths and object URLs are
+refused. No file selection, download or load occurs. Oversized complete observations
+are refused, and ordinary cold/status refreshes preserve the pending inspection
+and its pinned result. Lost receipts and reconnect never repeat the request.
 
 Manage sources additionally requires the host's private_details grant and supported
 native source management. Add or edit Hugging Face/GitHub definitions, or enable,

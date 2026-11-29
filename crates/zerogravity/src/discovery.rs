@@ -141,6 +141,22 @@ pub struct Page {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct File {
+    /// Repository-relative metadata, never a host filesystem path.
+    pub path: String,
+    pub bytes: Option<u64>,
+    pub role: String,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct Repository {
+    pub locator: String,
+    pub files: Vec<File>,
+    pub payload_hold: bool,
+    pub curated: Option<String>,
+}
 const PAGE: usize = 30;
 
 fn check(source: &Source, cancel: &AtomicBool) -> Result<()> {
@@ -303,7 +319,9 @@ pub fn local(source: &Source, query: &str, page: usize, cancel: &AtomicBool) -> 
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
 mod remote;
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
-pub use remote::{File, Repository, browse, files};
+pub(crate) use remote::files_with_transport;
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+pub use remote::{browse, files};
 
 #[cfg(test)]
 mod tests {

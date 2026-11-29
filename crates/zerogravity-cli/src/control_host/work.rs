@@ -315,7 +315,10 @@ pub(crate) enum DiscoveryResult {
         online: bool,
         result: zerogravity::discovery::Page,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", target_os = "linux"),
+        all(feature = "web", feature = "native", target_os = "linux")
+    ))]
     Repository {
         result: zerogravity::discovery::Repository,
     },
@@ -1043,6 +1046,60 @@ fn invoke(
             }
         }
     }
+}
+
+// Pure browser grammar; repository metadata never selects a local/object source.
+#[cfg(feature = "web")]
+pub(crate) fn repository_locator(value: &str) -> Option<String> {
+    if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
+        return None;
+    }
+    let normalized = zerogravity::discovery::normalize_locator(value);
+    let (provider, repository, revision) = repository_identity(&normalized)?;
+    let parts = repository.split('/').collect::<Vec<_>>();
+    let component = |part: &&str| {
+        !part.is_empty()
+            && !matches!(*part, "." | "..")
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    if parts.is_empty()
+        || parts.len() > 2
+        || !parts.iter().all(component)
+        || (provider == "gh"
+            && (parts.len() != 2
+                || parts
+                    .iter()
+                    .any(|part| part.len() > 100 || part.starts_with('.'))))
+        || repository.len() > 4096
+        || revision.is_some_and(|revision| {
+            revision.is_empty()
+                || revision.len() > 256
+                || revision.chars().any(char::is_control)
+                || revision.contains(['\\', '@', '?', '#'])
+                || revision.contains("://")
+                || revision
+                    .split('/')
+                    .any(|component| matches!(component, "." | ".."))
+        })
+    {
+        return None;
+    }
+    Some(normalized)
+}
+#[cfg(feature = "web")]
+pub(crate) fn repository_identity(value: &str) -> Option<(&str, &str, Option<&str>)> {
+    let (provider, value) = value.split_once(':')?;
+    if !matches!(provider, "hf" | "gh") {
+        return None;
+    }
+    let (repository, revision) = value
+        .rsplit_once('@')
+        .map_or((value, None), |(repository, revision)| {
+            (repository, Some(revision))
+        });
+    Some((provider, repository, revision))
 }
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ const digestValid = value => /^[0-9a-f]{64}$/.test(value);
 const aliasValid = value => /^[a-z0-9](?:[a-z0-9.-]{0,238}[a-z0-9])?$/.test(value);
 const textBytes = value => new TextEncoder().encode(value).length;
 const amount = value => value == null ? "Unknown" : value.toLocaleString() + " bytes";
+const repositoryAmount = value => value == null ? "Unknown" : BigInt(value).toLocaleString() + " bytes";
 function Facts(props) {
   return <dl class="facts"><For each={props.items}>{([name, value]) => <><dt>{name}</dt><dd>{value}</dd></>}</For></dl>;
 }
@@ -155,6 +156,8 @@ function Discover(props) {
   const [direct,setDirect] = createSignal("");
   const [page,setPage] = createSignal(null);
   const [repo,setRepo] = createSignal(null);
+  const [repositoryPending,setRepositoryPending] = createSignal("");
+  const [repositoryRequest,setRepositoryRequest] = createSignal("");
   const [files,setFiles] = createSignal([]);
   const [pending,setPending] = createSignal("");
   const [edit,setEdit] = createSignal(false);
@@ -176,17 +179,18 @@ function Discover(props) {
   const remote = () => attached() ? props.value.capabilities.source_browse_online : props.value.capabilities.acquisition && !props.value.configuration.offline;
   const browsable = () => ready() && (!attached() || props.value.capabilities.browse_sources) && (!local() || (attached() ? current()?.configured : true));
   const local = () => current()?.kind==="local";
+  const inspectable = () => ready() && (attached()?props.value.capabilities.source_repository:remote());
   const curated = () => props.inventory()?.curated?.[source()] ?? [];
   const rows = () => {
     const needle = query().trim().toLowerCase();
     return page()?.result.entries ?? curated().filter(row => !needle || (row.name + " " + (row.curated ?? "")).toLowerCase().includes(needle));
   };
-  const selectSource = name => { setSource(name); setQuery(""); setPage(null); setRepo(null); setFiles([]); setPending(""); };
+  const selectSource = name => { setSource(name); setQuery(""); setPage(null); if (!attached()) { setRepo(null); setFiles([]); } setPending(""); };
   createEffect(() => {
     if (source() && !current()) selectSource("");
   });
   createEffect(on(() => props.inventory(), () => {
-    if (attached()) { setPage(null); setRepo(null); setFiles([]); setPending(""); }
+    if (attached()) { setPage(null); setPending(""); }
   }, {defer:true}));
   async function submit(request) {
     setPending("");
@@ -198,7 +202,7 @@ function Discover(props) {
     const result=props.work.result();
     if (!result || result.id!==pending() || result.state==="running") return;
     if(result.state==="completed" && result.discovery?.kind==="page") {
-      if(result.discovery.source===source()) { setPage(result.discovery); setRepo(null); setFiles([]); }
+      if(result.discovery.source===source()) { setPage(result.discovery); if (!attached()) { setRepo(null); setFiles([]); } }
     } else if(result.state==="completed" && result.discovery?.kind==="repository") {
       setRepo(result.discovery.result); setFiles([]);
     } else if(result.state!=="completed") setNotice(result.message ?? "Operation refused");
@@ -238,7 +242,20 @@ function Discover(props) {
   const browse = (number=0,online=attached()?false:!local()) => {
     return submit({kind:"browse",source:source(),query:number?page()?.query??query():query(),page:number,cursor:number?page()?.result.next_cursor??null:null,online:number?page()?.online??online:online});
   };
-  const open = locator => submit({kind:"repository",locator});
+  const open = async locator => {
+    if (!attached()) return submit({kind:"repository",locator});
+    setRepositoryPending(""); setRepositoryRequest(locator); setNotice("");
+    const receipt = await props.work.dispatch({kind:"repository",locator});
+    if (receipt) setRepositoryPending(receipt.id);
+  };
+  createEffect(() => {
+    const result = props.work.result();
+    if (!result || result.id!==repositoryPending() || result.state==="running") return;
+    if (result.state==="completed" && result.discovery?.kind==="repository") {
+      setRepo({...result.discovery.result,requested:repositoryRequest()});
+    } else setNotice(result.message??"Repository inspection did not return an observation.");
+    setRepositoryPending("");
+  });
   const recipe = row => props.inventory()?.catalog?.find(c=>c.slug===row.curated)?.recipe;
   const save = entries => {
     if (attached()) { setEditor(previous=>({...previous,entries})); resetForm(); }
@@ -292,7 +309,7 @@ function Discover(props) {
           <For each={rows()}>{row=><div class="row">
             <span class="row-main wrap">{row.name}</span><span class="subtle">{row.payload_hold?"Payload hold":row.curated?"Recommended":row.bytes==null?"":amount(row.bytes)}</span>
             <div class="form-actions">
-              <Show when={!attached()&&!local()}><button disabled={!ready()||!remote()} onClick={()=>open(row.locator)}>Browse files</button></Show>
+              <Show when={!local() && (!attached() || props.value.capabilities.source_repository)}><button disabled={!inspectable()||!row.locator} onClick={()=>open(row.locator)}>Browse files</button></Show>
               <Show when={!attached()&&!row.payload_hold && recipe(row)}><button disabled={!ready()} onClick={()=>props.choose(row.curated,"")}>Use approved recipe</button></Show>
               <Show when={local()}><span class="subtle">{attached()?"Host metadata only":"Load from the native client"}</span></Show>
             </div>
@@ -301,12 +318,27 @@ function Discover(props) {
         </Show>
       </div>
     </div>
-    <Show when={!attached()}>
+    <Show when={!attached() || props.value.capabilities.source_repository}>
     <div class="form-actions"><input aria-label="Open repository URL" placeholder="Repository URL or hf:/gh: locator" value={direct()} onInput={e=>setDirect(e.currentTarget.value)}/>
-      <button disabled={!ready()||!remote()||!direct().trim()} onClick={()=>open(direct().trim())}>Open source</button></div>
+      <button disabled={!inspectable()||!direct().trim()} onClick={()=>open(direct().trim())}>{attached()?"Inspect repository":"Open source"}</button></div>
+    </Show>
+    <Show when={repositoryPending()}><p class="field-hint">Inspecting remote repository metadata…</p></Show>
     <Show when={repo()}>{r=><section>
       <div class="panel-title"><h3 class="wrap">{r().locator}</h3><button onClick={()=>{setRepo(null);setFiles([]);}}>Close</button></div>
       <Show when={r().payload_hold}><p class="notice">Payload hold — acquisition unavailable.</p></Show>
+      <Show when={attached()}>
+        <p class="field-hint">Pinned repository metadata. No model weights downloaded; file listing does not qualify execution or source closure.</p>
+        <Facts items={[["Requested",r().requested],["Pinned source",r().locator],["Files",r().files.length],["Catalog target",r().curated??"Not catalogued"]]}/>
+        <div class="entries" style={{"max-height":"25rem","overflow":"auto"}}>
+          <table style={{"width":"100%","border-collapse":"collapse"}}>
+            <thead><tr><th scope="col" style={{"text-align":"left"}}>Repository path</th><th scope="col" style={{"text-align":"left"}}>Role</th><th scope="col" style={{"text-align":"right"}}>Observed size</th></tr></thead>
+            <tbody><For each={r().files}>{file=><tr><td class="mono wrap" style={{"padding":"0.5rem"}}>{file.path}</td><td style={{"padding":"0.5rem"}}>{file.role}</td><td style={{"padding":"0.5rem","text-align":"right"}}>{repositoryAmount(file.bytes)}</td></tr>}</For></tbody>
+          </table>
+          <Show when={!r().files.length}><p class="subtle">No repository files reported.</p></Show>
+        </div>
+      </Show>
+      <Show when={!attached()}>
+
       <Show when={!r().payload_hold && recipe(r())}><button disabled={!ready()} onClick={()=>props.choose(r().curated,"")}>Use approved original recipe</button></Show>
       <Show when={!r().payload_hold}>
         <h4>Model variants</h4>
@@ -320,8 +352,8 @@ function Discover(props) {
       </div>
       <div class="form-actions"><button disabled={!ready()||r().payload_hold||!files().length} onClick={()=>props.choose(r().locator,files().join("\n"))}>Use selected files</button><span class="subtle">{files().length} selected · {amount(total())} observed</span></div>
       <p class="field-hint">File listing is metadata only. The original resolver validates exact selection and closure before acquisition. Select a complete model or use an approved recipe.</p>
+      </Show>
     </section>}</Show>
-    </Show>
     <Show when={attached() && props.inventory()?.catalog?.length}>
       <h3>Host catalog</h3>
       <p class="field-hint">Original target descriptions. Listed support is advisory; loading and acquisition require their own native operations.</p>

@@ -366,6 +366,13 @@ impl Library {
                     self.catalog.move_selection(1);
                 }
             }
+            #[cfg(all(
+                feature = "web",
+                feature = "native",
+                target_os = "linux",
+                not(feature = "acquisition")
+            ))]
+            DiscoveryResult::Repository { .. } => {}
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             DiscoveryResult::Repository { result } => {
                 self.discovery_repository = Some(result.locator.clone());
