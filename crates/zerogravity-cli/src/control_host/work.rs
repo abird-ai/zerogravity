@@ -142,6 +142,42 @@ impl Cancellation {
 pub(crate) struct Prompt {
     pub text: String,
     pub chat: bool,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub(super) profile: Option<(zerogravity::client::OperationId, usize)>,
+}
+impl Prompt {
+    pub fn new(text: String, chat: bool) -> Self {
+        Self {
+            text,
+            chat,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            profile: None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn from_profile(
+        text: String,
+        observed: zerogravity::client::OperationId,
+        defaults: super::profile::RunDefaults,
+    ) -> Self {
+        Self {
+            text,
+            chat: defaults.chat,
+            profile: Some((observed, defaults.max_tokens)),
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub(super) fn token_limit(&self, available: usize) -> ActionResult<usize> {
+        match self.profile {
+            None => Ok(available),
+            Some((_, n)) if (1..=available).contains(&n) => Ok(n),
+            Some(_) => Err(ServiceError::new(
+                400,
+                "profile_run_limit",
+                "Profile token limit exceeds the supported run range; no run submitted",
+            )),
+        }
+    }
 }
 
 #[cfg(all(
@@ -1249,6 +1285,13 @@ fn invoke(
         .runtime()
         .scheduler_snapshot()?
         .ok_or_else(|| Error::State("No ready text scheduler".into()))?;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    if prompt.profile.is_some() {
+        return Err(Error::Unsupported(
+            "Named host prompt requires its original attachment".into(),
+        )
+        .into());
+    }
     let mut stream = wait_future(
         model
             .run(prompt.text)

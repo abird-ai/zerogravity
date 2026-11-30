@@ -329,6 +329,15 @@ After a save or conflict, press **r** to reread the same named profile before
 editing again. The TUI does not merge changes or retry a refused save. Raw YAML and private values
 are not shown. Opening or editing an inactive profile does not activate it.
 
+**Run once with profile** uses only `run.task.raw` (chat or raw input) and
+`run.task.max_tokens` from a stored named host profile. In attached TUI Config,
+press **p** with a ready model selected. In Web Config, pick a ready registration
+and choose **Run once with profile**. Review the model, mode and token limit,
+then enter your own prompt. Cancel sends nothing. Sending revalidates the exact
+profile observation; if it expired or the document changed, reread it explicitly.
+An excessive token limit is refused, never clamped. The next ordinary run keeps
+its normal settings. This also requires the host's run grant.
+
 Attached loading still uses fixed host configuration and cache policy. There is
 no per-request backend/device override or implicit acquisition, and no
 client-local configuration or cache is used.

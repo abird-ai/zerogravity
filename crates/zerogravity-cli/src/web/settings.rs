@@ -1,8 +1,6 @@
 //! Explicit browser policy projection over the original ConfigFile snapshot.
 //! Native-only values are neither disclosed nor writable through this seam.
 use super::Shared;
-#[cfg(all(feature = "native", target_os = "linux"))]
-use crate::control_host::profile::lookup;
 use crate::control_host::{
     Target,
     profile::{
@@ -10,6 +8,11 @@ use crate::control_host::{
         valid_name as profile,
     },
     settings::{self, Action, Snapshot},
+};
+#[cfg(all(feature = "native", target_os = "linux"))]
+use crate::control_host::{
+    profile::{RunDefaults, lookup, run_defaults},
+    work::Prompt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +36,20 @@ pub(super) fn profiles(shared: &Shared) -> Result<Value> {
         "profiles": settings::profiles()?,
         "active": shared.selection.snapshot().target.profile,
     }))
+}
+
+fn new_snapshot() -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|_| Error::State("configuration observation identity".into()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+pub(super) fn valid_snapshot(token: &str) -> bool {
+    token.len() == 32
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn policy_status(error: Error) -> &'static str {
@@ -82,14 +99,7 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
         .as_ref()
         .is_some_and(|(_, snapshot)| snapshot == &observed.snapshot)
     {
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|_| Error::State("configuration observation identity".into()))?;
-        let token = random
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        *retained = Some((token, observed.snapshot));
+        *retained = Some((new_snapshot()?, observed.snapshot));
     }
     let token = &retained.as_ref().expect("retained snapshot").0;
     Ok(
@@ -108,6 +118,51 @@ pub(super) struct AttachedObserved {
     exists: bool,
     active: bool,
     node: Option<Yaml>,
+    run_defaults: Option<RunObservation>,
+}
+
+// Unlike an edit token, this token names one native Settings observation,
+// even when the next read of the same target returns identical bytes.
+#[cfg(all(feature = "native", target_os = "linux"))]
+#[derive(serde::Serialize)]
+struct RunObservation {
+    snapshot: String,
+    #[serde(flatten)]
+    defaults: RunDefaults,
+}
+
+/// Resolve only the document the user reviewed, never @active, a fresh read,
+/// a browser override or settings from this process's own configuration.
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) fn observed_run_prompt(
+    shared: &Shared,
+    control: &crate::control_host::attached::Attached,
+    service_id: u64,
+    target: &str,
+    snapshot: &str,
+    text: String,
+) -> std::result::Result<Prompt, &'static str> {
+    if !control.profile_management_available() || !control.client.grants().run {
+        return Err("403 Forbidden");
+    }
+    let retained = shared
+        .attached_config
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let file = retained
+        .as_ref()
+        .filter(|file| {
+            service_id == control.client.service_id()
+                && file.observed.service_id() == service_id
+                && file.target == target
+        })
+        .ok_or("409 Conflict")?;
+    let run = file
+        .run_defaults
+        .as_ref()
+        .filter(|run| run.snapshot == snapshot)
+        .ok_or("409 Conflict")?;
+    Ok(Prompt::from_profile(text, file.observed, run.defaults))
 }
 
 #[cfg(all(feature = "native", target_os = "linux"))]
@@ -156,6 +211,11 @@ pub(super) fn observe_attached(
     let (id, outcome) = control
         .block_on(async {
             let id = control.management(command).await?;
+            if id.service_id() != control.client.service_id() || id.sequence() == 0 {
+                return Err(
+                    Error::State("Invalid host configuration observation identity".into()).into(),
+                );
+            }
             let outcome = control.outcome(id, None, Some(&shared.stop)).await?;
             Ok::<_, zerogravity::runtime::text::ServiceError>((id, outcome))
         })
@@ -169,8 +229,21 @@ pub(super) fn observe_attached(
             "Original settings contents are unavailable".into(),
         ));
     };
-    let (node, rows) = match safe_profile::parse(&contents) {
+    let (node, rows, defaults) = match safe_profile::parse(&contents) {
         Some((node, rows)) => {
+            let defaults = if exists
+                && profile_actions
+                && grants.run
+                && target != "@active"
+                && let Some(defaults) = run_defaults(&rows)
+            {
+                Some(RunObservation {
+                    snapshot: new_snapshot()?,
+                    defaults,
+                })
+            } else {
+                None
+            };
             let rows = rows
                 .into_iter()
                 .map(|row| {
@@ -180,9 +253,9 @@ pub(super) fn observe_attached(
                     value
                 })
                 .collect::<Vec<_>>();
-            (Some(node), rows)
+            (Some(node), rows, defaults)
         }
-        None => (None, Vec::new()),
+        None => (None, Vec::new(), None),
     };
     let valid = node.is_some();
     let active = target == "@active" || active_profile.as_deref() == Some(target);
@@ -206,10 +279,7 @@ pub(super) fn observe_attached(
             .token
             .clone()
     } else {
-        let mut bytes = [0u8; 16];
-        getrandom::fill(&mut bytes)
-            .map_err(|_| Error::State("configuration observation identity".into()))?;
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        new_snapshot()?
     };
     if active
         && !unchanged
@@ -224,20 +294,20 @@ pub(super) fn observe_attached(
         // a read is not a cold/configuration mutation or a refresh trigger.
         shared.selection.update(presentation);
     }
+    let response = json!({"snapshot":token,"profile":name,"active":active,"exists":exists,"removable":removable,
+        "valid":valid,"raw":null,"rows":rows,"warning":(!valid).then_some(safe_profile::INVALID_WARNING),
+        "attached":true,"profile_actions":profile_actions,"run_defaults":defaults});
     *retained = Some(AttachedObserved {
-        token: token.clone(),
+        token,
         target: target.into(),
         observed: id,
         contents,
         exists,
         active,
         node,
+        run_defaults: defaults,
     });
-    Ok(
-        json!({"snapshot":token,"profile":name,"active":active,"exists":exists,"removable":removable,
-        "valid":valid,"raw":null,"rows":rows,"warning":(!valid).then_some(safe_profile::INVALID_WARNING),
-        "attached":true,"profile_actions":profile_actions}),
-    )
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -322,11 +392,7 @@ impl Input {
             | Self::Unset { snapshot, .. } => snapshot,
             _ => return Err("403 Forbidden"),
         };
-        if snapshot.len() != 32
-            || !snapshot
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !valid_snapshot(snapshot) {
             return Err("400 Bad Request");
         }
         let retained = shared
@@ -386,11 +452,7 @@ impl Input {
     pub(super) fn action(self, shared: &Shared) -> std::result::Result<Action, &'static str> {
         let bad = "400 Bad Request";
         let observed = |token: &str| {
-            if token.len() != 32
-                || !token
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            {
+            if !valid_snapshot(token) {
                 return Err(bad);
             }
             shared

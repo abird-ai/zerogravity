@@ -1242,7 +1242,7 @@ impl App {
                     if self.navigation.view() == View::Models {
                         self.navigation.open(View::Home);
                     }
-                    let prompt = Prompt { text: value, chat };
+                    let prompt = Prompt::new(value, chat);
                     let request = match target {
                         RunTarget::Owner(owner) => Request::Invoke { owner, prompt },
                         RunTarget::Source { source, execution } => Request::Load { source, prompt: Some(prompt), execution },
@@ -1287,7 +1287,7 @@ impl App {
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::Acquisition { .. } => unreachable!("acquisition drafts have bound handlers"),
                 #[cfg(all(feature = "native", target_os = "linux"))]
-                FormKind::AttachedProfileCreate { .. } | FormKind::AttachedProfileCopy { .. } | FormKind::AttachedConfigValue { .. } => unreachable!("profile drafts have bound handlers"),
+                FormKind::AttachedProfileCreate { .. } | FormKind::AttachedProfileCopy { .. } | FormKind::AttachedProfileRun { .. } | FormKind::AttachedConfigValue { .. } => unreachable!("profile drafts have bound handlers"),
                 FormKind::PullSelection { source } => self.confirm_pull(host, &source, &value),
                 FormKind::Alias { digest } => self.start(host, Request::Alias { digest, name: value }),
                 FormKind::DeviceSource { device, load } => {
@@ -2024,6 +2024,8 @@ impl App {
                 self.navigation.reveal_library(index);
                 return;
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            SettingsAction::RunOnce => return, // Attached Config only.
             SettingsAction::RawView => {
                 self.library.raw = !self.library.raw;
                 self.navigation.reveal_library(0);

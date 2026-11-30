@@ -252,7 +252,7 @@ function App() {
             <Match when={view() === "Serve"}><Serve value={row()} work={work}/></Match>
             <Match when={view() === "Downloads"}><Download value={row()} work={work}/><Show when={row().capabilities.acquisition}><button class="quiet" onClick={() => navigate("Models")}>Acquire or resume from Models</button></Show></Match>
             <Match when={view() === "Profiles"}><Profiles inventory={inventory} work={work} open={openConfig} attached={row().attached}/></Match>
-            <Match when={view() === "Config"}><Config inventory={inventory} work={work} target={configTarget[0]} open={openConfig} appearanceRequest={appearanceRequest} clearAppearance={()=>setAppearanceRequest(false)} previewTheme={setPreviewTheme}/></Match>
+            <Match when={view() === "Config"}><Config value={row()} inventory={inventory} work={work} target={configTarget[0]} open={openConfig} appearanceRequest={appearanceRequest} clearAppearance={()=>setAppearanceRequest(false)} previewTheme={setPreviewTheme}/></Match>
             <Match when={view() === "Models"}><Models value={row()} inventory={inventory} work={work} navigate={navigate}/></Match>
             <Match when={view() === "Devices"}><Devices value={row()} inventory={inventory} work={work} source={deviceSource}/></Match>
             <Match when={view() === "Logs"}><Logs inventory={inventory} attached={row().attached}/></Match>

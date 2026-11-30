@@ -35,7 +35,7 @@ fn since(client: &zerogravity::Client, seen: &mut usize) -> Vec<OperationSnapsho
     new
 }
 
-fn snapshot(entry: &OperationSnapshot, target: &ConfigurationTarget, bytes: &[u8]) {
+pub(super) fn snapshot(entry: &OperationSnapshot, target: &ConfigurationTarget, bytes: &[u8]) {
     let OperationState::Completed(result) = &entry.state else {
         panic!("original Settings operation is not terminal");
     };

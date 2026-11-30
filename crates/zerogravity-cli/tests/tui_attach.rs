@@ -144,7 +144,7 @@ impl Fixture {
 
     #[cfg(feature = "cache")]
     fn transfer_driver_at(&self, endpoint: &Path, service_id: u64, expected: &Path) -> Driver {
-        // Partial, transfer and acquisition PTYs may use a minimal tui+native frontend.
+        // The original Service can be richer than the actual attached tui+native process.
         let binary = std::env::var_os("ZG_TRANSFER_TUI_BINARY")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_zerogravity").into());
         self.driver_binary_at(&binary, endpoint, service_id, Some(expected))
@@ -369,6 +369,8 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
     };
 
     const PROMPT: &str = "Continue: 1, 2, 3,";
+    const PROFILE_PROMPT: &str = "The quick brown fox jumps over the lazy";
+    const PROFILE: &str = "brief";
     fn scheduler(client: &zerogravity::Client) -> SchedulerSnapshot {
         client.runtime().scheduler_snapshot().unwrap().unwrap()
     }
@@ -397,6 +399,7 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
         assert_eq!(scheduler.context_tokens, 512);
         assert_eq!(scheduler.output_tokens, 2);
         assert_eq!(scheduler.active_limit, 1);
+        assert_eq!(scheduler.queue.limit, Some(4));
     }
     let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models/qwen35-0.8b");
     assert!(
@@ -421,16 +424,28 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
     drop(store);
     drop(memory);
     let cache_root = fixture.root.join("cache/abird/zerogravity/models");
-    let configuration = fixture.root.join("host-policy.yaml");
-    std::fs::write(&configuration,
-        "schema: zerogravity.pipeline.v2\nmodel:\n  - id: configured\n    target: qwen3.5-0.8b\n    source: by-name:tui-approved\nrun:\n  backend: cpu\n  device: [cpu:0]\n  headroom: '0'\n  task: {context: 512, max_tokens: 2}\nserve:\n  workers: 1\n  active_per_worker: 1\n  max_pending_requests: 4\n  host_mib: 8192\n",
-    ).unwrap();
+    let root = fixture.root.join("host-configuration");
+    std::fs::create_dir_all(root.join("profiles")).unwrap();
+    let active = ConfigurationTarget::profile_in(&root, "host").unwrap();
+    let brief = ConfigurationTarget::profile_in(&root, PROFILE).unwrap();
+    let default = ConfigurationTarget::profile_in(&root, "default").unwrap();
+    const HOST: &str = "schema: zerogravity.pipeline.v2\nmodel:\n  - id: configured\n    target: qwen3.5-0.8b\n    source: by-name:tui-approved\nrun:\n  backend: cpu\n  device: [cpu:0]\n  headroom: '0'\n  task: {context: 512, max_tokens: 2, raw: false}\nserve:\n  workers: 1\n  active_per_worker: 1\n  max_pending_requests: 4\n  host_mib: 8192\n";
+    // The draft supplies neither the ready owner nor its scheduler or input.
+    const BRIEF: &str = "schema: zerogravity.pipeline.v2\nmodel:\n  - {id: other, target: qwen3.5-0.8b, source: ./PRIVATE_DRAFT.gguf}\nrun:\n  task: {context: 64, raw: true, max_tokens: 1, prompt: PRIVATE_DRAFT_PROMPT}\n";
+    for (target, contents) in [
+        (&active, HOST),
+        (&brief, BRIEF),
+        (&default, zerogravity::configuration::INITIAL),
+    ] {
+        std::fs::write(target.path(), contents).unwrap();
+    }
     let expectation = fixture.root.join("load-expectation.json");
     let result_file = fixture.root.join("original-result.json");
     std::fs::write(
         &expectation,
         serde_json::to_vec(&serde_json::json!({
             "scenario": "configured", "prompt": PROMPT, "digest": digest,
+            "profile": PROFILE, "profile_prompt": PROFILE_PROMPT,
             "result_file": result_file, "cancel_prompt": "Continue the sequence: ".repeat(32),
         }))
         .unwrap(),
@@ -447,13 +462,14 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
             .restricted(Grants {
                 observe: true,
                 maintain_cache: true,
+                manage_settings: true,
                 run: true,
                 manage_models: true,
                 private_details: true,
                 ..Default::default()
             })
             .with_management(ManagementContext {
-                configuration: Some(ConfigurationTarget::new(configuration, false).unwrap()),
+                configuration: Some(active.clone()),
                 cache_root: Some(cache_root),
             });
         let service_id = adapter.service_id();
@@ -466,22 +482,58 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
         let test_client = client.clone();
         let handle = tokio::runtime::Handle::current();
         let exercise = tokio::task::spawn_blocking(move || {
-            let mut driver = test_fixture.driver(service_id, Some(&expectation));
+            let mut driver =
+                test_fixture.transfer_driver_at(&test_fixture.endpoint, service_id, &expectation);
+            let unchanged = |expected_brief: &str| {
+                let QueryResult::ProfileInventory(page) = adapter
+                    .query(Query::ProfileInventory {
+                        after: None,
+                        limit: 8,
+                    })
+                    .unwrap()
+                else {
+                    panic!("original named host namespace");
+                };
+                assert_eq!(page.active, "host");
+                assert_eq!(page.entries, [PROFILE, "default", "host"]);
+                assert_eq!(std::fs::read(active.path()).unwrap(), HOST.as_bytes());
+                assert_eq!(
+                    std::fs::read(brief.path()).unwrap(),
+                    expected_brief.as_bytes()
+                );
+                assert_eq!(
+                    std::fs::read(default.path()).unwrap(),
+                    zerogravity::configuration::INITIAL.as_bytes()
+                );
+                test_fixture.local_untouched();
+            };
             // The TUI creates the first owner through original configured loading.
             driver.step("configured_loaded", INFERENCE);
             let model = test_client.resolve("configured").unwrap();
             let reference = model.reference();
             model_policy(&adapter, &digest, reference.registration_id);
-            let expected = handle.block_on(async {
-                tokio::time::timeout(INFERENCE, model.run(PROMPT).chat(false).max_tokens(2))
+            let oracle = |prompt: &str, tokens| {
+                let result = handle.block_on(async {
+                    tokio::time::timeout(
+                        INFERENCE,
+                        model.run(prompt).chat(false).max_tokens(tokens),
+                    )
                     .await
                     .unwrap()
                     .unwrap()
-            });
-            assert!(!expected.text().trim().is_empty());
-            let before = model.inspect().unwrap().performance;
-            let before_cancelled = scheduler(&test_client).counters.cancelled;
-            let write_result = |reference: &zerogravity::client::ModelReference| {
+                });
+                assert_eq!(result.model, reference);
+                assert_eq!(result.usage().completion_tokens, tokens);
+                assert!(!result.text().trim().is_empty());
+                result
+            };
+            let expected = oracle(PROMPT, 2);
+            let one = oracle(PROFILE_PROMPT, 1);
+            let before_profile = model.inspect().unwrap().performance;
+            let baseline = scheduler(&test_client);
+            let before_cancelled = baseline.counters.cancelled;
+            let write_result = |reference: &zerogravity::client::ModelReference,
+                                expected: &zerogravity::RunResult| {
                 std::fs::write(&result_file, serde_json::to_vec(&serde_json::json!({
                     "alias": reference.alias, "registration": reference.registration_id.to_string(),
                     "text": expected.text(), "finish": expected.finish_reason,
@@ -489,7 +541,93 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                     "prompt_tokens": expected.usage().prompt_tokens,
                 })).unwrap()).unwrap();
             };
-            write_result(&reference);
+            write_result(&reference, &one);
+            driver.proceed();
+
+            let no_run = || {
+                let now = scheduler(&test_client);
+                assert_eq!(now.counters.attempted, baseline.counters.attempted);
+                assert_eq!(now.counters.failed, baseline.counters.failed);
+                assert_eq!(now.counters.cancelled, before_cancelled);
+                assert_eq!(
+                    (
+                        now.counters.active,
+                        now.queue.pending,
+                        now.queue.in_progress
+                    ),
+                    (0, 0, 0)
+                );
+                let observed = model.inspect().unwrap();
+                assert_eq!(observed.admitted_requests, 0);
+                assert_eq!(
+                    observed.performance.completed_requests,
+                    before_profile.completed_requests
+                );
+                assert_eq!(
+                    observed.performance.output_tokens,
+                    before_profile.output_tokens
+                );
+            };
+            driver.step("profile_draft_cancelled", Duration::from_secs(30));
+            no_run();
+            unchanged(BRIEF);
+            driver.proceed();
+
+            driver.step("profile_draft_reviewed", LIMIT);
+            let latest_settings = || {
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.kind == OperationKind::Settings)
+                    .max_by_key(|entry| entry.id.sequence())
+                    .unwrap()
+            };
+            let reviewed = latest_settings();
+            profiles::snapshot(&reviewed, &brief, BRIEF.as_bytes());
+            let external = format!("{BRIEF}# PRIVATE_DRAFT_COMMENT_ONLY_EDIT\n");
+            std::fs::write(brief.path(), &external).unwrap();
+            driver.proceed();
+            driver.step("profile_stale_refused", LIMIT);
+            let refused = latest_settings();
+            assert!(refused.id.sequence() > reviewed.id.sequence());
+            assert!(
+                matches!(refused.state, OperationState::Completed(ref r) if r.is_err()),
+                "original Settings validation should refuse stale bytes"
+            );
+            no_run();
+            unchanged(&external);
+            driver.proceed();
+
+            driver.step("profile_completed", INFERENCE);
+            let before = model.inspect().unwrap().performance;
+            assert_eq!(
+                before.completed_requests,
+                before_profile.completed_requests + 1
+            );
+            assert_eq!(before.output_tokens, before_profile.output_tokens + 1);
+            assert_eq!(before.last_completed.unwrap().output_tokens, 1);
+            model_policy(&adapter, &digest, reference.registration_id);
+            let fresh: Vec<_> = test_client
+                .operations()
+                .list(Some(refused.id), 64)
+                .unwrap()
+                .entries
+                .into_iter()
+                .filter(|entry| entry.kind == OperationKind::Settings)
+                .collect();
+            assert_eq!(
+                fresh.len(),
+                2,
+                "one explicit reread and one original validation"
+            );
+            for entry in fresh {
+                profiles::snapshot(&entry, &brief, external.as_bytes());
+            }
+            unchanged(&external);
+            write_result(&reference, &expected);
             driver.proceed();
 
             driver.step("completed", INFERENCE);
@@ -590,7 +728,7 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                 expected.usage().completion_tokens as u64
             );
             assert_eq!(scheduler(&test_client).counters.active, 0);
-            write_result(&cached);
+            write_result(&cached, &expected);
             driver.proceed();
 
             driver.step("cached_unloaded", INFERENCE);
@@ -611,7 +749,7 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                 2
             );
             assert!(!test_client.inspect().unwrap().runtime.status.closed);
-            test_fixture.local_untouched();
+            unchanged(&external);
             driver.proceed();
             driver.step("learned_restored", LIMIT);
             driver.finish();

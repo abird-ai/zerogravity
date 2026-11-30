@@ -163,6 +163,13 @@ is native-only. An existing trusted document can be copied or activated
 without disclosing its protected contents. No selected-profile pointer is
 persisted.
 
+Attached Web cannot activate or replace a host profile. In a stored named
+profile, **Run once with profile** opens a draft for a chosen ready registration.
+It uses only the displayed chat/raw mode and output-token limit; supply the
+prompt yourself. Send revalidates the original document, then uses the existing
+foreground run. Cancel, a stale draft or a refused limit cannot start inference.
+Other prompts, loads, listeners and the host's selected configuration are unchanged.
+
 GET /zg/control/inventory/logs exposes one bounded 128-entry operational
 ring per foreground host (native or Web standalone). Action and owner
 outcomes have safe correlations, not model text, prompts, filesystem paths

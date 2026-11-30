@@ -485,8 +485,8 @@ Default and the immutable selected host remain protected. One Web observation
 binds selector/bytes/existence; inactive reads and edits never change selected-host
 presentation or chat policy. Fixed-host @active reads/edits remain independent of
 sibling inventory, and invalid YAML keeps safe validation/removal. Paging, original
-action ownership and reconnect add no store or runtime. Future-action profile
-selection and raw replacement remain outside this unit.
+action ownership and reconnect add no store or runtime. The later one-shot
+foreground consumer below uses this observation; raw replacement stays unavailable.
 Attached Serve now exposes original listener inspection and exact start/stop with
 portable requests, actual remote support and fixed grants. Start explicitly selects
 a ready model alias/registration and numeric loopback address; its original native
@@ -545,7 +545,11 @@ collected handle can request cancellation and still await the original outcome;
 it exposes no borrowed Runtime. A backend-free SDK or MCP reader can inspect a
 rich host's original region, preparation, checkpoint and authoring metadata.
 Host capabilities and grants govern discovery and access, not the reader's build.
-Future-action profile selection, execution overrides and artifact transport remain open.
+For one foreground invocation, attached TUI/Web Config can select a named host
+profile's chat/raw mode and token limit. The user reviews the exact registration
+and supplies a fresh prompt. `ValidateProfile` checks the selected bytes before
+the original run; neither host policy nor subsequent runs change. Backend/device
+overrides and artifact transport remain separate.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

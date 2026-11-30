@@ -63,6 +63,7 @@ struct ProfileFacts {
     observed: zerogravity::client::OperationId,
     valid: bool,
     removable: bool,
+    run_refusal: Option<&'static str>,
     editable: bool,
     explicit: bool,
 }
@@ -145,6 +146,7 @@ impl Scope {
                 ProfileFacts {
                     observed: doc.observed,
                     valid: doc.valid,
+                    run_refusal: app.profile_run().err(),
                     removable: doc.exists
                         && doc.name != "default"
                         && app
@@ -241,6 +243,7 @@ impl Scope {
                     S::Open | S::Choose | S::Unset if !doc.editable || !doc.valid => {
                         Some("Host setting is read-only")
                     }
+                    S::RunOnce => doc.run_refusal,
                     S::Unset if !doc.explicit => Some("Inherited or unset"),
                     S::Remove if !doc.removable => Some("Active/default/missing profile"),
                     S::Copy if !doc.valid => Some("Invalid host document"),
@@ -566,6 +569,7 @@ impl Scope {
             View::Config if self.permissions.attached => {
                 for (action, label, key) in [
                     (S::Choose, "Edit host setting", "e"),
+                    (S::RunOnce, "Run once with profile…", "p"),
                     (S::Validate, "Validate", "t"),
                     (S::Copy, "Copy", "y"),
                     (S::Unset, "Unset", "z"),

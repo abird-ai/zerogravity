@@ -1554,8 +1554,8 @@ slot. Source/catalog observations and browsing use the same fixed host below.
 Named profile inventory and lifecycle use the original Settings boundary below.
 Listener inspection and exact start/stop use the original native owner below.
 Explicit acquisition preview/pull use the original native boundary below.
-Raw configuration replacement and profile selection for future actions remain
-unavailable in this bounded consumer. Cold partial checkpoint
+Raw configuration replacement stays unavailable. A named profile can supply
+prompt settings for one explicitly submitted foreground run, as described below. Cold partial checkpoint
 inventory uses the same fixed-host boundary described below.
 
 `ManagementCommand::LoadConfigured { source, require_single }` requires
@@ -1732,9 +1732,26 @@ selection. Private values, paths, comments, prompts and model graphs remain
 filtered. Successful local mutations invalidate configuration views; validation
 does not. External Settings events keep their original models-only invalidation
 to avoid observation feedback loops; explicit refresh/resync samples external
-profile changes. Activating a future profile remains a separate consumer contract:
-the original Settings activation validates and cannot switch immutable host policy
-or redirect already admitted owners.
+profile changes.
+
+**One run from a named profile.** In attached TUI or Web Config, explicitly
+open a prompt draft for one observed ready registration. Bind it to the original
+Service, exact alias/registration and reviewed named Settings observation. Only
+`run.task.raw` and `run.task.max_tokens` supply values; show chat/raw and the
+token count before submission. Never import a stored prompt, route, backend,
+device, listener or resource policy. Opening or cancelling a draft does not run.
+On send, the ordinary Actions worker requires the original profile grants and
+`run`, checks the token count against both native and scheduler limits, and
+uses `ValidateProfile { observed }` to check the original document's existence
+and bytes. A stale or expired observation, unsupported limit or replaced model
+cannot fall back to another document, count or registration. After validation,
+submit the existing exact-reference `RunRequest` once. The original foreground
+receipt owns cancellation and completion. Later edits cannot affect that run.
+Web returns a per-read `run_defaults.snapshot` for this action. It expires
+on the next document read, even of identical bytes; the separate editor token
+still describes content. Browser inputs cannot supply run defaults or native
+Settings IDs. No new native command, global selection or replay is involved.
+`Settings::activate` remains validation, not a switch of host policy.
 
 `Query::CacheInventory { after, limit }` requires observe plus maintain_cache and
 an absolute fixed host cache root. Its portable `CachePage` contains safe cache

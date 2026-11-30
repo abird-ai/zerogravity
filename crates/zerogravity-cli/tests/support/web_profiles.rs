@@ -15,6 +15,12 @@ fn settings_request(action: Value) -> Value {
     json!({"kind":"settings","action":action})
 }
 
+// Well-formed exact owner, deliberately absent from this model-free Service.
+fn run_profile(service: &Value, target: &str, snapshot: &Value) -> Value {
+    json!({"kind":"run_profile", "service_id":service, "alias":"absent", "registration_id":"1",
+           "target":target, "snapshot":snapshot, "prompt":"fresh input"})
+}
+
 fn document(path: &Path) -> serde_yaml::Value {
     serde_yaml::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
@@ -31,7 +37,7 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
         serde_yaml::from_str(zerogravity::configuration::INITIAL).unwrap();
     node["ui"] = serde_yaml::from_str("theme: light").unwrap();
     node["run"] = serde_yaml::from_str(&format!(
-        "backend: cpu\ntask: {{prompt: {PRIVATE}, raw: false}}"
+        "backend: cpu\ntask: {{prompt: {PRIVATE}, raw: true, max_tokens: 1}}"
     ))
     .unwrap();
     node["sources"] = serde_yaml::to_value(vec![zerogravity::discovery::Source {
@@ -100,7 +106,7 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
         // Even the identical path carries no sibling authority when selected
         // as a portable document rather than a trusted named profile.
         let portable = ConfigurationTarget::new(default.path().to_owned(), false).unwrap();
-        let host = Server::from_adapter(client.restricted(grants).with_management(
+        let host = Server::from_adapter(client.restricted(Grants { run: true, ..grants }).with_management(
             ManagementContext {
                 configuration: Some(portable),
                 cache_root: None,
@@ -116,6 +122,10 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
             let snapshot = browser.snapshot();
             assert_eq!(snapshot["capabilities"]["settings"], true);
             assert_eq!(snapshot["capabilities"]["profiles"], false);
+            let fixed = browser.config();
+            assert!(fixed["run_defaults"].is_null());
+            assert_eq!(browser.post(&run_profile(&snapshot["service_id"], "default", &fixed["snapshot"])).status, 403);
+            assert_eq!(browser.snapshot()["web_action"], snapshot["web_action"]);
             for route in [
                 "/zg/control/inventory/profiles",
                 "/zg/control/config/default",
@@ -158,6 +168,10 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
             assert_eq!(browser.snapshot()["capabilities"]["profiles"], true);
             assert_eq!(browser.get("/zg/control/inventory/profiles").status, 503);
             let active = browser.config();
+            let snapshot = browser.snapshot();
+            assert_eq!(snapshot["capabilities"]["invoke"], false);
+            assert_eq!(browser.post(&run_profile(&snapshot["service_id"], "default", &active["snapshot"])).status, 403);
+            assert_eq!(browser.snapshot()["web_action"], snapshot["web_action"]);
             assert_eq!(theme(&active), "light");
             let response = browser.post(&set(&active["snapshot"], "dark"));
             assert_eq!(response.status, 202);
@@ -176,7 +190,7 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
         std::fs::rename(saved_profiles, &profiles).unwrap();
         std::fs::write(default.path(), &original).unwrap();
 
-        let host = Server::from_adapter(client.restricted(grants).with_management(
+        let host = Server::from_adapter(client.restricted(Grants { run: true, ..grants }).with_management(
             ManagementContext {
                 configuration: Some(selected.clone()),
                 cache_root: None,
@@ -300,6 +314,31 @@ fn attached_profiles_preserve_namespace_observations_private_fields_and_host_sel
             let one = read(&browser, "same-a");
             let two = read(&browser, "same-b");
             assert_ne!(one["snapshot"], two["snapshot"]);
+            let previous = browser.snapshot()["web_action"].clone();
+            let reread = read(&browser, "same-b"); // Same bytes; new original Settings read.
+            let run = &reread["run_defaults"]["snapshot"];
+            assert_eq!(reread["snapshot"], two["snapshot"]);
+            assert_ne!(run, &two["run_defaults"]["snapshot"]);
+            assert_ne!(run, &reread["snapshot"]);
+            assert_eq!(reread["run_defaults"], json!({"chat":false,"max_tokens":1,"snapshot":run}));
+            for (target, token) in [
+                ("same-a", &one["run_defaults"]["snapshot"]), ("same-a", run),
+                ("same-b", &two["run_defaults"]["snapshot"]), ("same-b", &reread["snapshot"]),
+                ("same-b", &json!("f".repeat(32))),
+            ] {
+                assert_eq!(browser.post(&run_profile(&service_id, target, token)).status, 409);
+            }
+            assert_eq!(browser.snapshot()["web_action"], previous, "unreviewed tokens started Web work");
+            let missing = browser.post(&run_profile(&service_id, "same-b", run));
+            assert_eq!(missing.status, 202, "accepted Web ticket, not a run admission");
+            let failure = browser.terminal(missing.json()["id"].as_str().unwrap());
+            assert_eq!(failure["state"], "failed");
+            assert!(failure["response"]["owner"].is_null());
+            assert!(failure["response"]["usage"].is_null());
+            safe(&failure);
+            let original = test_client.inspect().unwrap().runtime;
+            assert!(original.catalog.is_empty() && original.scheduler.is_none());
+            assert!(test_client.operations().list(None, 8).unwrap().entries.iter().all(|op| op.kind == zerogravity::service::OperationKind::Settings));
             assert_eq!(browser.post(&set(&one["snapshot"], "dark")).status, 409);
             assert_eq!(std::fs::read(test_profiles.join("same-a.yaml")).unwrap(), test_original);
             assert_eq!(std::fs::read(test_profiles.join("same-b.yaml")).unwrap(), test_original);

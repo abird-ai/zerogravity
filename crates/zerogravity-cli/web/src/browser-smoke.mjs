@@ -97,7 +97,7 @@ try {
       XDG_STATE_HOME:join(home,"state"), XDG_RUNTIME_DIR:home});
     const endpoint = join(hostRoot,"service.sock");
     // An implicit default is a trusted named selection. --config would be portable.
-    const daemon = child(binary,["--offline","daemon","--endpoint",endpoint,"--allow","manage_settings,private_details"],scoped(hostRoot));
+    const daemon = child(binary,["--offline","daemon","--endpoint",endpoint,"--allow","manage_settings,private_details,run"],scoped(hostRoot));
     const serviceId = await line(daemon,/native control ready endpoint=\S+ service_id=(\d+)/);
     host = child(binary,["web","--connect",endpoint,"--listen","127.0.0.1:0"],scoped(clientRoot));
     profileFixture = {daemon,serviceId,endpoint,configuration,clientConfiguration,original,local};
@@ -430,6 +430,8 @@ try {
     await waitFor(() => rowPresent("browserdesk"),"rendered created host profile");
     await open("browserdesk");
     await waitFor(() => contains("Editing a host profile"),"inactive host profile selection");
+    // Even with an explicit run grant, an empty host has no eligible run target.
+    await waitFor(() => evaluate("document.querySelector('#profile-run-owner')?.options.length === 1 && Array.from(document.querySelectorAll('button')).some(b => b.textContent === 'Run once with profile' && b.disabled)"),"no implicit model for a profile run");
     await noActivationOrRaw();
     await hostUnchanged();
     await fill("#config-search","ui.theme");

@@ -133,7 +133,7 @@ An embedded host does not silently become a daemon on UI exit. Persistent comput
 
 The existing advanced scoped ServerHandle can retain its current listener-owning Drop semantics; the new Client handle must use the uniform remote-compatible service-owned contract.
 
-Configuration has separate scopes: service defaults, immutable revision settings, per-request overrides, and client presentation preferences. A client selecting a view/profile does not silently reconfigure admitted work. Effective settings report their provenance.
+Configuration has separate scopes: service defaults, immutable revision settings, per-request overrides, and client presentation preferences. An attached user can select a stored profile for one foreground prompt: the client shows the exact registration, mode and token limit, then revalidates the observed profile on send. That choice neither reconfigures admitted work nor changes the next prompt's defaults. Effective settings report their provenance.
 
 ### 4.4 Management concurrency
 

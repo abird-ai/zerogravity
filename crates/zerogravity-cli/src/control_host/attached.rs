@@ -1004,7 +1004,6 @@ impl Attached {
         response: &Mutex<Response>,
         progress: &Observer,
     ) -> ActionResult<Completed> {
-        progress::stage(progress, Stage::Generating);
         if reference.service_id() != self.client.service_id() {
             return Err(Error::State("Run reference belongs to another Service".into()).into());
         }
@@ -1032,13 +1031,73 @@ impl Attached {
                 "Run skipped after cancellation request".into(),
             ));
         }
+        let max_tokens = prompt.token_limit(capabilities.run_max_tokens.min(output_tokens))?;
+        if let Some((observed, _)) = prompt.profile {
+            if !self.profile_management_available()
+                || !self.client.grants().run
+                || observed.service_id() != self.client.service_id()
+            {
+                return Err(Error::Unsupported(
+                    "Profile run unavailable to this attachment".into(),
+                )
+                .into());
+            }
+            // Validate the reviewed host bytes, not a fresh name lookup. After
+            // validation this run owns two values; later edits cannot redirect it.
+            let id = self
+                .management(ManagementCommand::ValidateProfile { observed })
+                .await
+                .map_err(profile_failure)?;
+            let outcome = self
+                .outcome(
+                    id,
+                    Some(cancellation.flag().as_ref()),
+                    Some(cancellation.observer_stop()),
+                )
+                .await
+                .map_err(profile_failure)?;
+            if outcome.is_none() {
+                return Ok(Completed::Message(
+                    "Detached before profile run admission".into(),
+                ));
+            }
+            let Some(ManagementOutcome::Settings {
+                exists: true,
+                contents: Some(contents),
+            }) = outcome
+            else {
+                return Err(Error::State(
+                    "Validated host profile unavailable; no run submitted".into(),
+                )
+                .into());
+            };
+            let validated =
+                profile::parse(&contents).and_then(|(_, rows)| profile::run_defaults(&rows));
+            if validated
+                != Some(profile::RunDefaults {
+                    chat: prompt.chat,
+                    max_tokens,
+                })
+            {
+                return Err(Error::State(
+                    "Reviewed run settings no longer match; no run submitted".into(),
+                )
+                .into());
+            }
+            if cancellation.detached() || cancellation.flag().load(Ordering::Acquire) {
+                return Ok(Completed::Message(
+                    "Profile run skipped before inference admission".into(),
+                ));
+            }
+        }
+        progress::stage(progress, Stage::Generating);
         let mut stream = self
             .client
             .run(RunRequest {
                 target: RunTarget::Model { reference },
                 input: prompt.text,
                 chat: prompt.chat,
-                max_tokens: capabilities.run_max_tokens.min(output_tokens),
+                max_tokens,
                 max_result_bytes: capabilities.run_max_result_bytes.min(1024 * 1024),
             })
             .await

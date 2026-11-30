@@ -5,9 +5,16 @@ use super::{
     controls::Scope,
     library::{Key, Kind},
     view::{Confirmation, Form, FormKind, SettingsAction, View},
-    work::{AttachedProfile, Completed, Request},
+    work::{AttachedProfile, Completed, Owner, Prompt, Request},
 };
+use crate::control_host::profile::RunDefaults;
 use zerogravity::client::OperationId;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Run {
+    pub owner: Owner,
+    pub defaults: RunDefaults,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Binding {
@@ -54,6 +61,27 @@ pub(super) struct Ticket {
     operation: Operation,
 }
 impl App {
+    pub(super) fn profile_run(&self) -> Result<Run, &'static str> {
+        if !self.permissions.run {
+            return Err("Run unavailable through this connection");
+        }
+        let doc = self
+            .library
+            .host_profile()
+            .ok_or("Open a host profile first")?;
+        if self.profiles.editor.as_ref() != Some(&doc.name) {
+            return Err("Reopen the exact named host profile");
+        }
+        let defaults = doc
+            .run_defaults()
+            .ok_or("Host profile run policy unavailable")?;
+        let owner = self
+            .owners()
+            .find(|owner| self.selected.as_ref() == Some(owner))
+            .ok_or("Choose a ready model registration first")?;
+        Ok(Run { owner, defaults })
+    }
+
     fn profile_selection(&self) -> Option<Key> {
         self.navigation.view().library().and_then(|kind| {
             self.library
@@ -160,6 +188,10 @@ impl App {
                         && !self.navigation.inline_search()
                 } else {
                     self.navigation.profile_binding() == Some(&intent.binding)
+                        && self
+                            .navigation
+                            .profile_run_draft()
+                            .is_none_or(|run| self.profile_run().as_ref() == Ok(run))
                 }
         });
         if !valid {
@@ -190,7 +222,7 @@ impl App {
         Some(binding)
     }
 
-    fn profile_bound(&self, binding: &Binding) -> bool {
+    pub(super) fn profile_bound(&self, binding: &Binding) -> bool {
         self.profiles
             .intent
             .as_ref()
@@ -316,6 +348,18 @@ impl App {
         };
         let name = doc.name.clone();
         let observed = doc.observed;
+        if action == SettingsAction::RunOnce {
+            if self.navigation.idle()
+                && !self.navigation.inline_search()
+                && let Ok(run) = self.profile_run()
+                && let Some(binding) = self.bind_profile(Some(name), Some(observed))
+            {
+                self.navigation
+                    .form(FormKind::AttachedProfileRun { binding, run });
+                self.notice = None;
+            }
+            return;
+        }
         let value = match self.profile_selection() {
             Some(Key::Setting(key)) => doc
                 .rows
@@ -358,6 +402,7 @@ impl App {
 
     pub(super) fn submit_profile(&mut self, host: &Host, form: Form) {
         let (binding, permission) = match &form.kind {
+            FormKind::AttachedProfileRun { binding, .. } => (binding, SettingsAction::RunOnce),
             FormKind::AttachedProfileCreate { binding } => (binding, SettingsAction::Create),
             FormKind::AttachedProfileCopy { binding } => (binding, SettingsAction::Copy),
             FormKind::AttachedConfigValue { binding, .. } => (binding, SettingsAction::Choose),
@@ -375,6 +420,30 @@ impl App {
         }
         if let Some(reason) = Scope::capture(self).host_settings(permission) {
             self.notice = Some(reason.into());
+            return;
+        }
+        if let FormKind::AttachedProfileRun { binding, run } = form.kind {
+            self.invalidate_profile_intent(); // Consume the original draft, never rebase or replay it.
+            if !self.navigation.idle()
+                || self.navigation.inline_search()
+                || self.profile_run().as_ref() != Ok(&run)
+                || form.value.trim().is_empty()
+            {
+                self.notice = Some("Run draft expired or empty; nothing submitted".into());
+                return;
+            }
+            let Some(observed) = binding.observed else {
+                self.unavailable();
+                return;
+            };
+            let prompt = Prompt::from_profile(form.value, observed, run.defaults);
+            self.start(
+                host,
+                Request::Invoke {
+                    owner: run.owner,
+                    prompt,
+                },
+            );
             return;
         }
         let request = match &form.kind {

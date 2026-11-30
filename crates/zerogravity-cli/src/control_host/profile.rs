@@ -15,6 +15,27 @@ pub(crate) struct Row {
     pub origin: String,
 }
 
+/// The only named-profile settings used for an already-loaded model. Never
+/// import a stored prompt, model selector, device policy or listener setting.
+#[cfg(all(feature = "native", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "web", derive(serde::Serialize))]
+pub(crate) struct RunDefaults {
+    pub chat: bool,
+    pub max_tokens: usize,
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(crate) fn run_defaults(rows: &[Row]) -> Option<RunDefaults> {
+    let value = |key: &str| rows.iter().find(|row| row.key == key)?.value.as_deref();
+    let raw = serde_yaml::from_str::<bool>(value("run.task.raw")?).ok()?;
+    let max_tokens = serde_yaml::from_str::<usize>(value("run.task.max_tokens")?).ok()?;
+    (max_tokens != 0).then_some(RunDefaults {
+        chat: !raw,
+        max_tokens,
+    })
+}
+
 #[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Document {
@@ -50,6 +71,13 @@ impl Document {
             rows,
             warning: (!valid).then_some(INVALID_WARNING),
         })
+    }
+
+    pub fn run_defaults(&self) -> Option<RunDefaults> {
+        if !self.valid || !self.exists {
+            return None;
+        }
+        run_defaults(&self.rows)
     }
 
     /// Validate a draft against this safe observation, without another read or
@@ -285,6 +313,33 @@ mod tests {
         let observed =
             serde_json::from_value(serde_json::json!({"service": 7, "sequence": 11})).unwrap();
         Document::from_contents("work".into(), observed, true, contents).unwrap()
+    }
+
+    #[test]
+    fn named_run_uses_only_the_two_observed_fields_and_never_clamps() {
+        let mut doc = document(
+            "schema: zerogravity.pipeline.v2\nrun: {task: {prompt: SECRET, raw: true, max_tokens: 9}}\n",
+        );
+        let policy = doc.run_defaults().expect("safe run fields");
+        assert_eq!(
+            policy,
+            RunDefaults {
+                chat: false,
+                max_tokens: 9
+            }
+        );
+        let prompt = super::super::work::Prompt::from_profile(
+            "fresh user input".into(),
+            doc.observed,
+            policy,
+        );
+        assert_eq!(prompt.token_limit(9).unwrap(), 9);
+        assert_eq!(prompt.token_limit(8).unwrap_err().code, "profile_run_limit");
+        doc.exists = false;
+        assert!(doc.run_defaults().is_none());
+        doc.exists = true;
+        doc.rows.retain(|row| row.key != "run.task.raw");
+        assert!(doc.run_defaults().is_none());
     }
 
     #[test]

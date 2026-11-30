@@ -161,6 +161,11 @@ pub(super) enum FormKind {
         binding: super::profiles::Binding,
     },
     #[cfg(all(feature = "native", target_os = "linux"))]
+    AttachedProfileRun {
+        binding: super::profiles::Binding,
+        run: super::profiles::Run,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
     AttachedConfigValue {
         binding: super::profiles::Binding,
         key: String,
@@ -184,6 +189,7 @@ impl FormKind {
             self,
             Self::AttachedProfileCreate { .. }
                 | Self::AttachedProfileCopy { .. }
+                | Self::AttachedProfileRun { .. }
                 | Self::AttachedConfigValue { .. }
         )
     }
@@ -231,6 +237,10 @@ impl Form {
             || self.kind.acquisition()
     }
     fn multiline(&self) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if matches!(self.kind, FormKind::AttachedProfileRun { .. }) {
+            return true;
+        }
         self.yaml_editor()
             || self.kind.profile_value()
             || matches!(
@@ -364,6 +374,8 @@ pub(super) use zerogravity::control::DownloadCommand as DownloadAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
     Move(i8),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    RunOnce,
     Open,
     Choose,
     Create,
@@ -571,6 +583,7 @@ impl Navigation {
                         kind:
                             FormKind::AttachedProfileCreate { binding }
                             | FormKind::AttachedProfileCopy { binding }
+                            | FormKind::AttachedProfileRun { binding, .. }
                             | FormKind::AttachedConfigValue { binding, .. },
                         ..
                     },
@@ -580,6 +593,20 @@ impl Navigation {
                 action: Confirmation::Profile { binding, .. },
                 ..
             } => Some(binding),
+            _ => None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn profile_run_draft(&self) -> Option<&super::profiles::Run> {
+        match &self.modal {
+            Modal::Form {
+                form:
+                    Form {
+                        kind: FormKind::AttachedProfileRun { run, .. },
+                        ..
+                    },
+                ..
+            } => Some(run),
             _ => None,
         }
     }
@@ -600,6 +627,11 @@ impl Navigation {
                 ..
             }
         ) {
+            return Some(Action::Redraw);
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if matches!(&self.modal, Modal::Form { form, .. } if matches!(form.kind, FormKind::AttachedProfileRun { .. }) && form.value.trim().is_empty())
+        {
             return Some(Action::Redraw);
         }
         if matches!(&self.modal, Modal::Choice(picker) if picker.refusal(picker.cursor).is_some()) {
@@ -1249,6 +1281,13 @@ impl Navigation {
                 {
                     return Action::Redraw;
                 }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if matches!(form.kind, FormKind::AttachedProfileRun { .. })
+                    && key.code == Enter
+                    && key.kind != crossterm::event::KeyEventKind::Press
+                {
+                    return Action::Redraw;
+                }
                 if (key.code == Enter && !raw) || (ctrl && key.code == Char('s') && raw) {
                     return self.accept_modal().expect("form submit");
                 }
@@ -1470,6 +1509,10 @@ impl Navigation {
             }
             Char('c') if !self.rail() && self.view == View::Profiles => {
                 Action::Settings(SettingsAction::Create)
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Char('p') if !self.rail() && self.view == View::Config => {
+                Action::Settings(SettingsAction::RunOnce)
             }
             Char('a') if !self.rail() && self.view == View::Config => {
                 Action::Settings(SettingsAction::Activate)
@@ -2678,6 +2721,14 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
         _ => true,
     };
     let busy = app.active.is_some() || app.job.is_some();
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let run_expired = app.navigation.profile_run_draft().is_some_and(|run| {
+        app.profile_run().as_ref() != Ok(run)
+            || !app
+                .navigation
+                .profile_binding()
+                .is_some_and(|binding| app.profile_bound(binding))
+    });
     // Keep dialogs inset at ordinary sizes, but preserve every usable row
     // on very short terminals. Normal content uses the full shell.
     let body = if area.height < 12 {
@@ -3062,6 +3113,10 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "",
                 ),
                 #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileRun { .. } => {
+                    (" Run once with profile ", "No load or activation.", "")
+                }
+                #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedProfileCopy { .. } => (
                     " Copy profile ",
                     "New bounded lowercase name; copy the original named observation. Never activates.",
@@ -3106,6 +3161,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedProfileCreate { binding }
                 | FormKind::AttachedProfileCopy { binding }
+                | FormKind::AttachedProfileRun { binding, .. }
                 | FormKind::AttachedConfigValue { binding, .. } => format!(
                     "{title}· {} · Service {} ",
                     clean(binding.name.as_deref().unwrap_or("new profile")),
@@ -3140,6 +3196,12 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::Acquisition { .. } => format!(
                     "{hint}\n{}",
                     app.notice.as_deref().unwrap_or("Editing does nothing. Files need an immutable commit or matching online preview. No local roots or host configuration.")
+                ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileRun { run, .. } => format!(
+                    "{} #{} · {} · max tokens: {}. {hint} {}", clean(&run.owner.alias), run.owner.registration,
+                    if run.defaults.chat { "chat" } else { "raw" }, run.defaults.max_tokens,
+                    if run_expired { "Draft expired; Esc to discard." } else { "Type a fresh prompt." },
                 ),
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedConfigValue { key, .. } => format!("{key} · {hint}\n{}", app.notice.as_deref().unwrap_or("Original named observation; stale drafts are never rebased.")),
@@ -3225,9 +3287,15 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::Prompt { .. } => " Enter send ",
                 FormKind::ConfigValue { .. } => " Enter save ",
                 #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileRun { .. } => " Enter send ",
+                #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedConfigValue { .. } => " Enter save ",
                 _ => " Enter accept ",
             };
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            let busy = busy
+                || matches!(form.kind, FormKind::AttachedProfileRun { .. })
+                    && (run_expired || form.value.trim().is_empty());
             let available = modal_buttons(
                 frame,
                 &mut app.navigation.hits,

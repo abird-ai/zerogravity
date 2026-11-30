@@ -42,6 +42,61 @@ export function Profiles(props) {
   </section>;
 }
 
+// Registration, alias and Service together identify an owner. Use stable option
+// keys: a live observation can replace every model object while the user types.
+function ProfileRun(props) {
+  const owners = createMemo(() => props.value.runtime.models.filter(model => model.lifecycle === "ready")
+    .flatMap(model => model.aliases.map(alias => JSON.stringify([props.value.service_id, model.registration_id, alias]))));
+  const [owner, setOwner] = createSignal("");
+  const [draft, setDraft] = createSignal(null);
+  const [prompt, setPrompt] = createSignal("");
+  const defaults = () => props.data.run_defaults;
+  const usable = () => props.data.exists && props.data.valid && typeof defaults()?.chat === "boolean" &&
+    /^[0-9a-f]{32}$/.test(defaults().snapshot) && Number.isSafeInteger(defaults().max_tokens) && defaults().max_tokens > 0;
+  const selected = () => owners().includes(owner());
+  createEffect(() => { if (owner() && !selected()) setOwner(""); });
+  let selector;
+  const open = () => {
+    if (!props.ready() || !selected() || selector?.value !== owner() || !usable()) return;
+    const [service_id, registration_id, alias] = JSON.parse(owner());
+    setDraft({key:owner(), service_id, registration_id, alias, target:props.target,
+      snapshot:defaults().snapshot, chat:defaults().chat, max_tokens:defaults().max_tokens});
+  };
+  const stale = d => !selected() || owner() !== d.key || props.target !== d.target || defaults()?.snapshot !== d.snapshot ||
+    !usable() || defaults().chat !== d.chat || defaults().max_tokens !== d.max_tokens;
+  const close = () => { setDraft(null); setPrompt(""); setOwner(""); };
+  const canSubmit = d => props.ready() && !stale(d) && prompt().trim() && bytes(prompt()) <= 32768 && !prompt().includes("\0");
+  const submit = () => {
+    const d = draft();
+    if (!d || !canSubmit(d)) return;
+    const {service_id, registration_id, alias, target, snapshot} = d;
+    const request = {kind:"run_profile", service_id, registration_id, alias, target, snapshot, prompt:prompt()};
+    close();
+    props.work.dispatch(request);
+  };
+  return <Show when={draft()} fallback={<>
+    <label class="field-label" for="profile-run-owner">Ready owner for this run</label>
+    <select id="profile-run-owner" ref={selector} value={owner()} onChange={event => setOwner(event.currentTarget.value)}>
+      <option value="">Select a ready owner…</option>
+      <For each={owners()}>{key => {
+        const [,registration,alias] = JSON.parse(key);
+        return <option value={key}>{alias} · #{registration}</option>;
+      }}</For>
+    </select>
+    <div class="form-actions"><button disabled={!props.ready() || !selected() || !usable()} onClick={open}>Run once with profile</button></div>
+    <Show when={!usable()}><p class="field-hint">Run once requires a stored, valid profile with a reviewable mode and token limit.</p></Show>
+    <Show when={!owners().length}><p class="field-hint">No ready model owner on the attached Service.</p></Show>
+  </>}>{editing => <div class="confirmation" role="group" aria-label="Run once with profile">
+    <p>Profile: <strong>{editing().target}</strong> · Owner: {editing().alias} · #{editing().registration_id} · Service {editing().service_id}</p>
+    <p>{editing().chat ? "Chat" : "Raw"} · Max tokens: {editing().max_tokens}. This run does not activate the profile.</p>
+    <label class="field-label" for="profile-run-prompt">Prompt for this run</label>
+    <textarea id="profile-run-prompt" rows="4" placeholder="Enter a prompt…" value={prompt()} onInput={event => setPrompt(event.currentTarget.value)}/>
+    <Show when={stale(editing())}><p class="notice" role="status">The profile observation or owner changed. Cancel and review a new run.</p></Show>
+    <div class="form-actions"><button class="primary" disabled={!canSubmit(editing())} onClick={submit}>Run once</button>
+      <button class="quiet" onClick={close}>Cancel</button></div>
+  </div>}</Show>;
+}
+
 export function Config(props) {
   const data = () => props.inventory.value("config");
   const ready = () => props.work.ready() && props.inventory.state() === "ready";
@@ -102,6 +157,10 @@ export function Config(props) {
       <input id="copy-profile" value={copy()} onInput={event=>setCopy(event.currentTarget.value)}/>
       <div class="form-actions"><button disabled={!nameValid(copy()) || !data().valid || !ready()} onClick={async()=>{if(await props.work.dispatch(request("copy",{name:copy()})))setCopy("");}}>Copy profile</button></div>
       </Show>
+      <Show keyed when={!draft() && data().attached && data().profile_actions && props.value.capabilities.profiles && props.value.capabilities.invoke &&
+        props.target() !== "@active" && data().profile === props.target() && data().profile}>{target =>
+        <ProfileRun data={data()} value={props.value} target={target} ready={ready} work={props.work}/>
+      }</Show>
       <p class="field-hint">Local paths, model graphs, prompt text and unrestricted YAML are native-only. Protected values are not disclosed.{data().attached ? "" : " Browser-safe raw YAML is normalized without comments."}</p>
       <Show when={data().raw != null}><div class="form-actions"><button disabled={!ready() || !!draft()} onClick={()=>openDraft(null)}>Edit YAML</button></div></Show>
       <Show when={draft()}>{editing=>

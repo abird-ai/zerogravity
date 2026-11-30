@@ -32,6 +32,15 @@ enum Input {
         prompt: String,
         chat: bool,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    RunProfile {
+        service_id: String,
+        alias: String,
+        registration_id: String,
+        target: String,
+        snapshot: String,
+        prompt: String,
+    },
     Unload {
         alias: String,
         registration_id: String,
@@ -204,11 +213,11 @@ fn owner(alias: String, registration_id: String) -> Option<Owner> {
         registration: id(&registration_id)?,
     })
 }
+fn prompt_text(text: String) -> Option<String> {
+    (!text.trim().is_empty() && text.len() <= MAX_PROMPT && !text.contains('\0')).then_some(text)
+}
 fn prompt(text: String, chat: bool) -> Option<Prompt> {
-    if text.trim().is_empty() || text.len() > MAX_PROMPT || text.contains('\0') {
-        return None;
-    }
-    Some(Prompt { text, chat })
+    Some(Prompt::new(prompt_text(text)?, chat))
 }
 fn part(value: &str) -> bool {
     !value.is_empty()
@@ -258,6 +267,14 @@ fn source(value: String) -> Option<String> {
 }
 
 enum Intent {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    RunProfile {
+        service_id: u64,
+        owner: Owner,
+        target: String,
+        snapshot: String,
+        text: String,
+    },
     Settings(super::settings::Input),
     Start(Request),
     Cancel(u64),
@@ -309,6 +326,29 @@ impl Input {
                 owner: owner(alias, registration_id)?,
                 prompt: prompt(text, chat)?,
             },
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::RunProfile {
+                service_id,
+                alias,
+                registration_id,
+                target,
+                snapshot,
+                prompt,
+            } if crate::control_host::profile::valid_name(&target)
+                && super::settings::valid_snapshot(&snapshot) =>
+            {
+                let owner = owner(alias, registration_id)?;
+                if owner.registration == 0 {
+                    return None;
+                }
+                return Some(Intent::RunProfile {
+                    service_id: id(&service_id).filter(|id| *id != 0)?,
+                    owner,
+                    target,
+                    snapshot,
+                    text: prompt_text(prompt)?,
+                });
+            }
             Self::Unload {
                 alias,
                 registration_id,
@@ -506,6 +546,22 @@ pub(super) fn submit(
         return Err("503 Service Unavailable");
     }
     let intent = match intent {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        Intent::RunProfile {
+            service_id,
+            owner,
+            target,
+            snapshot,
+            text,
+        } => {
+            let super::Backend::Attached(control) = &shared.backend else {
+                return Err("403 Forbidden");
+            };
+            let prompt = super::settings::observed_run_prompt(
+                shared, control, service_id, &target, &snapshot, text,
+            )?;
+            Intent::Start(Request::Invoke { owner, prompt })
+        }
         Intent::Settings(input) => {
             #[cfg(all(feature = "native", target_os = "linux"))]
             if let super::Backend::Attached(control) = &shared.backend {
@@ -522,6 +578,8 @@ pub(super) fn submit(
     };
     match intent {
         Intent::Settings(_) => unreachable!("settings resolved before admission"),
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        Intent::RunProfile { .. } => unreachable!("profile resolved before admission"),
         Intent::Start(request) => {
             #[cfg(all(feature = "native", target_os = "linux"))]
             if let super::Backend::Attached(control) = &shared.backend {
