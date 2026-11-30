@@ -43,6 +43,14 @@ cubecl-cuda = { path = "crates/zerogravity-gpu/vendor/cubecl-cuda" }
 cubecl-hip = { path = "crates/zerogravity-gpu/vendor/cubecl-hip" }
 cubecl-wgpu = { path = "crates/zerogravity-gpu/vendor/cubecl-wgpu" }
 
+# Dev artifacts carry full DWARF by default: in a ~725 MB debug binary, ~570 MB
+# is .debug_info/.debug_str/.debug_line/.debug_ranges/.debug_loc and only ~74 MB
+# is .text. That dominates target/debug (deps 158 G, incremental ~90 G).
+# Line tables keep usable panic backtraces and profiler symbolisation while
+# dropping the type/variable blobs. Incremental stays on (Cargo default).
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
