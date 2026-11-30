@@ -17,6 +17,7 @@ pub(super) struct ReadKey {
     kind: Kind,
     shelf: Shelf,
     after: Option<String>,
+    partial_offset: usize,
     revision: u64,
 }
 pub(super) struct State {
@@ -24,6 +25,10 @@ pub(super) struct State {
     revision: u64,
     after: Option<String>,
     next: Option<String>,
+    partial_offset: usize,
+    partial_next: Option<usize>,
+    partial_ready: bool,
+    pub partial_notice: Option<String>,
     pub models_ready: bool,
     devices_ready: bool,
     sources_ready: bool,
@@ -34,7 +39,12 @@ impl State {
         key.service == self.control.client.service_id()
             && key.revision == self.revision
             && (key.kind != Kind::Models
-                || (key.shelf == shelf && (shelf != Shelf::Cached || key.after == self.after)))
+                || (key.shelf == shelf
+                    && match shelf {
+                        Shelf::Cached => key.after == self.after,
+                        Shelf::Partial => key.partial_offset == self.partial_offset,
+                        Shelf::Catalog => true,
+                    }))
     }
     fn available(&self, kind: Kind, shelf: Shelf) -> bool {
         let grants = self.control.client.grants();
@@ -48,7 +58,9 @@ impl State {
                     Shelf::Catalog => {
                         grants.manage_sources && caps.is_some_and(|caps| caps.source_inventory)
                     }
-                    Shelf::Partial => false,
+                    Shelf::Partial => {
+                        grants.maintain_cache && caps.is_some_and(|caps| caps.partial_inventory)
+                    }
                 },
                 Kind::Devices => caps.is_some_and(|caps| caps.device_inventory),
                 _ => false,
@@ -60,6 +72,10 @@ pub(super) enum Read {
         rows: Vec<Row>,
         next: Option<String>,
         refused: Vec<String>,
+    },
+    Partial {
+        rows: Vec<Row>,
+        next: Option<usize>,
     },
     Sources(Vec<Row>),
     Devices(Vec<Row>),
@@ -73,6 +89,7 @@ impl Reader {
             after: (kind == Kind::Models && shelf == Shelf::Cached)
                 .then(|| state.after.clone())
                 .flatten(),
+            partial_offset: state.partial_offset,
             revision: state.revision,
         };
         let selected = key.clone();
@@ -112,6 +129,10 @@ async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
     let query = match (key.kind, key.shelf) {
         (Kind::Models, Shelf::Cached) => Query::CacheInventory {
             after: key.after.clone(),
+            limit: 32,
+        },
+        (Kind::Models, Shelf::Partial) => Query::PartialInventory {
+            offset: key.partial_offset,
             limit: 32,
         },
         (Kind::Models, Shelf::Catalog) => Query::SourceInventory {},
@@ -154,6 +175,48 @@ async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
                 rows,
                 next: page.next,
                 refused,
+            })
+        }
+        (Kind::Models, QueryResult::PartialInventory(page)) if key.shelf == Shelf::Partial => {
+            // The original owner validates offsets and bounds; only guard
+            // positional identity arithmetic here.
+            if key.partial_offset.checked_add(page.entries.len()).is_none() {
+                return Err(Error::State(
+                    "Host partial observation position overflow".into(),
+                ));
+            }
+            let rows = page
+                .entries
+                .into_iter()
+                .enumerate()
+                .map(|(index, entry)| Row {
+                    // Keys may repeat across attempts; position is not checkpoint authority.
+                    key: Key::PartialObservation(key.partial_offset + index),
+                    title: format!(
+                        "Partial · {}",
+                        entry.key.chars().take(12).collect::<String>()
+                    ),
+                    annotation: Some(format!(
+                        "{} / {}",
+                        format::bytes(entry.bytes),
+                        format::bytes(entry.total)
+                    )),
+                    details: vec![
+                        format!("Observed logical bytes: {}", format::exact_bytes(entry.bytes)),
+                        format!("Expected logical bytes: {}", format::exact_bytes(entry.total)),
+                        "Read-only checkpoint; it may be active, stale or invalid.".into(),
+                        "To control a live transfer, open Downloads.".into(),
+                    ],
+                    technical: vec![
+                        format!("Checkpoint key: {}", entry.key),
+                        format!("Observation position: {}", key.partial_offset + index),
+                        "Fresh positional sample · concurrent changes may repeat or omit records across pages".into(),
+                    ],
+                })
+                .collect();
+            Ok(Read::Partial {
+                rows,
+                next: page.next,
             })
         }
         (Kind::Models, QueryResult::SourceInventory(inventory)) if key.shelf == Shelf::Catalog => {
@@ -211,6 +274,10 @@ impl Library {
             revision: 0,
             after: None,
             next: None,
+            partial_offset: 0,
+            partial_next: None,
+            partial_ready: false,
+            partial_notice: None,
             models_ready: false,
             devices_ready: false,
             sources_ready: false,
@@ -238,22 +305,26 @@ impl Library {
             Kind::Models => match self.shelf {
                 Shelf::Cached => state.models_ready,
                 Shelf::Catalog => state.sources_ready,
-                Shelf::Partial => false,
+                Shelf::Partial => state.partial_ready,
             },
             Kind::Devices => state.devices_ready,
             _ => false,
         })
     }
     pub fn remote_page(&self) -> (bool, bool) {
-        if self.shelf != Shelf::Cached {
-            return (false, false);
-        }
-        self.remote.as_ref().map_or((false, false), |state| {
-            (
-                state.after.is_some(),
-                state.models_ready && state.next.is_some(),
-            )
-        })
+        self.remote
+            .as_ref()
+            .map_or((false, false), |state| match self.shelf {
+                Shelf::Cached => (
+                    state.after.is_some(),
+                    state.models_ready && state.next.is_some(),
+                ),
+                Shelf::Partial => (
+                    state.partial_offset != 0,
+                    state.partial_ready && state.partial_next.is_some(),
+                ),
+                Shelf::Catalog => (false, false),
+            })
     }
     pub fn remote_observed(&self, digest: &str) -> bool {
         self.remote_ready(Kind::Models)
@@ -263,24 +334,34 @@ impl Library {
                 .selected()
                 .is_some_and(|row| row.key == Key::Snapshot(digest.into()))
     }
-    fn clear_attached(&mut self, kind: Kind) {
+    fn clear_attached(&mut self, kind: Kind, shelf: Option<Shelf>) {
         if let Some(state) = &mut self.remote {
             match kind {
                 Kind::Models => {
-                    state.models_ready = false;
-                    state.next = None;
-                    state.refused.clear();
-                    state.sources_ready = false;
-                    self.cached.invalidate();
-                    self.catalog.invalidate();
-                    self.discovery_source = None;
-                    self.discovery_query.clear();
-                    self.discovery_page = 0;
-                    self.discovery_cursor = None;
-                    self.discovery_next = None;
-                    self.discovery_more = false;
-                    self.discovery_online = false;
-                    self.discovery_repository = None;
+                    if shelf.is_none_or(|shelf| shelf == Shelf::Cached) {
+                        state.models_ready = false;
+                        state.next = None;
+                        state.refused.clear();
+                        self.cached.invalidate();
+                    }
+                    if shelf.is_none_or(|shelf| shelf == Shelf::Partial) {
+                        state.partial_ready = false;
+                        state.partial_next = None;
+                        state.partial_notice = None;
+                        self.partial.invalidate();
+                    }
+                    if shelf.is_none_or(|shelf| shelf == Shelf::Catalog) {
+                        state.sources_ready = false;
+                        self.catalog.invalidate();
+                        self.discovery_source = None;
+                        self.discovery_query.clear();
+                        self.discovery_page = 0;
+                        self.discovery_cursor = None;
+                        self.discovery_next = None;
+                        self.discovery_more = false;
+                        self.discovery_online = false;
+                        self.discovery_repository = None;
+                    }
                 }
                 Kind::Devices => {
                     state.devices_ready = false;
@@ -292,21 +373,30 @@ impl Library {
         }
     }
     pub fn invalidate_attached(&mut self, kind: Kind, reset: bool) {
+        self.invalidate_attached_shelf(kind, reset, None);
+    }
+    fn invalidate_attached_shelf(&mut self, kind: Kind, reset: bool, shelf: Option<Shelf>) {
         let Some(state) = &mut self.remote else {
             return;
         };
         state.revision = state.revision.wrapping_add(1);
         if reset && kind == Kind::Models {
-            state.after = None;
+            if shelf.is_none_or(|shelf| shelf == Shelf::Cached) {
+                state.after = None;
+            }
+            if shelf.is_none_or(|shelf| shelf == Shelf::Partial) {
+                state.partial_offset = 0;
+            }
         }
         if let Some(reader) = &self.reader {
             reader.cancel();
         }
         self.pending = None;
-        self.clear_attached(kind);
+        self.clear_attached(kind, shelf);
     }
     pub fn request_attached(&mut self, kind: Kind, reset: bool) {
-        self.invalidate_attached(kind, reset);
+        // A shelf read/reset/failure must not disturb other shelf observations or cursors.
+        self.invalidate_attached_shelf(kind, reset, Some(self.shelf));
         if !self.remote_available(kind) {
             self.fail_attached(kind);
             return;
@@ -325,22 +415,37 @@ impl Library {
         }
     }
     pub fn page_attached(&mut self, next: bool) {
-        if self.shelf != Shelf::Cached {
-            return;
-        }
         let Some(state) = &mut self.remote else {
             return;
         };
-        if next {
-            if !state.models_ready {
-                return;
+        match self.shelf {
+            Shelf::Cached => {
+                if next {
+                    if !state.models_ready {
+                        return;
+                    }
+                    let Some(cursor) = state.next.clone() else {
+                        return;
+                    };
+                    state.after = Some(cursor);
+                } else {
+                    state.after = None;
+                }
             }
-            let Some(cursor) = state.next.clone() else {
-                return;
-            };
-            state.after = Some(cursor);
-        } else {
-            state.after = None;
+            Shelf::Partial => {
+                if next {
+                    if !state.partial_ready {
+                        return;
+                    }
+                    let Some(offset) = state.partial_next else {
+                        return;
+                    };
+                    state.partial_offset = offset;
+                } else {
+                    state.partial_offset = 0;
+                }
+            }
+            Shelf::Catalog => return,
         }
         self.request_attached(Kind::Models, false);
     }
@@ -354,7 +459,13 @@ impl Library {
         true
     }
     pub(super) fn fail_attached(&mut self, kind: Kind) {
-        self.clear_attached(kind);
+        self.clear_attached(kind, Some(self.shelf));
+        if kind == Kind::Models && self.shelf == Shelf::Partial {
+            if let Some(state) = &mut self.remote {
+                state.partial_notice = Some("Partial inventory unavailable; other host metadata is unaffected. Refresh to observe again.".into());
+            }
+            return;
+        }
         let notice = Some("Original host inventory unavailable; refresh to observe again.".into());
         match kind {
             Kind::Models => self.model_notice = notice,
@@ -377,6 +488,13 @@ impl Library {
                 state.refused = refused;
                 state.models_ready = true;
                 self.model_notice = Some("Fresh host page · maximum 32 rows".into());
+            }
+            Read::Partial { rows, next } => {
+                self.partial.replace(rows);
+                state.partial_next = next;
+                state.partial_ready = true;
+                state.partial_notice =
+                    Some("Fresh host checkpoint sample · maximum 32 rows · read-only".into());
             }
             Read::Sources(rows) => {
                 self.catalog.replace(rows);

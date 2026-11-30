@@ -1,7 +1,7 @@
 # Programmable service and execution stack
 
 Base: `6986470e46c1cc5d0ac4601dc9163cf041d73e7b`
-Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, loads configured or explicitly cached routes under fixed host policy, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Attached Models pages fixed-host cache metadata, loads exact observed digests and projects explicit native inspect/verify/alias/reclamation; Devices exposes original read-only host facts through portable bounded queries. Attached Discover now projects fixed-host source/catalog metadata and original local, curated or explicitly online browsing, with private paths filtered and retained operations across reconnect. Its source manager now edits remote definitions and existing-source enable/removal through exact retained native observations, preserving hidden local roots and original document conflicts. Explicit repository-file inspection now preserves original pinned metadata, bounded native operations and read-only browser results with exact optional sizes. Attached Transfers pages original partial records with exact sizes and original recovery ownership. Attached Profiles now pages trusted named inventory and projects lifecycle through original Settings, exact retained observations and safe inactive editing without changing host policy. Attached Serve now projects portable native listener inspection and exact model-scoped loopback start/stop with full listener identities, fixed grants and original operation/Service ownership. Attached acquisition now projects explicit preview/pull through portable native requests, exact confirmed selection and original cache/operation ownership. Attached Downloads now projects original live progress and exact-reference pause/resume/cancel with independent immutable authority and native checkpoint/publication ownership. Native TUI and Web now share serialized attach-or-embed, reserving endpoint ownership before Service construction and retaining it through joined cleanup. Attached TUI Home/Running/Serve observe and control original loaded owners/listeners through the existing Actions and ControlClient; Models/Devices and Discover now observe the fixed host cache, devices, source catalog and pinned file metadata. Attached TUI Discover edits sources against the original host document. Profile/transfer actions, future-action profile selection, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
+Status: PS-F1/F2/F3 common foundation accepted on qualified native CPU host-text/serial-task, authenticated CPU-region and committed-checkpoint scope. SDK-hosted MCP projects native authoring, supported management, bounded Service-owned inference, explicit acquisition preview/pull, authorized MCP resource views and bounded control-ring invalidations, now through stdio or authenticated private loopback HTTP. M2 control attachment hosts native queries/commands and bounded original-ring SSE over private authenticated Unix HTTP, with portable inspection/download metadata, caller-owned streams and original live identity/retained operations. Typed owned ControlClient and attached MCP now share original dispatch. Foreground daemon and MCP stdio bootstrap reserve the native endpoint before constructing Service and retain that ownership through cleanup. Owned foreground streams now project original request receipts through direct/attached ControlClient, with exact acceptance, bounded reliable output and cancellation on owner loss. Explicit Web attachment now observes and invokes loaded owners, loads configured or explicitly cached routes under fixed host policy, unloads exact registrations and edits allowlisted fixed-host settings through the same owned boundary and existing action slot. Attached Models pages fixed-host cache metadata, loads exact observed digests and projects explicit native inspect/verify/alias/reclamation; Devices exposes original read-only host facts through portable bounded queries. Attached Discover now projects fixed-host source/catalog metadata and original local, curated or explicitly online browsing, with private paths filtered and retained operations across reconnect. Its source manager now edits remote definitions and existing-source enable/removal through exact retained native observations, preserving hidden local roots and original document conflicts. Explicit repository-file inspection now preserves original pinned metadata, bounded native operations and read-only browser results with exact optional sizes. Attached Transfers pages original partial records with exact sizes and original recovery ownership. Attached Profiles now pages trusted named inventory and projects lifecycle through original Settings, exact retained observations and safe inactive editing without changing host policy. Attached Serve now projects portable native listener inspection and exact model-scoped loopback start/stop with full listener identities, fixed grants and original operation/Service ownership. Attached acquisition now projects explicit preview/pull through portable native requests, exact confirmed selection and original cache/operation ownership. Attached Downloads now projects original live progress and exact-reference pause/resume/cancel with independent immutable authority and native checkpoint/publication ownership. Native TUI and Web now share serialized attach-or-embed, reserving endpoint ownership before Service construction and retaining it through joined cleanup. Attached TUI Home/Running/Serve observe and control original loaded owners/listeners through the existing Actions and ControlClient; Models/Devices and Discover now observe the fixed host cache, devices, source catalog and pinned file metadata. Attached TUI Discover edits sources against the original host document. Transfers pages host checkpoints; Downloads observes and controls the original live transfer. Explicit TUI acquisition, profile controls, future-action profile selection, borrowed Client/ModelHandle parity, collected run handles, feature-independent result metadata and artifact transport remain open. Public OAuth/remote TLS retain separate consumers. Ready ROCm, CUDA, MCP/native attachment and capability lanes proceed independently. Transport, profiles, additional durable effects, dynamic memory and GPU recovery retain their actual later consumers.
 Owner: @pvl; root coordinates shared contracts and the queue.
 
 See [service/SDK design](README.md),
@@ -2050,7 +2050,7 @@ assembled source.
 - [x] Final isolated `scripts/check.sh`: 3,126 passed, 0 failed, 127 explicitly
   ignored across 382 Rust suites; release TUI/Web and offline installer passed.
 
-### feat(tui): edit attached host sources
+### `af9d85e4` — Edit attached host sources
 
 - [x] Stage redacted host source definitions in the Discover editor. Explicit save
   uses the original `ReadSources` operation ID and exact host document; keep
@@ -2065,9 +2065,29 @@ assembled source.
 - [x] Final isolated `scripts/check.sh`: 3,127 passed, 0 failed, 127 ignored
   across 382 Rust suites; release build and offline installer passed (543s).
 
-Next: attached Transfers and Downloads — observe host partials separately from
-live progress and control only the exact live transfer. Explicit acquisition,
-profile selection and execution overrides remain separate consumers.
+### feat(tui): control attached host transfers
+
+- [x] Models → Transfers: observe original cold checkpoint pages, preserving duplicate
+  keys, positional cursors and exact logical byte counts. Details only; no recovery,
+  deletion or acquisition through a checkpoint row.
+- [x] Downloads: observe the host’s current/last transfer. Pause/resume/cancel use
+  its exact Service/download reference and independent `control_download` grant,
+  not the acquisition operation ID or a client-local action. Only a later host
+  observation reports whether a transfer paused, cancelled or published.
+- [x] Actual minimal `tui,native` PTYs against an acquisition-capable host:
+  35 checkpoint rows across two pages, exact counts above 2⁵³, no writes or
+  admitted work; one gated 1 KiB LICENSE transfer paused at 256 bytes, survived
+  detach and withheld controls, resumed under its original reference and reached
+  retained cancellation without publication. Both shared Web regressions passed.
+- [x] Cache-only checkpoint PTY and all seven acquisition-enabled PTYs passed.
+  Serialize the held transfer and repository inspection fixtures on their shared
+  staging pool; production admission is unchanged. Final isolated `scripts/check.sh`:
+  3,130 passed, 0 failed, 127 ignored in 382 Rust suites (512s), including
+  release build and offline installer checks.
+
+Next: explicit attached TUI acquisition preview/pull, with pinned selection,
+consent and the original retained operation. Profiles and per-run execution
+choices stay separate.
 
 ## Uncommitted
 
@@ -2347,8 +2367,10 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   TUI Discover. Share the native/Web operation owners; local rows never load.
 - [x] Edit sources from attached TUI Discover against the retained host read;
   preserve hidden roots, stale-document refusal and explicit draft lifetime.
-- [ ] Extend attached TUI partial/profile and acquisition/download controls
-  through their accepted Web/native consumers.
+- [x] Page read-only host checkpoints in attached TUI Transfers. Observe the exact
+  live transfer separately in Downloads; control only with the independent grant.
+- [ ] Extend attached TUI explicit acquisition and profile controls through their
+  accepted Web/native consumers.
   Keep absent views unavailable; future-action profile selection stays separate.
 - [ ] Add explicit upload/import when an actual client-local data consumer needs
   that boundary.

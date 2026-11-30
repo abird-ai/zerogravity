@@ -192,7 +192,7 @@ class Screen:
 
 
 class Terminal:
-    def __init__(self, selector):
+    def __init__(self, selector, *, at=None):
         self.master, self.slave = pty.openpty()
         self.width = 150
         self.screen = Screen(self.width, 40)
@@ -206,7 +206,7 @@ class Terminal:
         )
         env.pop("ZEROGRAVITY_API_KEY", None)
         self.proc = subprocess.Popen(
-            [binary, "tui", selector, endpoint], cwd=root, env=env,
+            [binary, "tui", selector, endpoint if at is None else at], cwd=root, env=env,
             stdin=self.slave, stdout=self.slave, stderr=self.slave,
             start_new_session=True,
         )
@@ -324,6 +324,12 @@ if stalled:
     step("stalled_restored", wait=False)
 elif learned is not None and learned.get("scenario") == "sources":
     from tui_sources import exercise
+    exercise(Terminal, step, learned)
+elif learned is not None and learned.get("scenario") == "partials":
+    from tui_partials import exercise
+    exercise(Terminal, step, learned)
+elif learned is not None and learned.get("scenario") == "transfers":
+    from tui_transfers import exercise
     exercise(Terminal, step, learned)
 elif learned is not None and learned.get("scenario") == "cache_stalled":
     from tui_cache import stalled as exercise_stalled

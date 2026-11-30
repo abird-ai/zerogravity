@@ -2,6 +2,7 @@
 //! selection owns no model, task, listener or download.
 mod choice;
 mod controls;
+mod downloads;
 mod editor;
 mod format;
 mod host;
@@ -165,16 +166,16 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
     let control = runtime.map(Runtime::control);
     let mut events = control.as_ref().map(|control| control.subscribe());
     #[cfg(all(feature = "native", target_os = "linux"))]
-    let observer = host.observer()?;
+    let mut observer = host.observer()?;
     #[cfg(all(feature = "native", target_os = "linux"))]
-    let snapshot = if let Some(observer) = &observer {
-        observer.request();
+    let snapshot = if let Some(observer) = &mut observer {
+        observer.request(false);
         loop {
             if stop.requested() {
                 return Ok(());
             }
-            if let Some(result) = observer.poll() {
-                break result?;
+            if let Some(observation) = observer.poll() {
+                break observation.value?;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -226,8 +227,13 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         let mut log_revision = 0;
         while !stop.requested() {
             #[cfg(all(feature = "native", target_os = "linux"))]
-            if let Some(result) = app.observer.as_ref().and_then(host::Observer::poll) {
-                app.observed(result);
+            if let Some(observation) = app.observer.as_mut().and_then(host::Observer::poll) {
+                app.observed(observation.value);
+                if app.navigation.view() == View::Downloads
+                    && let Some(message) = observation.control_message
+                {
+                    app.notice = Some(message);
+                }
                 dirty = true;
             }
             dirty |= app.poll_job(host);
@@ -965,7 +971,14 @@ impl App {
                 view::Confirmation::Quit,
             ),
             Action::Quit | Action::Confirmed(view::Confirmation::Quit) => return true,
-            Action::Open => { self.notice=None; self.reconcile_owner(); self.refresh_cold(host); }
+            Action::Open => {
+                self.notice = None;
+                self.reconcile_owner();
+                if self.permissions.attached && self.navigation.view() == View::Downloads {
+                    self.refresh(host);
+                }
+                self.refresh_cold(host);
+            }
             Action::Refresh => {
                 self.refresh(host);
                 self.refresh_cold(host);
@@ -973,6 +986,8 @@ impl App {
             #[cfg(all(feature = "native", target_os = "linux"))]
             Action::Library(action) if self.permissions.attached => self.attached_library_action(host, action),
             Action::Library(action) => if host.runtime().is_some() { self.library_action(host, action) } else { self.unavailable() },
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Download(action) if self.permissions.attached => self.control_host_download(action),
             Action::Download(action) => if let Some(runtime) = host.runtime() { self.download_action(host, runtime.control(), action) } else { self.unavailable() },
             Action::Settings(action) => if let Some(runtime) = host.runtime() { self.settings_action(host, runtime, action) } else { self.unavailable() },
             Action::Logs(action) => self.log_action(action),
@@ -1224,11 +1239,9 @@ impl App {
             return;
         }
         match self.navigation.view() {
-            View::Models if self.library.shelf != library::Shelf::Partial => {
-                self.library.request_attached(Kind::Models, reset)
-            }
+            View::Models => self.library.request_attached(Kind::Models, reset),
             View::Devices => self.library.request_attached(Kind::Devices, false),
-            View::Models | View::Profiles | View::Config => self.unavailable(),
+            View::Profiles | View::Config => self.unavailable(),
             _ => {}
         }
     }
@@ -1311,7 +1324,6 @@ impl App {
                 return;
             }
             LibraryAction::Cycle | LibraryAction::SelectShelf(_) if kind == Kind::Models => {
-                self.library.invalidate_attached(Kind::Models, false);
                 self.library.shelf = match action {
                     LibraryAction::SelectShelf(shelf) => shelf,
                     _ => self.library.shelf.next(),
@@ -1321,7 +1333,11 @@ impl App {
                 return;
             }
             LibraryAction::NextPage | LibraryAction::FirstPage
-                if kind == Kind::Models && self.library.shelf == library::Shelf::Cached =>
+                if kind == Kind::Models
+                    && matches!(
+                        self.library.shelf,
+                        library::Shelf::Cached | library::Shelf::Partial
+                    ) =>
             {
                 if self.connected {
                     self.library
@@ -1338,6 +1354,12 @@ impl App {
         }
         if !self.connected || !self.library_available(kind) || kind != Kind::Models {
             self.unavailable();
+            return;
+        }
+        if self.library.shelf == library::Shelf::Partial {
+            self.notice = Some(
+                "Host checkpoints are read-only; use Downloads to control a live transfer".into(),
+            );
             return;
         }
         if self.library.shelf == library::Shelf::Catalog {
@@ -1733,7 +1755,6 @@ impl App {
     fn download_action(&mut self, host: &Host, control: ControlPlane<'_>, action: DownloadAction) {
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         {
-            use zerogravity::control::DownloadCommand;
             // Exact observed id, never resolve "latest" at action time.
             let Some(download) = self
                 .snapshot
@@ -1747,15 +1768,10 @@ impl App {
                 }
                 return;
             };
-            let command = match action {
-                DownloadAction::Pause => DownloadCommand::Pause,
-                DownloadAction::Resume => DownloadCommand::Resume,
-                DownloadAction::Cancel => DownloadCommand::Cancel,
-            };
-            self.notice = Some(match control.control_download(download.id, command) {
+            self.notice = Some(match control.control_download(download.id, action) {
                 Ok(()) => format!(
                     "{:?} requested for operation {}; awaiting owner observation",
-                    command, download.id
+                    action, download.id
                 ),
                 Err(error) => error.to_string(),
             });
@@ -1796,7 +1812,7 @@ impl App {
     fn refresh(&mut self, host: &Host) -> bool {
         #[cfg(all(feature = "native", target_os = "linux"))]
         if let Some(observer) = &self.observer {
-            observer.request();
+            observer.request(self.navigation.view() == View::Downloads);
             return self.connected;
         }
         self.observed(host.snapshot())

@@ -533,8 +533,9 @@ identity guard late results; Back/Refresh never replay online requests.
 
 Manage sources stages edits against an exact retained host observation. Hidden
 local roots stay with the original host; concurrent document changes refuse.
-Next: attached transfer observation and control, keeping partial checkpoints,
-live downloads and acquisition operations distinct. Named-profile controls,
+Transfers pages read-only checkpoint metadata. Downloads observes and controls
+only the original live transfer; neither panel starts or replays acquisition.
+Next: attached TUI explicit acquisition preview/pull. Named-profile controls,
 future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

@@ -1,13 +1,24 @@
 //! Presentation views retain original native or portable observations.
 use super::work::{Owner, Request};
 use crate::control_host::Actions;
+#[cfg(all(feature = "native", target_os = "linux"))]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use zerogravity::{
     Client, Result, Runtime,
     control::{ControlSnapshot, ServeSummary},
     diagnostics::RuntimeStatus,
 };
 #[cfg(all(feature = "native", target_os = "linux"))]
-use zerogravity::{Error, diagnostics::RuntimePhase};
+use zerogravity::{
+    Error,
+    client::adapter::{DownloadRef, DownloadView},
+    control::DownloadCommand,
+    diagnostics::RuntimePhase,
+};
 
 pub(super) enum Host {
     Embedded(Client),
@@ -58,6 +69,8 @@ impl Host {
                 let grants = control.client.grants();
                 Permissions {
                     attached: true,
+                    download_observation: control.download_observation_available(),
+                    control_download: control.download_control_available(),
                     run: grants.run && grants.private_details,
                     unload: grants.manage_models,
                     start: control.listener_command_available("start_listener"),
@@ -122,6 +135,8 @@ impl Host {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Permissions {
     pub attached: bool,
+    pub download_observation: bool,
+    pub control_download: bool,
     pub run: bool,
     pub unload: bool,
     pub start: bool,
@@ -137,6 +152,8 @@ impl Default for Permissions {
     fn default() -> Self {
         Self {
             attached: false,
+            download_observation: cfg!(all(feature = "acquisition", target_os = "linux")),
+            control_download: cfg!(all(feature = "acquisition", target_os = "linux")),
             run: true,
             unload: true,
             start: true,
@@ -172,6 +189,8 @@ pub(super) enum Snapshot {
     Attached {
         value: Box<zerogravity::client::adapter::ControlSnapshot>,
         status: RuntimeStatus,
+        download: Option<Box<DownloadView>>,
+        download_warning: Option<&'static str>,
     },
 }
 impl From<ControlSnapshot> for Snapshot {
@@ -244,13 +263,67 @@ impl Snapshot {
             loaded_owners: status.loaded_owners,
             execution_adapters: status.execution_adapters,
         };
-        Ok(Self::Attached { value, status })
+        Ok(Self::Attached {
+            value,
+            status,
+            download: None,
+            download_warning: Some("Waiting for the original host download observation"),
+        })
     }
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub fn remote(&self) -> Option<&zerogravity::client::adapter::ControlSnapshot> {
         match self {
             Self::Attached { value, .. } => Some(value),
             Self::Native(_) => None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn remote_download(&self) -> Option<&DownloadView> {
+        match self {
+            Self::Attached { download, .. } => download.as_deref(),
+            Self::Native(_) => None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn download_warning(&self) -> Option<&'static str> {
+        match self {
+            Self::Attached {
+                download_warning, ..
+            } => *download_warning,
+            Self::Native(_) => None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn observed_download(&mut self, observation: Result<Option<DownloadView>>) {
+        if let Self::Attached {
+            download,
+            download_warning,
+            ..
+        } = self
+        {
+            match observation {
+                Ok(row) => {
+                    *download = row.map(Box::new);
+                    *download_warning = None;
+                }
+                Err(_) => {
+                    *download = None;
+                    *download_warning = Some(crate::control_host::attached::DOWNLOAD_WARNING);
+                }
+            }
+        }
+    }
+    /// Revoke only transfer actionability; unrelated original facts remain visible.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn clear_remote_download(&mut self) {
+        if let Self::Attached {
+            download,
+            download_warning,
+            ..
+        } = self
+        {
+            *download = None;
+            *download_warning = Some("Waiting for the original host download observation");
         }
     }
     pub fn service_id(&self) -> Option<u64> {
@@ -351,66 +424,182 @@ impl Snapshot {
     }
 }
 
-/// One coalesced reader; no native exchange blocks terminal input or shutdown.
+#[cfg(all(feature = "native", target_os = "linux"))]
+enum ObserveRequest {
+    Read,
+    Control(DownloadRef, DownloadCommand),
+}
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) struct Observed {
+    pub value: Result<Snapshot>,
+    pub control_message: Option<String>,
+}
+
+/// One bounded, ordered worker on the fixed Attached/reactor, independent of
+/// Actions. Read requests coalesce; an admitted control is sent exactly once.
 #[cfg(all(feature = "native", target_os = "linux"))]
 pub(super) struct Observer {
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    request: Option<std::sync::mpsc::SyncSender<()>>,
-    result: Option<std::sync::mpsc::Receiver<Result<Snapshot>>>,
+    stop: Arc<AtomicBool>,
+    request: Option<mpsc::SyncSender<ObserveRequest>>,
+    read_pending: Arc<AtomicBool>,
+    downloads: Arc<AtomicBool>,
+    result: Option<mpsc::Receiver<Observed>>,
     worker: Option<std::thread::JoinHandle<()>>,
+    download_pending: bool,
 }
 #[cfg(all(feature = "native", target_os = "linux"))]
 impl Observer {
     fn new(control: crate::control_host::attached::Attached) -> Result<Self> {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-            mpsc,
-        };
         let stop = Arc::new(AtomicBool::new(false));
-        let stopped = Arc::clone(&stop);
-        let (request, requests) = mpsc::sync_channel(1);
+        let read_pending = Arc::new(AtomicBool::new(false));
+        let downloads = Arc::new(AtomicBool::new(false));
+        // At most one queued Read and one Control; results may backpressure only
+        // this worker, never terminal input. Close drops the receiver before join.
+        let (request, requests) = mpsc::sync_channel(2);
         let (results, result) = mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new().name("zg-tui-observer".into()).spawn(move || {
-            while requests.recv().is_ok() {
-                if stopped.load(Ordering::Acquire) { break; }
-                let observation = control.block_on(async {
-                    tokio::select! {
-                        value = control.snapshot_async() => Some(value.and_then(Snapshot::attached)),
-                        _ = async {
-                            while !stopped.load(Ordering::Acquire) {
-                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                            }
-                        } => None,
-                    }
-                });
-                let Some(observation) = observation else { break };
-                if results.send(observation).is_err() { break; }
-            }
-        })?;
+        let worker = {
+            let stopped = Arc::clone(&stop);
+            let queued = Arc::clone(&read_pending);
+            let downloads = Arc::clone(&downloads);
+            std::thread::Builder::new().name("zg-tui-observer".into()).spawn(move || {
+                while let Ok(request) = requests.recv() {
+                    if stopped.load(Ordering::Acquire) { break; }
+                    let (command, download) = match request {
+                        ObserveRequest::Read => {
+                            queued.store(false, Ordering::Release);
+                            (None, downloads.swap(false, Ordering::AcqRel))
+                        }
+                        ObserveRequest::Control(reference, command) => (Some((reference, command)), true),
+                    };
+                    let observation = control.block_on(async {
+                        tokio::select! {
+                            _ = Self::until_stopped(&stopped) => None,
+                            value = async {
+                                let control_message = if let Some((reference, command)) = command {
+                                    Some(match control.control_download(reference, command).await {
+                                        Ok(()) => format!(
+                                            "{command:?} requested for download {} (Service {}); acknowledgement is not completion",
+                                            reference.id, reference.service_id,
+                                        ),
+                                        Err(error) => format!(
+                                            "Download control failed or acknowledgement unavailable: {error}. Command was not retried."
+                                        ),
+                                    })
+                                } else { None };
+                                // Always sample after the one native command, including failure.
+                                Observed { value: Self::sample(&control, download).await, control_message }
+                            } => Some(value),
+                        }
+                    });
+                    let Some(observation) = observation else { break };
+                    if results.send(observation).is_err() { break; }
+                }
+            })?
+        };
         Ok(Self {
             stop,
             request: Some(request),
+            read_pending,
+            downloads,
             result: Some(result),
             worker: Some(worker),
+            download_pending: false,
         })
     }
-    pub fn request(&self) {
-        if let Some(request) = &self.request {
-            let _ = request.try_send(());
+    async fn sample(
+        control: &crate::control_host::attached::Attached,
+        downloads: bool,
+    ) -> Result<Snapshot> {
+        let (snapshot, download) = tokio::join!(control.snapshot_async(), async {
+            if downloads {
+                Some(control.download_async().await)
+            } else {
+                None
+            }
+        });
+        snapshot.and_then(Snapshot::attached).map(|mut snapshot| {
+            // Transfer-only failure clears actionability, not unrelated host facts.
+            if let Some(download) = download {
+                snapshot.observed_download(download);
+            }
+            snapshot
+        })
+    }
+    async fn until_stopped(stop: &AtomicBool) {
+        while !stop.load(Ordering::Acquire) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
-    pub fn poll(&self) -> Option<Result<Snapshot>> {
-        match self.result.as_ref()?.try_recv() {
-            Ok(result) => Some(result),
-            Err(std::sync::mpsc::TryRecvError::Empty) => None,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err(Error::State(
-                "Original host observation worker stopped".into(),
-            ))),
+    /// Merge Download demand into the one queued Read, without scanning partials.
+    pub fn request(&self, downloads: bool) {
+        if let Some(request) = &self.request {
+            if downloads {
+                self.downloads.store(true, Ordering::Release);
+            }
+            if !self.read_pending.swap(true, Ordering::AcqRel)
+                && request.try_send(ObserveRequest::Read).is_err()
+            {
+                self.read_pending.store(false, Ordering::Release);
+            }
         }
+    }
+    pub fn poll(&mut self) -> Option<Observed> {
+        match self.result.as_ref()?.try_recv() {
+            Ok(mut observation) => {
+                if observation.control_message.is_some() {
+                    self.download_pending = false;
+                } else if self.download_pending
+                    && let Ok(snapshot) = &mut observation.value
+                {
+                    // FIFO puts all pre-command results before its combined fresh result.
+                    // Suppress only their transfer; preserve runtime/listener/model facts.
+                    snapshot.clear_remote_download();
+                }
+                Some(observation)
+            }
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let control_message = self.download_pending.then(||
+                    "Original download control worker stopped; acceptance may be unknown. Refresh the original host; command was not replayed.".into()
+                );
+                self.download_pending = false;
+                Some(Observed {
+                    value: Err(Error::State(
+                        "Original host observation worker stopped".into(),
+                    )),
+                    control_message,
+                })
+            }
+        }
+    }
+    pub fn download_pending(&self) -> bool {
+        self.download_pending
+    }
+    /// No IO on terminal input. UI checks the visible row; original fixed grants,
+    /// exact reference and live state remain authoritative at the native owner.
+    pub fn control_download(
+        &mut self,
+        reference: DownloadRef,
+        command: DownloadCommand,
+    ) -> Result<()> {
+        if self.download_pending() {
+            return Err(Error::State(
+                "Await the control acknowledgement and fresh observation".into(),
+            ));
+        }
+        self.request
+            .as_ref()
+            .filter(|_| !self.stop.load(Ordering::Acquire))
+            .ok_or_else(|| Error::State("Original host observation worker stopped".into()))?
+            .try_send(ObserveRequest::Control(reference, command))
+            .map_err(|_| {
+                Error::State("Download control was not queued; refresh before retrying".into())
+            })?;
+        self.download_pending = true;
+        Ok(())
     }
     pub fn close(&mut self) -> Result<()> {
-        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.stop.store(true, Ordering::Release);
         self.request.take();
         self.result.take();
         self.worker.take().map_or(Ok(()), |worker| {

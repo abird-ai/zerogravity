@@ -15,13 +15,16 @@ use zerogravity::{
     client::{
         ControlClient, ControlError, ModelReference, OperationId,
         adapter::{
-            Command, CommandResult, ControlRunEvent, ManagementCommand, ManagementOutcome, Query,
-            QueryResult, RunRequest, RunTarget, SettingsChange, SourceBrowseRequest, SourceEntry,
-            SourceKind, TaskOperationState,
+            Command, CommandResult, ControlRunEvent, DownloadRef, DownloadView, ManagementCommand,
+            ManagementOutcome, Query, QueryResult, RunRequest, RunTarget, SettingsChange,
+            SourceBrowseRequest, SourceEntry, SourceKind, TaskOperationState,
         },
     },
     runtime::text::ServiceError,
 };
+
+pub(crate) const DOWNLOAD_WARNING: &str =
+    "Original host download observation unavailable. Refresh to observe again.";
 
 #[derive(Clone)]
 pub(crate) struct Attached {
@@ -239,7 +242,6 @@ impl Attached {
                             .any(|command| command == "load_configured")
                 })
     }
-    #[cfg(feature = "web")]
     pub fn download_observation_available(&self) -> bool {
         self.client.grants().observe
             && self
@@ -247,7 +249,22 @@ impl Attached {
                 .remote_capabilities()
                 .is_some_and(|caps| caps.download_observation)
     }
-    #[cfg(feature = "web")]
+    /// Portable observation only: a minimal native client needs no acquisition owner.
+    pub async fn download_async(&self) -> zerogravity::Result<Option<DownloadView>> {
+        if !self.download_observation_available() {
+            return Ok(None);
+        }
+        match self.client.query(Query::Download {}).await {
+            Ok(QueryResult::Download(None)) => Ok(None),
+            Ok(QueryResult::Download(Some(row)))
+                if row.reference.service_id == self.client.service_id()
+                    && row.reference.id != 0 =>
+            {
+                Ok(Some(row))
+            }
+            _ => Err(Error::State(DOWNLOAD_WARNING.into())),
+        }
+    }
     pub fn download_control_available(&self) -> bool {
         self.download_observation_available()
             && self.client.grants().control_download
@@ -256,13 +273,17 @@ impl Attached {
                 .remote_capabilities()
                 .is_some_and(|caps| caps.control_download)
     }
-    #[cfg(feature = "web")]
+    /// Submit once to the original live owner. Success acknowledges the request,
+    /// never the executor's eventual pause/cancellation or durable completion.
     pub async fn control_download(
         &self,
-        reference: zerogravity::client::adapter::DownloadRef,
+        reference: DownloadRef,
         command: zerogravity::control::DownloadCommand,
     ) -> ActionResult<()> {
-        if !self.download_control_available() || reference.service_id != self.client.service_id() {
+        if !self.download_control_available()
+            || reference.service_id != self.client.service_id()
+            || reference.id == 0
+        {
             return Err(Error::Unsupported("Download control is unavailable".into()).into());
         }
         match self

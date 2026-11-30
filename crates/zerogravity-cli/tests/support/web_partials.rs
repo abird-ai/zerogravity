@@ -1,39 +1,15 @@
 //! Cold checkpoint observations through actual attached Web/native IO.
 use super::*;
 use std::{collections::BTreeMap, sync::Arc};
+#[path = "partial_fixture.rs"]
+mod partial_fixture;
+use partial_fixture::cold_records;
 use zerogravity::{
     Service,
     cache::{DiscoveredEntry, FileRole, ManifestSource},
     client::adapter::{Grants, ManagementContext},
     native::{Endpoint, Server},
 };
-
-/// Controlled metadata fixtures intentionally have no payload backing. They
-/// exercise cold observations, not recovery or verified byte availability.
-fn checkpoint(root: &Path, index: usize, key: &str, bytes: u64, total: u64) -> PathBuf {
-    let directory = root.join("staging").join(format!("observation-{index:03}"));
-    std::fs::create_dir(&directory).unwrap();
-    std::fs::set_permissions(&directory, Permissions::from_mode(0o700)).unwrap();
-    let path = directory.join("partial-0.json");
-    std::fs::write(
-        &path,
-        serde_json::to_vec(&json!({
-            "schema": "zerogravity.cache.partial.v1",
-            "key": key,
-            "ordinal": 0,
-            "bytes": bytes,
-            "total": total,
-            "sha256": "b".repeat(64),
-            "validator": "\"PRIVATE_HOST_VALIDATOR\"",
-            "device": 0,
-            "inode": 0
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
-    path
-}
 
 /// Compare content, inode bindings, permissions and write timestamps. Reads
 /// may update atime, which does not imply a cache mutation.
@@ -106,13 +82,7 @@ fn attached_partial_inventory_preserves_duplicates_precision_owners_and_failure_
     active.set_validator("\"strong-active\"").unwrap();
     active.write_chunk(b"active").unwrap();
     active.checkpoint().unwrap();
-    let duplicate = "0".repeat(64);
-    for index in 0..33 {
-        checkpoint(&cache_root, index, &duplicate, 4, 20);
-    }
-    checkpoint(&cache_root, 33, &duplicate, 5, 20);
-    let wide_key = "f".repeat(64);
-    let wide = checkpoint(&cache_root, 34, &wide_key, (1_u64 << 53) + 1, u64::MAX);
+    let (duplicate, wide_key, wide) = cold_records(&cache_root);
     let owner_before = memory.arbiter.snapshot(&memory.resource).unwrap();
     assert!(owner_before.reservations > 0);
     let tree_before = cache_tree(&cache_root);

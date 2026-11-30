@@ -103,36 +103,29 @@ fn download(control: &Attached) -> (Option<Value>, Option<&'static str>) {
     if !control.download_observation_available() {
         return (None, None);
     }
-    match control.block_on(control.client.query(Query::Download {})) {
-        Ok(QueryResult::Download(None)) => (None, None),
-        Ok(QueryResult::Download(Some(row)))
-            if row.reference.service_id == control.client.service_id() && row.reference.id != 0 =>
-        {
-            (
-                Some(json!({
-                    "id":row.reference.id.to_string(),"service_id":row.reference.service_id.to_string(),
-                    "phase":row.phase,"status":row.status,"terminal":row.status.terminal(),
-                    "cancel_requested":row.cancel_requested,"source":row.source,
-                    "selected_files":row.selected_files.to_string(),"completed_files":row.completed_files.to_string(),
-                    "path":row.path,"file_complete":row.file_complete,
-                    "file_bytes":row.file_bytes.to_string(),
-                    "file_expected_bytes":row.file_expected_bytes.map(|bytes| bytes.to_string()),
-                    "file_maximum_bytes":row.file_maximum_bytes.to_string(),
-                    "total_bytes":row.total_bytes.to_string(),
-                    "total_expected_bytes":row.total_expected_bytes.map(|bytes| bytes.to_string()),
-                    "total_maximum_bytes":row.total_maximum_bytes.to_string(),
-                    "cached_bytes":row.cached_bytes.to_string(),"resumed_bytes":row.resumed_bytes.to_string(),
-                    "checkpoint_bytes":row.checkpoint_bytes.to_string(),
-                    "logical_bytes_per_second":row.logical_bytes_per_second.map(|bytes| bytes.to_string()),
-                    "snapshot":row.snapshot,
-                })),
-                None,
-            )
-        }
-        _ => (
+    match control.block_on(control.download_async()) {
+        Ok(None) => (None, None),
+        Ok(Some(row)) => (
+            Some(json!({
+                "id":row.reference.id.to_string(),"service_id":row.reference.service_id.to_string(),
+                "phase":row.phase,"status":row.status,"terminal":row.status.terminal(),
+                "cancel_requested":row.cancel_requested,"source":row.source,
+                "selected_files":row.selected_files.to_string(),"completed_files":row.completed_files.to_string(),
+                "path":row.path,"file_complete":row.file_complete,
+                "file_bytes":row.file_bytes.to_string(),
+                "file_expected_bytes":row.file_expected_bytes.map(|bytes| bytes.to_string()),
+                "file_maximum_bytes":row.file_maximum_bytes.to_string(),
+                "total_bytes":row.total_bytes.to_string(),
+                "total_expected_bytes":row.total_expected_bytes.map(|bytes| bytes.to_string()),
+                "total_maximum_bytes":row.total_maximum_bytes.to_string(),
+                "cached_bytes":row.cached_bytes.to_string(),"resumed_bytes":row.resumed_bytes.to_string(),
+                "checkpoint_bytes":row.checkpoint_bytes.to_string(),
+                "logical_bytes_per_second":row.logical_bytes_per_second.map(|bytes| bytes.to_string()),
+                "snapshot":row.snapshot,
+            })),
             None,
-            Some("Original host download observation unavailable. Refresh to observe again."),
         ),
+        Err(_) => (None, Some(crate::control_host::attached::DOWNLOAD_WARNING)),
     }
 }
 

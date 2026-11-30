@@ -1458,8 +1458,15 @@ The TUI keeps the typed native observation with its draft; only Web encodes the
 document, restoring omitted local roots by original name/kind. A conflict does
 not rebase the draft or replay the save. No client-local configuration is read.
 
-Partials, Downloads, Profiles and Config remain unavailable. Logs show client
-actions, not host history. Opening Web from TUI shares its control and action slot.
+Models → Transfers pages `PartialInventory` by position, not by checkpoint key;
+repeated keys retain their positions. Entries have no download-control authority.
+Downloads observes the original `DownloadView` independently of local acquisition.
+An explicit pause/resume/cancel addresses the displayed `DownloadRef` through
+`ControlDownload`; it neither occupies nor cancels the acquisition action slot.
+A command acknowledgement is not a new status or a terminal operation result.
+
+Profiles and Config remain unavailable. Logs show client actions, not host
+history. Opening Web from TUI shares its control and action slot.
 
 A bounded, coalesced TUI observation worker keeps native reads off terminal input.
 Exit restores terminal state, cancels and joins observation, then joins the original

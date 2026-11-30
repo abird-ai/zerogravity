@@ -10,6 +10,10 @@ use zerogravity::{
 
 #[test]
 fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payload_work() {
+    #[cfg(feature = "acquisition")]
+    let _staging = ACQUISITION_STAGING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let fixture = Arc::new(Fixture::new());
     #[cfg(feature = "cache")]
     fixture.poison_local_cache();

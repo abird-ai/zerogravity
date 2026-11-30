@@ -1,7 +1,6 @@
 //! Visible native actions. Bind to observed identities, not coordinates or
 //! simulated keystrokes. The original App handlers remain the effect owners.
 use super::host::{Listener, Permissions};
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
 use super::view::DownloadAction;
 use super::{
     App,
@@ -23,7 +22,6 @@ pub(super) enum Command {
     Stop,
     Cancel,
     Library(LibraryAction),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
     Download(DownloadAction),
     Settings(SettingsAction),
     Logs(LogAction),
@@ -45,7 +43,6 @@ impl Command {
             Self::Stop => Action::Stop,
             Self::Cancel => Action::Cancel,
             Self::Library(action) => Action::Library(action),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::Download(action) => Action::Download(action),
             Self::Settings(action) => Action::Settings(action),
             Self::Logs(action) => Action::Logs(action),
@@ -77,11 +74,11 @@ pub(super) struct Scope {
     configuration_revision: u64,
     cold_revision: u64,
     cold_ready: bool,
-    cache_page: (bool, bool),
+    inventory_page: (bool, bool),
     phase: RuntimePhase,
     listener: Listener,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    download: Option<(u64, zerogravity::control::DownloadStatus, bool)>,
+    download_pending: bool,
+    download: Option<super::downloads::Selection>,
     active: Option<ActionSummary>,
     native_busy: bool,
     offline: bool,
@@ -106,7 +103,7 @@ impl Scope {
         let selection =
             kind.and_then(|kind| app.library.rows(kind).selected().map(|row| row.key.clone()));
         #[cfg(all(feature = "native", target_os = "linux"))]
-        let (cold_revision, cold_ready, cache_page) = if app.permissions.attached {
+        let (cold_revision, cold_ready, inventory_page) = if app.permissions.attached {
             (
                 app.library.remote_revision(),
                 kind.is_some_and(|kind| app.library.remote_ready(kind)),
@@ -116,7 +113,7 @@ impl Scope {
             (0, true, (false, false))
         };
         #[cfg(not(all(feature = "native", target_os = "linux")))]
-        let (cold_revision, cold_ready, cache_page) = (0, true, (false, false));
+        let (cold_revision, cold_ready, inventory_page) = (0, true, (false, false));
         let document = app.document.snapshot();
         let editor = if view == View::Config {
             app.library.snapshot()
@@ -144,14 +141,11 @@ impl Scope {
             configuration_revision: app.document.configuration_revision(),
             cold_revision,
             cold_ready,
-            cache_page,
+            inventory_page,
             phase: app.snapshot.status().phase,
             listener: app.snapshot.listener(),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
-            download: app
-                .snapshot
-                .download()
-                .map(|d| (d.id, d.status, d.cancel_requested)),
+            download: app.download_selection(),
+            download_pending: app.download_pending(),
             active: app.active.clone(),
             native_busy: app.job.is_some(),
             offline: document.offline,
@@ -190,21 +184,38 @@ impl Scope {
         self.file()
             .or((!self.valid_document).then_some("Invalid document"))
     }
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    fn download(&self, action: DownloadAction) -> Option<&'static str> {
+    pub fn download(&self, action: DownloadAction) -> Option<&'static str> {
         use zerogravity::control::DownloadStatus;
-        let Some((_, status, cancel)) = self.download else {
+        if self.permissions.attached && (!self.connected || !self.permissions.control_download) {
+            return Some("Host download control unavailable");
+        }
+        if self.download_pending {
+            return Some("Waiting for the host transfer observation");
+        }
+        let Some(row) = self.download else {
             return Some("No active transfer");
         };
-        if status.terminal() {
+        if row.status.terminal() {
             return Some("Transfer finished");
         }
-        if cancel {
+        if row.cancel_requested {
             return Some("Cancellation requested");
         }
         match action {
-            DownloadAction::Pause if status != DownloadStatus::Running => Some("Not running"),
-            DownloadAction::Resume if status != DownloadStatus::Paused => Some("Not paused"),
+            DownloadAction::Pause
+                if row.phase == zerogravity::control::DownloadPhase::Publishing =>
+            {
+                Some("Publishing")
+            }
+            DownloadAction::Pause if row.status != DownloadStatus::Running => Some("Not running"),
+            DownloadAction::Resume
+                if !matches!(
+                    row.status,
+                    DownloadStatus::Paused | DownloadStatus::PauseRequested
+                ) =>
+            {
+                Some("Not paused")
+            }
             _ => None,
         }
     }
@@ -308,6 +319,11 @@ impl Scope {
                     add(C::Details, "Details", "D", None);
                 }
             }
+            View::Models if self.permissions.attached && self.shelf == Shelf::Partial => {
+                if selected {
+                    add(C::Details, "Details", "D", None);
+                }
+            }
             View::Models => match &self.selection {
                 Some(Key::Snapshot(_)) => {
                     let load = self.load().or(self.source_refusal);
@@ -384,11 +400,14 @@ impl Scope {
                 _ => add(C::Library(L::Pull), "New pull", "d", self.pull()),
             },
             View::Downloads => {
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
-                if let Some((_, status, _)) = self.download
-                    && !status.terminal()
+                if let Some(row) = self.download
+                    && !row.status.terminal()
                 {
-                    let action = if status == zerogravity::control::DownloadStatus::Paused {
+                    let action = if matches!(
+                        row.status,
+                        zerogravity::control::DownloadStatus::Paused
+                            | zerogravity::control::DownloadStatus::PauseRequested
+                    ) {
                         DownloadAction::Resume
                     } else {
                         DownloadAction::Pause
@@ -413,11 +432,9 @@ impl Scope {
                         "c",
                         self.download(DownloadAction::Cancel),
                     );
-                } else {
+                } else if !self.permissions.attached {
                     add(C::Library(L::Pull), "New pull", "d", self.pull());
                 }
-                #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
-                add(C::Library(L::Pull), "New pull", "d", self.pull());
             }
             View::Devices => {
                 if selected {
@@ -493,18 +510,21 @@ impl Scope {
                 add(C::Logs(G::PickComponent), "Component", "f", None);
             }
         }
-        if self.permissions.attached && self.view == View::Models && self.shelf == Shelf::Cached {
+        if self.permissions.attached
+            && self.view == View::Models
+            && matches!(self.shelf, Shelf::Cached | Shelf::Partial)
+        {
             add(
                 C::Library(L::FirstPage),
                 "First",
                 "[",
-                (!self.cache_page.0).then_some("Already on first page"),
+                (!self.inventory_page.0).then_some("Already on first page"),
             );
             add(
                 C::Library(L::NextPage),
                 "Next",
                 "]",
-                (!self.cache_page.1).then_some("No next observed page"),
+                (!self.inventory_page.1).then_some("No next observed page"),
             );
         }
         if self.has_response && matches!(self.view, View::Home | View::Running) {
@@ -571,7 +591,10 @@ impl Scope {
                             && self.permissions.browse
                             && matches!(self.selection, Some(Key::Source { provider, .. }) if !provider || self.permissions.online_browse)
                     }
-                    C::Library(L::FirstPage | L::NextPage) => self.shelf == Shelf::Cached,
+                    C::Library(L::FirstPage | L::NextPage) => {
+                        matches!(self.shelf, Shelf::Cached | Shelf::Partial)
+                    }
+                    C::Download(_) => self.permissions.control_download,
                     C::Unload => self.permissions.unload,
                     C::Start => self.permissions.start,
                     C::Stop => self.permissions.stop,

@@ -294,12 +294,7 @@ pub(super) enum LibraryAction {
     OpenSource,
     SearchSource,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum DownloadAction {
-    Pause,
-    Resume,
-    Cancel,
-}
+pub(super) use zerogravity::control::DownloadCommand as DownloadAction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
@@ -1897,15 +1892,7 @@ fn attached_content(app: &App, theme: Theme) -> Content {
                     .style(theme.muted()),
             );
         }
-        View::Downloads => {
-            rows.push(label("Original transfers", theme));
-            rows.push(text(
-                "Transfer observation and controls are unavailable in attached TUI.",
-            ));
-            rows.push(
-                text("Use the attached Web or the original host controls.").style(theme.muted()),
-            );
-        }
+        View::Downloads => super::downloads::render(&mut rows, app, theme),
         View::Models | View::Devices | View::Profiles | View::Config | View::Logs => {
             unreachable!("dedicated workspace renderer")
         }
@@ -3290,6 +3277,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Catalog => {
             " Models · Host Discover ".into()
         }
+        Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Partial => {
+            " Models · Host transfers ".into()
+        }
         Kind::Models if app.permissions.attached => " Models · Host cache ".into(),
         Kind::Models => " Models ".into(),
         Kind::Devices if app.permissions.attached => " Devices · Original host ".into(),
@@ -3318,6 +3308,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Catalog => {
             format!("{count} entries")
         }
+        Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Partial => {
+            format!("{count} partial checkpoints")
+        }
         Kind::Models if app.permissions.attached => format!("{count} cached snapshots"),
         Kind::Models => format!("{count} models"),
         Kind::Config if app.library.raw => "Raw YAML".into(),
@@ -3338,8 +3331,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     } else if kind == Kind::Models && app.document.snapshot().offline {
         status.push_str(" · Offline");
     }
-    let paged =
-        app.permissions.attached && kind == Kind::Models && app.library.shelf == Shelf::Cached;
+    let paged = app.permissions.attached
+        && kind == Kind::Models
+        && matches!(app.library.shelf, Shelf::Cached | Shelf::Partial);
     let [head, body] = Layout::vertical([
         Constraint::Length(if paged && inner.height >= 5 {
             2
@@ -4141,6 +4135,8 @@ mod tests {
                 load: false,
                 browse: false,
                 edit_sources: false,
+                download_observation: false,
+                control_download: false,
                 online_browse: false,
                 repository: false,
                 cache: [false; 4],

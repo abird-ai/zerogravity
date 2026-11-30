@@ -35,6 +35,10 @@ const INFERENCE: Duration = Duration::from_secs(180);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
 const LOCAL_CACHE: &[u8] = b"invalid client-local cache root; must never be opened\n";
 
+// Repository metadata and a held download reserve the same process-wide staging pool.
+#[cfg(feature = "acquisition")]
+static ACQUISITION_STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(feature = "acquisition")]
 #[path = "support/repository_metadata.rs"]
 mod repository_metadata;
@@ -47,6 +51,12 @@ mod cache;
 #[cfg(feature = "cache")]
 #[path = "support/cache_fixture.rs"]
 mod cache_fixture;
+#[cfg(feature = "cache")]
+#[path = "support/tui_partials.rs"]
+mod partials;
+#[cfg(feature = "acquisition")]
+#[path = "support/tui_transfers.rs"]
+mod transfers;
 
 struct Fixture {
     root: PathBuf,
@@ -117,13 +127,36 @@ impl Fixture {
     }
 
     fn driver_at(&self, endpoint: &Path, service_id: u64, learned: Option<&Path>) -> Driver {
+        self.driver_binary_at(
+            std::ffi::OsStr::new(env!("CARGO_BIN_EXE_zerogravity")),
+            endpoint,
+            service_id,
+            learned,
+        )
+    }
+
+    #[cfg(feature = "cache")]
+    fn transfer_driver_at(&self, endpoint: &Path, service_id: u64, expected: &Path) -> Driver {
+        // Only new partial/transfer PTYs may substitute a minimal tui+native frontend.
+        let binary = std::env::var_os("ZG_TRANSFER_TUI_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_zerogravity").into());
+        self.driver_binary_at(&binary, endpoint, service_id, Some(expected))
+    }
+
+    fn driver_binary_at(
+        &self,
+        binary: &std::ffi::OsStr,
+        endpoint: &Path,
+        service_id: u64,
+        learned: Option<&Path>,
+    ) -> Driver {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/tui_attach.py");
         let errors = self.root.join("pty-errors.log");
         let mut command = Command::new("python3");
         command
             .arg("-B")
             .arg(script)
-            .arg(env!("CARGO_BIN_EXE_zerogravity"))
+            .arg(binary)
             .arg(&self.client)
             .arg(endpoint)
             .arg(service_id.to_string())

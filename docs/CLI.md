@@ -283,9 +283,19 @@ edit remote definitions or disable/remove existing local sources, but cannot set
 a local path. If the host document changed, reopen the editor to read it again;
 the TUI never merges or resubmits the draft automatically.
 
+**Models → Transfers** lists saved host checkpoints, 32 per page. Press **]** for
+the next page, **[** for the first, and **D** for exact byte counts. These rows
+are read-only: a checkpoint is not a live download and cannot be resumed here.
+
+**Downloads** shows the host’s current or last transfer, even on a client built
+without acquisition. With the host’s download-control grant, **p** requests a
+pause, **s** resumes a paused transfer, and **c** requests cancellation. Watch
+the status for the host’s outcome: a pause request is not an acknowledged pause.
+Detaching leaves the original transfer alone. Refresh never repeats a command.
+
 Attached loading uses fixed host configuration and cache policy. Per-request
-backend/device choices, partial transfers, Downloads, Profiles
-and Config remain unavailable in this TUI consumer; the attached Web UI
+backend/device choices, starting an acquisition, Profiles and Config
+remain unavailable in this TUI consumer; the attached Web UI
 retains its broader native management controls. Neither observation nor loading
 implicitly acquires model weights or reads client-local configuration/cache.
 

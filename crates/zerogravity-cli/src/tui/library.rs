@@ -45,6 +45,12 @@ pub(super) enum Key {
         allow(dead_code, reason = "checkpoint inventory is optional")
     )]
     Partial(String),
+    /// Absolute position in a fresh attached checkpoint sample, never a selector.
+    #[cfg_attr(
+        not(all(feature = "native", target_os = "linux")),
+        allow(dead_code, reason = "attached checkpoint inventory is optional")
+    )]
+    PartialObservation(usize),
     Device(String),
     Profile(String),
     Setting(String),
@@ -681,6 +687,13 @@ impl Library {
             || self.pending == Some(kind)
         {
             return Some("Refreshing observations…");
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if kind == Kind::Models
+            && self.shelf == Shelf::Partial
+            && let Some(state) = &self.remote
+        {
+            return state.partial_notice.as_deref();
         }
         match kind {
             Kind::Models => self.model_notice.as_deref(),
