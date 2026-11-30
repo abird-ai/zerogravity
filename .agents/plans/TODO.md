@@ -6,7 +6,7 @@ The historical queue narratives and P-level labels below preserve owner scopes, 
 
 Current source, tests, and this queue are authoritative; Git retains retired history.
 Cross-window entrypoint: [CURRENT_HANDOFF.md](../docs/CURRENT_HANDOFF.md).
-Full takeover context: [29 Nov programmable-stack recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), with the complete original history and linked historical Phase 1 exit pack.
+Full takeover context: [30 Nov native-transfer recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md). Signed transfer controls at 196f5e05 are accepted; broader TUI attachment and serialized UI attach-or-embed are next in the native/UI lane.
 The Phase 1 exit pack links the complete dated history, Phase 2.1
 UX-1 entry, original design and plan/open-work/Git inventories. The previous
 foundations pack remains historical; live source and owning TODOs are authoritative.

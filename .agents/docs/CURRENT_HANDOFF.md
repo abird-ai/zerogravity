@@ -1,4 +1,49 @@
-# ZeroGravity current handoff — 29 Nov 2026
+# ZeroGravity current handoff — 30 Nov 2026
+
+Read the [comprehensive native-transfer recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
+§§0–14 and appendices, then the [complete design/history/open-work companion](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md).
+Use the [30 Nov next-agent prompt](NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md).
+Current source, executed results, AGENTS.md, the plan queue and owning TODOs remain authoritative.
+
+**Accepted implementation:** signed and signature-verified
+`196f5e05e3cdc70608b29108f75a0092e19d9105` — attached live download observation
+and pause/resume/cancel through the original native owner. Exact Service/download
+references, independent default-denied control authority, acknowledged native pause,
+pinned range resumption, original acquisition/cache receipts and joined shutdown
+remain intact. Native stale/state conflicts are 409; closed Service remains 503.
+The recovered process fixture retains its original startup URL across reconnect.
+
+**Inspected qualification:** complete isolated gate 3,094 passed / zero failed /
+126 explicit ignores across 369 Rust suites, 1,196.193 s; all feature/strict,
+serving, release CLI, TUI/Web, installer and script checks passed. Recovered
+acquisition-host process suite 15/0 and actual minimal-client Firefox transfer
+flow 1/0 passed. A final isolated six-test download rerun verifies the final
+classifier; no runtime source changed after the assembled gate. No new model
+weights, GPU numerical acceptance or performance claim.
+
+**Next native/UI unit:** broader TUI attachment and serialized UI attach-or-embed
+through the existing Service, ControlClient, endpoint and presentation owners.
+The earlier configured-load, inventory, source, repository, partial, profile,
+listener, acquisition and live-transfer attached-Web tasks are accepted; do not
+restart them. Future-action profile selection, execution overrides, borrowed/
+collected handle parity, unlike-feature metadata and artifact transport remain
+with their actual consumers. Ready ROCm, CUDA and memory lanes retain independent
+owners and qualification; Vulkan/compiled providers retain later priority.
+
+The new companion preserves the original October design/specification map,
+all 1,022 pre-recovery Git references plus this accepted recovery, 462 owning-plan
+open markers and 94 supplementary markers. It adds the previously missing
+22-entry OA7D-to-UX11D bridge and reconciles stale historical next-step language.
+Preserve unrelated Cargo.toml dev-profile edits and the two untracked 28 Nov
+UX11D handoffs. Source authoring stays on L5, existing main; signed owned-path
+commits only. Nothing was pushed. No owned validation job remains active.
+
+The complete earlier records below are retained as historical context; their
+next-step/status prose does not override this entry or the current owning TODO.
+
+---
+
+# Historical native-attachment summary — 29 Nov 2026
 
 Current comprehensive context: [programmable-stack recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), §§0–14 first.
 Recovery starting prompt: [29 Nov prompt](NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md).

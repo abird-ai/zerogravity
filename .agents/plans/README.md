@@ -13,10 +13,14 @@ Repository naming follows the short canonical vocabulary in
 concept rather than historical qualification shorthand.
 
 Cross-window continuation starts at [the canonical current handoff](../docs/CURRENT_HANDOFF.md).
-The current [29 Nov programmable-stack recovery handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
-and [next-agent prompt](../docs/NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md) cover
-accepted F1/F2/F3, operational MCP, the recovered boundaries and the complete
-original historical/design map. Read that main body before older prompts.
+The current [30 Nov native-transfer recovery handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
+[complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md)
+and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md) cover
+accepted F1/F2/F3, MCP/native attachment, attached Web and signed transfer controls
+at 196f5e05, with the original historical/design map and all owning open work.
+Read that main body before older prompts. The [29 Nov pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
+retains the exact foundation and operational MCP history. Next native/UI work is
+broader TUI attachment and serialized UI attach-or-embed through existing owners.
 The historical [comprehensive takeover through OA-7D](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
 §§0–13 and Appendix F preserve original architecture, chronology, accepted
 work and the recovered OA-7E work. The

@@ -1829,7 +1829,7 @@ and serialized UI attach-or-embed. Future-action profile selection, execution
 overrides, borrowed/collected handles, unlike-feature metadata and artifact
 streams retain their separate consumers and owners.
 
-### This commit — attached live download observation and control (30 Nov)
+### `196f5e05` — attached live download observation and control (30 Nov)
 
 - [x] Add portable DownloadRef/View and Query::Download over the original current
   or last terminal slot. Keep Service operation IDs and cold partial keys distinct;
