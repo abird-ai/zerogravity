@@ -39,6 +39,8 @@ const LOCAL_CACHE: &[u8] = b"invalid client-local cache root; must never be open
 #[cfg(feature = "acquisition")]
 static ACQUISITION_STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[path = "support/tui_profiles.rs"]
+mod profiles;
 #[cfg(feature = "acquisition")]
 #[path = "support/repository_metadata.rs"]
 mod repository_metadata;
@@ -121,7 +123,6 @@ impl Fixture {
         }
     }
 
-    #[cfg(feature = "cache")]
     fn poison_local_cache(&self) {
         let cache = self.client.join("cache/abird/zerogravity/models");
         std::fs::create_dir_all(cache.parent().unwrap()).unwrap();

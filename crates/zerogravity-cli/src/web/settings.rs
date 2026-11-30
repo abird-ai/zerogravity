@@ -1,20 +1,24 @@
 //! Explicit browser policy projection over the original ConfigFile snapshot.
 //! Native-only values are neither disclosed nor writable through this seam.
 use super::Shared;
+#[cfg(all(feature = "native", target_os = "linux"))]
+use crate::control_host::profile::lookup;
 use crate::control_host::{
     Target,
+    profile::{
+        self as safe_profile, change_value, editable_existing, encode, project_row, safe_document,
+        valid_name as profile,
+    },
     settings::{self, Action, Snapshot},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+#[cfg(all(feature = "native", target_os = "linux"))]
 use serde_yaml::Value as Yaml;
-use zerogravity::{Error, Result, run_policy::Headroom};
+use zerogravity::{Error, Result};
 
 pub(super) type Observed = Option<(String, Snapshot)>;
 
-fn profile(name: &str) -> bool {
-    zerogravity::run::config::validate_profile_name(name).is_ok()
-}
 pub(super) fn target(name: &str, shared: &Shared) -> Option<Target> {
     if name == "@active" {
         Some(shared.selection.snapshot().target)
@@ -31,114 +35,11 @@ pub(super) fn profiles(shared: &Shared) -> Result<Value> {
     }))
 }
 
-fn editable(key: &str) -> bool {
-    matches!(
-        key,
-        "run.backend"
-            | "run.device"
-            | "run.headroom"
-            | "run.numerical"
-            | "run.speculation"
-            | "run.draft_device"
-            | "run.task.context"
-            | "run.task.max_tokens"
-            | "run.task.raw"
-            | "run.task.prefill_chunk"
-            | "run.diagnostics.explain"
-            | "run.diagnostics.dry_run"
-            | "serve.listen"
-            | "serve.workers"
-            | "serve.active_per_worker"
-            | "serve.cohort_width"
-            | "serve.device_mib"
-            | "serve.max_context"
-            | "serve.max_output"
-            | "serve.host_mib"
-            | "serve.max_pending_requests"
-            | "serve.enable_per_request_metrics"
-            | "ui.mouse"
-            | "ui.theme"
-            | "ui.color"
-            | "ui.progress"
-            | "ui.interactive"
-            | "downloads.ask_before_pull"
-    )
-}
-fn safe_value(key: &str, value: &Yaml) -> bool {
-    if !editable(key) {
-        return false;
+fn policy_status(error: Error) -> &'static str {
+    match error {
+        Error::Unsupported(_) => "403 Forbidden",
+        _ => "400 Bad Request",
     }
-    if value.is_null() {
-        return true;
-    }
-    let text = value.as_str().unwrap_or("");
-    match key {
-        "run.backend" => matches!(text, "auto" | "cpu" | "cuda" | "rocm" | "vulkan"),
-        "run.numerical" => matches!(text, "source" | "native"),
-        "run.speculation" => matches!(text, "auto" | "off" | "mtp"),
-        "run.headroom" => text.len() <= 32 && Headroom::parse(text).is_ok(),
-        "run.device" | "run.draft_device" => value.as_sequence().is_some_and(|items| {
-            items.len() <= 64
-                && items.iter().all(|item| {
-                    item.as_str().is_some_and(|id| {
-                        matches!(id, "auto" | "cpu" | "cpu:0")
-                            || id.strip_prefix("pci:").is_some_and(|pci| {
-                                zerogravity::devices::normalize_pci(pci)
-                                    .is_ok_and(|canonical| canonical == pci)
-                            })
-                    })
-                })
-        }),
-        "serve.listen" => {
-            text.len() <= 128
-                && text
-                    .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|address| address.ip().is_loopback())
-        }
-        "ui.theme" => zerogravity::configuration::ThemeMode::parse(text).is_some(),
-        "ui.mouse" | "ui.color" | "ui.progress" | "ui.interactive" => {
-            matches!(text, "auto" | "always" | "never")
-        }
-        "run.task.raw"
-        | "run.diagnostics.explain"
-        | "run.diagnostics.dry_run"
-        | "serve.enable_per_request_metrics"
-        | "downloads.ask_before_pull" => value.as_bool().is_some(),
-        _ => value.as_u64().is_some(),
-    }
-}
-fn lookup<'a>(node: &'a Yaml, key: &str) -> Option<&'a Yaml> {
-    key.split('.').try_fold(node, |node, part| node.get(part))
-}
-// Raw YAML is an opt-in normalized view of a wholly browser-safe document.
-// No comments (which may contain secrets), graph, arbitrary text or paths.
-fn safe_document(node: &Yaml, prefix: &str) -> bool {
-    node.as_mapping().is_some_and(|map| {
-        map.iter().all(|(key, value)| {
-            let Some(key) = key.as_str() else {
-                return false;
-            };
-            let path = if prefix.is_empty() {
-                key.to_owned()
-            } else {
-                format!("{prefix}.{key}")
-            };
-            match path.as_str() {
-                "schema" => matches!(
-                    value.as_str(),
-                    Some("zerogravity.pipeline.v2" | "zerogravity.pipeline.v1")
-                ),
-                "run" | "run.task" | "run.diagnostics" | "serve" | "ui" | "downloads" => {
-                    value.is_null() || safe_document(value, &path)
-                }
-                "model" | "pipeline" | "route" => value.as_sequence().is_some_and(Vec::is_empty),
-                _ => safe_value(&path, value),
-            }
-        })
-    })
-}
-fn encode(value: &Yaml) -> Result<String> {
-    serde_yaml::to_string(value).map_err(|_| Error::State("configuration encoding".into()))
 }
 
 pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
@@ -157,23 +58,10 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
         .rows
         .into_iter()
         .map(|row| {
-            // Effective defaults are produced by the shared resolver, not by
-            // browser code. Protect even existing typed strings outside our grammar.
-            let allowed = editable(&row.key) && (!row.explicit || safe_value(&row.key, &row.value));
-            let value = if allowed {
-                encode(&row.value).ok()
-            } else {
-                None
-            };
-            let origin = if row.origin == "unset" {
-                "unset"
-            } else if row.origin == "built-in" {
-                "built-in"
-            } else {
-                "document"
-            };
-            json!({"key": row.key, "value": value, "explicit": row.explicit,
-            "editable": allowed, "origin": origin, "help": row.help})
+            let projected = project_row(row.key, &row.value, row.explicit, &row.origin, true);
+            let mut value = json!(projected);
+            value["help"] = json!(row.help);
+            value
         })
         .collect::<Vec<_>>();
     let active = shared.selection.snapshot().target;
@@ -207,7 +95,7 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
     Ok(
         json!({"snapshot": token, "profile": name, "active": is_active, "exists": exists,
         "removable": removable, "valid": valid, "raw": raw, "rows": rows,
-        "warning": (!valid).then_some("Invalid configuration; repair in the native editor.")}),
+        "warning": (!valid).then_some(safe_profile::INVALID_WARNING)}),
     )
 }
 
@@ -227,26 +115,7 @@ pub(super) fn profiles_attached(
     control: &crate::control_host::attached::Attached,
     after: Option<&str>,
 ) -> Result<Value> {
-    use zerogravity::client::adapter::{Query, QueryResult};
-    if !control.profile_management_available() {
-        return Err(Error::Unsupported("Host profiles are unavailable".into()));
-    }
-    let QueryResult::ProfileInventory(page) = control
-        .block_on(control.client.query(Query::ProfileInventory {
-            after: after.map(str::to_owned),
-            limit: 32,
-        }))
-        .map_err(|_| Error::State("Original host profile inventory unavailable".into()))?
-    else {
-        return Err(Error::State("Unexpected host profile inventory".into()));
-    };
-    if !profile(&page.active)
-        || page.entries.len() > 32
-        || page.entries.iter().any(|name| !profile(name))
-        || page.next.as_ref().is_some_and(|name| !profile(name))
-    {
-        return Err(Error::State("Invalid host profile inventory".into()));
-    }
+    let page = control.block_on(control.profile_page(after))?;
     Ok(
         json!({"profiles":page.entries,"active":page.active,"after":after,"next":page.next,"attached":true}),
     )
@@ -300,27 +169,20 @@ pub(super) fn observe_attached(
             "Original settings contents are unavailable".into(),
         ));
     };
-    // Pure parsers use a diagnostic name; browser-host files are never read.
-    let diagnostic = std::path::Path::new("/native-host/config.yaml");
-    let parsed = zerogravity::configuration::document_value(diagnostic, contents.as_bytes())
-        .and_then(|node| {
-            zerogravity::configuration::explain(diagnostic, contents.as_bytes())
-                .map(|rows| (node, rows))
-        });
-    let (node, rows) = match parsed {
-        Ok((node, effective)) => {
-            let rows = effective.into_iter().map(|(key, setting)| {
-                let explicit = lookup(&node, &key);
-                let value = explicit.unwrap_or(&setting.value);
-                let allowed = editable(&key) && safe_value(&key, value);
-                json!({"key":key,"value":allowed.then(|| encode(value).ok()).flatten(),
-                    "explicit":explicit.is_some(),"editable":allowed,
-                    "origin":if explicit.is_some() {"document"} else if setting.origin == "unset" {"unset"} else {"built-in"},
-                    "help":"Host configuration; existing native validation applies."})
-            }).collect::<Vec<_>>();
+    let (node, rows) = match safe_profile::parse(&contents) {
+        Some((node, rows)) => {
+            let rows = rows
+                .into_iter()
+                .map(|row| {
+                    let mut value = json!(row);
+                    value["help"] =
+                        json!("Host configuration; existing native validation applies.");
+                    value
+                })
+                .collect::<Vec<_>>();
             (Some(node), rows)
         }
-        Err(_) => (None, Vec::new()),
+        None => (None, Vec::new()),
     };
     let valid = node.is_some();
     let active = target == "@active" || active_profile.as_deref() == Some(target);
@@ -358,8 +220,9 @@ pub(super) fn observe_attached(
             .and_then(Yaml::as_str)
             .and_then(zerogravity::configuration::ThemeMode::parse);
         presentation.chat = lookup(node, "run.task.raw").and_then(Yaml::as_bool) != Some(true);
+        // Presentation may follow an explicitly observed active document, but
+        // a read is not a cold/configuration mutation or a refresh trigger.
         shared.selection.update(presentation);
-        shared.selection.configuration_changed();
     }
     *retained = Some(AttachedObserved {
         token: token.clone(),
@@ -372,7 +235,7 @@ pub(super) fn observe_attached(
     });
     Ok(
         json!({"snapshot":token,"profile":name,"active":active,"exists":exists,"removable":removable,
-        "valid":valid,"raw":null,"rows":rows,"warning":(!valid).then_some("Invalid configuration; repair in the native editor."),
+        "valid":valid,"raw":null,"rows":rows,"warning":(!valid).then_some(safe_profile::INVALID_WARNING),
         "attached":true,"profile_actions":profile_actions}),
     )
 }
@@ -503,22 +366,8 @@ impl Input {
             _ => return Err("403 Forbidden"),
         };
         let node = file.node.as_ref().ok_or("400 Bad Request")?;
-        if !editable(&key) || lookup(node, &key).is_some_and(|value| !safe_value(&key, value)) {
-            return Err("403 Forbidden");
-        }
-        let value = match value {
-            Some(value) => {
-                if value.len() > 8192 {
-                    return Err("400 Bad Request");
-                }
-                let node: Yaml = serde_yaml::from_str(&value).map_err(|_| "400 Bad Request")?;
-                if !safe_value(&key, &node) {
-                    return Err("403 Forbidden");
-                }
-                Some(encode(&node).map_err(|_| "400 Bad Request")?)
-            }
-            None => None,
-        };
+        editable_existing(node, &key).map_err(policy_status)?;
+        let value = change_value(&key, value.as_deref()).map_err(policy_status)?;
         if file.target == "@active" {
             Ok(Request::AttachedSettings {
                 observed: file.observed,
@@ -562,11 +411,7 @@ impl Input {
         };
         let editable_file = |file: &Snapshot, key: &str| -> std::result::Result<(), &'static str> {
             let node = file.node().map_err(|_| bad)?;
-            if editable(key) && lookup(&node, key).is_none_or(|value| safe_value(key, value)) {
-                Ok(())
-            } else {
-                Err("403 Forbidden")
-            }
+            editable_existing(&node, key).map_err(policy_status)
         };
         Ok(match self {
             Self::Create { name: new } => Action::Create(name(new)?),
@@ -590,18 +435,10 @@ impl Input {
             } => {
                 let file = observed(&snapshot)?;
                 editable_file(&file, &key)?;
-                if value.len() > 8192 {
-                    return Err(bad);
-                }
-                let node: Yaml = serde_yaml::from_str(&value).map_err(|_| bad)?;
-                if !safe_value(&key, &node) {
-                    return Err("403 Forbidden");
-                }
-                Action::Set {
-                    file,
-                    key,
-                    value: encode(&node).map_err(|_| bad)?,
-                }
+                let value = change_value(&key, Some(&value))
+                    .map_err(policy_status)?
+                    .expect("submitted set value");
+                Action::Set { file, key, value }
             }
             Self::Unset {
                 snapshot,

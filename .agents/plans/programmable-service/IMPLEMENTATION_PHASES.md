@@ -537,8 +537,9 @@ Transfers pages read-only checkpoint metadata. Downloads observes and controls
 only the original live transfer. A separate draft in Downloads or Discover
 previews metadata and requires explicit consent to pull an immutable selection
 through the original Service. Neither refresh nor detach replays the operation.
-Next: attached TUI named-profile controls. Future-action profile selection,
-execution overrides,
+Attached TUI Profiles pages the original host namespace and uses retained
+Settings observations for named edits, copy, validation and confirmed removal.
+This does not switch host policy. Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

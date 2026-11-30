@@ -1473,8 +1473,15 @@ pin files. Confirming an immutable selection uses `Pull { consent: true }`.
 The host validates its recipe, payload holds, limits and cache. The retained
 operation identity is distinct from the published selector and live download ID.
 
-Profiles and Config remain unavailable. Logs show client actions, not host
-history. Opening Web from TUI shares its control and action slot.
+Profiles pages the original `ProfileInventory` through the cancellable cold
+reader; listing has no retained operation. Opening a selected name uses
+`ReadProfile` through Actions. Config projects only safe settings from that
+specific retained host observation, never a client path or raw YAML. Copy,
+validate, set/unset and confirmed removal refer to the original `OperationId`;
+create uses a new host name. No activation or raw replacement. Without trusted
+named-profile support, this does not turn fixed-host `@active` authority into
+sibling access. Logs show client actions, not host history. Opening Web from
+TUI shares its control and action slot.
 
 A bounded, coalesced TUI observation worker keeps native reads off terminal input.
 Exit restores terminal state, cancels and joins observation, then joins the original

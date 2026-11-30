@@ -152,6 +152,19 @@ pub(super) enum FormKind {
         device: String,
         load: bool,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    AttachedProfileCreate {
+        binding: super::profiles::Binding,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    AttachedProfileCopy {
+        binding: super::profiles::Binding,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    AttachedConfigValue {
+        binding: super::profiles::Binding,
+        key: String,
+    },
     ProfileCreate,
     ProfileCopy {
         source: Snapshot,
@@ -165,6 +178,25 @@ pub(super) enum FormKind {
     },
 }
 impl FormKind {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn attached_profile(&self) -> bool {
+        matches!(
+            self,
+            Self::AttachedProfileCreate { .. }
+                | Self::AttachedProfileCopy { .. }
+                | Self::AttachedConfigValue { .. }
+        )
+    }
+    fn profile_value(&self) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            matches!(self, Self::AttachedConfigValue { .. })
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            false
+        }
+    }
     pub fn acquisition(&self) -> bool {
         #[cfg(all(feature = "native", target_os = "linux"))]
         {
@@ -200,6 +232,7 @@ impl Form {
     }
     fn multiline(&self) -> bool {
         self.yaml_editor()
+            || self.kind.profile_value()
             || matches!(
                 self.kind,
                 FormKind::Prompt { .. }
@@ -215,7 +248,7 @@ impl Form {
         }
     }
     fn limit(&self) -> usize {
-        if self.yaml_editor() {
+        if self.yaml_editor() || self.kind.profile_value() {
             return zerogravity::pipelines::MAX_CONFIG_BYTES;
         }
         match self.kind {
@@ -231,6 +264,11 @@ impl Form {
 pub(super) enum Confirmation {
     Quit,
     Request(Request),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Profile {
+        binding: super::profiles::Binding,
+        request: super::work::AttachedProfile,
+    },
     #[cfg(all(feature = "native", target_os = "linux"))]
     Acquisition {
         binding: super::acquisition::Binding,
@@ -524,6 +562,33 @@ impl Navigation {
             _ => None,
         }
     }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn profile_binding(&self) -> Option<&super::profiles::Binding> {
+        match &self.modal {
+            Modal::Form {
+                form:
+                    Form {
+                        kind:
+                            FormKind::AttachedProfileCreate { binding }
+                            | FormKind::AttachedProfileCopy { binding }
+                            | FormKind::AttachedConfigValue { binding, .. },
+                        ..
+                    },
+                ..
+            }
+            | Modal::Confirm {
+                action: Confirmation::Profile { binding, .. },
+                ..
+            } => Some(binding),
+            _ => None,
+        }
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn dismiss_profile_modal(&mut self) {
+        if self.profile_binding().is_some() {
+            self.dismiss_modal();
+        }
+    }
     fn accept_modal(&mut self) -> Option<Action> {
         self.pointer.cancel();
         // Acquisition consent is an exact keyboard 'y', not a generic click.
@@ -570,7 +635,9 @@ impl Navigation {
         self.form_value(kind, String::new());
     }
     pub fn form_value(&mut self, kind: FormKind, value: String) {
-        let cursor = if matches!(kind, FormKind::ConfigValue { .. }) && value.ends_with('\n') {
+        let cursor = if (matches!(kind, FormKind::ConfigValue { .. }) || kind.profile_value())
+            && value.ends_with('\n')
+        {
             value.len() - 1
         } else {
             value.len()
@@ -1460,10 +1527,10 @@ impl Navigation {
             Char('f') if !self.rail() && self.view == View::Models => {
                 Action::Library(LibraryAction::SearchSource)
             }
-            Char(']') if !self.rail() && self.view == View::Models => {
+            Char(']') if !self.rail() && matches!(self.view, View::Models | View::Profiles) => {
                 Action::Library(LibraryAction::NextPage)
             }
-            Char('[') if !self.rail() && self.view == View::Models => {
+            Char('[') if !self.rail() && matches!(self.view, View::Models | View::Profiles) => {
                 Action::Library(LibraryAction::FirstPage)
             }
             Char('m') if !self.rail() && self.view == View::Models => {
@@ -2988,6 +3055,24 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "MODEL or ID=MODEL; blank uses selected document. Exact selected physical device overrides device list.",
                     "",
                 ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileCreate { .. } => (
+                    " Create profile ",
+                    "New bounded lowercase name; no overwrite or activation. Stored host profile only.",
+                    "",
+                ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileCopy { .. } => (
+                    " Copy profile ",
+                    "New bounded lowercase name; copy the original named observation. Never activates.",
+                    "",
+                ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedConfigValue { .. } => (
+                    " Edit setting ",
+                    "One allowlisted YAML value; stored host profile only. No activation or presentation update.",
+                    "",
+                ),
                 FormKind::ProfileCreate => (
                     " Create profile ",
                     "New bounded lowercase name; no overwrite or activation.",
@@ -3018,6 +3103,14 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::Acquisition { binding } => {
                     format!("{title}· Service {} ", binding.service)
                 }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileCreate { binding }
+                | FormKind::AttachedProfileCopy { binding }
+                | FormKind::AttachedConfigValue { binding, .. } => format!(
+                    "{title}· {} · Service {} ",
+                    clean(binding.name.as_deref().unwrap_or("new profile")),
+                    binding.service,
+                ),
                 FormKind::ConfigValue { file, .. } | FormKind::RawYaml { file } => {
                     format!("{}· {} ", title, clean(&file.target.label()))
                 }
@@ -3048,6 +3141,10 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "{hint}\n{}",
                     app.notice.as_deref().unwrap_or("Editing does nothing. Files need an immutable commit or matching online preview. No local roots or host configuration.")
                 ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedConfigValue { key, .. } => format!("{key} · {hint}\n{}", app.notice.as_deref().unwrap_or("Original named observation; stale drafts are never rebased.")),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedProfileCreate { .. } | FormKind::AttachedProfileCopy { .. } => format!("{hint}\n{}", app.notice.as_deref().unwrap_or("Enter submits once; Esc discards. No automatic retry or activation.")),
                 FormKind::ConfigValue { key, .. } => format!("{key} · {hint}"),
                 FormKind::Prompt {
                     target: RunTarget::Source { source, .. },
@@ -3127,6 +3224,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 _ if raw => " Ctrl-S save ",
                 FormKind::Prompt { .. } => " Enter send ",
                 FormKind::ConfigValue { .. } => " Enter save ",
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedConfigValue { .. } => " Enter save ",
                 _ => " Enter accept ",
             };
             let available = modal_buttons(
@@ -3394,12 +3493,18 @@ fn render_shelves(
 fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, theme: Theme) {
     if app.permissions.attached && !app.library_available(kind) {
         let title = match kind {
-            Kind::Models => "Models",
-            Kind::Devices => "Devices",
-            Kind::Profiles => "Profiles",
-            Kind::Config => "Config",
+            Kind::Models => "Models".to_owned(),
+            Kind::Devices => "Devices".to_owned(),
+            Kind::Profiles => "Profiles · Original host".to_owned(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Kind::Config => format!(
+                "Config · {} · Original host",
+                clean(app.profiles.editor.as_deref().unwrap_or("unavailable"))
+            ),
+            #[cfg(not(all(feature = "native", target_os = "linux")))]
+            Kind::Config => "Config".to_owned(),
         };
-        let inner = pane_body(frame, area, &mut app.navigation, theme, Pane::Main, title);
+        let inner = pane_body(frame, area, &mut app.navigation, theme, Pane::Main, &title);
         let inner = if kind == Kind::Models {
             let [head, body] =
                 Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
@@ -3412,8 +3517,16 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             Paragraph::new(vec![
                 label("Unavailable in attached TUI", theme),
                 Line::default(),
-                text("Host inventory and documents are not observed by this screen."),
-                text("Use the attached Web or the original host controls."),
+                text(if kind == Kind::Config {
+                    "Open a named host profile from Profiles first. Direct Config navigation never reads the active configuration."
+                } else {
+                    "Host inventory is not available to this connection."
+                }),
+                text(if kind == Kind::Config {
+                    "r explicitly rereads the current named editor, if one was previously opened. No activation or raw YAML."
+                } else {
+                    "Use the original host controls or refresh this page."
+                }),
                 Line::default(),
                 text(
                     if kind == Kind::Models && app.library.shelf == Shelf::Cached {
@@ -3443,7 +3556,13 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         Kind::Models => " Models ".into(),
         Kind::Devices if app.permissions.attached => " Devices · Original host ".into(),
         Kind::Devices => " Devices ".into(),
+        Kind::Profiles if app.permissions.attached => " Profiles · Original host ".into(),
         Kind::Profiles => " Profiles ".into(),
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        Kind::Config if app.permissions.attached => format!(
+            " Config · {} · Original host ",
+            clean(app.profiles.editor.as_deref().unwrap_or("unavailable")),
+        ),
         Kind::Config => format!(
             " Config · {}{} ",
             app.library.editor.label(),
@@ -3491,8 +3610,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         status.push_str(" · Offline");
     }
     let paged = app.permissions.attached
-        && kind == Kind::Models
-        && matches!(app.library.shelf, Shelf::Cached | Shelf::Partial);
+        && (kind == Kind::Profiles
+            || (kind == Kind::Models
+                && matches!(app.library.shelf, Shelf::Cached | Shelf::Partial)));
     let [head, body] = Layout::vertical([
         Constraint::Length(if paged && inner.height >= 5 {
             2
@@ -3543,7 +3663,16 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         if page_x < head.right() {
             frame.render_widget(
                 Paragraph::new(text(if app.library_ready(kind) {
-                    format!("{count} cached snapshots · fresh host page")
+                    format!(
+                        "{count} {} · fresh host page",
+                        if kind == Kind::Profiles {
+                            "profiles"
+                        } else if app.library.shelf == Shelf::Partial {
+                            "checkpoints"
+                        } else {
+                            "cached snapshots"
+                        }
+                    )
                 } else {
                     "Awaiting host page".into()
                 }))
@@ -3582,7 +3711,8 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             selected_line = lines.len();
         }
         keys.push((lines.len(), &row.key));
-        let active = matches!(&row.key,Key::Profile(name) if app.document.snapshot().target.profile.as_deref()==Some(name.as_str()));
+        let active = !app.permissions.attached
+            && matches!(&row.key,Key::Profile(name) if app.document.snapshot().target.profile.as_deref()==Some(name.as_str()));
         let annotation = if active {
             Some("Active")
         } else {
@@ -4299,6 +4429,7 @@ pub(super) mod tests {
                 online_browse: false,
                 repository: false,
                 cache: [false; 4],
+                profiles: false,
                 preview_acquisition: false,
                 online_acquisition_preview: false,
                 acquire: false,
@@ -4326,6 +4457,7 @@ pub(super) mod tests {
             running_query: String::new(),
             performance: Default::default(),
             acquisition: Default::default(),
+            profiles: Default::default(),
             library: super::super::library::Library::unavailable(
                 super::super::work::Document::test_default().target,
             ),
@@ -4536,6 +4668,8 @@ pub(super) mod tests {
             performance: super::super::performance::History::default(),
             #[cfg(all(feature = "native", target_os = "linux"))]
             acquisition: Default::default(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            profiles: Default::default(),
             library: super::super::library::Library::new(
                 super::super::work::Document::test_default().target,
             ),

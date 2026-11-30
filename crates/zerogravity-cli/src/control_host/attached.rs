@@ -1,6 +1,6 @@
 //! Presentation over an existing authenticated Service; no local execution owner.
 use super::{
-    Selection,
+    Selection, profile,
     progress::{self, Observer, Stage},
     work::{
         self, ActionResult, Cancellation, Completed, Observation, Owner, Prompt, Request, Response,
@@ -16,8 +16,8 @@ use zerogravity::{
         ControlClient, ControlError, ModelReference, OperationId,
         adapter::{
             Command, CommandResult, ControlRunEvent, DownloadRef, DownloadView, ManagementCommand,
-            ManagementOutcome, Query, QueryResult, RunRequest, RunTarget, SettingsChange,
-            SourceBrowseRequest, SourceEntry, SourceKind, TaskOperationState,
+            ManagementOutcome, ProfilePage, Query, QueryResult, RunRequest, RunTarget,
+            SettingsChange, SourceBrowseRequest, SourceEntry, SourceKind, TaskOperationState,
         },
     },
     runtime::text::ServiceError,
@@ -462,6 +462,66 @@ impl Attached {
                     .all(|command| caps.management_commands.iter().any(|kind| kind == command))
             })
     }
+    /// One actually granted, bounded page from the original profile namespace.
+    /// Cursors are exact names, not paths or frontend-host selections.
+    pub async fn profile_page(&self, after: Option<&str>) -> zerogravity::Result<ProfilePage> {
+        if !self.profile_management_available() {
+            return Err(Error::Unsupported("Host profiles are unavailable".into()));
+        }
+        if after.is_some_and(|name| !profile::valid_name(name)) {
+            return Err(Error::Malformed("Invalid host profile cursor".into()));
+        }
+        let QueryResult::ProfileInventory(page) = self
+            .client
+            .query(Query::ProfileInventory {
+                after: after.map(str::to_owned),
+                limit: 32,
+            })
+            .await
+            .map_err(|_| Error::State("Original host profile inventory unavailable".into()))?
+        else {
+            return Err(Error::State("Unexpected host profile inventory".into()));
+        };
+        validate_profile_page(&page, after)?;
+        Ok(page)
+    }
+
+    #[cfg(feature = "tui")]
+    async fn read_profile(
+        &self,
+        name: String,
+        cancellation: &Cancellation,
+    ) -> ActionResult<Completed> {
+        if !profile::valid_name(&name) {
+            return Err(Error::Malformed("Invalid host profile name".into()).into());
+        }
+        let id = self
+            .management(ManagementCommand::ReadProfile { name: name.clone() })
+            .await?;
+        if id.service_id() != self.client.service_id() || id.sequence() == 0 {
+            return Err(Error::State("Invalid host profile observation identity".into()).into());
+        }
+        match self
+            .outcome(
+                id,
+                Some(cancellation.flag().as_ref()),
+                Some(cancellation.observer_stop()),
+            )
+            .await?
+        {
+            Some(ManagementOutcome::Settings {
+                exists,
+                contents: Some(contents),
+            }) => Ok(Completed::Profile(Box::new(
+                profile::Document::from_contents(name, id, exists, &contents)?,
+            ))),
+            None => Ok(Completed::Message(
+                "Detached; accepted profile observation remains with the original Service".into(),
+            )),
+            _ => Err(Error::State("Original profile contents are unavailable".into()).into()),
+        }
+    }
+
     pub fn cache_command_available(&self, command: &str) -> bool {
         let grants = self.client.grants();
         grants.observe
@@ -1124,6 +1184,12 @@ impl Attached {
                     let changes = !matches!(&action, AttachedProfile::Validate(_));
                     let removes = matches!(&action, AttachedProfile::Remove(_));
                     let (command, message) = match action {
+                        #[cfg(feature = "tui")]
+                        AttachedProfile::Read(name) => {
+                            // Read completions contain only the safe projection;
+                            // no selection or cold/configuration invalidation.
+                            return self.read_profile(name, cancellation).await.map_err(profile_failure);
+                        }
                         AttachedProfile::Create(name) => (
                             ManagementCommand::CreateProfile { name },
                             "Created host profile",
@@ -1164,12 +1230,7 @@ impl Attached {
                             _ => Err(Error::State("Unexpected profile outcome".into()).into()),
                         }
                     }.await;
-                    result.map_err(|error: ServiceError| {
-                        if error.code == "native_transport" { error } else {
-                            ServiceError::new(error.status, "native_profile",
-                                "Profile work failed or its observation expired; refresh the selected host document before retrying.")
-                        }
-                    })
+                    result.map_err(profile_failure)
                 }
                 Request::AttachedSettings { observed, key, value } => {
                     let change = match value {
@@ -1197,6 +1258,35 @@ impl Attached {
             }
         })
     }
+}
+
+fn profile_failure(error: ServiceError) -> ServiceError {
+    if error.code == "native_transport" {
+        error
+    } else {
+        ServiceError::new(
+            error.status,
+            "native_profile",
+            "Profile work failed or its observation expired; refresh the selected host document before retrying.",
+        )
+    }
+}
+
+fn validate_profile_page(page: &ProfilePage, after: Option<&str>) -> zerogravity::Result<()> {
+    if !profile::valid_name(&page.active)
+        || page.entries.len() > 32
+        || page.entries.iter().any(|name| {
+            !profile::valid_name(name) || after.is_some_and(|after| name.as_str() <= after)
+        })
+        || page.entries.windows(2).any(|names| names[0] >= names[1])
+        || page
+            .next
+            .as_ref()
+            .is_some_and(|next| page.entries.len() != 32 || page.entries.last() != Some(next))
+    {
+        return Err(Error::State("Invalid host profile inventory".into()));
+    }
+    Ok(())
 }
 
 // Browser observations never carry local selectors, even with private_details.

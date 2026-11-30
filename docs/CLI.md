@@ -315,10 +315,23 @@ revision: main
 paths: [LICENSE]
 ```
 
-Attached loading uses fixed host configuration and cache policy. Per-request
-backend/device choices, Profiles and Config remain unavailable in this TUI;
-the attached Web UI retains its broader native management controls. Neither
-observation nor loading implicitly acquires weights or reads client-local state.
+**Profiles** lists names from the host’s profile directory, 32 at a time. Use
+**]** for the next page and **[** for the first. Press **c** to create a profile
+or **Enter** to open the selected one in **Config**. This requires the host to
+grant settings management and private details and to expose a named profile
+directory. A connection to a single portable config file grants no access to
+neighboring files.
+
+In the named editor, **Enter** or **e** edits a supported setting, **z** unsets
+it with confirmation, **t** validates the document, **y** copies it, and **x**
+asks before removal. The default and host-selected profiles cannot be removed.
+After a save or conflict, press **r** to reread the same named profile before
+editing again. The TUI does not merge changes or retry a refused save. Raw YAML and private values
+are not shown. Opening or editing an inactive profile does not activate it.
+
+Attached loading still uses fixed host configuration and cache policy. There is
+no per-request backend/device override or implicit acquisition, and no
+client-local configuration or cache is used.
 
 For an embedded native UI, press **T** to open the active document's appearance setting, Enter to edit,
 arrow keys to preview, Enter to apply or Esc to cancel. The Web header

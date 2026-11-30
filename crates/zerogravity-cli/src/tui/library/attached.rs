@@ -1,5 +1,6 @@
 //! Bounded portable cold observations projected into the existing rows.
 mod discovery;
+mod profiles;
 use super::{Key, Kind, Library, Observation, Reader, Row, Shelf, Target, format};
 use crate::control_host::attached::Attached;
 use std::sync::{
@@ -8,7 +9,7 @@ use std::sync::{
 };
 use zerogravity::{
     Error, Result,
-    client::adapter::{Query, QueryResult},
+    client::adapter::{ProfilePage, Query, QueryResult},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub(super) struct ReadKey {
     kind: Kind,
     shelf: Shelf,
     after: Option<String>,
+    profile_after: Option<String>,
     partial_offset: usize,
     revision: u64,
 }
@@ -25,6 +27,11 @@ pub(super) struct State {
     revision: u64,
     after: Option<String>,
     next: Option<String>,
+    profile_after: Option<String>,
+    profile_next: Option<String>,
+    profile_active: Option<String>,
+    profiles_ready: bool,
+    profile: Option<Box<crate::control_host::profile::Document>>,
     partial_offset: usize,
     partial_next: Option<usize>,
     partial_ready: bool,
@@ -38,6 +45,9 @@ impl State {
     pub fn matches(&self, key: &ReadKey, shelf: Shelf) -> bool {
         key.service == self.control.client.service_id()
             && key.revision == self.revision
+            && (key.kind != Kind::Profiles
+                || (self.available(Kind::Profiles, shelf)
+                    && key.profile_after == self.profile_after))
             && (key.kind != Kind::Models
                 || (key.shelf == shelf
                     && match shelf {
@@ -63,7 +73,10 @@ impl State {
                     }
                 },
                 Kind::Devices => caps.is_some_and(|caps| caps.device_inventory),
-                _ => false,
+                Kind::Profiles => self.control.profile_management_available(),
+                Kind::Config => {
+                    self.profile.is_some() && self.control.profile_management_available()
+                }
             }
     }
 }
@@ -79,15 +92,19 @@ pub(super) enum Read {
     },
     Sources(Vec<Row>),
     Devices(Vec<Row>),
+    Profiles(ProfilePage),
 }
 impl Reader {
-    fn attached(state: &State, kind: Kind, shelf: Shelf, target: Target) -> Result<Self> {
+    fn attached(state: &State, kind: Kind, shelf: Shelf) -> Result<Self> {
         let key = ReadKey {
             service: state.control.client.service_id(),
             kind,
             shelf,
             after: (kind == Kind::Models && shelf == Shelf::Cached)
                 .then(|| state.after.clone())
+                .flatten(),
+            profile_after: (kind == Kind::Profiles)
+                .then(|| state.profile_after.clone())
                 .flatten(),
             partial_offset: state.partial_offset,
             revision: state.revision,
@@ -118,7 +135,7 @@ impl Reader {
             })?;
         Ok(Self {
             kind,
-            target,
+            target: None,
             thread: Some(thread),
             key: Some(key),
             cancel: Some(cancel),
@@ -126,6 +143,12 @@ impl Reader {
     }
 }
 async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
+    if key.kind == Kind::Profiles {
+        return control
+            .profile_page(key.profile_after.as_deref())
+            .await
+            .map(Read::Profiles);
+    }
     let query = match (key.kind, key.shelf) {
         (Kind::Models, Shelf::Cached) => Query::CacheInventory {
             after: key.after.clone(),
@@ -274,6 +297,11 @@ impl Library {
             revision: 0,
             after: None,
             next: None,
+            profile_after: None,
+            profile_next: None,
+            profile_active: None,
+            profiles_ready: false,
+            profile: None,
             partial_offset: 0,
             partial_next: None,
             partial_ready: false,
@@ -283,6 +311,9 @@ impl Library {
             sources_ready: false,
             refused: Vec::new(),
         });
+        library.profile_notice =
+            Some("Host named profiles not observed; refresh to read a page.".into());
+        library.config_notice = Some("Open a named host profile from Profiles.".into());
         library
     }
     pub fn remote_revision(&self) -> u64 {
@@ -308,7 +339,8 @@ impl Library {
                 Shelf::Partial => state.partial_ready,
             },
             Kind::Devices => state.devices_ready,
-            _ => false,
+            Kind::Profiles => state.available(kind, self.shelf) && state.profiles_ready,
+            Kind::Config => state.available(kind, self.shelf),
         })
     }
     pub fn remote_page(&self) -> (bool, bool) {
@@ -367,7 +399,20 @@ impl Library {
                     state.devices_ready = false;
                     self.devices.invalidate();
                 }
-                _ => {}
+                Kind::Profiles => {
+                    state.profiles_ready = false;
+                    state.profile_next = None;
+                    self.profiles.invalidate();
+                    self.profile_notice =
+                        Some("Host named profiles not observed; refresh to read a page.".into());
+                }
+                Kind::Config => {
+                    state.profile = None;
+                    self.observed = None;
+                    self.config.invalidate();
+                    self.raw = false;
+                    self.config_notice = Some("Open a named host profile from Profiles.".into());
+                }
             }
             self.detail = None;
         }
@@ -388,13 +433,25 @@ impl Library {
                 state.partial_offset = 0;
             }
         }
+        if reset && kind == Kind::Profiles {
+            state.profile_after = None;
+            state.profile_active = None;
+        }
         if let Some(reader) = &self.reader {
             reader.cancel();
         }
         self.pending = None;
         self.clear_attached(kind, shelf);
     }
+    /// The UI owns connection state and only requests reads while connected.
+    /// Profiles refresh the exact current page unless `reset` selects the first.
     pub fn request_attached(&mut self, kind: Kind, reset: bool) {
+        // Config is populated only by an explicitly opened named profile result.
+        // Never turn direct Config navigation into an @active settings read.
+        if kind == Kind::Config {
+            self.clear_host_profile();
+            return;
+        }
         // A shelf read/reset/failure must not disturb other shelf observations or cursors.
         self.invalidate_attached_shelf(kind, reset, Some(self.shelf));
         if !self.remote_available(kind) {
@@ -409,7 +466,7 @@ impl Library {
     }
     fn start_attached(&mut self, kind: Kind) {
         let Some(state) = &self.remote else { return };
-        match Reader::attached(state, kind, self.shelf, self.editor.clone()) {
+        match Reader::attached(state, kind, self.shelf) {
             Ok(reader) => self.reader = Some(reader),
             Err(_) => self.fail_attached(kind),
         }
@@ -470,7 +527,8 @@ impl Library {
         match kind {
             Kind::Models => self.model_notice = notice,
             Kind::Devices => self.device_notice = notice,
-            _ => {}
+            Kind::Profiles => self.profile_notice = notice,
+            Kind::Config => self.config_notice = notice,
         }
     }
     pub(super) fn publish_attached(&mut self, read: Read) {
@@ -508,6 +566,14 @@ impl Library {
                 self.devices.replace(rows);
                 state.devices_ready = true;
                 self.device_notice = Some("Original host observations · read-only".into());
+            }
+            Read::Profiles(page) => {
+                self.profiles.replace(profiles::inventory_rows(&page));
+                state.profile_next = page.next;
+                state.profile_active = Some(page.active);
+                state.profiles_ready = true;
+                self.profile_notice =
+                    Some("Fresh host named-profile page · maximum 32 rows".into());
             }
         }
     }

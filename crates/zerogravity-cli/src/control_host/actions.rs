@@ -239,6 +239,8 @@ impl Slot {
                 acquisition = Some(value);
                 ("completed", "Original acquisition outcome ready".into())
             }
+            #[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+            Ok(Completed::Profile(_)) => ("completed", "Host profile ready".into()),
             Ok(Completed::SourcesUpdated) => ("completed", "Discovery sources updated".into()),
             Ok(Completed::Message(message)) => ("completed", message),
             #[cfg(all(feature = "native", target_os = "linux"))]

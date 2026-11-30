@@ -327,6 +327,9 @@ if stalled:
         terminal.finish(seconds=2)
         assert time.monotonic() - started < 3, "stalled native observation delayed TUI shutdown"
     step("stalled_restored", wait=False)
+elif learned is not None and learned.get("scenario") == "profiles":
+    from tui_profiles import exercise
+    exercise(Terminal, step, learned)
 elif learned is not None and learned.get("scenario") == "sources":
     from tui_sources import exercise
     exercise(Terminal, step, learned)

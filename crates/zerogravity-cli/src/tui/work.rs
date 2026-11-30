@@ -1,9 +1,9 @@
 //! Native action ticket and presentation metadata. The shared host owns the
 //! actual worker, cancellation, output and terminal result.
 use super::{library::Key, settings};
-pub(super) use crate::control_host::work::{Completed, Owner, Prompt, Request, Response};
 #[cfg(all(feature = "native", target_os = "linux"))]
-pub(super) use crate::control_host::work::{DiscoveryResult, SourceEdit};
+pub(super) use crate::control_host::work::{AttachedProfile, DiscoveryResult, SourceEdit};
+pub(super) use crate::control_host::work::{Completed, Owner, Prompt, Request, Response};
 pub(super) use crate::control_host::{Document, combine};
 
 /// Only the initiating UI context may consume a source editor result.
@@ -35,6 +35,8 @@ pub(super) struct Job {
     pub sources: Option<SourceJob>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub acquisition: Option<super::acquisition::Ticket>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub profile: Option<super::profiles::Ticket>,
 }
 impl Job {
     pub fn ticket(request: &Request) -> Self {
@@ -53,6 +55,8 @@ impl Job {
             sources: None,
             #[cfg(all(feature = "native", target_os = "linux"))]
             acquisition: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            profile: None,
         }
     }
 }

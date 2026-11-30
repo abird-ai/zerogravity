@@ -81,6 +81,7 @@ impl Host {
                     load: control.configured_load_available(),
                     browse: control.source_browse_available(false),
                     edit_sources: control.source_management_available(),
+                    profiles: control.profile_management_available(),
                     online_browse: control.source_browse_available(true),
                     repository: control.repository_available(),
                     cache: [
@@ -115,6 +116,8 @@ impl Host {
             Request::Repository { .. } => permissions.repository,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::ReadSources | Request::ReplaceSources { .. } => permissions.edit_sources,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Request::AttachedProfile(_) => permissions.profiles,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::PreviewAcquisition { offline, .. } => {
                 if *offline {
@@ -160,6 +163,7 @@ pub(super) struct Permissions {
     pub load: bool,
     pub browse: bool,
     pub edit_sources: bool,
+    pub profiles: bool,
     pub online_browse: bool,
     pub repository: bool,
     pub cache: [bool; 4],
@@ -185,6 +189,7 @@ impl Default for Permissions {
             load: true,
             browse: true,
             edit_sources: true,
+            profiles: false,
             online_browse: true,
             repository: true,
             cache: [true; 4],

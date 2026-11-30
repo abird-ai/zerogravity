@@ -210,7 +210,8 @@ enum Observation {
 
 struct Reader {
     kind: Kind,
-    target: Target,
+    // Only embedded observations carry a client-local editor target.
+    target: Option<Target>,
     thread: Option<JoinHandle<Result<Observation>>>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     key: Option<attached::ReadKey>,
@@ -234,7 +235,7 @@ impl Reader {
             })?;
         Ok(Self {
             kind,
-            target,
+            target: Some(target),
             thread: Some(worker),
             #[cfg(all(feature = "native", target_os = "linux"))]
             key: None,
@@ -713,6 +714,12 @@ impl Library {
         self.execution_choices.clone()
     }
     pub fn set_editor(&mut self, target: Target) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.remote.is_some() {
+            // A client path must never become attached editor authority.
+            self.clear_host_profile();
+            return;
+        }
         self.editor = target;
         self.observed = None;
         self.config.replace(Vec::new());
@@ -721,6 +728,11 @@ impl Library {
         self.raw = false;
     }
     pub fn invalidate_config(&mut self) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.remote.is_some() {
+            self.clear_host_profile();
+            return;
+        }
         self.observed = None;
         self.config.invalidate();
         self.config_notice = None;
@@ -793,6 +805,11 @@ impl Library {
     /// Coalesce observation invalidation; never queue an effect or open a
     /// second cache owner. Only one read worker exists regardless of refreshes.
     pub fn request(&mut self, runtime: &Runtime, kind: Kind) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.remote.is_some() {
+            self.request_attached(kind, false);
+            return;
+        }
         if self.reader.is_some() {
             self.pending = Some(kind);
         } else {
@@ -875,7 +892,9 @@ impl Library {
                     self.observed = Some(observed);
                 }
             }
-            Err(error) if reader.kind != Kind::Config || reader.target == self.editor => {
+            Err(error)
+                if reader.kind != Kind::Config || reader.target.as_ref() == Some(&self.editor) =>
+            {
                 self.error(reader.kind, error)
             }
             Err(_) => {}

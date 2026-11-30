@@ -57,6 +57,16 @@ impl Command {
     }
 }
 
+#[cfg(all(feature = "native", target_os = "linux"))]
+#[derive(Debug, PartialEq, Eq)]
+struct ProfileFacts {
+    observed: zerogravity::client::OperationId,
+    valid: bool,
+    removable: bool,
+    editable: bool,
+    explicit: bool,
+}
+
 /// One small binding per rendered action surface. No counter/progress
 /// snapshots or large text copies. ConfigFile snapshots share their bytes.
 #[derive(Debug, PartialEq, Eq)]
@@ -70,6 +80,8 @@ pub(super) struct Scope {
     shelf: Shelf,
     owner: Option<Owner>,
     editor: Option<Snapshot>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    host_profile: Option<ProfileFacts>,
     active_document: Target,
     configuration_revision: u64,
     cold_revision: u64,
@@ -109,13 +121,40 @@ impl Scope {
             (
                 app.library.remote_revision(),
                 kind.is_some_and(|kind| app.library.remote_ready(kind)),
-                app.library.remote_page(),
+                if kind == Some(Kind::Profiles) {
+                    app.library.profile_page()
+                } else {
+                    app.library.remote_page()
+                },
             )
         } else {
             (0, true, (false, false))
         };
         #[cfg(not(all(feature = "native", target_os = "linux")))]
         let (cold_revision, cold_ready, inventory_page) = (0, true, (false, false));
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        let host_profile = app
+            .library
+            .host_profile()
+            .filter(|_| view == View::Config)
+            .map(|doc| {
+                let row = match &selection {
+                    Some(Key::Setting(key)) => doc.rows.iter().find(|row| &row.key == key),
+                    _ => None,
+                };
+                ProfileFacts {
+                    observed: doc.observed,
+                    valid: doc.valid,
+                    removable: doc.exists
+                        && doc.name != "default"
+                        && app
+                            .library
+                            .host_profile_active()
+                            .is_some_and(|active| active != doc.name),
+                    editable: row.is_some_and(|row| row.editable),
+                    explicit: row.is_some_and(|row| row.explicit),
+                }
+            });
         let document = app.document.snapshot();
         let editor = if view == View::Config {
             app.library.snapshot()
@@ -139,6 +178,8 @@ impl Scope {
             shelf: app.library.shelf,
             owner: app.selected.clone(),
             editor,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            host_profile,
             active_document: document.target,
             configuration_revision: app.document.configuration_revision(),
             cold_revision,
@@ -173,6 +214,42 @@ impl Scope {
         self.busy()
             .or((self.owner.is_none() && self.phase != RuntimePhase::Empty)
                 .then_some("No ready model"))
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn host_settings(&self, action: SettingsAction) -> Option<&'static str> {
+        use SettingsAction as S;
+        if !self.permissions.profiles || !self.connected {
+            return Some("Host profiles unavailable in attached TUI");
+        }
+        if let Some(busy) = self.busy() {
+            return Some(busy);
+        }
+        match self.view {
+            View::Profiles if self.cold_ready => match action {
+                S::Create => None,
+                S::Open if matches!(self.selection, Some(Key::Profile(_))) => None,
+                _ => Some("Choose an observed host profile"),
+            },
+            View::Config => {
+                let Some(doc) = &self.host_profile else {
+                    return Some("Open a host profile first");
+                };
+                if Some(doc.observed.service_id()) != self.service_id {
+                    return Some("Host document observation changed; reopen the profile");
+                }
+                match action {
+                    S::Open | S::Choose | S::Unset if !doc.editable || !doc.valid => {
+                        Some("Host setting is read-only")
+                    }
+                    S::Unset if !doc.explicit => Some("Inherited or unset"),
+                    S::Remove if !doc.removable => Some("Active/default/missing profile"),
+                    S::Copy if !doc.valid => Some("Invalid host document"),
+                    S::Open | S::Choose | S::Unset | S::Copy | S::Remove | S::Validate => None,
+                    _ => Some("Unavailable through attached TUI"),
+                }
+            }
+            _ => Some("Host profiles not observed"),
+        }
     }
     fn host_acquisition(&self) -> bool {
         if !self.permissions.attached || !self.permissions.stage_acquisition() {
@@ -485,6 +562,18 @@ impl Scope {
                 add(C::Settings(S::Open), "Open editor", "Enter", select_row);
                 add(C::Settings(S::Create), "Create", "c", self.busy());
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            View::Config if self.permissions.attached => {
+                for (action, label, key) in [
+                    (S::Choose, "Edit host setting", "e"),
+                    (S::Validate, "Validate", "t"),
+                    (S::Copy, "Copy", "y"),
+                    (S::Unset, "Unset", "z"),
+                    (S::Remove, "Remove profile", "x"),
+                ] {
+                    add(C::Settings(action), label, key, None);
+                }
+            }
             View::Config => {
                 add(
                     C::Settings(S::Choose),
@@ -549,8 +638,8 @@ impl Scope {
             }
         }
         if self.permissions.attached
-            && self.view == View::Models
-            && matches!(self.shelf, Shelf::Cached | Shelf::Partial)
+            && ((self.view == View::Models && matches!(self.shelf, Shelf::Cached | Shelf::Partial))
+                || (self.view == View::Profiles && self.permissions.profiles))
         {
             add(
                 C::Library(L::FirstPage),
@@ -590,6 +679,11 @@ impl Scope {
         }
         if self.permissions.attached {
             for button in &mut out {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if let C::Settings(action) = button.command {
+                    button.disabled = self.host_settings(action);
+                    continue;
+                }
                 let allowed = match button.command {
                     C::Run => {
                         self.permissions.run
@@ -630,7 +724,9 @@ impl Scope {
                             && matches!(self.selection, Some(Key::Source { provider, .. }) if !provider || self.permissions.online_browse)
                     }
                     C::Library(L::FirstPage | L::NextPage) => {
-                        matches!(self.shelf, Shelf::Cached | Shelf::Partial)
+                        (self.view == View::Profiles && self.permissions.profiles)
+                            || (self.view == View::Models
+                                && matches!(self.shelf, Shelf::Cached | Shelf::Partial))
                     }
                     C::Library(L::Pull) => self.host_acquisition(),
                     C::Download(_) => self.permissions.control_download,

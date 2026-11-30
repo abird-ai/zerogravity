@@ -9,6 +9,11 @@ pub(crate) mod attached;
 pub(crate) mod execution;
 pub(crate) mod inventory;
 pub(crate) use crate::output::operational::ring as logs;
+#[cfg(any(
+    feature = "web",
+    all(feature = "tui", feature = "native", target_os = "linux")
+))]
+pub(crate) mod profile;
 pub(crate) mod progress;
 pub(crate) mod settings;
 pub(crate) mod work;

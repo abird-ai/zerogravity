@@ -180,14 +180,9 @@ impl From<SourceEdit> for zerogravity::discovery::Source {
     target_os = "linux"
 ))]
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(feature = "web"),
-    allow(
-        dead_code,
-        reason = "attached profile controls currently have a Web consumer"
-    )
-)]
 pub(crate) enum AttachedProfile {
+    #[cfg(feature = "tui")]
+    Read(String),
     Create(String),
     Copy {
         observed: zerogravity::client::OperationId,
@@ -209,6 +204,8 @@ pub(crate) enum AttachedProfile {
 impl AttachedProfile {
     fn title(&self) -> &'static str {
         match self {
+            #[cfg(feature = "tui")]
+            Self::Read(_) => "Read profile",
             Self::Create(_) => "Create profile",
             Self::Copy { .. } => "Copy profile",
             Self::Validate(_) => "Validate config",
@@ -270,13 +267,6 @@ pub(crate) enum Request {
         feature = "native",
         target_os = "linux"
     ))]
-    #[cfg_attr(
-        not(feature = "web"),
-        allow(
-            dead_code,
-            reason = "attached cold controls currently have a Web consumer"
-        )
-    )]
     AttachedProfile(AttachedProfile),
     #[cfg(all(
         any(feature = "tui", feature = "web"),
@@ -563,6 +553,8 @@ pub(crate) enum DiscoveryResult {
 }
 
 pub(crate) enum Completed {
+    #[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+    Profile(Box<super::profile::Document>),
     SourcesUpdated,
     Message(String),
     #[cfg(all(

@@ -2085,7 +2085,7 @@ assembled source.
   3,130 passed, 0 failed, 127 ignored in 382 Rust suites (512s), including
   release build and offline installer checks.
 
-### feat(tui): acquire files on the attached host
+### `21a4fd71` — Acquire files on the attached host
 
 - [x] Stage explicit requests from Downloads or prefill a pinned file or exact
   target from Discover. Review and confirm against the same host and draft.
@@ -2103,8 +2103,27 @@ assembled source.
   127 ignored across 382 Rust suites (454s), including release TUI/Web and
   offline installer checks.
 
-Next: attached named-profile inventory and controls. Future-action profile
-selection and per-request execution overrides remain separate.
+### feat(tui): manage named profiles on the host
+
+- [x] Original `ProfileInventory` pages contain at most 32 names; paging never
+  opens a file. Named Config reads use the original Settings operation and
+  retain its identity for validation, typed set/unset, copy and removal.
+- [x] No raw document, client path or hidden setting is editor authority. A
+  portable `@active` target does not grant sibling access. Opening or editing
+  does not switch the selected profile; default and selected names cannot be removed.
+- [x] Minimal `tui,native` PTY verified paging, inactive create/edit/copy and
+  confirmed unset/remove, exact host operation counts and private-field retention.
+  An outside edit remained intact after a refused save; explicit reread recovered.
+  Detach/reconnect and denied/portable sessions submitted no additional Settings
+  work. Client config/cache were untouched. Shared Web and late-read tests passed.
+- [x] Corrected the native-only form predicate in the non-native TUI build.
+  Final isolated `scripts/check.sh`: 3,140 passed, 0 failed, 127 ignored in
+  382 Rust suites, including the profile PTY in three feature configurations,
+  release TUI/Web and offline installer checks.
+
+Future-action profile selection and per-request execution overrides remain
+separate. The next unconditional attachment work is foreground-handle parity
+and unlike-feature result metadata; upload/import still needs a consumer.
 
 ## Uncommitted
 
@@ -2388,8 +2407,9 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   live transfer separately in Downloads; control only with the independent grant.
 - [x] Preview and explicitly acquire pinned selections in attached TUI using the
   original Web/native operation, with no transfer on draft edits or navigation.
-- [ ] Extend attached TUI named-profile controls through the accepted native operations.
-  Keep absent views unavailable; future-action profile selection stays separate.
+- [x] Page and manage named profiles in the attached TUI through the original
+  Settings operations. Absent grants/namespace stay unavailable; profile
+  activation and per-request execution overrides are not implied.
 - [ ] Add explicit upload/import when an actual client-local data consumer needs
   that boundary.
 - [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;
