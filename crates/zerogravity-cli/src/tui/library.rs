@@ -20,7 +20,10 @@ pub(super) enum Key {
     },
     Repository {
         locator: String,
+        /// Exact host catalog metadata if reported, never inferred from a
+        /// repository slug. Keep held targets distinct for selection identity.
         target: Option<String>,
+        held: bool,
     },
     #[cfg_attr(
         not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")),
@@ -54,6 +57,28 @@ pub(super) enum Key {
     Device(String),
     Profile(String),
     Setting(String),
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+impl Key {
+    /// Cheap attached-Discover hint only: no request allocation, recipe lookup,
+    /// consent or policy grant. Readiness and connection grants are separate.
+    pub fn can_seed_acquisition(&self) -> bool {
+        use crate::control_host::work::acquisition_grammar;
+        match self {
+            Self::Repository {
+                target: Some(target),
+                held: false,
+                ..
+            } => acquisition_grammar::catalog_target(target),
+            Self::RemoteFile {
+                locator,
+                path,
+                held: false,
+            } => acquisition_grammar::pinned_file(locator, path).is_some(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -345,6 +370,44 @@ impl Library {
     }
 }
 impl Library {
+    /// Prefill only from the actual visible attached selection. This copies
+    /// metadata, never reads local roots, resolves a recipe or grants consent.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn acquisition_seed(&self) -> Option<zerogravity::client::adapter::AcquisitionRequest> {
+        use crate::control_host::work::acquisition_grammar;
+        use zerogravity::client::adapter::AcquisitionRequest;
+        if self.shelf != Shelf::Catalog || !self.remote_ready(Kind::Models) {
+            return None;
+        }
+        match &self.catalog.selected()?.key {
+            Key::Repository {
+                target: Some(target),
+                held: false,
+                ..
+            } if acquisition_grammar::catalog_target(target) => Some(AcquisitionRequest::Catalog {
+                target: target.clone(),
+            }),
+            Key::RemoteFile {
+                locator,
+                path,
+                held: false,
+            } => {
+                let (provider, repository, revision) =
+                    acquisition_grammar::pinned_file(locator, path)?;
+                Some(AcquisitionRequest::Files {
+                    provider,
+                    repository: repository.into(),
+                    revision: revision.into(),
+                    // Keep the entire repository-relative path; moving its
+                    // parent to subfolder would change the selection grammar.
+                    paths: vec![path.clone()],
+                    subfolder: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
     pub fn sync_sources(&mut self, sources: &[zerogravity::discovery::Source]) {
         if self.configured_sources != sources {
             self.show_sources(sources);
@@ -409,7 +472,8 @@ impl Library {
                         } else {
                             Key::Repository {
                                 locator: e.locator.clone(),
-                                target: None,
+                                target: if attached { e.curated.clone() } else { None },
+                                held: e.payload_hold,
                             }
                         }
                     } else if attached {
@@ -417,6 +481,10 @@ impl Library {
                     } else {
                         Key::Local(e.locator.clone())
                     };
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    let can_seed = attached && key.can_seed_acquisition();
+                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    let can_seed = false;
                     let mut details = vec![
                         if attached && !remote {
                             "Host observation · selector redacted or not reported".into()
@@ -427,6 +495,19 @@ impl Library {
                     ];
                     if attached && let Some(target) = &e.curated {
                         details.push(format!("Catalog target: {target}"));
+                    }
+                    if attached {
+                        details.push(if e.payload_hold {
+                            "Payload hold · metadata inspection only".into()
+                        } else if can_seed {
+                            "Catalog intent only · host validates recipe for an acquisition draft"
+                                .into()
+                        } else if remote {
+                            "Repository metadata only · inspect pinned files to seed a file draft"
+                                .into()
+                        } else {
+                            "Read-only host observation · no supported acquisition seed".into()
+                        });
                     }
                     Row {
                         key,
@@ -487,13 +568,24 @@ impl Library {
                     });
                 }
                 for file in result.files {
+                    let key = Key::RemoteFile {
+                        locator: result.locator.clone(),
+                        path: file.path.clone(),
+                        held: result.payload_hold,
+                    };
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    let can_seed = attached && key.can_seed_acquisition();
+                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    let can_seed = false;
                     let mut details = vec![
                         format!("Role: {}", file.role),
                         result.locator.clone(),
                         if result.payload_hold {
-                            "Payload hold — no pull".into()
+                            "Payload hold — no acquisition".into()
+                        } else if can_seed {
+                            "Exact pinned file draft seed · explicit consent required; preview optional".into()
                         } else if attached {
-                            "Read-only file metadata · no file selection or acquisition".into()
+                            "Read-only file metadata · not a supported acquisition seed".into()
                         } else {
                             "Select files; resolver revalidates closure".into()
                         },
@@ -502,17 +594,13 @@ impl Library {
                         details.push(format!("Catalog target: {target}"));
                     }
                     rows.push(Row {
-                        key: Key::RemoteFile {
-                            locator: result.locator.clone(),
-                            path: file.path.clone(),
-                            held: result.payload_hold,
-                        },
+                        key,
                         title: file.path,
                         annotation: Some(file.bytes.map_or("Unknown size".into(), format::bytes)),
                         details,
                         technical: if attached { vec![
                             format!("Size: {}", file.bytes.map_or_else(|| "Not reported".into(), format::exact_bytes)),
-                            "Pinned host metadata · not payload verification or execution eligibility".into(),
+                            "Host file metadata · not payload verification or execution eligibility".into(),
                         ] } else { vec![] },
                     });
                 }

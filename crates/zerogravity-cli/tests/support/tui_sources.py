@@ -16,16 +16,28 @@ def inventory(terminal):
     terminal.until(b"host-local")
 
 
-def idle(terminal):
-    # Refresh while the injected request is held leaves the action visibly busy.
-    assert "Inspect repository · Native · in progress" in terminal.screen.text()
+def wait_gone(terminal, text):
     deadline = time.monotonic() + 10
-    while "Inspect repository · Native · in progress" in terminal.screen.text():
+    while text in terminal.screen.text():
         remaining = deadline - time.monotonic()
-        assert remaining > 0, "late original repository result was not observed"
+        assert remaining > 0, f"still visible: {text}"
         if select.select([terminal.master], [], [], min(remaining, 0.1))[0]:
             terminal.consume(os.read(terminal.master, 65536))
         assert terminal.proc.poll() is None
+
+
+def dismiss_details(terminal):
+    # The underlying row/notice is visible through the dialog. Wait for the
+    # actual modal before Esc, and for its removal before sending any shortcut.
+    terminal.until(b"Esc close")
+    os.write(terminal.master, b"\x1b")
+    wait_gone(terminal, "Esc close")
+
+
+def idle(terminal):
+    busy = "Inspect repository · Native · in progress"
+    assert busy in terminal.screen.text()
+    wait_gone(terminal, busy)
 
 
 def replace_draft(terminal, value, visible):
@@ -55,14 +67,14 @@ def exercise(Terminal, step, expected):
         terminal.send(b"\x1b[B" * 2, b"qwen3.5-plus")
         terminal.send(b"D", b"Execution status: NOT IMPLEMENTED")
         terminal.until(b"Catalog intent only")
-        terminal.send(b"\x1b", b"Original host sources and catalog")
+        dismiss_details(terminal)
         terminal.send(b"\x1b[A" * 2, b"Open recommendations")
         inventory(terminal)
 
         terminal.send(b"o", b"Source observations ready")
         terminal.until(repository)
         terminal.send(b"D", b"hf:" + repository)
-        terminal.send(b"\x1b", b"Source observations ready")
+        dismiss_details(terminal)
         step("sources_curated")
 
         if expected["metadata"]:
@@ -73,7 +85,7 @@ def exercise(Terminal, step, expected):
             terminal.send(b"D", b"Role: weights")
             terminal.until(b"9007199254741001 bytes")
             terminal.until(b"hf:" + repository + b"@" + b"a" * 40)
-            terminal.send(b"\x1b", b"Source observations ready")
+            dismiss_details(terminal)
 
         inventory(terminal)
         terminal.send(b"\x1b[B", b"Host-local metadata only")
@@ -85,7 +97,7 @@ def exercise(Terminal, step, expected):
         terminal.send(b"o", b"model-30")
         terminal.until(b"Source observations ready")
         terminal.send(b"D", b"selector redacted")
-        terminal.send(b"\x1b", b"Source observations ready")
+        dismiss_details(terminal)
         for key in (b"o", b"l", b"p", b"d"):
             terminal.send(key, b"attached TUI")
             assert "Prompt" not in terminal.screen.text()
@@ -105,13 +117,13 @@ def exercise(Terminal, step, expected):
             terminal.send(b"D", b"Open recommendations")
             assert "model.safetensors" not in terminal.screen.text()
             assert "tokenizer.json" not in terminal.screen.text()
-            terminal.send(b"\x1b", b"Original host sources and catalog")
+            dismiss_details(terminal)
 
         inventory(terminal)
         # Saturating Down must land on the manager after every host catalogue row.
         terminal.send(b"\x1b[B" * expected["root_rows"], "Manage sources…".encode())
         terminal.send(b"D", b"Edit the host source list")
-        terminal.send(b"\x1b", b"Original host sources and catalog")
+        dismiss_details(terminal)
         terminal.send(b"o", b"Configure sources")
         terminal.until(repository)
         terminal.until(b"host-local")

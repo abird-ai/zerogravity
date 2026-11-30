@@ -1,5 +1,7 @@
 //! Native client shell. Runtime lifetime belongs to the outer host; view
 //! selection owns no model, task, listener or download.
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod acquisition;
 mod choice;
 mod controls;
 mod downloads;
@@ -210,6 +212,8 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         selected: None,
         #[cfg(all(feature = "native", target_os = "linux"))]
         listener_owner: None,
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        acquisition: Default::default(),
         response: None,
         running_query: String::new(),
         performance: performance::History::default(),
@@ -466,6 +470,8 @@ struct App {
     selected: Option<Owner>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     listener_owner: Option<Owner>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    acquisition: acquisition::Drafts,
     response: Option<Response>,
     running_query: String,
     performance: performance::History,
@@ -585,6 +591,14 @@ impl App {
     }
 
     fn cancel(&mut self) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.acquisition.is_some())
+        {
+            self.acquisition.disconnect();
+        }
         if let Some(active) = &self.active {
             match self.actions.cancel(active.id, None) {
                 Ok(()) => {
@@ -647,7 +661,10 @@ impl App {
 
     fn poll_job(&mut self, host: &Host) -> bool {
         #[cfg(all(feature = "native", target_os = "linux"))]
-        self.observe_editor_context();
+        {
+            self.observe_editor_context();
+            self.observe_acquisition_context();
+        }
         let Some(job) = &self.job else {
             return false;
         };
@@ -669,6 +686,12 @@ impl App {
             self.finish_sources(sources, result);
             // Shared action invalidation refreshes inventory, never the source
             // observation or draft. Do not refresh/reopen a different view here.
+            return true;
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(ticket) = job.acquisition.take() {
+            self.finish_acquisition(ticket, job.id, result);
+            self.refresh(host);
             return true;
         }
         let message = match result {
@@ -928,6 +951,11 @@ impl App {
             }
             Action::Search(edit) => self.edit_search(edit),
             Action::ShowDetails => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if self.permissions.attached && self.navigation.view() == View::Downloads {
+                    self.navigation.details("Last original acquisition result".into(), self.acquisition.result.clone());
+                    return false;
+                }
                 if self.navigation.view()==View::Running {
                     if let Some(model)=self.selected.as_ref().and_then(|owner|
                         self.snapshot.native().into_iter().flat_map(|snapshot| snapshot.runtime.catalog.iter()).find(|model|model.registration_id==owner.registration)) {
@@ -984,6 +1012,8 @@ impl App {
                 self.refresh_cold(host);
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Library(LibraryAction::Pull) if self.permissions.attached => self.stage_acquisition(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
             Action::Library(action) if self.permissions.attached => self.attached_library_action(host, action),
             Action::Library(action) => if host.runtime().is_some() { self.library_action(host, action) } else { self.unavailable() },
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -1037,6 +1067,22 @@ impl App {
                     }
                 }
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::PreviewAcquisition { form, offline } => self.preview_acquisition(host, form, offline),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::ReviewAcquisition(form) => self.review_acquisition(form),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Confirmed(view::Confirmation::Acquisition { binding, request }) => self.acquire(host, binding, request),
+            // A generic form/Request confirmation cannot manufacture acquisition consent.
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Submit(form) if form.kind.acquisition() => {
+                self.navigation.restore_form(form);
+                self.notice = Some("Use Ctrl-O / Ctrl-P to preview, or Ctrl-S to review; nothing submitted".into());
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Confirmed(view::Confirmation::Request(Request::Acquire { .. } | Request::PreviewAcquisition { .. })) => self.unavailable(),
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Action::Confirmed(view::Confirmation::Request(Request::Pull(_) | Request::PullPreview(_))) if self.permissions.attached => self.unavailable(),
             Action::Submit(form) if self.active.is_some() || self.job.is_some() => {
                 self.navigation.restore_form(form);
                 self.notice = Some("An action is already in progress; draft retained".into());
@@ -1181,6 +1227,8 @@ impl App {
                 }
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedSourceEdit { observed } => self.save_attached_sources(host, observed, value),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::Acquisition { .. } => unreachable!("acquisition drafts have bound handlers"),
                 FormKind::PullSelection { source } => self.confirm_pull(host, &source, &value),
                 FormKind::Alias { digest } => self.start(host, Request::Alias { digest, name: value }),
                 FormKind::DeviceSource { device, load } => {
@@ -1200,6 +1248,8 @@ impl App {
                 self.start(host, request);
             }
         }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        self.observe_acquisition_context();
         false
     }
 
@@ -1822,6 +1872,10 @@ impl App {
         match result {
             Ok(snapshot) => {
                 #[cfg(all(feature = "native", target_os = "linux"))]
+                if !self.connected || self.snapshot.service_id() != snapshot.service_id() {
+                    self.acquisition.disconnect();
+                }
+                #[cfg(all(feature = "native", target_os = "linux"))]
                 let cold_changed = self.permissions.attached
                     && (!self.connected
                         || self.snapshot.owners("") != snapshot.owners("")
@@ -1843,6 +1897,8 @@ impl App {
             Err(error) => {
                 self.connected = false;
                 self.selected = None;
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                self.acquisition.disconnect();
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 if self.permissions.attached {
                     self.library.invalidate_attached(Kind::Models, true);

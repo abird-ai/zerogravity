@@ -205,6 +205,11 @@ class Terminal:
             TERM="xterm-256color", NO_COLOR="1", PYTHONDONTWRITEBYTECODE="1",
         )
         env.pop("ZEROGRAVITY_API_KEY", None)
+        if learned is not None and learned.get("scenario") == "acquisition":
+            # Ordinary TUI session logs are not acquisition effects. Redirect via
+            # the supported explicit sink, keeping the poisoned client tree exact.
+            env.update(ZEROGRAVITY_LOG_FILE=learned["log_file"],
+                       ZEROGRAVITY_LOG_FORMAT="jsonl", ZEROGRAVITY_LOG_LEVEL="info")
         self.proc = subprocess.Popen(
             [binary, "tui", selector, endpoint if at is None else at], cwd=root, env=env,
             stdin=self.slave, stdout=self.slave, stderr=self.slave,
@@ -330,6 +335,9 @@ elif learned is not None and learned.get("scenario") == "partials":
     exercise(Terminal, step, learned)
 elif learned is not None and learned.get("scenario") == "transfers":
     from tui_transfers import exercise
+    exercise(Terminal, step, learned)
+elif learned is not None and learned.get("scenario") == "acquisition":
+    from tui_acquisition import exercise
     exercise(Terminal, step, learned)
 elif learned is not None and learned.get("scenario") == "cache_stalled":
     from tui_cache import stalled as exercise_stalled

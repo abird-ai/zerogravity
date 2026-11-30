@@ -1447,8 +1447,8 @@ referenced and incomplete outcomes remain failed actions, never successful remov
 The Discover shelf observes SourceInventory independently of cache authority. Open
 browses a configured local source or curated provider page; provider search and
 pinned repository inspection require explicit input and the original online grants.
-Only an observed remote repository is inspectable; local entries and files are
-read-only. The Actions ticket identifies the native result; publish only while its
+Only an observed remote repository is inspectable; local entries are read-only.
+Staging a selected pinned file is separate from inspecting its metadata. The Actions ticket identifies the native result; publish only while its
 Service, observation revision and initiating row still match. Back/Refresh read
 inventory, not the last online request. No new protocol or payload path.
 
@@ -1464,6 +1464,14 @@ Downloads observes the original `DownloadView` independently of local acquisitio
 An explicit pause/resume/cancel addresses the displayed `DownloadRef` through
 `ControlDownload`; it neither occupies nor cancels the acquisition action slot.
 A command acknowledgement is not a new status or a terminal operation result.
+
+Downloads also accepts an explicit `AcquisitionRequest` draft without inventory
+or local acquisition support. Discover may prefill an exact host catalog target
+or an unheld pinned file; neither selection nor editing admits work. Offline or
+explicit online preview uses `PreviewPull`; an unresolved offline preview cannot
+pin files. Confirming an immutable selection uses `Pull { consent: true }`.
+The host validates its recipe, payload holds, limits and cache. The retained
+operation identity is distinct from the published selector and live download ID.
 
 Profiles and Config remain unavailable. Logs show client actions, not host
 history. Opening Web from TUI shares its control and action slot.

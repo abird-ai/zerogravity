@@ -620,8 +620,9 @@ def settings_lifecycle(root):
         terminal.send(b"\r", b"Ctrl-U")
         terminal.send(b"\x15invalid-backend\r", b"failed", 10)
         assert desk.read_bytes() == original
-        os.write(terminal.master, b"\x1b")
-        time.sleep(0.2)  # allow standalone Escape to be decoded before the next key
+        # Refusal invalidates the Config observation. Wait for its reread, not
+        # just the editor dismissal, before asking to edit the document again.
+        terminal.send(b"\x1b", b"> run.backend = cpu")
         # The exact observed file is captured before editing, not reopened at
         # submit time; a cooperating external change must not be overwritten.
         terminal.send(b"\r", b"Ctrl-U")

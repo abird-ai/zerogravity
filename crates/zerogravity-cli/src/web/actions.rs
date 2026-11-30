@@ -257,49 +257,6 @@ fn source(value: String) -> Option<String> {
     allowed.then(|| value.to_owned())
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
-fn acquisition_request(
-    request: zerogravity::client::adapter::AcquisitionRequest,
-    pinned: bool,
-) -> Option<zerogravity::client::adapter::AcquisitionRequest> {
-    use zerogravity::client::adapter::{AcquisitionRequest, MAX_ACQUISITION_FILES};
-    let text = |value: &str| {
-        !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
-    };
-    let path = |value: &str| {
-        text(value)
-            && !value.contains('\\')
-            && !value.contains(':')
-            && value
-                .split('/')
-                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
-    };
-    let valid = match &request {
-        AcquisitionRequest::Catalog { target } => text(target) && target.split('/').all(part),
-        AcquisitionRequest::Files {
-            repository,
-            revision,
-            paths,
-            subfolder,
-            ..
-        } => {
-            repository
-                .split_once('/')
-                .is_some_and(|(owner, name)| part(owner) && part(name))
-                && text(revision)
-                && path(revision)
-                && (!pinned
-                    || (revision.len() == 40
-                        && revision.bytes().all(|byte| byte.is_ascii_hexdigit())))
-                && !paths.is_empty()
-                && paths.len() <= MAX_ACQUISITION_FILES
-                && paths.iter().all(|value| path(value))
-                && subfolder.as_deref().is_none_or(path)
-        }
-    };
-    valid.then_some(request)
-}
-
 enum Intent {
     Settings(super::settings::Input),
     Start(Request),
@@ -492,18 +449,14 @@ impl Input {
                 prompt: None,
             },
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Self::PreviewAcquisition { request, offline } => Request::PreviewAcquisition {
-                request: acquisition_request(request, false)?,
-                offline,
-            },
+            Self::PreviewAcquisition { request, offline } => {
+                Request::preview_acquisition(request, offline).ok()?
+            }
             #[cfg(all(feature = "native", target_os = "linux"))]
             Self::Acquire {
                 request,
                 consent: true,
-            } => Request::Acquire {
-                request: acquisition_request(request, true)?,
-                consent: true,
-            },
+            } => Request::acquire(request).ok()?,
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::PullPreview { source, selection } => {
                 Request::PullPreview(pull(&source, &selection)?)

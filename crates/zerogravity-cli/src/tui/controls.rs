@@ -78,6 +78,8 @@ pub(super) struct Scope {
     phase: RuntimePhase,
     listener: Listener,
     download_pending: bool,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    acquisition_result: bool,
     download: Option<super::downloads::Selection>,
     active: Option<ActionSummary>,
     native_busy: bool,
@@ -146,6 +148,8 @@ impl Scope {
             listener: app.snapshot.listener(),
             download: app.download_selection(),
             download_pending: app.download_pending(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            acquisition_result: !app.acquisition.result.is_empty(),
             active: app.active.clone(),
             native_busy: app.job.is_some(),
             offline: document.offline,
@@ -169,6 +173,20 @@ impl Scope {
         self.busy()
             .or((self.owner.is_none() && self.phase != RuntimePhase::Empty)
                 .then_some("No ready model"))
+    }
+    fn host_acquisition(&self) -> bool {
+        if !self.permissions.attached || !self.permissions.stage_acquisition() {
+            return false;
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.view == View::Models && self.shelf == Shelf::Catalog {
+            return self.cold_ready
+                && self
+                    .selection
+                    .as_ref()
+                    .is_some_and(Key::can_seed_acquisition);
+        }
+        self.view == View::Downloads
     }
     fn pull(&self) -> Option<&'static str> {
         self.busy()
@@ -315,6 +333,14 @@ impl Scope {
                     }
                     _ => {}
                 }
+                if self.host_acquisition() {
+                    add(
+                        C::Library(L::Pull),
+                        "Stage host acquisition…",
+                        "d",
+                        self.busy(),
+                    );
+                }
                 if selected {
                     add(C::Details, "Details", "D", None);
                 }
@@ -434,6 +460,18 @@ impl Scope {
                     );
                 } else if !self.permissions.attached {
                     add(C::Library(L::Pull), "New pull", "d", self.pull());
+                }
+                if self.host_acquisition() {
+                    add(
+                        C::Library(L::Pull),
+                        "Stage host acquisition…",
+                        "d",
+                        self.busy(),
+                    );
+                }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if self.permissions.attached && self.acquisition_result {
+                    add(C::Details, "Last acquisition result", "D", None);
                 }
             }
             View::Devices => {
@@ -594,6 +632,7 @@ impl Scope {
                     C::Library(L::FirstPage | L::NextPage) => {
                         matches!(self.shelf, Shelf::Cached | Shelf::Partial)
                     }
+                    C::Library(L::Pull) => self.host_acquisition(),
                     C::Download(_) => self.permissions.control_download,
                     C::Unload => self.permissions.unload,
                     C::Start => self.permissions.start,

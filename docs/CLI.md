@@ -293,11 +293,32 @@ pause, **s** resumes a paused transfer, and **c** requests cancellation. Watch
 the status for the host’s outcome: a pause request is not an acknowledged pause.
 Detaching leaves the original transfer alone. Refresh never repeats a command.
 
+To acquire files **on the host**, press **d** in Downloads, or on an eligible
+catalog target or pinned file in Discover. Edit the YAML selection; it accepts
+no local paths or cache settings. **Ctrl-O** previews offline. **Ctrl-P**
+explicitly requests online metadata; neither preview downloads payloads. Press
+**Ctrl-S** to review an exact catalog target or file selection pinned to a full
+40-hex commit. A matching online preview can supply the pin; editing the draft
+discards it. Only lowercase **y** at confirmation starts the pull. The host
+grants preview, online metadata and pull separately. In Downloads, **D** shows
+the last acquisition result observed by this TUI, including the original
+operation ID and, on publication, the host cache selector. Nothing is loaded.
+
+For example, this draft requests only a repository’s license. Replace
+`owner/project` with your repository, then preview online to resolve `main`:
+
+```yaml
+kind: files
+provider: github
+repository: owner/project
+revision: main
+paths: [LICENSE]
+```
+
 Attached loading uses fixed host configuration and cache policy. Per-request
-backend/device choices, starting an acquisition, Profiles and Config
-remain unavailable in this TUI consumer; the attached Web UI
-retains its broader native management controls. Neither observation nor loading
-implicitly acquires model weights or reads client-local configuration/cache.
+backend/device choices, Profiles and Config remain unavailable in this TUI;
+the attached Web UI retains its broader native management controls. Neither
+observation nor loading implicitly acquires weights or reads client-local state.
 
 For an embedded native UI, press **T** to open the active document's appearance setting, Enter to edit,
 arrow keys to preview, Enter to apply or Esc to cancel. The Web header

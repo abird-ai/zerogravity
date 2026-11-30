@@ -33,6 +33,8 @@ pub(super) struct Job {
     pub retry: Option<settings::Action>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub sources: Option<SourceJob>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub acquisition: Option<super::acquisition::Ticket>,
 }
 impl Job {
     pub fn ticket(request: &Request) -> Self {
@@ -49,6 +51,8 @@ impl Job {
             retry,
             #[cfg(all(feature = "native", target_os = "linux"))]
             sources: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            acquisition: None,
         }
     }
 }

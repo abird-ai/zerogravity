@@ -292,7 +292,7 @@ impl Library {
         if let Some(state) = &mut self.remote {
             state.revision = state.revision.wrapping_add(1);
             self.detail = None;
-            self.model_notice = Some("Original host metadata · read-only · Back returns to Sources without online replay".into());
+            self.model_notice = Some("Original host metadata · explicit consent required; preview optional · Back returns to Sources without online replay".into());
         }
     }
     pub fn remote_available(&self, kind: Kind) -> bool {
@@ -510,5 +510,139 @@ impl Library {
                 self.device_notice = Some("Original host observations · read-only".into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control_host::{Document, work::DiscoveryResult};
+    use zerogravity::{
+        client::adapter::{AcquisitionProvider, AcquisitionRequest, CatalogEntry, SourceInventory},
+        discovery::{Entry, File, Page, Repository},
+    };
+
+    #[test]
+    fn discover_prefill_uses_the_exact_unheld_visible_selection() {
+        // No configuration, inventory or provider I/O: project host observations
+        // directly, with a control view that is never queried by this test.
+        let service = zerogravity::Service::embedded_blocking().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let control = Attached {
+            client: service.client().restricted(Default::default()).into(),
+            handle: runtime.handle().clone(),
+        };
+        let mut library = Library::attached(Document::test_default().target, control);
+        library.shelf = Shelf::Catalog;
+        let target = "host-catalog-target";
+        let mut rows = discovery::inventory_rows(
+            SourceInventory {
+                sources: vec![],
+                curated: Default::default(),
+                catalog: vec![CatalogEntry {
+                    slug: target.into(),
+                    task: "text".into(),
+                    repository: Some("fixture/catalog-repository".into()),
+                    source_layout: "host-layout".into(),
+                    source_status: "verified-metadata-only".into(),
+                    execution_status: "NOT IMPLEMENTED".into(),
+                    payload_hold: false,
+                    note: String::new(),
+                }],
+            },
+            false,
+        );
+        rows[0].title = "not-the-catalog-target".into();
+        library.publish_attached(Read::Sources(rows));
+        assert_eq!(
+            library.acquisition_seed(),
+            Some(AcquisitionRequest::Catalog {
+                target: target.into()
+            })
+        );
+
+        let revision = "Ab".repeat(20);
+        let path = "nested/权重/model.safetensors";
+        let mut repository = Repository {
+            locator: format!("hf:fixture/files@{revision}"),
+            files: ["LICENSE", path]
+                .into_iter()
+                .map(|path| File {
+                    path: path.into(),
+                    bytes: None,
+                    role: "metadata".into(),
+                })
+                .collect(),
+            payload_hold: false,
+            curated: None,
+        };
+        library.show_discovery(DiscoveryResult::Repository {
+            result: repository.clone(),
+        });
+        // Select the second actual file, not the initially selected LICENSE row.
+        library.rows_mut(Kind::Models).move_selection(1);
+        assert!(
+            library
+                .rows(Kind::Models)
+                .selected()
+                .unwrap()
+                .key
+                .can_seed_acquisition()
+        );
+        assert_eq!(
+            library.acquisition_seed(),
+            Some(AcquisitionRequest::Files {
+                provider: AcquisitionProvider::HuggingFace,
+                repository: "fixture/files".into(),
+                revision,
+                paths: vec![path.into()],
+                subfolder: None,
+            })
+        );
+
+        repository.payload_hold = true;
+        library.show_discovery(DiscoveryResult::Repository { result: repository });
+        library.rows_mut(Kind::Models).move_selection(1);
+        assert!(
+            !library
+                .rows(Kind::Models)
+                .selected()
+                .unwrap()
+                .key
+                .can_seed_acquisition()
+        );
+        assert_eq!(library.acquisition_seed(), None);
+
+        library.show_discovery(DiscoveryResult::Page {
+            source: "host-hf".into(),
+            query: String::new(),
+            page: 0,
+            cursor: None,
+            online: false,
+            result: Page {
+                entries: vec![Entry {
+                    name: target.into(),
+                    locator: "hf:fixture/loose".into(),
+                    curated: None,
+                    payload_hold: false,
+                    bytes: None,
+                }],
+                more: false,
+                next_cursor: None,
+            },
+        });
+        assert!(
+            !library
+                .rows(Kind::Models)
+                .selected()
+                .unwrap()
+                .key
+                .can_seed_acquisition()
+        );
+        assert_eq!(library.acquisition_seed(), None);
+        drop(library);
+        service.shutdown_blocking().unwrap();
     }
 }

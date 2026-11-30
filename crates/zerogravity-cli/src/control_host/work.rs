@@ -327,13 +327,6 @@ pub(crate) enum Request {
         feature = "native",
         target_os = "linux"
     ))]
-    #[cfg_attr(
-        not(feature = "web"),
-        allow(
-            dead_code,
-            reason = "attached cold controls currently have a Web consumer"
-        )
-    )]
     PreviewAcquisition {
         request: zerogravity::client::adapter::AcquisitionRequest,
         offline: bool,
@@ -343,13 +336,6 @@ pub(crate) enum Request {
         feature = "native",
         target_os = "linux"
     ))]
-    #[cfg_attr(
-        not(feature = "web"),
-        allow(
-            dead_code,
-            reason = "attached cold controls currently have a Web consumer"
-        )
-    )]
     Acquire {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
@@ -360,6 +346,38 @@ pub(crate) enum Request {
     PullPreview(crate::pull::native::Intent),
 }
 impl Request {
+    /// Preview source metadata only; this never grants acquisition consent.
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    pub fn preview_acquisition(
+        request: zerogravity::client::adapter::AcquisitionRequest,
+        offline: bool,
+    ) -> zerogravity::Result<Self> {
+        Ok(Self::PreviewAcquisition {
+            request: acquisition_grammar::validate(request, false)?,
+            offline,
+        })
+    }
+
+    /// Only call after explicit acquisition consent, never while prefilling or
+    /// previewing a draft. The original host still revalidates policy and holds.
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    pub fn acquire(
+        request: zerogravity::client::adapter::AcquisitionRequest,
+    ) -> zerogravity::Result<Self> {
+        Ok(Self::Acquire {
+            request: acquisition_grammar::validate(request, true)?,
+            consent: true,
+        })
+    }
+
     /// Shared pre-admission checks for root-free TUI/Web source drafts.
     #[cfg(all(
         any(feature = "tui", feature = "web"),
@@ -1299,6 +1317,110 @@ fn invoke(
                 );
             }
         }
+    }
+}
+
+/// Pure root-free presentation grammar, shared by drafts and selection hints.
+/// Native source resolution, payload holds and transfer admission stay with the host.
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
+pub(crate) mod acquisition_grammar {
+    #[cfg(feature = "tui")]
+    use zerogravity::client::adapter::AcquisitionProvider;
+    use zerogravity::client::adapter::{AcquisitionRequest, MAX_ACQUISITION_FILES};
+
+    fn text(value: &str) -> bool {
+        !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control)
+    }
+    fn part(value: &str) -> bool {
+        !value.is_empty()
+            && !matches!(value, "." | "..")
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    }
+    fn path(value: &str) -> bool {
+        text(value)
+            && !value.contains('\\')
+            && !value.contains(':')
+            && value
+                .split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+    }
+    fn repository(value: &str) -> bool {
+        value
+            .split_once('/')
+            .is_some_and(|(owner, name)| part(owner) && part(name))
+    }
+    fn revision(value: &str, pinned: bool) -> bool {
+        text(value)
+            && path(value)
+            && (!pinned
+                || (value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())))
+    }
+    pub fn catalog_target(value: &str) -> bool {
+        text(value) && value.split('/').all(part)
+    }
+
+    /// Borrow an exact selected file identity without normalizing paths, losing
+    /// subdirectories, guessing a revision, or allocating a request for a hint.
+    #[cfg(feature = "tui")]
+    pub fn pinned_file<'a>(
+        locator: &'a str,
+        selected_path: &str,
+    ) -> Option<(AcquisitionProvider, &'a str, &'a str)> {
+        let (provider, selected_repository, selected_revision) =
+            super::repository_identity(locator)?;
+        let selected_revision = selected_revision?;
+        if !repository(selected_repository)
+            || !revision(selected_revision, true)
+            || !path(selected_path)
+        {
+            return None;
+        }
+        Some((
+            match provider {
+                "hf" => AcquisitionProvider::HuggingFace,
+                "gh" => AcquisitionProvider::Github,
+                _ => return None,
+            },
+            selected_repository,
+            selected_revision,
+        ))
+    }
+
+    /// Validate a draft without creating an action or granting consent. Use
+    /// `pinned: true` to review a complete, independently pinned acquisition draft.
+    pub(crate) fn validate(
+        request: AcquisitionRequest,
+        pinned: bool,
+    ) -> zerogravity::Result<AcquisitionRequest> {
+        let valid = match &request {
+            AcquisitionRequest::Catalog { target } => catalog_target(target),
+            AcquisitionRequest::Files {
+                repository: selected_repository,
+                revision: selected_revision,
+                paths,
+                subfolder,
+                ..
+            } => {
+                repository(selected_repository)
+                    && revision(selected_revision, pinned)
+                    && !paths.is_empty()
+                    && paths.len() <= MAX_ACQUISITION_FILES
+                    && paths.iter().all(|value| path(value))
+                    && subfolder.as_deref().is_none_or(path)
+            }
+        };
+        if !valid {
+            return Err(zerogravity::Error::InvalidInput(
+                "Invalid acquisition source, revision or relative file selection".into(),
+            ));
+        }
+        Ok(request)
     }
 }
 

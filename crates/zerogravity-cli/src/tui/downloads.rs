@@ -80,6 +80,11 @@ pub(super) fn render(
 ) {
     use super::view::{label, text};
     rows.push(label("Original host download", theme));
+    if app.permissions.stage_acquisition() {
+        rows.push(text(
+            "d · Stage a host acquisition. Nothing transfers until you confirm.",
+        ));
+    }
     if !app.permissions.download_observation {
         rows.push(text(
             "Live download observation is unavailable on this connection.",

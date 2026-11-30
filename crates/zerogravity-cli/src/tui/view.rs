@@ -133,6 +133,10 @@ pub(super) enum FormKind {
     AttachedSourceEdit {
         observed: zerogravity::client::OperationId,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Acquisition {
+        binding: super::acquisition::Binding,
+    },
 
     #[cfg_attr(
         not(all(feature = "acquisition", target_os = "linux")),
@@ -161,6 +165,16 @@ pub(super) enum FormKind {
     },
 }
 impl FormKind {
+    pub fn acquisition(&self) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            matches!(self, Self::Acquisition { .. })
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            false
+        }
+    }
     pub fn attached_sources(&self) -> bool {
         #[cfg(all(feature = "native", target_os = "linux"))]
         {
@@ -180,7 +194,9 @@ pub(super) struct Form {
 }
 impl Form {
     fn yaml_editor(&self) -> bool {
-        matches!(self.kind, FormKind::RawYaml { .. }) || self.kind.attached_sources()
+        matches!(self.kind, FormKind::RawYaml { .. })
+            || self.kind.attached_sources()
+            || self.kind.acquisition()
     }
     fn multiline(&self) -> bool {
         self.yaml_editor()
@@ -191,6 +207,12 @@ impl Form {
                     | FormKind::ConfigValue { .. }
                     | FormKind::SourceEdit { .. }
             )
+    }
+    fn editing(&mut self) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let FormKind::Acquisition { binding } = &mut self.kind {
+            binding.edit = binding.edit.wrapping_add(1);
+        }
     }
     fn limit(&self) -> usize {
         if self.yaml_editor() {
@@ -209,6 +231,11 @@ impl Form {
 pub(super) enum Confirmation {
     Quit,
     Request(Request),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Acquisition {
+        binding: super::acquisition::Binding,
+        request: zerogravity::client::adapter::AcquisitionRequest,
+    },
 }
 #[derive(Debug, Default)]
 enum Modal {
@@ -355,6 +382,13 @@ pub(super) enum Action {
     OpenWeb,
     Appearance,
     Submit(Form),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    PreviewAcquisition {
+        form: Form,
+        offline: bool,
+    },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    ReviewAcquisition(Form),
     SetExecution {
         digest: String,
         revision: u64,
@@ -472,12 +506,45 @@ impl Navigation {
         self.workspace
             .set_follow_output(self.view.index(), !self.following_output());
     }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn acquisition_binding(&self) -> Option<super::acquisition::Binding> {
+        match &self.modal {
+            Modal::Form {
+                form:
+                    Form {
+                        kind: FormKind::Acquisition { binding },
+                        ..
+                    },
+                ..
+            }
+            | Modal::Confirm {
+                action: Confirmation::Acquisition { binding, .. },
+                ..
+            } => Some(*binding),
+            _ => None,
+        }
+    }
     fn accept_modal(&mut self) -> Option<Action> {
         self.pointer.cancel();
+        // Acquisition consent is an exact keyboard 'y', not a generic click.
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if matches!(
+            &self.modal,
+            Modal::Confirm {
+                action: Confirmation::Acquisition { .. },
+                ..
+            }
+        ) {
+            return Some(Action::Redraw);
+        }
         if matches!(&self.modal, Modal::Choice(picker) if picker.refusal(picker.cursor).is_some()) {
             return Some(Action::Redraw);
         }
         match std::mem::take(&mut self.modal) {
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Modal::Form { form, .. } if form.kind.acquisition() => {
+                Some(Action::ReviewAcquisition(form))
+            }
             Modal::Form { form, .. } => Some(Action::Submit(form)),
             Modal::Choice(picker) => Some(picker.apply()),
             Modal::Theme { file, choice } => Some(Action::Submit(Form {
@@ -923,6 +990,7 @@ impl Navigation {
                     return false;
                 }
                 let limit = form.limit();
+                form.editing();
                 editor.replace(&mut form.value, value, limit)
             }
             Modal::Palette(palette) => {
@@ -1096,10 +1164,35 @@ impl Navigation {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let extend = key.modifiers.contains(KeyModifiers::SHIFT);
                 let raw = form.yaml_editor();
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if form.kind.acquisition() && ctrl && matches!(key.code, Char('o' | 'p')) {
+                    let offline = key.code == Char('o');
+                    if key.kind == crossterm::event::KeyEventKind::Press {
+                        let Modal::Form { form, .. } = std::mem::take(&mut self.modal) else {
+                            unreachable!()
+                        };
+                        return Action::PreviewAcquisition { form, offline };
+                    }
+                    return Action::Redraw;
+                }
+                if form.kind.acquisition()
+                    && ctrl
+                    && key.code == Char('s')
+                    && key.kind != crossterm::event::KeyEventKind::Press
+                {
+                    return Action::Redraw;
+                }
                 if (key.code == Enter && !raw) || (ctrl && key.code == Char('s') && raw) {
                     return self.accept_modal().expect("form submit");
                 }
                 let limit = form.limit();
+                if matches!(key.code, Backspace | Delete | Enter | Tab)
+                    || (ctrl && matches!(key.code, Char('u' | 'j')))
+                    || matches!(key.code, Char(c) if !c.is_control() && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT))
+                {
+                    // An edit invalidates the pin even when later undone.
+                    form.editing();
+                }
                 match key.code {
                     Esc => return self.dismiss_modal(),
                     Backspace => editor.delete(&mut form.value, true),
@@ -1142,7 +1235,24 @@ impl Navigation {
                 }
                 return Action::Redraw;
             }
-            Modal::Confirm { scroll, .. } => {
+            Modal::Confirm { scroll, action, .. } => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if matches!(action, Confirmation::Acquisition { .. })
+                    && matches!(key.code, Char('y' | 'Y'))
+                {
+                    if key.code == Char('y')
+                        && key.modifiers.is_empty()
+                        && key.kind == crossterm::event::KeyEventKind::Press
+                    {
+                        let Modal::Confirm { action, .. } = std::mem::take(&mut self.modal) else {
+                            unreachable!()
+                        };
+                        return Action::Confirmed(action);
+                    }
+                    return Action::Redraw;
+                }
+                #[cfg(not(all(feature = "native", target_os = "linux")))]
+                let _ = action;
                 match key.code {
                     Up | PageUp => {
                         *scroll = scroll.saturating_sub(if key.code == PageUp { 8 } else { 1 })
@@ -1270,7 +1380,12 @@ impl Navigation {
             Char('D')
                 if matches!(
                     self.view,
-                    View::Models | View::Devices | View::Config | View::Profiles | View::Running
+                    View::Models
+                        | View::Devices
+                        | View::Config
+                        | View::Profiles
+                        | View::Running
+                        | View::Downloads
                 ) =>
             {
                 Action::ShowDetails
@@ -1892,7 +2007,11 @@ fn attached_content(app: &App, theme: Theme) -> Content {
                     .style(theme.muted()),
             );
         }
-        View::Downloads => super::downloads::render(&mut rows, app, theme),
+        View::Downloads => {
+            super::downloads::render(&mut rows, app, theme);
+            rows.push(Line::default());
+            rows.extend(app.acquisition.result.iter().map(text));
+        }
         View::Models | View::Devices | View::Profiles | View::Config | View::Logs => {
             unreachable!("dedicated workspace renderer")
         }
@@ -2839,6 +2958,12 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "Ctrl-S save · Enter newline · Esc discard. Local roots hidden/preserved by name. Stale/unknown: cancel and reopen.",
                     "",
                 ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::Acquisition { .. } => (
+                    " Stage host acquisition (YAML) ",
+                    "Ctrl-O offline metadata · Ctrl-P online preview · Ctrl-S review pull · Enter newline · Esc discard.",
+                    "",
+                ),
                 FormKind::PullSource => (
                     " Pull source ",
                     "Repository URL, hf:/gh: locator, or approved catalog target.",
@@ -2889,6 +3014,10 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::AttachedSourceEdit { observed } => {
                     format!("{title}· Service {} ", observed.service_id())
                 }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::Acquisition { binding } => {
+                    format!("{title}· Service {} ", binding.service)
+                }
                 FormKind::ConfigValue { file, .. } | FormKind::RawYaml { file } => {
                     format!("{}· {} ", title, clean(&file.target.label()))
                 }
@@ -2914,6 +3043,11 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                         "Staged YAML only; the original Service observation is never rebased."
                     )
                 ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::Acquisition { .. } => format!(
+                    "{hint}\n{}",
+                    app.notice.as_deref().unwrap_or("Editing does nothing. Files need an immutable commit or matching online preview. No local roots or host configuration.")
+                ),
                 FormKind::ConfigValue { key, .. } => format!("{key} · {hint}"),
                 FormKind::Prompt {
                     target: RunTarget::Source { source, .. },
@@ -2938,7 +3072,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             };
             let [head, input, controls] = Layout::vertical([
                 Constraint::Length(
-                    (if form.kind.attached_sources() {
+                    (if form.kind.attached_sources() || form.kind.acquisition() {
                         6
                     } else if inner.width < 60 {
                         3
@@ -2955,6 +3089,30 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 Paragraph::new(text(header)).wrap(Wrap { trim: false }),
                 head,
             );
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            let input = if let FormKind::Acquisition { binding } = &form.kind {
+                let report = app.acquisition.preview(*binding);
+                if !report.is_empty() && input.height >= 5 {
+                    let [input, result] =
+                        Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
+                            .areas(input);
+                    frame.render_widget(
+                        Paragraph::new(report.iter().map(text).collect::<Vec<_>>())
+                            .block(
+                                Block::default()
+                                    .borders(Borders::TOP)
+                                    .title(" Original result · full details: Downloads / D "),
+                            )
+                            .wrap(Wrap { trim: false }),
+                        result,
+                    );
+                    input
+                } else {
+                    input
+                }
+            } else {
+                input
+            };
             render_editor(
                 frame,
                 &mut app.navigation.hits,
@@ -2965,6 +3123,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 true,
             );
             let accept = match form.kind {
+                _ if form.kind.acquisition() => " Ctrl-S review pull ",
                 _ if raw => " Ctrl-S save ",
                 FormKind::Prompt { .. } => " Enter send ",
                 FormKind::ConfigValue { .. } => " Enter save ",
@@ -2976,7 +3135,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 theme,
                 controls,
                 (accept, " Esc cancel "),
-                !busy,
+                !busy && (!form.kind.acquisition() || app.permissions.acquire),
                 false,
             );
             if !mode.is_empty() {
@@ -4039,7 +4198,7 @@ fn center(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     fn key(code: KeyCode) -> KeyEvent {
@@ -4120,7 +4279,7 @@ mod tests {
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]
-    fn attached_app() -> App {
+    pub(in crate::tui) fn attached_app() -> App {
         use super::super::host::{Permissions, Snapshot};
         App {
             navigation: Navigation::default(),
@@ -4140,6 +4299,9 @@ mod tests {
                 online_browse: false,
                 repository: false,
                 cache: [false; 4],
+                preview_acquisition: false,
+                online_acquisition_preview: false,
+                acquire: false,
             },
             observer: None,
             logs: super::super::logs::Logs::default(),
@@ -4163,10 +4325,54 @@ mod tests {
             response: None,
             running_query: String::new(),
             performance: Default::default(),
+            acquisition: Default::default(),
             library: super::super::library::Library::unavailable(
                 super::super::work::Document::test_default().target,
             ),
         }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn acquisition_yaml_enter_is_data_and_consent_requires_exact_y() {
+        let mut app = attached_app();
+        app.permissions.acquire = true;
+        app.navigation.open(View::Downloads);
+        app.stage_acquisition();
+        assert!(app.job.is_none() && app.active.is_none());
+        assert_eq!(app.navigation.key(key(KeyCode::Enter)), Action::Redraw);
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let Action::ReviewAcquisition(form) = app.navigation.key(ctrl('s')) else {
+            panic!("review, not submit");
+        };
+        let FormKind::Acquisition { binding } = form.kind else {
+            unreachable!()
+        };
+        app.navigation.confirm(
+            "Exact request".into(),
+            Confirmation::Acquisition {
+                binding,
+                request: zerogravity::client::adapter::AcquisitionRequest::Catalog {
+                    target: "qwen35/0.8b".into(),
+                },
+            },
+        );
+        assert_eq!(app.navigation.key(key(KeyCode::Enter)), Action::Redraw);
+        assert_eq!(app.navigation.key(key(KeyCode::Char('Y'))), Action::Redraw);
+        assert_eq!(app.navigation.key(ctrl('y')), Action::Redraw);
+        assert_eq!(app.navigation.accept_modal(), Some(Action::Redraw));
+        let mut repeat = key(KeyCode::Char('y'));
+        repeat.kind = crossterm::event::KeyEventKind::Repeat;
+        assert_eq!(app.navigation.key(repeat), Action::Redraw);
+        assert!(matches!(
+            app.navigation.key(key(KeyCode::Char('y'))),
+            Action::Confirmed(Confirmation::Acquisition { .. })
+        ));
+        assert!(app.navigation.idle());
+        assert_eq!(
+            app.navigation.key(key(KeyCode::Char('D'))),
+            Action::ShowDetails
+        );
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]
@@ -4328,6 +4534,8 @@ mod tests {
             response: None,
             running_query: String::new(),
             performance: super::super::performance::History::default(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            acquisition: Default::default(),
             library: super::super::library::Library::new(
                 super::super::work::Document::test_default().target,
             ),

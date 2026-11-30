@@ -71,6 +71,9 @@ impl Host {
                     attached: true,
                     download_observation: control.download_observation_available(),
                     control_download: control.download_control_available(),
+                    preview_acquisition: control.acquisition_available(false, false),
+                    online_acquisition_preview: control.acquisition_available(false, true),
+                    acquire: control.acquisition_available(true, false),
                     run: grants.run && grants.private_details,
                     unload: grants.manage_models,
                     start: control.listener_command_available("start_listener"),
@@ -112,6 +115,16 @@ impl Host {
             Request::Repository { .. } => permissions.repository,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::ReadSources | Request::ReplaceSources { .. } => permissions.edit_sources,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Request::PreviewAcquisition { offline, .. } => {
+                if *offline {
+                    permissions.preview_acquisition
+                } else {
+                    permissions.online_acquisition_preview
+                }
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Request::Acquire { consent, .. } => *consent && permissions.acquire,
             Request::Inspect(_) => permissions.cache[0],
             Request::Verify(_) => permissions.cache[1],
             Request::Alias { .. } => permissions.cache[2],
@@ -137,6 +150,9 @@ pub(super) struct Permissions {
     pub attached: bool,
     pub download_observation: bool,
     pub control_download: bool,
+    pub preview_acquisition: bool,
+    pub online_acquisition_preview: bool,
+    pub acquire: bool,
     pub run: bool,
     pub unload: bool,
     pub start: bool,
@@ -148,12 +164,20 @@ pub(super) struct Permissions {
     pub repository: bool,
     pub cache: [bool; 4],
 }
+impl Permissions {
+    pub fn stage_acquisition(&self) -> bool {
+        self.preview_acquisition || self.acquire
+    }
+}
 impl Default for Permissions {
     fn default() -> Self {
         Self {
             attached: false,
             download_observation: cfg!(all(feature = "acquisition", target_os = "linux")),
             control_download: cfg!(all(feature = "acquisition", target_os = "linux")),
+            preview_acquisition: false,
+            online_acquisition_preview: false,
+            acquire: false,
             run: true,
             unload: true,
             start: true,

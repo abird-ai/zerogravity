@@ -35,7 +35,7 @@ const INFERENCE: Duration = Duration::from_secs(180);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
 const LOCAL_CACHE: &[u8] = b"invalid client-local cache root; must never be opened\n";
 
-// Repository metadata and a held download reserve the same process-wide staging pool.
+// Repository inspection and both transfer journeys share the process-wide staging pool.
 #[cfg(feature = "acquisition")]
 static ACQUISITION_STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -45,12 +45,18 @@ mod repository_metadata;
 #[path = "support/tui_sources.rs"]
 mod sources;
 
+#[cfg(feature = "acquisition")]
+#[path = "support/tui_acquisition.rs"]
+mod acquisition;
 #[cfg(feature = "cache")]
 #[path = "support/tui_cache.rs"]
 mod cache;
 #[cfg(feature = "cache")]
 #[path = "support/cache_fixture.rs"]
 mod cache_fixture;
+#[cfg(feature = "acquisition")]
+#[path = "support/controlled_transfer.rs"]
+mod controlled;
 #[cfg(feature = "cache")]
 #[path = "support/tui_partials.rs"]
 mod partials;
@@ -137,7 +143,7 @@ impl Fixture {
 
     #[cfg(feature = "cache")]
     fn transfer_driver_at(&self, endpoint: &Path, service_id: u64, expected: &Path) -> Driver {
-        // Only new partial/transfer PTYs may substitute a minimal tui+native frontend.
+        // Partial, transfer and acquisition PTYs may use a minimal tui+native frontend.
         let binary = std::env::var_os("ZG_TRANSFER_TUI_BINARY")
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_zerogravity").into());
         self.driver_binary_at(&binary, endpoint, service_id, Some(expected))

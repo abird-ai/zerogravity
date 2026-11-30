@@ -50,13 +50,16 @@ pub(super) fn inventory_rows(inventory: SourceInventory, edit_sources: bool) -> 
         });
     }
     for target in inventory.catalog {
-        // The native catalog carries original HF OWNER/REPO identities.
+        // Only explicit host catalog metadata supplies a target seed. Retain
+        // the exact held target identity without making it seedable; placeholders
+        // without a repository remain read-only observations.
         let key = target
             .repository
             .as_ref()
             .map(|repository| Key::Repository {
                 locator: format!("hf:{repository}"),
                 target: Some(target.slug.clone()),
+                held: target.payload_hold,
             })
             .unwrap_or(Key::DiscoveryObservation(rows.len()));
         let mut details = vec![
@@ -68,9 +71,12 @@ pub(super) fn inventory_rows(inventory: SourceInventory, edit_sources: bool) -> 
             target.note,
             if target.payload_hold {
                 "Payload hold · metadata inspection only".into()
+            } else if key.can_seed_acquisition() {
+                "Catalog intent only · host validates recipe for an acquisition draft".into()
             } else {
                 "Catalog intent only · no recipe, payload verification or execution grant".into()
             },
+            "Catalog metadata is not payload verification or an acquisition permit".into(),
         ];
         if let Some(repository) = target.repository {
             details.insert(0, format!("Repository: {repository}"));

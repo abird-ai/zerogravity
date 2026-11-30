@@ -1,8 +1,5 @@
 //! One original 1 KiB LICENSE operation, two attached grant contexts, no replay.
-use super::*;
-#[path = "controlled_transfer.rs"]
-mod controlled;
-use controlled::*;
+use super::{controlled::*, *};
 use zerogravity::{
     cache::{CacheOptions, CacheStore},
     client::adapter::{

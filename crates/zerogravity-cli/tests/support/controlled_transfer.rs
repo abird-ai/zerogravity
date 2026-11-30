@@ -26,6 +26,7 @@ pub struct Gate {
     pub stopped: AtomicBool,
     pub active: AtomicUsize,
     pub ranges: Mutex<Vec<u64>>,
+    pub requests: Mutex<Vec<String>>,
 }
 impl Default for Gate {
     fn default() -> Self {
@@ -35,6 +36,7 @@ impl Default for Gate {
             stopped: AtomicBool::new(false),
             active: AtomicUsize::new(0),
             ranges: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
         }
     }
 }
@@ -84,6 +86,7 @@ impl Read for Body {
 pub struct Transport(pub Arc<Gate>);
 impl HttpTransport for Transport {
     fn get(&self, request: &HttpRequest, _: &AtomicBool) -> zerogravity::Result<HttpResponse> {
+        self.0.requests.lock().unwrap().push(request.url.clone());
         if request
             .url
             .starts_with("https://huggingface.co/api/models/fixture/")
