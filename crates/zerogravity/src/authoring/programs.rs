@@ -1,30 +1,19 @@
 //! Native source-bound model imports and mapping recipes over original plans.
 //! Imports retain authenticated owners; serialized references cannot import them.
 use super::{
-    Arc, DraftRef, Entry, MAX_EDITS, RECORD_BYTES, Records, Registry, Result, RevisionRef, Value,
-    capacity, encoded_bytes, missing, refusal, require_records_open, wrong_kind,
+    Arc, DraftRef, Entry, MAX_EDITS, MappingDefinition, RECORD_BYTES, Records, Registry, Result,
+    RevisionRef, Value, capacity, encoded_bytes, missing, refusal, require_records_open,
+    wrong_kind,
 };
 use serde::{Deserialize, Serialize};
-use std::{mem::size_of, ops::Range};
+use std::mem::size_of;
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
-use zerogravity_core::{
-    model::ModelProgram,
-    provider::{ProgramDescription, SelectedMode},
-};
+use zerogravity_core::{model::ModelProgram, provider::ProgramDescription};
 
 #[cfg(feature = "cpu")]
 use zerogravity_core::model::ModelRegion;
 
 pub(super) type ImportedModel = ModelProgram<VerifiedTensorSource>;
-/// A cold choice scoped to an immutable original model recording.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct MappingDefinition {
-    pub model: RevisionRef,
-    pub nodes: Range<usize>,
-    pub selected: SelectedMode,
-}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -454,7 +443,7 @@ impl Registry {
             zerogravity_cpu::region::PreparedCpuRms,
         >,
     ) -> Result<Arc<crate::client::execution::PreparedMapping>> {
-        use crate::client::execution::{PreparedMapping, RegionReference, RegionSnapshot};
+        use crate::client::{RegionReference, RegionSnapshot, execution::PreparedMapping};
         self.scope(revision.service_id)?;
         self.scope(definition.model.service_id)?;
         let contract = executable.prepared().contract();
@@ -520,9 +509,7 @@ impl Registry {
         inserted?;
         Ok(value)
     }
-    pub(crate) fn prepared_mappings(
-        &self,
-    ) -> Result<Vec<crate::client::execution::RegionSnapshot>> {
+    pub(crate) fn prepared_mappings(&self) -> Result<Vec<crate::client::RegionSnapshot>> {
         let records = self.lock();
         require_records_open(&records)?;
         let mut snapshots: Vec<_> = records
@@ -538,7 +525,7 @@ impl Registry {
     }
     pub(crate) fn prepared_mapping(
         &self,
-        reference: crate::client::execution::RegionReference,
+        reference: crate::client::RegionReference,
     ) -> Result<Arc<crate::client::execution::PreparedMapping>> {
         self.scope(reference.service_id)?;
         let records = self.lock();
@@ -551,7 +538,7 @@ impl Registry {
     }
     pub(crate) fn remove_prepared_mapping(
         &self,
-        reference: crate::client::execution::RegionReference,
+        reference: crate::client::RegionReference,
     ) -> Result<()> {
         self.scope(reference.service_id)?;
         let mut records = self.lock();

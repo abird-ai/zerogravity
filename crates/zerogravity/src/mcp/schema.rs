@@ -13,13 +13,9 @@ use crate::wire::{command_native, query_native};
 pub(super) use crate::wire::{decode_command, decode_query, encode, fits};
 type JsonObject = Map<String, Value>;
 
-#[cfg(test)]
-pub(super) fn query(grants: Grants) -> JsonObject {
-    query_for(grants, None)
-}
-pub(super) fn query_for(grants: Grants, remote: Option<&Capabilities>) -> JsonObject {
+pub(super) fn query_for(grants: Grants, capabilities: &Capabilities) -> JsonObject {
     scoped(query_native(), |kind| {
-        query_supported(kind, remote)
+        query_supported(kind, capabilities)
             && (kind == "capabilities"
                 || (grants.observe
                     && (!matches!(kind, "cache_inventory" | "partial_inventory")
@@ -124,15 +120,12 @@ pub(super) fn has_management(grants: Grants) -> bool {
         || grants.manage_sources
         || grants.manage_settings
         || (grants.manage_listeners && cfg!(feature = "serve"))
-        || grants.maintain_cache
+        || (grants.maintain_cache && cfg!(all(feature = "cache", target_os = "linux")))
 }
 
-// Attached discovery intersects the peer's pinned support with local DTOs/grants.
-pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
-    let Some(caps) = remote else {
-        return (kind != "listener" || cfg!(feature = "serve"))
-            && (kind != "download" || cfg!(all(feature = "acquisition", target_os = "linux")));
-    };
+// Both direct and attached discovery intersect actual native support with the
+// portable read DTOs. Decoding a variant is not a host execution capability.
+pub(super) fn query_supported(kind: &str, caps: &Capabilities) -> bool {
     let domain = |value| caps.definition_domains.contains(&value);
     let preparation = |value| caps.preparation_kinds.contains(&value);
     match kind {
@@ -146,8 +139,9 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "mapping_draft" | "mapping_revision" | "mapping_validation" | "mapping_revisions" => {
             domain(DefinitionDomain::Mapping)
         }
-        "region" | "regions" | "preparation" | "preparation_command" | "preparations" => {
-            preparation(PreparationKind::MappingRegion)
+        "region" | "regions" => preparation(PreparationKind::MappingRegion),
+        "preparation" | "preparation_command" | "preparations" => {
+            caps.recipe_store.is_some() && preparation(PreparationKind::MappingRegion)
         }
         "region_resource_estimate" => {
             preparation(PreparationKind::MappingRegion)
@@ -164,8 +158,9 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
             domain(DefinitionDomain::SerialTask)
         }
         "task" | "tasks" => preparation(PreparationKind::SerialTask),
-        "task_binding" | "task_bindings" | "activation" | "activation_command" | "activations" => {
-            caps.task_activation
+        "task_binding" | "task_bindings" => caps.task_activation,
+        "activation" | "activation_command" | "activations" => {
+            caps.recipe_store.is_some() && caps.task_activation
         }
         "saved_recipes" | "saved_recipe" | "saved_record" | "saved_command" => {
             caps.recipe_store.is_some()
@@ -197,12 +192,14 @@ fn command_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
         "management" => !caps.management_commands.is_empty(),
         "run" => caps.bounded_run,
         "control_download" => caps.control_download,
-        "activate_task" | "deactivate_task" | "reconcile_activation" => caps.task_activation,
+        "activate_task" | "deactivate_task" => caps.task_activation,
+        "reconcile_activation" => caps.recipe_store.is_some() && caps.task_activation,
         "activate_task_keyed" => caps.task_activation && durable(DurableCommand::ActivateTask),
         "deactivate_task_keyed" => caps.task_activation && durable(DurableCommand::DeactivateTask),
         "prepare_task" | "forget_task" => preparation(PreparationKind::SerialTask),
-        "prepare_mapping" | "reconcile_preparation" | "forget_region" => {
-            preparation(PreparationKind::MappingRegion)
+        "prepare_mapping" | "forget_region" => preparation(PreparationKind::MappingRegion),
+        "reconcile_preparation" => {
+            caps.recipe_store.is_some() && preparation(PreparationKind::MappingRegion)
         }
         "prepare_mapping_keyed" => {
             preparation(PreparationKind::MappingRegion) && durable(DurableCommand::PrepareMapping)
@@ -305,6 +302,20 @@ mod tests {
     use crate::authoring::{DraftRef, TaskDefinition};
     use serde::Serialize;
 
+    fn query(grants: Grants) -> JsonObject {
+        let service = crate::Service::embedded_blocking().unwrap();
+        let crate::client::adapter::QueryResult::Capabilities(capabilities) = service
+            .client()
+            .restricted(grants)
+            .query(Query::Capabilities)
+            .unwrap()
+        else {
+            panic!("capabilities")
+        };
+        let schema = query_for(grants, &capabilities);
+        service.shutdown_blocking().unwrap();
+        schema
+    }
     fn arguments(value: Value) -> JsonObject {
         value.as_object().unwrap().clone()
     }
@@ -356,10 +367,7 @@ mod tests {
         );
         capabilities.download_observation = true;
         capabilities.control_download = true;
-        assert!(advertises(
-            &query_for(grants, Some(&capabilities)),
-            "download"
-        ));
+        assert!(advertises(&query_for(grants, &capabilities), "download"));
         assert!(advertises(
             &command_for(grants, Some(&capabilities)),
             "control_download"
@@ -387,10 +395,7 @@ mod tests {
             "control_download"
         ));
         capabilities.download_observation = false;
-        assert!(!advertises(
-            &query_for(grants, Some(&capabilities)),
-            "download"
-        ));
+        assert!(!advertises(&query_for(grants, &capabilities), "download"));
         let mut legacy = serde_json::to_value(&capabilities).unwrap();
         legacy
             .as_object_mut()
@@ -534,7 +539,7 @@ mod tests {
             panic!("capabilities")
         };
         assert_eq!(
-            variants(&query_for(grants, None)).contains(&"listener"),
+            variants(&query_for(grants, &remote)).contains(&"listener"),
             cfg!(feature = "serve")
         );
         let direct = command_for(grants, None);
@@ -552,7 +557,7 @@ mod tests {
         }
         remote.listener_inspection = true;
         remote.management_commands = vec!["start_listener".into(), "stop_listener".into()];
-        assert!(variants(&query_for(grants, Some(&remote))).contains(&"listener"));
+        assert!(variants(&query_for(grants, &remote)).contains(&"listener"));
         let attached = command_for(grants, Some(&remote));
         assert!(variants(&attached).contains(&"management"));
         assert!(variants(&attached).contains(&"cancel_operation"));
@@ -564,7 +569,7 @@ mod tests {
             manage_listeners: false,
             ..grants
         };
-        assert!(variants(&query_for(observer, Some(&remote))).contains(&"listener"));
+        assert!(variants(&query_for(observer, &remote)).contains(&"listener"));
         assert!(command_for(observer, Some(&remote)).contains_key("not"));
         assert!(
             !variants(&query_for(
@@ -572,7 +577,7 @@ mod tests {
                     observe: false,
                     ..grants
                 },
-                Some(&remote)
+                &remote
             ))
             .contains(&"listener")
         );
@@ -583,7 +588,7 @@ mod tests {
         );
         remote.listener_inspection = false;
         remote.management_commands.clear();
-        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"listener"));
+        assert!(!variants(&query_for(grants, &remote)).contains(&"listener"));
         assert!(command_for(grants, Some(&remote)).contains_key("not"));
         service.shutdown().await.unwrap();
     }
@@ -675,7 +680,7 @@ mod tests {
         else {
             panic!("capabilities")
         };
-        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"profile_inventory"));
+        assert!(!variants(&query_for(grants, &remote)).contains(&"profile_inventory"));
         let mut old_capabilities = serde_json::to_value(&remote).unwrap();
         old_capabilities
             .as_object_mut()
@@ -718,7 +723,7 @@ mod tests {
         // The DTO remains usable with a capable unlike-feature remote host.
         remote.profile_inventory = true;
         remote.management_commands = kinds.iter().map(|kind| (*kind).into()).collect();
-        assert!(variants(&query_for(grants, Some(&remote))).contains(&"profile_inventory"));
+        assert!(variants(&query_for(grants, &remote)).contains(&"profile_inventory"));
         let commands = command_for(grants, Some(&remote));
         let management = commands["$defs"]["ManagementCommand"].to_string();
         for kind in kinds {
@@ -735,7 +740,7 @@ mod tests {
                 ..grants
             },
         ] {
-            assert!(!variants(&query_for(denied, Some(&remote))).contains(&"profile_inventory"));
+            assert!(!variants(&query_for(denied, &remote)).contains(&"profile_inventory"));
         }
         let denied = command_for(
             Grants {
@@ -811,7 +816,7 @@ mod tests {
         else {
             panic!("capabilities")
         };
-        assert!(!variants(&query_for(grants, Some(&remote))).contains(&"partial_inventory"));
+        assert!(!variants(&query_for(grants, &remote)).contains(&"partial_inventory"));
         let direct = super::super::Server::from_adapter(adapter)
             .tool_catalogue()
             .await
@@ -839,7 +844,7 @@ mod tests {
         );
         // Portable local DTOs may advertise a capable unlike-build remote host.
         remote.partial_inventory = true;
-        assert!(variants(&query_for(grants, Some(&remote))).contains(&"partial_inventory"));
+        assert!(variants(&query_for(grants, &remote)).contains(&"partial_inventory"));
         for denied in [
             Grants {
                 observe: false,
@@ -850,10 +855,10 @@ mod tests {
                 ..grants
             },
         ] {
-            assert!(!variants(&query_for(denied, Some(&remote))).contains(&"partial_inventory"));
+            assert!(!variants(&query_for(denied, &remote)).contains(&"partial_inventory"));
         }
         remote.partial_inventory = false;
-        assert!(!query_supported("partial_inventory", Some(&remote)));
+        assert!(!query_supported("partial_inventory", &remote));
         let Query::PartialInventory { offset, limit } = decode_query(arguments(
             serde_json::json!({"kind":"partial_inventory","offset":4096,"limit":64}),
         ))
@@ -989,6 +994,13 @@ mod tests {
         else {
             panic!()
         };
+        // Live inventory does not require a configured durable journal.
+        assert!(remote.recipe_store.is_none());
+        assert!(query_supported("task_bindings", &remote));
+        assert!(!query_supported("activations", &remote));
+        assert!(!query_supported("preparations", &remote));
+        assert!(!command_supported("reconcile_activation", Some(&remote)));
+        assert!(!command_supported("reconcile_preparation", Some(&remote)));
         // Controlled support snapshot: this tests discovery, not unlike-build execution.
         remote.definition_domains = vec![DefinitionDomain::SerialTask];
         remote.preparation_kinds = vec![PreparationKind::SerialTask];
@@ -1001,10 +1013,10 @@ mod tests {
         remote.durable_commands.clear();
         remote.management_commands = vec!["read_settings".into()];
         remote.listener_inspection = true;
-        assert!(query_supported("listener", Some(&remote)));
+        assert!(query_supported("listener", &remote));
         remote.listener_inspection = false;
-        assert!(!query_supported("listener", Some(&remote)));
-        let queries = query_for(grants, Some(&remote));
+        assert!(!query_supported("listener", &remote));
+        let queries = query_for(grants, &remote);
         let queries = variants(&queries);
         for retained in [
             "models",
@@ -1029,10 +1041,7 @@ mod tests {
             "activations",
             "saved_recipes",
         ] {
-            assert!(
-                !query_supported(omitted, Some(&remote)),
-                "supported {omitted}"
-            );
+            assert!(!query_supported(omitted, &remote), "supported {omitted}");
             assert!(!queries.contains(&omitted), "advertised {omitted}");
         }
         let commands = command_for(grants, Some(&remote));
@@ -1069,7 +1078,7 @@ mod tests {
             ["read_settings"]
         );
         assert_eq!(
-            variants(&query_for(Grants::default(), Some(&remote))),
+            variants(&query_for(Grants::default(), &remote)),
             ["capabilities"]
         );
         let public = query_for(
@@ -1077,7 +1086,7 @@ mod tests {
                 observe: true,
                 ..Default::default()
             },
-            Some(&remote),
+            &remote,
         );
         assert!(!variants(&public).contains(&"draft"));
         let ungranted = command_for(Grants::default(), Some(&remote));
@@ -1136,6 +1145,11 @@ mod tests {
         });
         assert!(variants(&observer).contains(&"resource_inspection"));
         assert!(!variants(&observer).contains(&"draft"));
+        assert_eq!(
+            variants(&observer).contains(&"model_revision"),
+            cfg!(all(feature = "cache", target_os = "linux"))
+        );
+        assert!(!variants(&observer).contains(&"saved_recipes"));
         let author = command(Grants {
             author: true,
             ..Grants::default()

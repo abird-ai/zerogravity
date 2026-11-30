@@ -1,33 +1,20 @@
-//! Inert identities for fresh native program binding; no serialized source authority.
-use super::{RevisionRef, refusal};
+//! Native capture and fresh binding of inert original program identities.
+use super::{ModelRecipe, RevisionRef, refusal};
 use crate::{
     client::inspection::{ProgramQuery, inspect_program},
     service::Result,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::{io, ops::Range};
+use std::io;
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 use zerogravity_core::{
     accelerator::program::StandaloneExpProfile,
     model::ModelProgram,
     numerics::{ActivationPrecision, NumericalProfile},
-    provider::SelectedMode,
     semantic::{ForwardPlan, PlanOperation, StateSlot, StateVersion, ValueId, ValueShape},
 };
 
-/// Content and original recording compatibility, never a source-access grant.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct ModelRecipe {
-    pub version: u32,
-    pub index_sha256: String,
-    pub bundle_sha256: String,
-    pub source_bytes: u64,
-    pub semantic_revision: [u8; 32],
-    pub program_sha256: [u8; 32],
-}
 impl ModelRecipe {
     /// Capture metadata from the supplied original authenticated source owner.
     pub fn from_program(program: &ModelProgram<VerifiedTensorSource>) -> Result<Self> {
@@ -52,23 +39,6 @@ impl ModelRecipe {
         recipe.validate()?;
         Ok(recipe)
     }
-    /// Validate inert metadata; no I/O, source binding or execution admission.
-    pub fn validate(&self) -> Result<()> {
-        if self.version != 1
-            || !digest_text(&self.index_sha256)
-            || !digest_text(&self.bundle_sha256)
-            || self.source_bytes == 0
-            || self.semantic_revision == [0; 32]
-            || self.program_sha256 == [0; 32]
-        {
-            return Err(refusal(
-                400,
-                "invalid_model_recipe",
-                "model recipe requires supported version and complete content identities",
-            ));
-        }
-        Ok(())
-    }
     /// Check a fresh native binding without changing its source or recording owners.
     pub fn require_program(&self, program: &ModelProgram<VerifiedTensorSource>) -> Result<()> {
         self.validate()?;
@@ -83,36 +53,6 @@ impl ModelRecipe {
     }
 }
 
-/// Original node selection and cold mode; binding supplies a fresh model revision.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct MappingRecipe {
-    pub model: ModelRecipe,
-    pub nodes: Range<usize>,
-    pub selected: SelectedMode,
-}
-impl MappingRecipe {
-    /// Native closed-region/provider validation remains with ordinary preparation.
-    pub fn validate(&self) -> Result<()> {
-        self.model.validate()?;
-        if self.nodes.start >= self.nodes.end {
-            return Err(refusal(
-                400,
-                "invalid_mapping_recipe",
-                "mapping recipe requires a nonempty original node range",
-            ));
-        }
-        Ok(())
-    }
-}
-
-fn digest_text(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
 fn unsupported() -> crate::control::ControlError {
     refusal(
         501,
@@ -267,7 +207,6 @@ mod tests {
         encoding::{ScalarDType, StoredTensorEncoding},
         identity::ArtifactDigest,
         numerics::NumericalContract,
-        provider::{ExecutionMode, ProviderKind},
         semantic::InvocationInput,
     };
 
@@ -386,74 +325,5 @@ mod tests {
             .materialize(InvocationPhase::Prefill)
             .unwrap();
         assert!(program_fingerprint(&materialized).is_err());
-    }
-
-    #[test]
-    fn malformed_recipe_metadata_is_refused_before_binding() {
-        let recipe = ModelRecipe {
-            version: 1,
-            index_sha256: "a".repeat(64),
-            bundle_sha256: "b".repeat(64),
-            source_bytes: 42,
-            semantic_revision: [1; 32],
-            program_sha256: [2; 32],
-        };
-        recipe.validate().unwrap();
-        for changed in [
-            ModelRecipe {
-                version: 2,
-                ..recipe.clone()
-            },
-            ModelRecipe {
-                index_sha256: "A".repeat(64),
-                ..recipe.clone()
-            },
-            ModelRecipe {
-                bundle_sha256: "b".repeat(63),
-                ..recipe.clone()
-            },
-            ModelRecipe {
-                source_bytes: 0,
-                ..recipe.clone()
-            },
-            ModelRecipe {
-                semantic_revision: [0; 32],
-                ..recipe.clone()
-            },
-            ModelRecipe {
-                program_sha256: [0; 32],
-                ..recipe.clone()
-            },
-        ] {
-            assert!(changed.validate().is_err());
-        }
-        let selected = SelectedMode {
-            provider: ProviderKind::Cpu,
-            mode: ExecutionMode::Portable,
-        };
-        MappingRecipe {
-            model: recipe.clone(),
-            nodes: 0..1,
-            selected,
-        }
-        .validate()
-        .unwrap();
-        for nodes in [0..0, Range { start: 2, end: 1 }] {
-            assert!(
-                MappingRecipe {
-                    model: recipe.clone(),
-                    nodes,
-                    selected
-                }
-                .validate()
-                .is_err()
-            );
-        }
-        let mut encoded = serde_json::to_value(recipe).unwrap();
-        encoded
-            .as_object_mut()
-            .unwrap()
-            .insert("source_authority".into(), 7.into());
-        assert!(serde_json::from_value::<ModelRecipe>(encoded).is_err());
     }
 }

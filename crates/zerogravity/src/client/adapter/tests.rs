@@ -1411,7 +1411,6 @@ fn program_inspection_checks_grants_before_resolution_and_preserves_exact_refusa
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
 #[test]
 fn program_inspection_wire_queries_reject_constructor_fields_and_draft_versions() {
     let reference = RevisionRef {
@@ -1438,7 +1437,7 @@ fn program_inspection_wire_queries_reject_constructor_fields_and_draft_versions(
             reference,
             query: ProgramQuery {
                 after: None,
-                limit: MAX_PROGRAM_PAGE,
+                limit: ProgramQuery::MAX_PAGE,
             },
         },
     ] {
@@ -1777,11 +1776,6 @@ fn checkpoint_inspection_checks_grants_before_retained_reference_resolution() {
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(
-    feature = "cpu",
-    feature = "model-qwen35",
-    feature = "state-checkpoint"
-))]
 #[test]
 fn checkpoint_wire_queries_accept_only_retained_references_and_no_ingestion_or_restore() {
     let reference = CheckpointRef {
@@ -1816,7 +1810,6 @@ fn checkpoint_wire_queries_accept_only_retained_references_and_no_ingestion_or_r
     }
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 #[test]
 fn region_resource_wire_preserves_exact_request_and_rejects_unknown_fields() {
     let reference = RegionReference {

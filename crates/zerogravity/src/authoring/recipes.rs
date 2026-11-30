@@ -1,7 +1,5 @@
 //! Bounded durable recipes and preparation journals; no execution restoration.
-#[cfg(all(feature = "cache", target_os = "linux"))]
-use super::{MappingRecipe, ModelRecipe};
-use super::{RevisionRef, TaskRecipe, capacity, refusal};
+use super::{MappingRecipe, ModelRecipe, RevisionRef, TaskRecipe, capacity, refusal};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 use crate::service::{PreparationRef, PreparationState, preparations::PreparationRecord};
 use crate::{
@@ -64,18 +62,14 @@ pub struct RecipeStoreInfo {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum StoredRecipe {
     Task(TaskRecipe),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     Model(ModelRecipe),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     Mapping(MappingRecipe),
 }
 impl StoredRecipe {
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::Task(recipe) => recipe.validate().map(|_| ()),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
             Self::Model(recipe) => recipe.validate(),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
             Self::Mapping(recipe) => recipe.validate(),
         }
     }
@@ -251,6 +245,8 @@ impl Intent<'_> {
 impl Entry {
     fn validate(&self) -> Result<()> {
         self.recipe.validate()?;
+        // Portable decoding does not expand the local journal's supported kinds.
+        // Without native model/mapping authoring, even valid stored records refuse.
         let valid = match (&self.recipe, self.submitted) {
             (StoredRecipe::Task(_), None) => true,
             #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -416,7 +412,6 @@ impl RecipeStore {
     pub(crate) fn get(&self, reference: RecipeRef) -> Result<TaskRecipe> {
         match self.get_record(reference)? {
             StoredRecipe::Task(recipe) => Ok(recipe),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
             _ => Err(wrong_kind()),
         }
     }
@@ -1156,7 +1151,6 @@ fn corrupt() -> ControlError {
         "recipe store is incompatible, corrupt, nonregular or exceeds its limits",
     )
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
 fn wrong_kind() -> ControlError {
     refusal(
         409,

@@ -1207,18 +1207,28 @@ silent clamp. `.start().await` or `ControlClient::start_run(request).await` retu
 a non-cloneable `ControlRunHandle` on the same grants, without an operation ID.
 Use `handle.cancel().await` to request cancellation without giving up the terminal;
 `handle.result().await` waits for the original output or error. Artifact transport
-remains open. Region, preparation, checkpoint and authoring result variants still
-require their local DTO features; fully feature-independent result metadata remains open. Minimal
-attachment can decode richer host capability vocabulary without claiming those
-execution capabilities. Raw canonical `Connection` results remain available.
+remains open.
+
+**Read metadata across builds.** A native client without cache, CPU, model or
+checkpoint features can issue typed queries for the host's authoring revisions,
+program pages, recipes, regions, preparation attempts and checkpoint observations.
+`ControlClient::operation(id)` decodes the original `RegionSucceeded` result.
+The types, reference scopes, native bounds and wire fields are the same as on
+an embedded client; metadata is not a source owner, execution or restore permit.
+Read requests require `observe`; checkpoint metadata, detailed program pages and
+saved recipe bodies also require `private_details`. A host without the producer
+refuses (`inspection_not_compiled`), not an empty result. Consult capabilities
+before discovery. An older host can still refuse an unknown request. Raw canonical
+`Connection` results remain available; unknown outcomes are not invented.
 
 MCP and native transports share the existing schema-driven exact-integer codec and
 stalled-write primitive. Full-width IDs/counters use decimal strings; bounded
 input options and version/status fields remain JSON numbers. Unknown mutation
 fields refuse; additive optional response metadata is accepted. Pure inspection
 DTOs and `DownloadStatus`/download observation metadata now decode without
-cache/acquisition execution features. Native providers/publication remain gated;
-other feature-specific result variants still require their concrete attached consumer.
+cache/acquisition execution features. Native providers, mutations and publication
+remain gated. MCP advertises read tools and resources from the original host's
+capabilities and grants, not the feature set that decoded their metadata.
 
 Limits: 32 connections, 16 admitted requests, 32 headers and 8 KiB parser buffer;
 request/response bodies at most 4 MiB + 64 KiB; header/body reads 15 s, stalled

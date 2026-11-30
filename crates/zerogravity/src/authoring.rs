@@ -8,14 +8,14 @@ use crate::{
     runtime::text::ServiceError,
     service::Result,
 };
+mod program_metadata;
+pub use program_metadata::{MappingDefinition, MappingRecipe, ModelRecipe};
 #[cfg(all(feature = "cache", target_os = "linux"))]
 mod program_recipes;
 #[cfg(all(feature = "cache", target_os = "linux"))]
-pub use program_recipes::{MappingRecipe, ModelRecipe};
-#[cfg(all(feature = "cache", target_os = "linux"))]
 mod programs;
 #[cfg(all(feature = "cache", target_os = "linux"))]
-pub use programs::{MappingDefinition, MappingDescription, MappingEdit};
+pub use programs::{MappingDescription, MappingEdit};
 #[cfg(all(
     feature = "cpu",
     feature = "model-qwen35",

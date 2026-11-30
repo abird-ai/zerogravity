@@ -203,6 +203,13 @@ async fn sdk_mcp_resource_discovery_grants_features_and_native_views() {
             let denied = same_error(&remote, &format!("{prefix}tasks"), Query::Tasks, -32000).await;
             assert_eq!(denied["error"]["code"], "permission_denied");
         }
+        if !cfg!(all(feature = "cache", target_os = "linux")) {
+            for path in ["model-revisions/1", "mapping-revisions"] {
+                let (code, error) = read_error(&remote, &format!("{prefix}{path}")).await;
+                assert_eq!(code, -32602);
+                assert_eq!(error["error"]["code"], "mcp_resource_not_found");
+            }
+        }
         let cursor = serde_json::from_value(json!({"cursor":"not-a-resource-page"})).unwrap();
         assert_eq!(
             protocol_code(remote.list_resources(Some(cursor)).await.unwrap_err()),

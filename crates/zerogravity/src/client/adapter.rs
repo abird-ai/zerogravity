@@ -4,29 +4,20 @@
 #[cfg(all(feature = "cache", target_os = "linux"))]
 use super::inspection::{
     MAX_PROGRAM_METADATA_BYTES, MAX_PROGRAM_NAME_BYTES, MAX_PROGRAM_OPERANDS, MAX_PROGRAM_PAGE,
-    MAX_PROGRAM_PARAMETER_RANK, MAX_PROGRAM_PORTS, ProgramPage, ProgramQuery,
-    ProgramRegionInspection,
+    MAX_PROGRAM_PARAMETER_RANK, MAX_PROGRAM_PORTS,
 };
+use super::inspection::{ProgramPage, ProgramQuery, ProgramRegionInspection};
 use super::observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationPage,
 };
-#[cfg(all(
-    feature = "cpu",
-    feature = "model-qwen35",
-    feature = "state-checkpoint"
-))]
-use super::{CheckpointRef, CheckpointSnapshot};
 use super::{
-    Client, OperationId, ResourceObservation, ResourceQuery, TaskBindingReference,
-    TaskBindingSnapshot, TaskReference, TaskSnapshot,
+    CheckpointRef, CheckpointSnapshot, Client, OperationId, RegionReference,
+    RegionResourceEstimate, RegionSnapshot, ResourceObservation, ResourceQuery,
+    TaskBindingReference, TaskBindingSnapshot, TaskReference, TaskSnapshot,
 };
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-use super::{RegionReference, RegionResourceEstimate, RegionSnapshot};
+use crate::authoring::{MappingDefinition, MappingRecipe, ModelRecipe};
 #[cfg(all(feature = "cache", target_os = "linux"))]
-use crate::authoring::{
-    MappingDefinition, MappingDescription, MappingEdit, MappingRecipe, ModelRecipe,
-};
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+use crate::authoring::{MappingDescription, MappingEdit};
 use crate::service::{PreparationRef, PreparationSnapshot};
 use crate::{
     authoring::{
@@ -231,7 +222,6 @@ pub enum PreparationKind {
 }
 
 /// Scalar facts about an original recording, never a source/program constructor.
-#[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ProgramView {
@@ -245,7 +235,6 @@ pub struct ProgramView {
     pub frontier_delta: usize,
     pub source_template: Option<SourceGeometryView>,
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceGeometryView {
@@ -275,7 +264,6 @@ impl From<crate::provider::ProgramDescription> for ProgramView {
         }
     }
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct MappingView {
@@ -365,84 +353,57 @@ pub enum Query {
         reference: super::ModelReference,
     },
     Listener {},
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelRevision {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelNodes {
         reference: RevisionRef,
         query: ProgramQuery,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelRegion {
         reference: RevisionRef,
         nodes: std::ops::Range<usize>,
         query: ProgramQuery,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingRegion {
         reference: RevisionRef,
         query: ProgramQuery,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelValidation {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelRevisions,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingRevision {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingValidation {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingRevisions,
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Region {
         reference: RegionReference,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Regions,
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparation {
         reference: PreparationRef,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     PreparationCommand {
         key: String,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparations {},
-    #[cfg(all(
-        feature = "cpu",
-        feature = "model-qwen35",
-        feature = "state-checkpoint"
-    ))]
     Checkpoint {
         reference: CheckpointRef,
     },
-    #[cfg(all(
-        feature = "cpu",
-        feature = "model-qwen35",
-        feature = "state-checkpoint"
-    ))]
     Checkpoints {},
     ResourceInspection {
         query: ResourceQuery,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     RegionResourceEstimate {
         reference: RegionReference,
         rows: usize,
@@ -490,11 +451,9 @@ pub enum Query {
     SavedRecord {
         reference: RecipeRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SavedModelRecipe {
         reference: RecipeRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SavedMappingRecipe {
         reference: RecipeRef,
     },
@@ -505,8 +464,7 @@ pub enum Query {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-/// Feature-specific results require the corresponding decoding features locally.
-/// Capability vocabulary describes the host independently of local execution support.
+/// Owned read results. Decoding host metadata confers no local execution authority.
 pub enum QueryResult {
     ControlSnapshot(Box<ControlSnapshot>),
     Download(Option<DownloadView>),
@@ -518,66 +476,41 @@ pub enum QueryResult {
     Models(ModelPage),
     Model(ModelView),
     Listener(ListenerView),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelDraft {
         reference: DraftRef,
         description: ProgramView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelRevision {
         reference: RevisionRef,
         description: ProgramView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ProgramNodes(ProgramPage),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ProgramRegion(ProgramRegionInspection),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelValidation {
         reference: DraftRef,
         description: ProgramView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     ModelRevisions(Vec<RevisionRef>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingDraft {
         reference: DraftRef,
         description: MappingView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingRevision {
         reference: RevisionRef,
         description: MappingView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingValidation {
         reference: DraftRef,
         description: MappingView,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     MappingRevisions(Vec<RevisionRef>),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Region(RegionSnapshot),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Regions(Vec<RegionSnapshot>),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparation(PreparationSnapshot),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparations(Vec<PreparationSnapshot>),
-    #[cfg(all(
-        feature = "cpu",
-        feature = "model-qwen35",
-        feature = "state-checkpoint"
-    ))]
     Checkpoint(CheckpointSnapshot),
-    #[cfg(all(
-        feature = "cpu",
-        feature = "model-qwen35",
-        feature = "state-checkpoint"
-    ))]
     Checkpoints(Vec<CheckpointSnapshot>),
     ResourceInspection(Box<ResourceObservation>),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     RegionResourceEstimate(RegionResourceEstimate),
     ObservationStart(ObservationCursor),
     Observations(ObservationPage),
@@ -595,9 +528,7 @@ pub enum QueryResult {
     SavedRecipes(Vec<RecipeRef>),
     SavedRecipe(TaskRecipe),
     SavedRecord(StoredRecipe),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SavedModelRecipe(ModelRecipe),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
     SavedMappingRecipe(MappingRecipe),
     SavedCommand(RecipeRef),
 }
@@ -743,7 +674,7 @@ pub enum Command {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-/// Feature-specific results retain their original local feature requirements.
+/// Owned command receipts; availability of the originating mutation is host-specific.
 pub enum CommandResult {
     DownloadControlled(DownloadRef),
     SavedRecipe(RecipeRef),
@@ -752,7 +683,6 @@ pub enum CommandResult {
     Removed,
     Accepted(OperationId),
     Activation(ActivationSnapshot),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     Preparation(PreparationSnapshot),
     Cancellation(Cancellation),
 }
@@ -783,12 +713,9 @@ pub enum TaskOperationState {
     BindingSucceeded(TaskBindingSnapshot),
     ManagementSucceeded(ManagementOutcome),
     RunSucceeded(RunOutput),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
     RegionSucceeded(RegionSnapshot),
     Failed(ErrorInfo),
-    Expired {
-        succeeded: bool,
-    },
+    Expired { succeeded: bool },
 }
 
 /// An owned safe projection. Native causes stay behind the trusted grant.
@@ -1060,23 +987,49 @@ impl AdapterClient {
             }));
         }
         self.require(self.grants.observe)?;
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         if matches!(
             query,
-            Query::ModelNodes { .. } | Query::ModelRegion { .. } | Query::MappingRegion { .. }
+            Query::ModelNodes { .. }
+                | Query::ModelRegion { .. }
+                | Query::MappingRegion { .. }
+                | Query::Checkpoint { .. }
+                | Query::Checkpoints {}
+                | Query::SavedModelRecipe { .. }
+                | Query::SavedMappingRecipe { .. }
         ) {
-            self.require(self.grants.private_details)?;
-        }
-        #[cfg(all(
-            feature = "cpu",
-            feature = "model-qwen35",
-            feature = "state-checkpoint"
-        ))]
-        if matches!(query, Query::Checkpoint { .. } | Query::Checkpoints {}) {
             self.require(self.grants.private_details)?;
         }
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            // Query vocabulary is portable. Never substitute an empty inventory
+            // for an inspection this host cannot perform.
+            #[cfg(not(all(feature = "cache", target_os = "linux")))]
+            Query::ModelDraft { .. }
+            | Query::ModelRevision { .. }
+            | Query::ModelNodes { .. }
+            | Query::ModelRegion { .. }
+            | Query::MappingRegion { .. }
+            | Query::ModelValidation { .. }
+            | Query::ModelRevisions
+            | Query::MappingDraft { .. }
+            | Query::MappingRevision { .. }
+            | Query::MappingValidation { .. }
+            | Query::MappingRevisions
+            | Query::SavedModelRecipe { .. }
+            | Query::SavedMappingRecipe { .. } => Err(self.metadata_unavailable()),
+            #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+            Query::Region { .. }
+            | Query::Regions
+            | Query::Preparation { .. }
+            | Query::PreparationCommand { .. }
+            | Query::Preparations {}
+            | Query::RegionResourceEstimate { .. } => Err(self.metadata_unavailable()),
+            #[cfg(not(all(
+                feature = "cpu",
+                feature = "model-qwen35",
+                feature = "state-checkpoint"
+            )))]
+            Query::Checkpoint { .. } | Query::Checkpoints {} => Err(self.metadata_unavailable()),
             Query::Download {} => self.download_view().map(QueryResult::Download),
             Query::ControlSnapshot {} => self
                 .control_snapshot()
@@ -1299,23 +1252,19 @@ impl AdapterClient {
                     .map_err(|error| self.error(error, None))
             }
             #[cfg(all(feature = "cache", target_os = "linux"))]
-            Query::SavedModelRecipe { reference } => {
-                self.require(self.grants.private_details)?;
-                self.client
-                    .recipes()
-                    .get_model(reference)
-                    .map(QueryResult::SavedModelRecipe)
-                    .map_err(|error| self.error(error, None))
-            }
+            Query::SavedModelRecipe { reference } => self
+                .client
+                .recipes()
+                .get_model(reference)
+                .map(QueryResult::SavedModelRecipe)
+                .map_err(|error| self.error(error, None)),
             #[cfg(all(feature = "cache", target_os = "linux"))]
-            Query::SavedMappingRecipe { reference } => {
-                self.require(self.grants.private_details)?;
-                self.client
-                    .recipes()
-                    .get_mapping(reference)
-                    .map(QueryResult::SavedMappingRecipe)
-                    .map_err(|error| self.error(error, None))
-            }
+            Query::SavedMappingRecipe { reference } => self
+                .client
+                .recipes()
+                .get_mapping(reference)
+                .map(QueryResult::SavedMappingRecipe)
+                .map_err(|error| self.error(error, None)),
             Query::SavedCommand { key } => self
                 .client
                 .recipes_in(&self.command_scope)
@@ -1650,6 +1599,24 @@ impl AdapterClient {
                 None,
             )),
         }
+    }
+    #[cfg(not(all(
+        feature = "cpu",
+        feature = "cache",
+        target_os = "linux",
+        feature = "model-qwen35",
+        feature = "state-checkpoint"
+    )))]
+    fn metadata_unavailable(&self) -> ErrorInfo {
+        self.error(
+            ServiceError::new(
+                400,
+                "inspection_not_compiled",
+                "this host does not implement the requested inspection",
+            )
+            .into(),
+            None,
+        )
     }
     fn require(&self, allowed: bool) -> Result<()> {
         if allowed {

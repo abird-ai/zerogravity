@@ -291,7 +291,6 @@ fn cached_cpu_task_authoring_adapter_recovery_run_stream_and_retirement() {
                             "task preparation returned another operation result",
                         ));
                     }
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
                     TaskOperationState::RegionSucceeded(_) => {
                         return Err(unexpected("task preparation returned a region"));
                     }

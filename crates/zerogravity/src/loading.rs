@@ -660,9 +660,19 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(true));
         let result = prepare(request, ServeDoc::default(), None, cancelled, &|_| {
             panic!("cancelled preparation observed a device route");
-        })
-        .unwrap();
-        assert!(result.is_none());
+        });
+        if cfg!(any(
+            feature = "cpu",
+            feature = "cuda",
+            feature = "hip",
+            feature = "vulkan"
+        )) {
+            assert!(result.unwrap().is_none());
+        } else {
+            // Cold policy checks precede cancellation, even for a metadata-only reader.
+            let error = result.err().expect("no compiled backend for auto");
+            assert_eq!((error.status, error.code), (400, "unsupported"));
+        }
     }
 
     #[test]

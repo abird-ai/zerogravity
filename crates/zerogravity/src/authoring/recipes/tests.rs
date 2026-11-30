@@ -263,7 +263,6 @@ fn legacy_task_records_replay_without_rewrite_and_migrate_only_on_successful_app
     );
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
 fn model_recipe() -> ModelRecipe {
     ModelRecipe {
         version: 1,
@@ -274,7 +273,6 @@ fn model_recipe() -> ModelRecipe {
         program_sha256: [2; 32],
     }
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
 fn mapping_recipe() -> MappingRecipe {
     MappingRecipe {
         model: model_recipe(),
@@ -738,6 +736,57 @@ fn recipe_appends_preserve_preparation_terminal_headroom() {
     assert!(matches!(terminal.state, PreparationState::Failed(_)));
     store.save("owner", "after-terminal", recipe()).unwrap();
     assert!(fs::metadata(temp.file()).unwrap().len() as usize <= limits.max_bytes);
+}
+
+#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[test]
+fn portable_decode_does_not_admit_unsupported_local_model_mapping_records() {
+    let temp = Temp::new();
+    let limits = RecipeStoreLimits::default();
+    let store = RecipeStore::open(temp.file(), limits).unwrap();
+    let task = store.save("owner", "task", recipe()).unwrap();
+    let original = fs::read(temp.file()).unwrap();
+    for version in [2, 3, 4] {
+        for stored in [
+            StoredRecipe::Model(model_recipe()),
+            StoredRecipe::Mapping(mapping_recipe()),
+        ] {
+            // Remote metadata remains decodable and purely valid on this host.
+            let encoded = serde_json::to_value(stored).unwrap();
+            let portable: StoredRecipe = serde_json::from_value(encoded.clone()).unwrap();
+            portable.validate().unwrap();
+            let mut state: serde_json::Value = serde_json::from_slice(&original).unwrap();
+            state["version"] = version.into();
+            if version < 4 {
+                state.as_object_mut().unwrap().remove("activations");
+            }
+            if version < 3 {
+                state.as_object_mut().unwrap().remove("preparations");
+            }
+            state["entries"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "scope": "owner", "key": "unsupported", "id": 2,
+                    "recipe": encoded, "submitted": {"service_id": 51, "id": 1},
+                }));
+            let bytes = serde_json::to_vec(&state).unwrap();
+            fs::write(temp.file(), &bytes).unwrap();
+            assert_eq!(
+                code(RecipeStore::open(temp.file(), limits)),
+                "invalid_recipe_store"
+            );
+            assert_eq!(code(store.get_record(task)), "invalid_recipe_store");
+            assert_eq!(
+                code(store.save("owner", "new", recipe())),
+                "invalid_recipe_store"
+            );
+            assert_eq!(fs::read(temp.file()).unwrap(), bytes);
+        }
+    }
+    fs::write(temp.file(), &original).unwrap();
+    assert_eq!(store.save("owner", "task", recipe()).unwrap(), task);
+    assert_eq!(fs::read(temp.file()).unwrap(), original);
 }
 
 #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]

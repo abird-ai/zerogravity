@@ -4,7 +4,7 @@ use super::{
     finish,
     transport::{BoundedWrite, State},
 };
-use crate::client::ControlClient;
+use crate::client::{ControlClient, adapter::Capabilities};
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body::{Body, Frame, SizeHint};
@@ -112,8 +112,10 @@ impl Server {
             .enforce_origin_validation()
             .with_sse_retry(None)
             .with_cancellation_token(stop.clone());
+        let capabilities = self.capabilities().await?;
         let host = Arc::new(Host {
-            catalogue: self.tool_catalogue().await?,
+            catalogue: super::tools(self.adapter.grants(), &capabilities),
+            capabilities,
             adapter: self.adapter,
             state: Arc::new(State::default()),
             dispatch: Arc::new(RwLock::new(())),
@@ -167,6 +169,7 @@ impl Drop for RunningHttpServer {
 
 struct Host {
     adapter: ControlClient,
+    capabilities: Capabilities,
     catalogue: Vec<Tool>,
     state: Arc<State>,
     dispatch: Arc<RwLock<()>>,
@@ -365,6 +368,7 @@ async fn handle(host: Arc<Host>, mut request: Request<Incoming>) -> Response<Res
             Ok(Handler {
                 adapter: factory_host.adapter.clone(),
                 tools: factory_host.catalogue.clone(),
+                capabilities: factory_host.capabilities.clone(),
                 state: factory_host.state.clone(),
                 dispatch: factory_host.dispatch.clone(),
                 _http_scope: Some(HandlerScope {

@@ -108,8 +108,11 @@ or `--instance NAME` selects discovery; new hosts observe by default and `--allo
 explicitly grants native mutations. The process reserves the existing endpoint
 before constructing Service and holds that original lock through joined cleanup.
 Native TUI/Web now use that same serialized bootstrap and explicit modes. Their
-current attached controls are recorded in the API contract; standalone foreground
-run attachment and borrowed handle parity remain targets.
+current attached controls are recorded in the API contract. A Rust client can
+stream, await or collect a foreground run on the original host. It can also read
+that host's program revisions, prepared regions, preparation operations and
+checkpoint metadata without compiling the host's execution backends. No source,
+journal or live state owner moves to the reader.
 
 Auto bootstrap discovers a service by a user/instance-scoped endpoint and identity under the existing XDG namespace. It serializes probe-and-create using an ownership lock. Only verified absence permits embedded fallback. Authentication failure, version mismatch, a busy endpoint or an unresponsive live owner does not cause a hidden second runtime. Explicit isolated instances have distinct names and budgets. Names/caps do not coordinate physical capacity: concurrent ZeroGravity hosts sharing a device require parent-authoritative resource envelopes, or disjoint devices. This cross-process mechanism is new work; until it exists, overlapping independently owned instances must refuse coordinated sharing rather than each count the whole device.
 

@@ -17,33 +17,11 @@ const PROFILE: &str = "qwen35/gguf/reference-cpu-v1";
 const HEADER_BYTES: u64 = 16 + 4 + 32;
 const MAX_PAYLOAD_BYTES: u64 = MAX_QWEN_STATE_BYTES as u64 + 16 * 1024 * 1024;
 
-/// Exact supported codec and held source/geometry/numerical/state-layout identity.
-/// Descriptive data, never authority to import or publish state.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CommittedCheckpointCompatibility {
-    pub format_version: u32,
-    pub numerical_profile: String,
-    pub model_state_identity: [u8; 32],
-}
-
-/// Source envelope and SHA256 integrity observed on one held file descriptor.
-/// Inspection does not establish finite-state or numerical fingerprint validity,
-/// grant restore, or retain any session state. Restore validates the complete
-/// state independently before its original authority publishes a replacement.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct CommittedCheckpointMetadata {
-    pub compatibility: CommittedCheckpointCompatibility,
-    pub position: u64,
-    pub state_bytes: u64,
-    /// Serialized body, excluding the 32-byte SHA256 trailer.
-    pub payload_bytes: u64,
-    pub file_bytes: u64,
-    pub layer_count: u32,
-}
+// Preserve the existing model API while sharing only inert envelope facts.
+// Codec constants, identity generation and every validation remain here.
+pub use zerogravity_core::checkpoint::{
+    CommittedCheckpointCompatibility, CommittedCheckpointMetadata,
+};
 
 fn reserve(
     host: &TransferAdmission,

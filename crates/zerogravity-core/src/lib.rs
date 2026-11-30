@@ -2,6 +2,7 @@
 //! No model family, tokenizer, GPU SDK or execution backend dependencies.
 
 pub mod accelerator;
+pub mod checkpoint;
 pub mod context_filter;
 pub mod context_snapshot;
 pub mod device_events;

@@ -40,27 +40,24 @@ pub use observations::{
     ObservationFailure, ObservationKind, ObservationPage, Observations,
 };
 mod resources;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-pub use resources::RegionResourceEstimate;
 pub use resources::{
-    ResourceAccountingScope, ResourceConsistency, ResourceCounters, ResourceLimits,
-    ResourceObservation, ResourceQuery, ResourceQueue, ResourceSampleWindow, Resources,
-    SchedulerHostBudget, SchedulerObservation,
+    RegionResourceEstimate, ResourceAccountingScope, ResourceConsistency, ResourceCounters,
+    ResourceLimits, ResourceObservation, ResourceQuery, ResourceQueue, ResourceSampleWindow,
+    Resources, SchedulerHostBudget, SchedulerObservation,
 };
 mod recipes;
 pub use recipes::Recipes;
-#[cfg(all(
-    feature = "cpu",
-    feature = "model-qwen35",
-    feature = "state-checkpoint"
-))]
 mod checkpoints;
 #[cfg(all(
     feature = "cpu",
     feature = "model-qwen35",
     feature = "state-checkpoint"
 ))]
-pub use checkpoints::{CheckpointRef, CheckpointSnapshot, Checkpoints};
+pub use checkpoints::Checkpoints;
+pub use checkpoints::{
+    CheckpointRef, CheckpointSnapshot, CommittedCheckpointCompatibility,
+    CommittedCheckpointMetadata,
+};
 pub mod inspection;
 #[cfg(all(feature = "cache", target_os = "linux"))]
 mod programs;
@@ -69,7 +66,9 @@ pub use programs::{MappingDrafts, ModelDrafts};
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 pub(crate) mod execution;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
-pub use execution::{RegionHandle, RegionReference, RegionSnapshot};
+pub use execution::RegionHandle;
+mod region;
+pub use region::{RegionReference, RegionSnapshot};
 mod activations;
 mod tasks;
 pub use tasks::{

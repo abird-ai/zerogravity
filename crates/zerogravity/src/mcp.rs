@@ -13,8 +13,10 @@
 //! [`Command`](crate::client::adapter::Command). Discovery
 //! is deterministic and filters tools/schema variants by the fixed grants.
 //! Service-bound `zg://` resources project the same native queries with fixed
-//! catalogues and typed reference templates. Discovery respects grants and build
-//! features; reading a URI rechecks native permissions, redaction and retention.
+//! catalogues and typed reference templates. Discovery intersects fixed grants,
+//! native host capabilities and locally available DTOs. Portable reads do not need
+//! local execution features; reading a URI rechecks native permissions, redaction
+//! and retention.
 //! JSON resources preserve the same tagged query result and exact integers.
 //! With observation authority, `subscriptions/listen` accepts only the canonical
 //! `control-observations` resource. URI-only hints coalesce original native control
@@ -175,16 +177,19 @@ impl Server {
     pub fn from_control(adapter: ControlClient) -> Self {
         Self { adapter }
     }
-    async fn tool_catalogue(&self) -> Result<Vec<Tool>, Error> {
-        let capabilities = match self.adapter.remote_capabilities() {
-            Some(capabilities) => capabilities.clone(),
+    async fn capabilities(&self) -> Result<Capabilities, Error> {
+        match self.adapter.remote_capabilities() {
+            Some(capabilities) => Ok(capabilities.clone()),
             None => self
                 .adapter
                 .capabilities()
                 .await
-                .map_err(|_| Error::Protocol("native_capabilities_unavailable"))?,
-        };
-        Ok(tools(self.adapter.grants(), Some(&capabilities)))
+                .map_err(|_| Error::Protocol("native_capabilities_unavailable")),
+        }
+    }
+    #[cfg(test)]
+    async fn tool_catalogue(&self) -> Result<Vec<Tool>, Error> {
+        Ok(tools(self.adapter.grants(), &self.capabilities().await?))
     }
     /// Negotiate and start one bounded standard MCP byte-stream connection.
     pub async fn serve<R, W>(self, read: R, write: W) -> Result<RunningServer, Error>
@@ -194,8 +199,10 @@ impl Server {
     {
         let state = Arc::new(State::default());
         let dispatch = Arc::new(RwLock::new(()));
+        let capabilities = self.capabilities().await?;
         let handler = Handler {
-            tools: self.tool_catalogue().await?,
+            tools: tools(self.adapter.grants(), &capabilities),
+            capabilities,
             adapter: self.adapter,
             state: state.clone(),
             dispatch: dispatch.clone(),
@@ -295,13 +302,16 @@ async fn finish<T>(
 
 struct Handler {
     adapter: ControlClient,
+    // One native snapshot drives all discovery, including direct hosts. Local
+    // decoding support alone must never promise execution or configured storage.
+    capabilities: Capabilities,
     tools: Vec<Tool>,
     state: Arc<State>,
     dispatch: Arc<RwLock<()>>,
     #[cfg(feature = "mcp-http")]
     _http_scope: Option<http::HandlerScope>,
 }
-fn tools(grants: Grants, remote: Option<&Capabilities>) -> Vec<Tool> {
+fn tools(grants: Grants, capabilities: &Capabilities) -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "capabilities",
@@ -314,10 +324,10 @@ fn tools(grants: Grants, remote: Option<&Capabilities>) -> Vec<Tool> {
         .annotate(ToolAnnotations::new().read_only(true).open_world(false)),
     ];
     if grants.observe {
-        tools.push(Tool::new("query", "Read supported native authoring, operation, resource and observation views. Use the tagged native query schema.", schema::query_for(grants, remote))
+        tools.push(Tool::new("query", "Read supported native authoring, operation, resource and observation views. Use the tagged native query schema.", schema::query_for(grants, capabilities))
             .annotate(ToolAnnotations::new().read_only(true).open_world(false)));
     }
-    let command = schema::command_for(grants, remote);
+    let command = schema::command_for(grants, Some(capabilities));
     if !command.contains_key("not") {
         tools.push(Tool::new("command", "Submit an authorized native authoring, management, bounded inference or cancellation command. Accepted operations remain Service-owned. Inputs refer to the Service host.", command)
             .annotate(ToolAnnotations::new().read_only(false).open_world(grants.online_sources)));
@@ -387,7 +397,7 @@ impl ServerHandler for Handler {
             .enable_tools()
             .enable_resources();
         let capabilities = if self.adapter.grants().observe
-            && schema::query_supported("observations", self.adapter.remote_capabilities())
+            && schema::query_supported("observations", &self.capabilities)
         {
             capabilities.enable_resources_subscribe()
         } else {
@@ -404,7 +414,11 @@ impl ServerHandler for Handler {
         &self,
         requested: &SubscriptionFilter,
     ) -> Option<SubscriptionFilter> {
-        Some(subscriptions::accepted(&self.adapter, requested))
+        Some(subscriptions::accepted(
+            &self.adapter,
+            &self.capabilities,
+            requested,
+        ))
     }
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
         subscriptions::listen(self, context).await
@@ -430,6 +444,7 @@ impl ServerHandler for Handler {
         resource_cursor(request)?;
         Ok(ListResourcesResult::with_all_items(resources::list(
             &self.adapter,
+            &self.capabilities,
         )))
     }
     async fn list_resource_templates(
@@ -439,7 +454,7 @@ impl ServerHandler for Handler {
     ) -> Result<ListResourceTemplatesResult, ErrorData> {
         resource_cursor(request)?;
         Ok(ListResourceTemplatesResult::with_all_items(
-            resources::templates(&self.adapter),
+            resources::templates(&self.adapter, &self.capabilities),
         ))
     }
     async fn read_resource(

@@ -2,7 +2,7 @@
 use super::{Handler, MAX_SUBSCRIPTION_RESOURCES, resources};
 use crate::client::{
     ControlClient, MAX_OBSERVATION_PAGE,
-    adapter::{Query, QueryResult},
+    adapter::{Capabilities, Query, QueryResult},
 };
 use rmcp::{ErrorData, model::SubscriptionFilter, service::SubscriptionContext};
 use std::{sync::atomic::Ordering, time::Duration};
@@ -11,6 +11,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 pub(super) fn accepted(
     adapter: &ControlClient,
+    capabilities: &Capabilities,
     requested: &SubscriptionFilter,
 ) -> SubscriptionFilter {
     let Some(uris) = requested.resource_subscriptions.as_ref() else {
@@ -19,7 +20,7 @@ pub(super) fn accepted(
     // rmcp's intersection preserves requested duplicates: bound the raw filter.
     if !adapter.grants().observe
         || uris.len() > MAX_SUBSCRIPTION_RESOURCES
-        || !super::schema::query_supported("observations", adapter.remote_capabilities())
+        || !super::schema::query_supported("observations", capabilities)
     {
         return SubscriptionFilter::new();
     }

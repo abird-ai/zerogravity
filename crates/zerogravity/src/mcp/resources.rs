@@ -6,7 +6,7 @@ use crate::{
     authoring::RevisionRef,
     client::{
         ControlClient, ResourceQuery,
-        adapter::{ErrorInfo, MAX_MANAGEMENT_PAGE, Query},
+        adapter::{Capabilities, ErrorInfo, MAX_MANAGEMENT_PAGE, Query},
     },
     service::OperationId,
 };
@@ -20,7 +20,7 @@ use rmcp::{
 
 const MIME_TYPE: &str = "application/json";
 
-pub(super) fn list(adapter: &ControlClient) -> Vec<Resource> {
+pub(super) fn list(adapter: &ControlClient, capabilities: &Capabilities) -> Vec<Resource> {
     let service = adapter.service_id();
     let mut resources = vec![resource(
         service,
@@ -35,7 +35,6 @@ pub(super) fn list(adapter: &ControlClient) -> Vec<Resource> {
             resource(service, "resources", "First page of original native resource inspection; retains native continuation metadata."),
             resource(service, "control-observations", "Original native control observation cursor. Start before inspecting views; consume native observation pages and resnapshot on gaps. Subscription updates are URI-only invalidation hints, not complete activity or resource-counter updates."),
         ]);
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         resources.extend([
             resource(
                 service,
@@ -52,12 +51,15 @@ pub(super) fn list(adapter: &ControlClient) -> Vec<Resource> {
     resources.retain(|resource| {
         query(service, &resource.uri)
             .ok()
-            .is_some_and(|query| supported(adapter, &query))
+            .is_some_and(|query| supported(capabilities, &query))
     });
     resources
 }
 
-pub(super) fn templates(adapter: &ControlClient) -> Vec<ResourceTemplate> {
+pub(super) fn templates(
+    adapter: &ControlClient,
+    capabilities: &Capabilities,
+) -> Vec<ResourceTemplate> {
     let grants = adapter.grants();
     let service = adapter.service_id();
     let mut templates = Vec::new();
@@ -66,7 +68,6 @@ pub(super) fn templates(adapter: &ControlClient) -> Vec<ResourceTemplate> {
         if grants.private_details {
             templates.push(template(service, "task-revisions/{id}", "task-revisions", "Original task revision definition; requires private details. ID is a canonical decimal u64. Deletion or Service shutdown ends access."));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         templates.extend([
             template(service, "model-revisions/{id}", "model-revisions", "Original native model revision metadata. ID is a canonical decimal u64. Deletion or Service shutdown ends access."),
             template(service, "mapping-revisions/{id}", "mapping-revisions", "Original native mapping revision metadata. ID is a canonical decimal u64. Deletion or Service shutdown ends access."),
@@ -79,15 +80,12 @@ pub(super) fn templates(adapter: &ControlClient) -> Vec<ResourceTemplate> {
             .replace("{id}", "1");
         query(service, &uri)
             .ok()
-            .is_some_and(|query| supported(adapter, &query))
+            .is_some_and(|query| supported(capabilities, &query))
     });
     templates
 }
 
-fn supported(adapter: &ControlClient, query: &Query) -> bool {
-    if adapter.remote_capabilities().is_none() {
-        return true;
-    }
+fn supported(capabilities: &Capabilities, query: &Query) -> bool {
     serde_json::to_value(query)
         .ok()
         .and_then(|value| {
@@ -96,7 +94,7 @@ fn supported(adapter: &ControlClient, query: &Query) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         })
-        .is_some_and(|kind| schema::query_supported(&kind, adapter.remote_capabilities()))
+        .is_some_and(|kind| schema::query_supported(&kind, capabilities))
 }
 
 fn resource(service: u64, path: &str, description: &str) -> Resource {
@@ -127,6 +125,13 @@ pub(super) async fn read(
     cancelled: &tokio_util::sync::CancellationToken,
 ) -> Result<ReadResourceResponse, ErrorData> {
     let query = query(handler.adapter.service_id(), uri).map_err(error)?;
+    // Portable URI parsing also serves attached rich hosts. Keep the original
+    // unavailable-URI error on direct builds that never supported these routes;
+    // attached reads still reach the native permission/capability checks.
+    if handler.adapter.remote_capabilities().is_none() && !supported(&handler.capabilities, &query)
+    {
+        return Err(error(not_found()));
+    }
     let result = handler.query(query, cancelled).await.map_err(error)?;
     if !schema::fits(&result, MAX_RESULT_BYTES) {
         return Err(error(result_too_large()));
@@ -197,15 +202,11 @@ fn query(service_id: u64, uri: &str) -> Result<Query, ErrorInfo> {
         ("task-revisions", Some(id)) => Ok(Query::Revision {
             reference: reference(id),
         }),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         ("model-revisions", None) => Ok(Query::ModelRevisions),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         ("mapping-revisions", None) => Ok(Query::MappingRevisions),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         ("model-revisions", Some(id)) => Ok(Query::ModelRevision {
             reference: reference(id),
         }),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
         ("mapping-revisions", Some(id)) => Ok(Query::MappingRevision {
             reference: reference(id),
         }),

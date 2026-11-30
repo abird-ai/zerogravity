@@ -20,11 +20,11 @@ pub use activations::{
 };
 pub(crate) mod collector;
 pub(crate) mod operations;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
 pub(crate) mod preparations;
 #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+pub use preparations::PreparationState;
 pub use preparations::{
-    PreparationFailure, PreparationRef, PreparationSnapshot, PreparationState, PreparationStatus,
+    PreparationFailure, PreparationRef, PreparationSnapshot, PreparationStatus,
 };
 pub(crate) mod tasks;
 pub use operations::{

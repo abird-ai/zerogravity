@@ -542,8 +542,10 @@ Settings observations for named edits, copy, validation and confirmed removal.
 This does not switch host policy. The Rust SDK can explicitly connect to the
 same host and stream, await or start a run on an exact model registration. A
 collected handle can request cancellation and still await the original outcome;
-it exposes no borrowed Runtime. Future-action profile selection, execution
-overrides, artifact transport and fully feature-independent metadata remain open.
+it exposes no borrowed Runtime. A backend-free SDK or MCP reader can inspect a
+rich host's original region, preparation, checkpoint and authoring metadata.
+Host capabilities and grants govern discovery and access, not the reader's build.
+Future-action profile selection, execution overrides and artifact transport remain open.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

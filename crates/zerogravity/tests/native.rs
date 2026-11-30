@@ -190,6 +190,45 @@ async fn discovery_fixed_grants_and_exact_native_query_command_parity() {
             .any(|command| command == "load_model")
     );
 
+    // Knowing a reply shape must not make an unsupported host return an empty
+    // inventory or advertise a new producer. Check the actual pinned transport.
+    use zerogravity::client::adapter::{DefinitionDomain, PreparationKind};
+    for (supported, query) in [
+        (
+            capabilities
+                .definition_domains
+                .contains(&DefinitionDomain::ImportedModel),
+            Query::ModelRevisions,
+        ),
+        (
+            capabilities
+                .preparation_kinds
+                .contains(&PreparationKind::MappingRegion),
+            Query::Regions,
+        ),
+        (capabilities.checkpoint_inspection, Query::Checkpoints {}),
+    ] {
+        if !supported {
+            let expected = adapter.query(query.clone()).unwrap_err();
+            assert_eq!(expected.code.as_ref(), "inspection_not_compiled");
+            assert!(
+                matches!(bounded(connection.query_typed(query)).await, Err(Error::Remote(error)) if error == expected)
+            );
+        }
+    }
+    let public = client.restricted(Grants {
+        observe: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        public
+            .query(Query::Checkpoints {})
+            .unwrap_err()
+            .code
+            .as_ref(),
+        "permission_denied"
+    );
+
     // Exact full-width identities survive both client and raw HTTP projections.
     let missing: OperationId = serde_json::from_value(json!({
         "service":id, "sequence":u64::MAX

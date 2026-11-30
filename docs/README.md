@@ -35,6 +35,13 @@ let outcome = run.result().await; // Original output or error, even after cancel
 `run` also requests cancellation but gives up the result. Dropping `model` does
 not unload it or cancel a separately owned run.
 
+The same backend-free client can inspect a richer host. For example, with
+`observe` and `private_details`, check `client.capabilities().await?.checkpoint_inspection`
+before calling `client.query(Query::Checkpoints {}).await?`. The snapshots describe
+checkpoint identity, position and byte counts; reading them does not open the
+host’s files or grant restore. Authoring revisions, prepared regions and retained
+preparation results follow the same host-owned read path.
+
 | Audience | Start here | Then |
 |---|---|---|
 | **Technical reader, collaborator or reviewer** | [Whitepaper](WHITEPAPER.md) | [References](REFERENCES.md) and [Publication/Review Checklist](PUBLICATION_AND_REVIEW_CHECKLIST.md) |
