@@ -75,6 +75,9 @@ pub(super) struct Scope {
     editor: Option<Snapshot>,
     active_document: Target,
     configuration_revision: u64,
+    cold_revision: u64,
+    cold_ready: bool,
+    cache_page: (bool, bool),
     phase: RuntimePhase,
     listener: Listener,
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
@@ -102,6 +105,18 @@ impl Scope {
         };
         let selection =
             kind.and_then(|kind| app.library.rows(kind).selected().map(|row| row.key.clone()));
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        let (cold_revision, cold_ready, cache_page) = if app.permissions.attached {
+            (
+                app.library.remote_revision(),
+                kind.is_some_and(|kind| app.library.remote_ready(kind)),
+                app.library.remote_page(),
+            )
+        } else {
+            (0, true, (false, false))
+        };
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        let (cold_revision, cold_ready, cache_page) = (0, true, (false, false));
         let document = app.document.snapshot();
         let editor = if view == View::Config {
             app.library.snapshot()
@@ -127,6 +142,9 @@ impl Scope {
             editor,
             active_document: document.target,
             configuration_revision: app.document.configuration_revision(),
+            cold_revision,
+            cold_ready,
+            cache_page,
             phase: app.snapshot.status().phase,
             listener: app.snapshot.listener(),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
@@ -212,8 +230,26 @@ impl Scope {
         let select_row = (!selected).then_some("Select a row");
         match self.view {
             View::Home => {
-                add(C::Run, "Run", "Enter", self.run());
-                add(C::Load, "Load", "l", self.load());
+                add(
+                    C::Run,
+                    if self.permissions.attached && self.owner.is_none() {
+                        "Run configured"
+                    } else {
+                        "Run"
+                    },
+                    "Enter",
+                    self.run(),
+                );
+                add(
+                    C::Load,
+                    if self.permissions.attached {
+                        "Load configured"
+                    } else {
+                        "Load"
+                    },
+                    "l",
+                    self.load(),
+                );
             }
             View::Running => {
                 if self.owner.is_some() {
@@ -421,6 +457,20 @@ impl Scope {
                 add(C::Logs(G::PickComponent), "Component", "f", None);
             }
         }
+        if self.permissions.attached && self.view == View::Models && self.shelf == Shelf::Cached {
+            add(
+                C::Library(L::FirstPage),
+                "First",
+                "[",
+                (!self.cache_page.0).then_some("Already on first page"),
+            );
+            add(
+                C::Library(L::NextPage),
+                "Next",
+                "]",
+                (!self.cache_page.1).then_some("No next observed page"),
+            );
+        }
         if self.has_response && matches!(self.view, View::Home | View::Running) {
             add(
                 C::FollowOutput,
@@ -447,7 +497,28 @@ impl Scope {
         if self.permissions.attached {
             for button in &mut out {
                 let allowed = match button.command {
-                    C::Run => self.permissions.run && self.owner.is_some(),
+                    C::Run => {
+                        self.permissions.run
+                            && (self.owner.is_some()
+                                || self.permissions.load && self.phase == RuntimePhase::Empty)
+                    }
+                    C::Load => self.permissions.load,
+                    C::Library(L::Load(false)) => {
+                        self.view == View::Models && self.permissions.load && self.cold_ready
+                    }
+                    C::Library(L::Run) => {
+                        self.view == View::Models
+                            && self.permissions.load
+                            && self.permissions.run
+                            && self.cold_ready
+                    }
+                    C::Library(L::Inspect) => {
+                        self.view == View::Models && self.permissions.cache[0] && self.cold_ready
+                    }
+                    C::Library(L::Verify) => self.permissions.cache[1] && self.cold_ready,
+                    C::Library(L::Alias) => self.permissions.cache[2] && self.cold_ready,
+                    C::Library(L::Reclaim(_)) => self.permissions.cache[3] && self.cold_ready,
+                    C::Library(L::FirstPage | L::NextPage) => self.shelf == Shelf::Cached,
                     C::Unload => self.permissions.unload,
                     C::Start => self.permissions.start,
                     C::Stop => self.permissions.stop,
@@ -459,7 +530,10 @@ impl Scope {
                 if !allowed {
                     button.disabled = Some("Unavailable through attached TUI");
                 } else if !self.connected
-                    && matches!(button.command, C::Run | C::Unload | C::Start | C::Stop)
+                    && matches!(
+                        button.command,
+                        C::Load | C::Run | C::Unload | C::Start | C::Stop | C::Library(_)
+                    )
                 {
                     button.disabled = Some("Original host observation unavailable");
                 }

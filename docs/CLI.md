@@ -246,7 +246,7 @@ No model is loaded or acquired during startup.
 zerogravity tui --embedded
 zerogravity web --instance workstation --listen 127.0.0.1:0
 zerogravity tui --connect /absolute/private/control.sock
-zerogravity daemon --instance workstation --allow run,manage_models,private_details
+zerogravity daemon --instance workstation --allow run,manage_models,maintain_cache,private_details
 ```
 
 Quitting an attached UI cancels its foreground request and joins its observers;
@@ -257,11 +257,23 @@ explicit foreground daemon when work must outlive the UI. Reopening a UI makes a
 fresh connection; it never replays a lost mutation or reuses a replacement
 Service's stale model, listener or download references.
 
-Attached TUI currently supports Home/Running model observations, exact loaded
-model invocation and unloading, and the supported listener controls in Serve.
-Local configuration, profile, cache/source, device and transfer screens retain
-an explicit unavailable state in this attached consumer. The attached Web UI
-has the broader native management projections described by its controls.
+Attached TUI supports Home/Running model observations, configured loading,
+exact cached-model load/run, loaded-model invocation/unloading and supported
+listener controls in Serve. Models reads the original host cache in pages of
+32 entries; **]** selects the next page and **[** returns to the first page.
+Inspect, verify, alias, removal preview and confirmed removal use the host's
+existing cache operations and grants. Selection retains the exact digest;
+removal rechecks active readers and canonical references. A by-name alias alone
+does not retain a snapshot. Cache observations do not verify payloads or grant
+execution. Devices shows original host facts and is read-only. Use Refresh to
+observe cache changes made by another client process. Terminal cache effects
+observed through Web opened by this TUI refresh their shared view automatically.
+
+Attached loading uses fixed host configuration and cache policy. Per-request
+backend/device choices are unavailable. Discovery, partial transfers, Downloads,
+Profiles and Config remain unavailable in this TUI consumer; the attached Web UI
+retains its broader native management controls. Neither observation nor loading
+implicitly acquires model weights or reads client-local configuration/cache.
 
 For an embedded native UI, press **T** to open the active document's appearance setting, Enter to edit,
 arrow keys to preview, Enter to apply or Esc to cancel. The Web header

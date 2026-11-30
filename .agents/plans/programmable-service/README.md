@@ -30,7 +30,7 @@ Inspected checkout: `/home/pvl/spaces/abird/src/zerogravity`, `main` at `6986470
 | Typed native ControlPlane | `crates/zerogravity/src/control.rs`, ControlPlane/ControlAction/RegisteredModel/ServeBinding | Existing actions and identity guards are the common foundation. A borrowed native action is not a wire ABI. |
 | CLI-private application host | `crates/zerogravity-cli/src/control_host.rs`, Selection/runtime/retire; `control_host/actions.rs` | Shared configuration, management workers and shutdown need a reusable service home. |
 | CLI-private source/resident preparation | `crates/zerogravity-cli/src/resident.rs`, prepare/prepare_routes; `run_cli/source.rs` | Extracting control_host alone would leave SDK policy dependent on CLI internals. |
-| TUI and Web sharing | `crates/zerogravity-cli/src/tui.rs`, `web.rs` and `process_host/ui.rs` | Serialized native attach-or-embed shares endpoint/Service ownership; attached TUI loaded-owner/listener controls and accepted Web controls reuse the same Actions and ControlClient. Broader TUI cold-data/action parity remains open. |
+| TUI and Web sharing | `crates/zerogravity-cli/src/tui.rs`, `web.rs` and `process_host/ui.rs` | Serialized native attach-or-embed shares endpoint/Service ownership; attached TUI loaded-owner/listener, configured/cached load, cache maintenance and read-only device controls reuse the same Actions and ControlClient as Web. Remaining TUI discovery/profile/transfer parity stays open. |
 | Limited browser wire | `crates/zerogravity-cli/src/web/wire.rs`, `web/actions.rs`, `web/http.rs` | Reuse typed service behavior and authentication principles; do not expose private native objects by serializing the browser projection. |
 | Public SDK | `crates/zerogravity/examples/fabric_sdk.rs`; facade runtime and model APIs | Core capabilities exist; ordinary pull/load/run still require substantial caller orchestration. |
 | Cold atomic preparation | `crates/zerogravity-engine/src/runtime.rs`, configure_text_with | Router/plan publish together from Empty. Configured/loading currently refuses; live replacement is new work. |
@@ -107,7 +107,9 @@ control SDK. Both are included by the product `all` feature. `--endpoint PATH`
 or `--instance NAME` selects discovery; new hosts observe by default and `--allow`
 explicitly grants native mutations. The process reserves the existing endpoint
 before constructing Service and holds that original lock through joined cleanup.
-TUI/Web and foreground run attachment in the table remain targets.
+Native TUI/Web now use that same serialized bootstrap and explicit modes. Their
+current attached controls are recorded in the API contract; standalone foreground
+run attachment and borrowed handle parity remain targets.
 
 Auto bootstrap discovers a service by a user/instance-scoped endpoint and identity under the existing XDG namespace. It serializes probe-and-create using an ownership lock. Only verified absence permits embedded fallback. Authentication failure, version mismatch, a busy endpoint or an unresponsive live owner does not cause a hidden second runtime. Explicit isolated instances have distinct names and budgets. Names/caps do not coordinate physical capacity: concurrent ZeroGravity hosts sharing a device require parent-authoritative resource envelopes, or disjoint devices. This cross-process mechanism is new work; until it exists, overlapping independently owned instances must refuse coordinated sharing rather than each count the whole device.
 

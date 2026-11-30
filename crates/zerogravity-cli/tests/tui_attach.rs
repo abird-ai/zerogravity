@@ -33,6 +33,14 @@ const LIMIT: Duration = Duration::from_secs(10);
 ))]
 const INFERENCE: Duration = Duration::from_secs(180);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
+const LOCAL_CACHE: &[u8] = b"invalid client-local cache root; must never be opened\n";
+
+#[cfg(feature = "cache")]
+#[path = "support/tui_cache.rs"]
+mod cache;
+#[cfg(feature = "cache")]
+#[path = "support/cache_fixture.rs"]
+mod cache_fixture;
 
 struct Fixture {
     root: PathBuf,
@@ -73,9 +81,29 @@ impl Fixture {
             1,
             "attached TUI created local profiles"
         );
-        for name in ["data", "cache", "abird"] {
+        for name in ["data", "abird"] {
             assert!(!self.client.join(name).exists(), "local {name} created");
         }
+        let cache = self.client.join("cache");
+        if cache.exists() {
+            assert_eq!(
+                std::fs::read(cache.join("abird/zerogravity/models")).unwrap(),
+                LOCAL_CACHE
+            );
+            assert_eq!(
+                std::fs::read_dir(cache.join("abird/zerogravity"))
+                    .unwrap()
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[cfg(feature = "cache")]
+    fn poison_local_cache(&self) {
+        let cache = self.client.join("cache/abird/zerogravity/models");
+        std::fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        std::fs::write(cache, LOCAL_CACHE).unwrap();
     }
 
     fn driver(&self, service_id: u64, learned: Option<&Path>) -> Driver {
@@ -245,6 +273,7 @@ fn attached_cold_tui_restores_terminal_without_reading_local_policy_or_retiring_
         .await;
         let original = original_snapshot(&endpoint).await;
         let state = client.inspect();
+        let created = client.operations().list(None, 64).unwrap().entries;
         let observed_inode = std::fs::metadata(&fixture.endpoint).map(|metadata| metadata.ino());
         let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
         drop(client);
@@ -263,6 +292,10 @@ fn attached_cold_tui_restores_terminal_without_reading_local_policy_or_retiring_
         };
         assert_eq!(id, service_id);
         assert!(snapshot.runtime.models.is_empty());
+        assert!(
+            created.is_empty(),
+            "denied cold actions created native operations"
+        );
         assert!(!state.unwrap().runtime.status.closed);
         assert_eq!(observed_inode.unwrap(), inode);
         assert!(!fixture.endpoint.exists());
@@ -280,92 +313,138 @@ fn attached_cold_tui_restores_terminal_without_reading_local_policy_or_retiring_
 #[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
 fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_unload() {
     use zerogravity::{
-        models::ModelLoadRequest,
-        runtime::{TextConfig, text::worker::SchedulerSnapshot},
+        client::{ConfigurationTarget, adapter::ManagementContext},
+        runtime::text::worker::SchedulerSnapshot,
+        service::{OperationKind, OperationState, RetainedValue},
     };
 
     const PROMPT: &str = "Continue: 1, 2, 3,";
     fn scheduler(client: &zerogravity::Client) -> SchedulerSnapshot {
         client.runtime().scheduler_snapshot().unwrap().unwrap()
     }
-    let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models/qwen35-0.8b/model.gguf");
+    fn model_policy(
+        adapter: &zerogravity::client::adapter::AdapterClient,
+        digest: &str,
+        registration: u64,
+    ) {
+        let QueryResult::ControlSnapshot(snapshot) =
+            adapter.query(Query::ControlSnapshot {}).unwrap()
+        else {
+            panic!("original loaded snapshot");
+        };
+        assert_eq!(snapshot.runtime.models.len(), 1);
+        assert_eq!(snapshot.runtime.models[0].registration_id, registration);
+        assert_eq!(
+            snapshot.runtime.models[0]
+                .capabilities
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .as_deref(),
+            Some(digest)
+        );
+        let scheduler = snapshot.runtime.scheduler.as_ref().unwrap();
+        assert_eq!(scheduler.context_tokens, 512);
+        assert_eq!(scheduler.output_tokens, 2);
+        assert_eq!(scheduler.active_limit, 1);
+    }
+    let original = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/models/qwen35-0.8b");
     assert!(
-        source.is_file(),
+        original.join("model.gguf").is_file(),
         "existing authorized Qwen 0.8B GGUF required"
     );
+    let fixture = Arc::new(Fixture::new());
+    fixture.poison_local_cache();
+    let (store, memory) = cache_fixture::cache_store(&fixture.root);
+    let digest = cache_fixture::commit_snapshot(
+        &original,
+        &store,
+        &memory,
+        zerogravity::cache::ManifestSource::new("huggingface", "fixture/tui-configured", "v1")
+            .unwrap(),
+        &[],
+        None,
+    );
+    store
+        .set_by_name_alias("tui-approved", &digest, false)
+        .unwrap();
+    drop(store);
+    drop(memory);
+    let cache_root = fixture.root.join("cache/abird/zerogravity/models");
+    let configuration = fixture.root.join("host-policy.yaml");
+    std::fs::write(&configuration,
+        "schema: zerogravity.pipeline.v2\nmodel:\n  - id: configured\n    target: qwen3.5-0.8b\n    source: by-name:tui-approved\nrun:\n  backend: cpu\n  device: [cpu:0]\n  headroom: '0'\n  task: {context: 512, max_tokens: 2}\nserve:\n  workers: 1\n  active_per_worker: 1\n  max_pending_requests: 4\n  host_mib: 8192\n",
+    ).unwrap();
+    let expectation = fixture.root.join("load-expectation.json");
+    let result_file = fixture.root.join("original-result.json");
+    std::fs::write(
+        &expectation,
+        serde_json::to_vec(&serde_json::json!({
+            "scenario": "configured", "prompt": PROMPT, "digest": digest,
+            "result_file": result_file, "cancel_prompt": "Continue the sequence: ".repeat(32),
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let reactor = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
     reactor.block_on(async {
-        let fixture = Arc::new(Fixture::new());
         let service = Service::embedded().await.unwrap();
         let client = service.client();
-        let model = tokio::time::timeout(
-            INFERENCE,
-            client.load(ModelLoadRequest::CpuText {
-                declared: vec![("pty-original".into(), source)],
-                config: TextConfig {
-                    max_context: 512,
-                    max_output: 2,
-                    host_mib: 8192,
-                    ..Default::default()
-                },
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let reference = model.reference();
-        let expected = tokio::time::timeout(INFERENCE, model.run(PROMPT).chat(false).max_tokens(2))
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(
-            !expected.text().trim().is_empty(),
-            "visible original response required"
-        );
-        let before = model.inspect().unwrap().performance;
-        let before_cancelled = scheduler(&client).counters.cancelled;
-        let expectation = fixture.root.join("expected.json");
-        std::fs::write(
-            &expectation,
-            serde_json::to_vec(&serde_json::json!({
-                "alias": reference.alias,
-                "registration": reference.registration_id.to_string(),
-                "prompt": PROMPT,
-                "text": expected.text(),
-                "finish": expected.finish_reason,
-                "output_tokens": expected.usage().completion_tokens,
-                "prompt_tokens": expected.usage().prompt_tokens,
-                "cancel_prompt": "Continue the sequence: ".repeat(32),
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let adapter = client.restricted(Grants {
-            observe: true,
-            run: true,
-            manage_models: true,
-            private_details: true,
-            ..Default::default()
-        });
+        let adapter = client
+            .restricted(Grants {
+                observe: true,
+                maintain_cache: true,
+                run: true,
+                manage_models: true,
+                private_details: true,
+                ..Default::default()
+            })
+            .with_management(ManagementContext {
+                configuration: Some(ConfigurationTarget::new(configuration, false).unwrap()),
+                cache_root: Some(cache_root),
+            });
         let service_id = adapter.service_id();
         let endpoint = Endpoint::new(fixture.endpoint.clone()).unwrap();
-        let host = Server::from_adapter(adapter)
+        let host = Server::from_adapter(adapter.clone())
             .serve(endpoint.clone())
             .await
             .unwrap();
         let test_fixture = Arc::clone(&fixture);
         let test_client = client.clone();
-        let test_reference = reference.clone();
+        let handle = tokio::runtime::Handle::current();
         let exercise = tokio::task::spawn_blocking(move || {
             let mut driver = test_fixture.driver(service_id, Some(&expectation));
+            // The TUI creates the first owner through original configured loading.
+            driver.step("configured_loaded", INFERENCE);
+            let model = test_client.resolve("configured").unwrap();
+            let reference = model.reference();
+            model_policy(&adapter, &digest, reference.registration_id);
+            let expected = handle.block_on(async {
+                tokio::time::timeout(INFERENCE, model.run(PROMPT).chat(false).max_tokens(2))
+                    .await
+                    .unwrap()
+                    .unwrap()
+            });
+            assert!(!expected.text().trim().is_empty());
+            let before = model.inspect().unwrap().performance;
+            let before_cancelled = scheduler(&test_client).counters.cancelled;
+            let write_result = |reference: &zerogravity::client::ModelReference| {
+                std::fs::write(&result_file, serde_json::to_vec(&serde_json::json!({
+                    "alias": reference.alias, "registration": reference.registration_id.to_string(),
+                    "text": expected.text(), "finish": expected.finish_reason,
+                    "output_tokens": expected.usage().completion_tokens,
+                    "prompt_tokens": expected.usage().prompt_tokens,
+                })).unwrap()).unwrap();
+            };
+            write_result(&reference);
+            driver.proceed();
+
             driver.step("completed", INFERENCE);
-            let model = test_client.model(test_reference.clone()).unwrap();
             let observed = model.inspect().unwrap();
-            assert_eq!(observed.registration_id, test_reference.registration_id);
+            assert_eq!(observed.registration_id, reference.registration_id);
             assert_eq!(
                 observed.performance.completed_requests,
                 before.completed_requests + 1
@@ -374,9 +453,8 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                 observed.performance.output_tokens,
                 before.output_tokens + expected.usage().completion_tokens as u64
             );
-            let last = observed.performance.last_completed.unwrap();
             assert_eq!(
-                last.output_tokens,
+                observed.performance.last_completed.unwrap().output_tokens,
                 expected.usage().completion_tokens as u64
             );
             assert_eq!(scheduler(&test_client).counters.active, 0);
@@ -384,19 +462,15 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
 
             driver.step("cancel_submitted", LIMIT);
             let deadline = Instant::now() + INFERENCE;
-            loop {
-                if model.inspect().unwrap().admitted_requests != 0
-                    && scheduler(&test_client).counters.active != 0
-                {
-                    break;
-                }
+            while model.inspect().unwrap().admitted_requests == 0
+                || scheduler(&test_client).counters.active == 0
+            {
                 assert!(
                     Instant::now() < deadline,
                     "original foreground run was never admitted"
                 );
                 thread::sleep(Duration::from_millis(5));
             }
-            // Only an observed admitted original request permits the quit action.
             driver.proceed();
             driver.step("cancel_restored", INFERENCE);
             let deadline = Instant::now() + INFERENCE;
@@ -410,7 +484,7 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "original quit cancellation did not retire: {observed:?}"
+                    "quit cancellation did not retire: {observed:?}"
                 );
                 thread::sleep(Duration::from_millis(10));
             }
@@ -419,25 +493,83 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
                 before.completed_requests + 1
             );
             assert!(!test_client.inspect().unwrap().runtime.status.closed);
-            test_fixture.local_untouched();
             driver.proceed();
 
             driver.step("unloaded", INFERENCE);
-            assert!(test_client.model(test_reference).is_err());
+            assert!(test_client.model(reference.clone()).is_err());
             assert_eq!(
                 test_client.inspect().unwrap().runtime.status.loaded_models,
                 0
+            );
+            driver.proceed();
+
+            // The second owner is selected only from the exact observed cache digest.
+            driver.step("cached_completed", INFERENCE);
+            let operations = test_client.operations().list(None, 64).unwrap().entries;
+            let loads = operations
+                .iter()
+                .filter(|operation| operation.kind == OperationKind::Load)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                loads.len(),
+                2,
+                "loading replayed or bypassed the original worker"
+            );
+            let original = loads
+                .into_iter()
+                .max_by_key(|operation| operation.id.sequence())
+                .unwrap();
+            let OperationState::Completed(outcome) = &original.state else {
+                panic!("original cached load terminal");
+            };
+            let Ok(RetainedValue::Models(models)) = outcome.as_ref() else {
+                panic!("original cached load references");
+            };
+            assert_eq!(models.len(), 1);
+            let cached = models[0].clone();
+            assert_ne!(cached.registration_id, reference.registration_id);
+            model_policy(&adapter, &digest, cached.registration_id);
+            let observed = test_client
+                .model(cached.clone())
+                .unwrap()
+                .inspect()
+                .unwrap();
+            assert_eq!(observed.performance.completed_requests, 1);
+            assert_eq!(
+                observed.performance.output_tokens,
+                expected.usage().completion_tokens as u64
+            );
+            assert_eq!(scheduler(&test_client).counters.active, 0);
+            write_result(&cached);
+            driver.proceed();
+
+            driver.step("cached_unloaded", INFERENCE);
+            assert!(test_client.model(cached).is_err());
+            assert_eq!(
+                test_client.inspect().unwrap().runtime.status.loaded_models,
+                0
+            );
+            assert_eq!(
+                test_client
+                    .operations()
+                    .list(None, 64)
+                    .unwrap()
+                    .entries
+                    .iter()
+                    .filter(|operation| operation.kind == OperationKind::Unload)
+                    .count(),
+                2
             );
             assert!(!test_client.inspect().unwrap().runtime.status.closed);
             test_fixture.local_untouched();
             driver.proceed();
             driver.step("learned_restored", LIMIT);
             driver.finish();
+            reference.service_id()
         })
         .await;
         let original = original_snapshot(&endpoint).await;
         let host_cleanup = tokio::time::timeout(LIMIT, host.shutdown()).await;
-        drop(model);
         drop(client);
         let service_cleanup = tokio::time::timeout(INFERENCE, service.shutdown()).await;
         assert!(host_cleanup.unwrap().is_ok(), "native host cleanup failed");
@@ -447,12 +579,12 @@ fn learned_attached_tui_preserves_original_output_quit_cancellation_and_exact_un
         );
         assert!(
             exercise.is_ok(),
-            "PTY exercise failed; see the driver diagnostics above"
+            "PTY learned exercise failed; see driver diagnostics above"
         );
         let (id, QueryResult::ControlSnapshot(snapshot)) = original.unwrap() else {
             panic!("original control snapshot");
         };
-        assert_eq!(id, reference.service_id());
+        assert_eq!(id, exercise.unwrap());
         assert!(snapshot.runtime.models.is_empty());
         assert!(!fixture.endpoint.exists());
         fixture.local_untouched();

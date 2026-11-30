@@ -522,10 +522,19 @@ only verified absence permits embedding. Explicit embedded/connect modes and fix
 host policy remain. Attached TUI Home/Running/Serve reuse original portable facts,
 exact loaded-model/listener references and the existing Actions/ControlClient.
 A bounded observation worker keeps terminal input responsive and joins on exit.
-Cold TUI inventories/settings/transfers remain explicitly unavailable; accepted
-Web consumers remain their implementation reference.
+Attached Models now uses bounded original cache pages, exact digest controls and
+configured/cached load through the same native operations as Web. Devices projects
+original read-only observations. A cancellable joined cold reader preserves page
+intent and clears stale rows on failure; cache mutation results retain native
+reader/reference refusals and independent Service ownership. Attached policy,
+execution overrides, discovery, partial/profile and transfer controls remain
+unavailable unless their own consumer has landed.
 
-Next: broader attached TUI cold-data/action parity.
+Next: attached TUI Discover from fixed-host source/catalog inventory through
+explicit bounded browsing to pinned repository-file metadata, reusing accepted
+Web/native owners. Redacted local entries stay observation-only; source/page intent
+and original Service identity guard late results. Source editing, payload
+acquisition and remaining profile/transfer controls retain separate consumers.
 Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

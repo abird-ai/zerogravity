@@ -296,7 +296,12 @@ def step(value, wait=True):
 
 def running(terminal, registration):
     terminal.send(b"\x1b2", b"1 registered model owners")
-    terminal.until(b"Registration " + registration + " · ready".encode())
+    selected = b"Registration " + registration + " · ready".encode()
+    if "Response↔" in terminal.screen.text():
+        # Running retains its last response tab; F3 exposes selected-owner facts.
+        terminal.send(b"\x1bOR", selected)
+    else:
+        terminal.until(selected)
 
 
 def prompt(terminal, value):
@@ -317,10 +322,24 @@ if stalled:
         terminal.finish(seconds=2)
         assert time.monotonic() - started < 3, "stalled native observation delayed TUI shutdown"
     step("stalled_restored", wait=False)
+elif learned is not None and learned.get("scenario") == "cache_stalled":
+    from tui_cache import stalled as exercise_stalled
+    exercise_stalled(Terminal, step, learned)
+elif learned is not None and learned.get("scenario") == "cache":
+    from tui_cache import exercise
+    exercise(Terminal, step, learned)
 elif learned is None:
     with Terminal("--connect") as terminal:
         terminal.started()
         terminal.send(b"\x1b2", b"0 registered model owners")
+        terminal.send(b"\x1b1", f"Attached Service {service_id}".encode())
+        terminal.send(b"\x1b4", b"Unavailable in attached TUI")
+        terminal.until(b"This view uses only the original host cache")
+        terminal.send(b"i", b"attached TUI")
+        terminal.send(b"l", b"attached TUI")
+        terminal.send(b"p", b"attached TUI")
+        terminal.send(b"\x1b6", b"Original host observations")
+        terminal.send(b"e", b"attached TUI")
         terminal.send(b"\x1b1", f"Attached Service {service_id}".encode())
         os.write(terminal.master, b"\x11")
         terminal.finish()
@@ -331,45 +350,5 @@ elif learned is None:
         terminal.finish()
     step("cold_restored")
 else:
-    registration = learned["registration"].encode()
-    with Terminal("--connect") as terminal:
-        terminal.started()
-        terminal.until(("Quick run with " + learned["alias"]).encode())
-        terminal.until(b"registration " + registration)
-        running(terminal, registration)
-        prompt(terminal, learned["prompt"])
-        # A single original terminal message distinguishes this run from prior counters.
-        completed = (f'{learned["output_tokens"]} output tokens · '
-                     f'{learned["prompt_tokens"]} prompt tokens · {learned["finish"]}')
-        terminal.until(completed.encode(), 180)
-        # The original two-token response is short enough for the actual response pane.
-        # Force a complete repaint before matching it rather than joining stale cells.
-        terminal.pending.clear()
-        revision = terminal.revision
-        terminal.resize(149 if terminal.width == 150 else 150)
-        os.kill(terminal.proc.pid, signal.SIGWINCH)
-        terminal.until(learned["text"].strip().encode(), after=revision)
-        assert "Response" in terminal.screen.text()
-        step("completed")
-
-        prompt(terminal, learned["cancel_prompt"])
-        step("cancel_submitted")
-        # Rust permits quit only after the original scheduler admits this exact run.
-        terminal.send(b"\x11", b"Detach this TUI?")
-        os.write(terminal.master, b"y")
-        terminal.finish(seconds=180)
-    step("cancel_restored")
-
-    # A fresh observer sees the original registration after the first TUI quits.
-    with Terminal("--connect") as terminal:
-        terminal.started()
-        terminal.until(("Quick run with " + learned["alias"]).encode())
-        running(terminal, registration)
-        terminal.send(b"u", b"Retire " + learned["alias"].encode())
-        terminal.until(b"registration " + registration)
-        terminal.send(b"y", b"Registration " + registration + b" retired", 180)
-        step("unloaded")
-        terminal.until(b"0 registered model owners")
-        os.write(terminal.master, b"\x11")
-        terminal.finish()
-    step("learned_restored", wait=False)
+    from tui_loaded import exercise
+    exercise(Terminal, step, learned, running, prompt)

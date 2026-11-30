@@ -1894,7 +1894,7 @@ Next: broader TUI attachment and serialized UI attach-or-embed. Future-action
 profiles, foreground handles, unlike-feature metadata and artifact transport
 retain their existing consumers and owners.
 
-### `feat(cli): attach TUI and serialize UI ownership` — 30 Nov
+### `04afb525` — attach TUI and serialize UI ownership — 30 Nov
 
 - [x] Share original process bootstrap across native TUI/Web/daemon/MCP. Preserve
   checked absence, endpoint reservation before Service creation and joined lock
@@ -1967,6 +1967,77 @@ helpers; changed UI/process code is strict-Clippy clean.
 Next: broader attached TUI cold-data/action parity through accepted Web/native
 owners. Profile selection, execution overrides, borrowed/collected handles,
 unlike-feature metadata and artifact transport retain their separate consumers.
+
+### feat(tui): manage attached models and cache — 30 Nov
+
+- [x] Project bounded original CacheInventory pages (32 entries; exact Next/First
+  cursors) and read-only DeviceInventory through existing TUI rows and one
+  cancellable joined cold reader. Preserve host byte/route/refusal facts without
+  client-local configuration/cache/device discovery; failed or superseded reads
+  cannot leave actionable stale rows.
+- [x] Reuse native configured/cached load and load-and-run with fixed host policy,
+  original output authority and exact returned model registration. No override,
+  implicit acquisition, replacement Service adoption or automatic replay.
+- [x] Reuse inspect/verify/alias/removal preview and confirmed reclaim through
+  original Actions, grants, native operations and reader/reference checks. Forms
+  retain exact digest/revision intent; failed native results remain visibly failed.
+  Typed terminal effects through shared TUI/Web Actions invalidate cold views;
+  token activity does not scan inventories. Other processes require Refresh.
+- [x] Pass strict minimal/cache/composed native UI feature checks. Minimal PTY:
+  2/0 (0.58s); cache PTY: 4/0 (5.22s); composed binary: 81/0/3 explicit ignores
+  (0.47s); composed PTY: 4/0/1 explicit ignore (5.29s). Cache binary unit tests:
+  53/0. The controlled tiny-byte cache is not real-model inference evidence.
+  Verify exact 32+2 paging, private-path/grant refusal, inspect/verify outcomes,
+  busy-reader refusal, durable removal, canonical-reference refusal, original
+  alias survival across observer exit/reconnect without cancellation/replay,
+  stale-row rejection on failed observation, device facts and terminal restore.
+  Withheld original snapshot/cache queries cancel and join within three seconds.
+- [x] Pass the existing authorized Qwen 0.8B CPU lifecycle alone: 1/0 (182.43s;
+  182.766s invocation), `learned-final.log`. Actual TUI configured load and exact
+  observed cache-digest load-and-run return distinct original registrations with
+  the same authenticated source and fixed CPU/context/output policy. Text, full
+  usage and finish match the original ModelHandle. Quit cancels an admitted run;
+  no request survives or becomes a fabricated completion. Two original Load
+  operations and two exact Unload operations, foreign Service survival and joined
+  host/Service/terminal cleanup pass. No model download or new weight input.
+- [x] Pass and independently inspect the final complete isolated scripts/check.sh
+  gate: 3,123 Rust executions / zero failures / 127 explicit ignores across 382
+  suites, 520.619s. Keep 1,303 filtered cases separate. Strict feature checks,
+  release TUI/Web/operational flows, terminal/stream/host joined cleanup, offline
+  installer integrity/idempotency, shell/Nix and qualification-script checks pass.
+  Final log: `tmp/ps-m2-tui-models-20261130/gate-final-verified.log`. No final
+  scope is failed or interrupted; prior failed scopes remain recorded below.
+
+Focused logs: `tmp/ps-m2-tui-models-20261130/`. Initial compile attempts found a
+minimal-feature accessor gate, collapsible conditionals and a test-only Active
+initializer missing the new invalidation flag; corrected before execution.
+Initial PTY helpers expected unavailable/alias labels that differed from actual
+rendered titles. A later fixture incorrectly treated a human by-name alias as a
+canonical reclamation reference; original durable removal was correct. The test
+now publishes a real canonical reference for the same exact snapshot through the
+existing cache transaction and retains the independent accepted-alias proof.
+`cache-resume-verified.log` passes the controlled scopes above, then records the
+learned case 0/1 (194.38s): both loads, original output, admitted quit cancellation
+and first exact unload passed; the final unload helper expected owner facts while
+Running retained its response pane. The helper now uses advertised F3 before the
+unchanged exact-registration assertion. Host/Service cleanup passed in each failed
+PTY scope; these failures remain separate from the successful final rerun.
+
+The first assembled gate stopped at nonnative CPU-product Clippy: the newly
+native-only Library::unavailable constructor lacked its consumer cfg. Its 209
+completed Rust suites passed 1,887/0/77 (1,296 filtered); later stages did not run.
+`gate-final.log` records EXIT101/215.614s. A precise native/Linux cfg preserves
+the native behavior; affected portable all-target Clippy now passes in
+`portable-final.log` (11.214s). The complete corrected gate above passes the
+assembled source.
+
+Next: attached TUI Discover from fixed-host source/catalog inventory through
+explicit bounded browsing to pinned repository-file metadata. Preserve redacted
+local rows as observation-only and guard late results by original Service and
+source/page intent. Source editing, partial/profile and explicit acquisition/
+download controls remain separate. Devices stays read-only. Future-action profile
+selection, execution overrides, borrowed/collected handles, unlike-feature
+metadata and artifact transport retain their separate consumers.
 
 ## Uncommitted
 
@@ -2240,9 +2311,11 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   loaded-model/listener actions. Reuse Actions/ControlClient and foreground receipts;
   restore the terminal before joined observer cleanup, with no local config reads,
   replacement-Service adoption or automatic mutation replay.
-- [ ] Extend attached TUI cold data/actions using the accepted explicit Web
-  consumers: configured/cached load, inventory/device/source/discovery/repository/
-  partial/profile/acquisition/download controls. Keep absent views unavailable.
+- [x] Add bounded attached TUI Models/Devices observations, configured/cached
+  load and original cache maintenance through the accepted Web/native owners.
+- [ ] Extend remaining attached TUI source/discovery/repository, partial/profile,
+  acquisition/download controls through their accepted Web/native consumers.
+  Keep absent views unavailable; future-action profile selection stays separate.
 - [ ] Add explicit upload/import when an actual client-local data consumer needs
   that boundary.
 - [ ] Extend M1/M2 equivalence to foreground handles and unlike-feature metadata;

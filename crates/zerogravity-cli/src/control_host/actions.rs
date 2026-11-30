@@ -38,6 +38,8 @@ struct Active {
     origin: Origin,
     title: &'static str,
     generates: bool,
+    #[cfg(feature = "tui")]
+    invalidates_cold: bool,
     #[cfg(feature = "web")]
     settings: bool,
     cancel: work::Cancellation,
@@ -104,6 +106,8 @@ struct Slot {
     next: u64,
     closed: bool,
     revision: u64,
+    #[cfg(feature = "tui")]
+    cold_revision: u64,
     active: Option<Active>,
     logs: Arc<Mutex<Ring>>,
     finished: Option<JoinHandle<()>>,
@@ -184,6 +188,10 @@ impl Slot {
         if job.id != id {
             self.active = Some(job);
             return;
+        }
+        #[cfg(feature = "tui")]
+        if job.invalidates_cold {
+            self.cold_revision = self.cold_revision.wrapping_add(1);
         }
         let task = job.task();
         self.record_terminal(&task, &result);
@@ -354,6 +362,18 @@ impl Actions {
         let title = request.title();
 
         let generates = request.generates();
+        #[cfg(feature = "tui")]
+        let invalidates_cold = match &request {
+            Request::Load { .. }
+            | Request::Unload(_)
+            | Request::Alias { .. }
+            | Request::Reclaim { apply: true, .. } => true,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Request::Acquire { .. } => true,
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            Request::Pull(_) => true,
+            _ => false,
+        };
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
         #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
@@ -489,6 +509,8 @@ impl Actions {
             origin,
             title,
             generates,
+            #[cfg(feature = "tui")]
+            invalidates_cold,
             #[cfg(feature = "web")]
             settings,
             cancel,
@@ -506,6 +528,12 @@ impl Actions {
     pub fn active(&self) -> Option<ActionSummary> {
         let slot = &*self.lock();
         slot.active.as_ref().map(Active::summary)
+    }
+
+    /// Terminal effects through this shared action owner; independent of tokens.
+    #[cfg(feature = "tui")]
+    pub fn cold_revision(&self) -> u64 {
+        self.lock().cold_revision
     }
 
     /// Progress is sampled separately from the stable action identity.
@@ -692,6 +720,7 @@ mod tests {
             origin: Origin::Native,
             title: "Run",
             generates: false,
+            invalidates_cold: false,
             settings: false,
             cancel: cancellation.clone(),
             response: Arc::new(Mutex::new(Response::default())),
@@ -730,6 +759,7 @@ mod tests {
         let client = service.client();
         let selection = Selection::new(Document::test_default());
         let actions = Actions::new(&client);
+        assert_eq!(actions.cold_revision(), 0);
         let id = actions
             .start(
                 &selection,
@@ -746,6 +776,7 @@ mod tests {
             assert!(std::time::Instant::now() < deadline);
             thread::yield_now();
         }
+        assert_eq!(actions.cold_revision(), 1);
         assert!(actions.web_result(id).is_none());
         assert!(actions.cancel(id, Some(Origin::Web)).is_err());
         let (_, result) = actions.poll_native(id, 0);
@@ -766,6 +797,7 @@ mod tests {
             thread::yield_now();
         }
         assert_eq!(actions.web_result(next).unwrap().state, "failed");
+        assert_eq!(actions.cold_revision(), 2);
         actions.shutdown().unwrap();
         service.shutdown_blocking().unwrap();
     }

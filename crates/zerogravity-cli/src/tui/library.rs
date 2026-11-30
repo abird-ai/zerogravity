@@ -1,5 +1,7 @@
 //! Presentation-only model/device rows and a single coalesced read worker.
 //! Selection is an exact observed identity, not a cache lease or admission.
+#[cfg(all(feature = "native", target_os = "linux"))]
+mod attached;
 use super::{
     format,
     settings::{self, Observed, Snapshot, Target},
@@ -155,6 +157,10 @@ struct Models {
     warning: Option<String>,
 }
 enum Observation {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Attached(attached::Read),
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    Cancelled,
     Models(Models),
     Devices(Vec<Row>),
     Profiles(Vec<Row>),
@@ -165,6 +171,10 @@ struct Reader {
     kind: Kind,
     target: Target,
     thread: Option<JoinHandle<Result<Observation>>>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    key: Option<attached::ReadKey>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Reader {
     fn start(runtime: &Runtime, kind: Kind, target: Target) -> Result<Self> {
@@ -185,23 +195,37 @@ impl Reader {
             kind,
             target,
             thread: Some(worker),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            key: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            cancel: None,
         })
+    }
+    fn cancel(&self) {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        }
     }
     fn finished(&self) -> bool {
         self.thread
             .as_ref()
             .is_some_and(|thread| thread.is_finished())
     }
-    fn join(&mut self) -> Result<Observation> {
+    fn joined(&mut self) -> Result<Result<Observation>> {
         self.thread
             .take()
             .expect("owned reader")
             .join()
-            .map_err(|_| Error::State("inventory worker panicked".into()))?
+            .map_err(|_| Error::State("inventory worker panicked".into()))
+    }
+    fn join(&mut self) -> Result<Observation> {
+        self.joined()?
     }
 }
 impl Drop for Reader {
     fn drop(&mut self) {
+        self.cancel();
         if self.thread.is_some() {
             let _ = self.join();
         }
@@ -239,6 +263,8 @@ pub(super) struct Library {
     pub detail: Option<(Key, String)>,
     reader: Option<Reader>,
     pending: Option<Kind>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    remote: Option<attached::State>,
 }
 
 impl Library {
@@ -251,6 +277,7 @@ impl Library {
             .unwrap_or_else(zerogravity::discovery::defaults);
         Self::with_sources(editor, sources)
     }
+    #[cfg(all(feature = "native", target_os = "linux"))]
     pub fn unavailable(editor: Target) -> Self {
         let mut library = Self::with_sources(editor, Vec::new());
         let notice = "Unavailable in attached TUI; host inventory and documents stay with the original Service";
@@ -293,6 +320,8 @@ impl Library {
             detail: None,
             reader: None,
             pending: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            remote: None,
         }
     }
 }
@@ -474,6 +503,22 @@ impl Library {
 
     /// Only a structural route refusal, never a cached capacity grant.
     pub fn source_refusal(&self, digest: &str) -> Option<&'static str> {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(remote) = &self.remote {
+            if !remote.models_ready
+                || !self
+                    .cached
+                    .visible()
+                    .any(|row| row.key == Key::Snapshot(digest.into()))
+            {
+                return Some("Observe the exact host cache page first");
+            }
+            return remote
+                .refused
+                .iter()
+                .any(|value| value == digest)
+                .then_some("Original host reports this route unavailable");
+        }
         #[cfg(all(feature = "cache", target_os = "linux"))]
         {
             self.source(digest).and_then(|model| {
@@ -603,11 +648,36 @@ impl Library {
         }
     }
     pub fn poll(&mut self, runtime: &Runtime) -> bool {
+        if !self.finish_reader() {
+            return false;
+        }
+        if let Some(kind) = self.pending.take() {
+            self.request(runtime, kind);
+        }
+        true
+    }
+    fn finish_reader(&mut self) -> bool {
         if !self.reader.as_ref().is_some_and(Reader::finished) {
             return false;
         }
         let mut reader = self.reader.take().expect("finished observation");
-        match reader.join() {
+        let result = reader.join();
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(key) = &reader.key
+            && !self
+                .remote
+                .as_ref()
+                .is_some_and(|remote| remote.matches(key))
+        {
+            return true;
+        }
+        match result {
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Ok(Observation::Attached(result)) => self.publish_attached(result),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Ok(Observation::Cancelled) => {}
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Err(_) if reader.key.is_some() => self.fail_attached(reader.kind),
             Ok(Observation::Models(models)) => {
                 self.execution_choices = if models.execution_choices.is_empty() {
                     execution::choices(&[])
@@ -642,15 +712,18 @@ impl Library {
             }
             Err(_) => {}
         }
-        if let Some(kind) = self.pending.take() {
-            self.request(runtime, kind);
-        }
         true
     }
     pub fn join(&mut self) -> Result<()> {
         self.pending = None;
         if let Some(mut reader) = self.reader.take() {
-            reader.join().map(|_| ())
+            reader.cancel();
+            let observation = reader.joined()?;
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if reader.key.is_some() {
+                return Ok(());
+            }
+            observation.map(|_| ())
         } else {
             Ok(())
         }

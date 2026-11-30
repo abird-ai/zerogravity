@@ -36,6 +36,13 @@ impl Host {
             Self::Attached(control) => Observer::new(control.clone()).map(Some),
         }
     }
+    pub fn library(&self, target: crate::control_host::Target) -> super::library::Library {
+        match self {
+            Self::Embedded(_) => super::library::Library::new(target),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Self::Attached(control) => super::library::Library::attached(target, control.clone()),
+        }
+    }
     pub fn actions(&self) -> Actions {
         match self {
             Self::Embedded(client) => Actions::new(client),
@@ -55,6 +62,14 @@ impl Host {
                     unload: grants.manage_models,
                     start: control.listener_command_available("start_listener"),
                     stop: control.listener_command_available("stop_listener"),
+                    load: control.configured_load_available(),
+                    cache: [
+                        "inspect_cache",
+                        "verify_cache",
+                        "alias_cache",
+                        "reclaim_cache",
+                    ]
+                    .map(|command| control.cache_command_available(command)),
                 }
             }
         }
@@ -67,6 +82,17 @@ impl Host {
         match request {
             Request::Invoke { .. } => permissions.run,
             Request::Unload(_) => permissions.unload,
+            Request::Load {
+                prompt, execution, ..
+            } => {
+                permissions.load
+                    && *execution == crate::control_host::execution::Execution::default()
+                    && (prompt.is_none() || permissions.run)
+            }
+            Request::Inspect(_) => permissions.cache[0],
+            Request::Verify(_) => permissions.cache[1],
+            Request::Alias { .. } => permissions.cache[2],
+            Request::Reclaim { .. } => permissions.cache[3],
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::StartListener { .. } => permissions.start,
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -90,6 +116,8 @@ pub(super) struct Permissions {
     pub unload: bool,
     pub start: bool,
     pub stop: bool,
+    pub load: bool,
+    pub cache: [bool; 4],
 }
 impl Default for Permissions {
     fn default() -> Self {
@@ -99,6 +127,8 @@ impl Default for Permissions {
             unload: true,
             start: true,
             stop: true,
+            load: true,
+            cache: [true; 4],
         }
     }
 }

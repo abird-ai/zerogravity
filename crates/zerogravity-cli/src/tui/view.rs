@@ -253,6 +253,8 @@ pub(super) struct Navigation {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LibraryAction {
+    NextPage,
+    FirstPage,
     Cycle,
     SelectShelf(Shelf),
     Move(i8),
@@ -1324,6 +1326,12 @@ impl Navigation {
             Char('f') if !self.rail() && self.view == View::Models => {
                 Action::Library(LibraryAction::SearchSource)
             }
+            Char(']') if !self.rail() && self.view == View::Models => {
+                Action::Library(LibraryAction::NextPage)
+            }
+            Char('[') if !self.rail() && self.view == View::Models => {
+                Action::Library(LibraryAction::FirstPage)
+            }
             Char('m') if !self.rail() && self.view == View::Models => {
                 Action::Library(LibraryAction::Cycle)
             }
@@ -1735,7 +1743,14 @@ fn attached_content(app: &App, theme: Theme) -> Content {
                     "Quick run with {} · registration {}",
                     owner.alias, owner.registration
                 ),
-                None => "Choose a ready registration on the original host.".into(),
+                None => {
+                    if app.permissions.load {
+                        "Load configured routes (l), or prompt for configured load-and-run (Enter)."
+                            .into()
+                    } else {
+                        "Choose a ready registration on the original host.".into()
+                    }
+                }
             }));
             rows.push(
                 text("Execution and configuration follow the original host policy.")
@@ -2865,6 +2880,17 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             let header = match &form.kind {
                 FormKind::ConfigValue { key, .. } => format!("{key} · {hint}"),
                 FormKind::Prompt {
+                    target: RunTarget::Source { source, .. },
+                    ..
+                } if app.permissions.attached => format!(
+                    "{} · fixed host policy · {mode}\n{hint}",
+                    if source.is_empty() {
+                        "Configured host routes".into()
+                    } else {
+                        source.clone()
+                    }
+                ),
+                FormKind::Prompt {
                     target: RunTarget::Source { execution, .. },
                     ..
                 } => format!(
@@ -3121,7 +3147,7 @@ fn item_line(
     }
 }
 fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, theme: Theme) {
-    if app.permissions.attached {
+    if app.permissions.attached && !app.library_available(kind) {
         let title = match kind {
             Kind::Models => "Models",
             Kind::Devices => "Devices",
@@ -3136,7 +3162,11 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
                 text("Host inventory and documents are not observed by this screen."),
                 text("Use the attached Web or the original host controls."),
                 Line::default(),
-                text("No local configuration or cache is used."),
+                text(if kind == Kind::Models {
+                    "This view uses only the original host cache; m cycles shelves."
+                } else {
+                    "No local configuration or cache is used."
+                }),
             ])
             .wrap(Wrap { trim: false }),
             inner,
@@ -3146,7 +3176,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     }
     let title = match kind {
         Kind::Models if area.width < 30 => format!(" Models · {:?} ", app.library.shelf),
+        Kind::Models if app.permissions.attached => " Models · Host cache ".into(),
         Kind::Models => " Models ".into(),
+        Kind::Devices if app.permissions.attached => " Devices · Original host ".into(),
         Kind::Devices => " Devices ".into(),
         Kind::Profiles => " Profiles ".into(),
         Kind::Config => format!(
@@ -3166,6 +3198,10 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     let query = collection.query();
     let count = collection.visible().len();
     let mut status = match kind {
+        _ if app.permissions.attached && !app.library_ready(kind) => {
+            "Host inventory not observed".into()
+        }
+        Kind::Models if app.permissions.attached => format!("{count} cached snapshots"),
         Kind::Models => format!("{count} models"),
         Kind::Config if app.library.raw => "Raw YAML".into(),
         Kind::Config
@@ -3185,8 +3221,13 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     } else if kind == Kind::Models && app.document.snapshot().offline {
         status.push_str(" · Offline");
     }
+    let paged = app.permissions.attached && kind == Kind::Models;
     let [head, body] = Layout::vertical([
-        Constraint::Length(u16::from(inner.height >= 4)),
+        Constraint::Length(if paged && inner.height >= 5 {
+            2
+        } else {
+            u16::from(inner.height >= 4)
+        }),
         Constraint::Min(1),
     ])
     .areas(inner);
@@ -3223,6 +3264,51 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             Target::Shelf(app.library.shelf.next()),
         );
         x += width + 1;
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    if paged && head.height > 1 {
+        let scope = std::rc::Rc::new(Scope::capture(app));
+        let buttons = scope.buttons();
+        let mut page_x = head.x;
+        for (command, title) in [
+            (
+                super::controls::Command::Library(LibraryAction::FirstPage),
+                " First [ ",
+            ),
+            (
+                super::controls::Command::Library(LibraryAction::NextPage),
+                " Next ] ",
+            ),
+        ] {
+            let enabled = buttons
+                .iter()
+                .any(|button| button.command == command && button.disabled.is_none());
+            let width = (title.len() as u16).min(head.right().saturating_sub(page_x));
+            button(
+                frame,
+                &mut app.navigation.hits,
+                Rect::new(page_x, head.y + 1, width, 1),
+                title,
+                if enabled {
+                    theme.accent()
+                } else {
+                    theme.muted()
+                },
+                enabled.then(|| Target::Command(Bound::new(command, &scope))),
+            );
+            page_x += width;
+        }
+        if page_x < head.right() {
+            frame.render_widget(
+                Paragraph::new(text(if app.library_ready(kind) {
+                    format!("{count} cached snapshots · fresh host page")
+                } else {
+                    "Awaiting host page".into()
+                }))
+                .style(theme.muted()),
+                Rect::new(page_x, head.y + 1, head.right() - page_x, 1),
+            );
+        }
     }
     if x < head.right() {
         frame.render_widget(
@@ -3270,7 +3356,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     }
     if lines.is_empty() {
         lines.push(
-            text(if !query.is_empty() {
+            text(if app.permissions.attached && !app.library_ready(kind) {
+                "Host inventory not observed"
+            } else if !query.is_empty() {
                 "No matches"
             } else {
                 match (kind, app.library.shelf) {
@@ -3364,6 +3452,7 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     } else if let Some(row) = collection.selected() {
         details.push(label(&row.title, theme));
         if kind == Kind::Models
+            && !app.permissions.attached
             && let Key::Snapshot(digest) = &row.key
         {
             execution_link = Some(details.clone());
@@ -3964,6 +4053,8 @@ mod tests {
                 unload: true,
                 start: true,
                 stop: true,
+                load: false,
+                cache: [false; 4],
             },
             observer: None,
             logs: super::super::logs::Logs::default(),
@@ -3977,6 +4068,9 @@ mod tests {
             ),
             actions: crate::control_host::Actions::default(),
             job: None,
+            cold_revision: 0,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            cache_intent: None,
             active: None,
             selected: None,
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -4084,6 +4178,9 @@ mod tests {
                 super::super::work::Document::test_default(),
             ),
             job: None,
+            cold_revision: 0,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            cache_intent: None,
             actions: crate::control_host::Actions::default(),
             active: None,
             selected: None,

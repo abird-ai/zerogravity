@@ -1422,10 +1422,31 @@ ControlClient, original foreground receipt and retained management operation.
 Serve observes the original listener and dispatches supported start/stop through
 fixed grants, the exact ready model and full Service/generation/address reference.
 Unknown lifecycle/phase values refuse; unavailable source, placement or memory
-facts are not reconstructed. Cold Models, Devices, Downloads, Profiles and Config
-controls remain explicitly unavailable in this first TUI unit. Logs show client
-actions, not host history. Opening Web from TUI shares its existing control owner
-and action slot.
+facts are not reconstructed. Attached Models reads original CacheInventory pages
+of at most 32 entries with exact digest Next/First cursors. Portable rows retain
+host route/refusal, payload and exact byte facts without local source inspection.
+Devices reads original DeviceInventory facts and remains read-only. Both use the
+existing joined cold reader, separate from periodic runtime/token observations;
+superseded reads cannot replace a newer page, and failures clear affected rows.
+Typed potential mutations publish a terminal revision through the original shared
+Actions owner, so TUI-opened Web effects invalidate the same cold views. Read-only
+preview/inspection and run/token activity do not trigger inventory scans. Cache
+changes from other client processes require explicit Refresh; original runtime
+owner/phase observations still invalidate affected pages. Deliberate reader exit
+ignores read failure while preserving a failed worker join/panic as cleanup failure.
+
+Configured and exact cached load/load-and-run reuse the original LoadConfigured
+consumer below: fixed host policy, no execution override or implicit acquisition,
+preflight output authority and exact returned model references. Cache inspect,
+verify, alias, removal preview and confirmed apply use the shared native action
+adapter, immutable grants and advertised commands. Forms capture exact digests;
+refresh/page changes invalidate stale selection-bound controls. Native reader/
+reference checks and retained operation results remain authoritative. Busy,
+referenced and incomplete outcomes remain failed actions, never successful removal.
+
+Discovery, partials, Downloads, Profiles and Config remain explicitly unavailable
+in this attached TUI unit. Logs show client actions, not host history. Opening Web
+from TUI shares its existing control owner and action slot.
 
 A bounded, coalesced TUI observation worker keeps native reads off terminal input.
 Exit restores terminal state, cancels and joins observation, then joins the original

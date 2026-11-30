@@ -184,6 +184,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
     #[cfg(not(all(feature = "native", target_os = "linux")))]
     let snapshot = host.snapshot()?;
     let actions = host.actions();
+    let cold_revision = actions.cold_revision();
     let mut app = App {
         navigation: Navigation::default(),
         snapshot,
@@ -194,11 +195,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         logs: logs::Logs::new(actions.clone()),
         #[cfg(feature = "web")]
         web: None,
-        library: if host.permissions().attached {
-            Library::unavailable(document.snapshot().target)
-        } else {
-            Library::new(document.snapshot().target)
-        },
+        library: host.library(document.snapshot().target),
         notice: None,
         color,
         appearance: theme::Environment::detect(),
@@ -206,6 +203,9 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         actions,
         active: None,
         job: None,
+        cold_revision,
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        cache_intent: None,
         selected: None,
         #[cfg(all(feature = "native", target_os = "linux"))]
         listener_owner: None,
@@ -235,7 +235,22 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
             let action_changed = active != app.active;
             app.active = active;
             dirty |= action_changed;
-            if runtime.is_some_and(|runtime| app.library.poll(runtime)) {
+            let cold_revision = app.actions.cold_revision();
+            if cold_revision != app.cold_revision {
+                app.cold_revision = cold_revision;
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if app.permissions.attached {
+                    app.library.invalidate_attached(Kind::Models, false);
+                    app.library.invalidate_attached(Kind::Devices, false);
+                    app.refresh_attached_cold(false);
+                }
+                dirty = true;
+            }
+            let cold_changed = runtime.is_some_and(|runtime| app.library.poll(runtime));
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            let cold_changed =
+                cold_changed || (app.permissions.attached && app.library.poll_attached());
+            if cold_changed {
                 app.navigation.invalidate_pointer();
                 dirty = true;
             }
@@ -439,6 +454,9 @@ struct App {
     actions: Actions,
     active: Option<ActionSummary>,
     job: Option<Job>,
+    cold_revision: u64,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    cache_intent: Option<(u64, String)>,
     selected: Option<Owner>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     listener_owner: Option<Owner>,
@@ -584,6 +602,11 @@ impl App {
                 Some("An action is already in progress; wait or request cancellation".into());
             return;
         }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.permissions.attached && !self.attached_request_valid(&request) {
+            self.notice = Some("Host cache selection or observation changed; refresh and choose the exact digest again".into());
+            return;
+        }
         let generates = request.generates();
         let mut job = Job::ticket(&request);
         match self.actions.start(&self.document, request, Origin::Native) {
@@ -633,7 +656,15 @@ impl App {
                 message
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Ok(Completed::Cache { message, .. }) => message,
+            Ok(Completed::Cache {
+                message, succeeded, ..
+            }) => {
+                if succeeded {
+                    message
+                } else {
+                    format!("Cache action failed: {message}")
+                }
+            }
             #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Acquisition { .. }) => "Original acquisition outcome ready".into(),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
@@ -770,6 +801,8 @@ impl App {
                 self.refresh(host);
                 self.refresh_cold(host);
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Library(action) if self.permissions.attached => self.attached_library_action(host, action),
             Action::Library(action) => if host.runtime().is_some() { self.library_action(host, action) } else { self.unavailable() },
             Action::Download(action) => if let Some(runtime) = host.runtime() { self.download_action(host, runtime.control(), action) } else { self.unavailable() },
             Action::Settings(action) => if let Some(runtime) = host.runtime() { self.settings_action(host, runtime, action) } else { self.unavailable() },
@@ -828,7 +861,9 @@ impl App {
             _ if self.active.is_some() || self.job.is_some() => {
                 self.notice = Some("An action is already in progress; wait or request cancellation".into());
             }
-            Action::Load if self.permissions.attached => self.unavailable(),
+            Action::Load if self.permissions.attached => {
+                self.start(host, Request::Load { source: String::new(), prompt: None, execution: Execution::default() });
+            },
             Action::Load => {
                 if self.snapshot.status().phase != RuntimePhase::Empty {
                     self.notice = Some("Retire the current route set before loading another".into());
@@ -843,6 +878,8 @@ impl App {
                         target: RunTarget::Owner(owner),
                         chat: self.document.snapshot().chat,
                     });
+                } else if self.permissions.attached && self.permissions.load && self.snapshot.status().phase == RuntimePhase::Empty {
+                    self.navigation.form(FormKind::Prompt { target: RunTarget::Source { source: String::new(), execution: Execution::default() }, chat: self.document.snapshot().chat });
                 } else if !self.permissions.attached && self.snapshot.status().phase == RuntimePhase::Empty {
                     self.navigation.form(FormKind::Source { run: true });
                 } else {
@@ -907,7 +944,7 @@ impl App {
                     self.library.set_execution(digest, execution);
                 } else { self.notice = Some("Model or profile changed; choose execution again".into()); }
             }
-            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { target: RunTarget::Owner(_), .. } | FormKind::Listen) => {
+            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen) => {
                 self.navigation.restore_form(Form { kind, value });
                 self.unavailable();
             }
@@ -977,6 +1014,203 @@ impl App {
         false
     }
 
+    fn library_ready(&self, kind: Kind) -> bool {
+        if !self.permissions.attached {
+            return true;
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            self.library.remote_ready(kind)
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            let _ = kind;
+            false
+        }
+    }
+
+    fn library_available(&self, kind: Kind) -> bool {
+        if !self.permissions.attached {
+            return true;
+        }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            self.library.remote_available(kind)
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            let _ = kind;
+            false
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn refresh_attached_cold(&mut self, reset: bool) {
+        if !self.connected {
+            return;
+        }
+        match self.navigation.view() {
+            View::Models if self.library.shelf == library::Shelf::Cached => {
+                self.library.request_attached(Kind::Models, reset)
+            }
+            View::Devices => self.library.request_attached(Kind::Devices, false),
+            View::Models | View::Profiles | View::Config => self.unavailable(),
+            _ => {}
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn attached_intent_valid(&self, digest: &str) -> bool {
+        self.cache_intent
+            .as_ref()
+            .is_some_and(|(revision, selected)| {
+                *revision == self.library.remote_revision() && selected == digest
+            })
+            && self.library.remote_observed(digest)
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn attached_request_valid(&self, request: &Request) -> bool {
+        match request {
+            Request::Load {
+                source,
+                prompt,
+                execution,
+            } => {
+                if self.snapshot.status().phase != RuntimePhase::Empty
+                    || *execution != Execution::default()
+                {
+                    return false;
+                }
+                if source.is_empty() {
+                    return true;
+                }
+                source.strip_prefix("sha256:").is_some_and(|digest| {
+                    self.library.remote_observed(digest)
+                        && self.library.source_refusal(digest).is_none()
+                        && (prompt.is_none() || self.attached_intent_valid(digest))
+                })
+            }
+            Request::Inspect(digest)
+            | Request::Verify(digest)
+            | Request::Reclaim {
+                digest,
+                apply: false,
+            } => self.library.remote_observed(digest),
+            Request::Alias { digest, .. }
+            | Request::Reclaim {
+                digest,
+                apply: true,
+            } => self.attached_intent_valid(digest),
+            _ => true,
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn attached_library_action(&mut self, host: &Host, action: LibraryAction) {
+        let kind = if self.navigation.view() == View::Devices {
+            Kind::Devices
+        } else {
+            Kind::Models
+        };
+        match action {
+            LibraryAction::Move(delta) => {
+                let index = self.library.rows_mut(kind).move_selection(delta);
+                self.navigation.reveal_library(index);
+                return;
+            }
+            LibraryAction::Cycle | LibraryAction::SelectShelf(_) if kind == Kind::Models => {
+                self.library.shelf = match action {
+                    LibraryAction::SelectShelf(shelf) => shelf,
+                    _ => self.library.shelf.next(),
+                };
+                self.library.invalidate_attached(Kind::Models, false);
+                self.navigation.shelf_changed(self.library.shelf);
+                self.refresh_attached_cold(false);
+                return;
+            }
+            LibraryAction::NextPage | LibraryAction::FirstPage
+                if kind == Kind::Models && self.library.shelf == library::Shelf::Cached =>
+            {
+                if self.connected {
+                    self.library
+                        .page_attached(action == LibraryAction::NextPage);
+                    self.navigation.reveal_library(0);
+                }
+                return;
+            }
+            LibraryAction::Inspect if kind == Kind::Devices => {
+                self.refresh_attached_cold(false);
+                return;
+            }
+            _ => {}
+        }
+        if !self.connected || !self.library_available(kind) || kind != Kind::Models {
+            self.unavailable();
+            return;
+        }
+        let Some(Key::Snapshot(digest)) = self
+            .library
+            .rows(kind)
+            .selected()
+            .map(|row| row.key.clone())
+        else {
+            self.notice = Some("Observe and select an exact host cache digest first".into());
+            return;
+        };
+        if self.job.is_some() || self.active.is_some() {
+            self.notice =
+                Some("An action is already in progress; wait or request cancellation".into());
+            return;
+        }
+        match action {
+            LibraryAction::Inspect => self.start(host, Request::Inspect(digest)),
+            LibraryAction::Verify => self.start(host, Request::Verify(digest)),
+            LibraryAction::Reclaim(false) => self.start(
+                host,
+                Request::Reclaim {
+                    digest,
+                    apply: false,
+                },
+            ),
+            LibraryAction::Alias if self.permissions.cache[2] => {
+                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.navigation.form(FormKind::Alias { digest });
+            }
+            LibraryAction::Reclaim(true) if self.permissions.cache[3] => {
+                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.navigation.confirm(
+                    format!("Remove exact host cached snapshot sha256:{digest}? Active readers or references refuse removal. Original host revalidates."),
+                    view::Confirmation::Request(Request::Reclaim { digest, apply: true }),
+                );
+            }
+            LibraryAction::Load(false) => self.start(
+                host,
+                Request::Load {
+                    source: format!("sha256:{digest}"),
+                    prompt: None,
+                    execution: Execution::default(),
+                },
+            ),
+            LibraryAction::Run
+                if self.permissions.load
+                    && self.permissions.run
+                    && self.snapshot.status().phase == RuntimePhase::Empty
+                    && self.library.source_refusal(&digest).is_none() =>
+            {
+                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.navigation.form(FormKind::Prompt {
+                    target: RunTarget::Source {
+                        source: format!("sha256:{digest}"),
+                        execution: Execution::default(),
+                    },
+                    chat: self.document.snapshot().chat,
+                });
+            }
+            _ => self.unavailable(),
+        }
+    }
+
     fn library_action(&mut self, host: &Host, action: LibraryAction) {
         let kind = if self.navigation.view() == View::Devices {
             Kind::Devices
@@ -984,6 +1218,10 @@ impl App {
             Kind::Models
         };
         match action {
+            LibraryAction::NextPage | LibraryAction::FirstPage => {
+                self.notice = Some("Host paging is available in attached Models".into());
+                return;
+            }
             LibraryAction::Cycle | LibraryAction::SelectShelf(_) => {
                 if self.navigation.view() != View::Models {
                     return;
@@ -1309,17 +1547,33 @@ impl App {
     fn observed(&mut self, result: Result<Snapshot>) -> bool {
         match result {
             Ok(snapshot) => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                let cold_changed = self.permissions.attached
+                    && (!self.connected
+                        || self.snapshot.owners("") != snapshot.owners("")
+                        || self.snapshot.status().phase != snapshot.status().phase);
                 self.snapshot = snapshot;
                 self.connected = true;
                 #[cfg(all(feature = "acquisition", target_os = "linux"))]
                 self.actions
                     .with_logs_mut(|ring| ring.observe_download(self.snapshot.download()));
                 self.reconcile_owner();
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if cold_changed {
+                    self.library.invalidate_attached(Kind::Models, true);
+                    self.library.invalidate_attached(Kind::Devices, false);
+                    self.refresh_attached_cold(false);
+                }
                 true
             }
             Err(error) => {
                 self.connected = false;
                 self.selected = None;
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if self.permissions.attached {
+                    self.library.invalidate_attached(Kind::Models, true);
+                    self.library.invalidate_attached(Kind::Devices, false);
+                }
                 self.notice = Some(format!(
                     "Observation unavailable: {error}. Refresh to reconnect; commands are disabled."
                 ));
@@ -1330,9 +1584,8 @@ impl App {
 
     fn refresh_cold(&mut self, host: &Host) {
         let Some(runtime) = host.runtime() else {
-            if self.navigation.view().library().is_some() {
-                self.unavailable();
-            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            self.refresh_attached_cold(true);
             return;
         };
         let kind = match self.navigation.view() {
