@@ -18,7 +18,22 @@ cargo run -p zerogravity --no-default-features --features native \
 ```
 
 The example uses the existing default endpoint and prints the host's complete
-result. It does not load a model, read weights locally, or start a Service.
+result. Add `--start` after the token count to print the accepted request ID on
+stderr, then wait for the same run. It does not load a model, read weights
+locally, or start a Service.
+
+To cancel a collected foreground run without losing its outcome:
+
+```rust
+let mut run = model.run(prompt).max_tokens(128).start().await?;
+// Later, if the caller wants to stop:
+let requested = run.cancel().await?;
+let outcome = run.result().await; // Original output or error, even after cancellation.
+```
+
+`requested` is an acknowledgement, not proof that inference stopped. Dropping
+`run` also requests cancellation but gives up the result. Dropping `model` does
+not unload it or cancel a separately owned run.
 
 | Audience | Start here | Then |
 |---|---|---|

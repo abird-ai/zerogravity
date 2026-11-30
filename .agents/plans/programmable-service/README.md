@@ -428,7 +428,9 @@ println!("{}", answer.text);
 `Client::connect(&endpoint)` selects an explicit private Unix endpoint. Both
 constructors return `ControlClient`, not a borrowed Runtime or Service owner.
 Lookup observes one exact registration; it does not reserve or load the model.
-Dropping the handle does not unload it. See the runnable
+Dropping the model handle does not unload it. Use `model.run(input).start().await?`
+for a foreground collector. Its `cancel().await` requests cancellation;
+`result().await` still returns the original output or error. See the runnable
 [`attached_run` example](../../../crates/zerogravity/examples/attached_run.rs).
 
 ### Stream and control execution

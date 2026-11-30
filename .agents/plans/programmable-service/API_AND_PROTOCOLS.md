@@ -1197,14 +1197,17 @@ constructor manufactures a Runtime or shutdown authority.
 `control.model(reference).await` and `model.inspect().await` require `observe`:
 `Query::Model` must return the exact Service, registration and alias. Inspection
 is not a reservation or a promise of readiness. The cold `model.run(input)`
-builder submits the retained reference once when awaited or streamed; the host
+builder submits the retained reference once when awaited, streamed or started; the host
 revalidates it at admission. Await drains the original `ControlRunStream` to
 `RunOutput`; `.stream().await` exposes its original receipt and deltas. Both
 require `run` and `private_details`. `ControlClient::run(RunRequest)` still works
 without `observe` for callers that already have a reference. Defaults are chat,
 256 tokens and 1 MiB of result text; exceeding a host limit is a refusal, not a
-silent clamp. Collected `.start()`, drainable cancellation and artifact transport
-remain open. Region, preparation, checkpoint and authoring result variants still
+silent clamp. `.start().await` or `ControlClient::start_run(request).await` returns
+a non-cloneable `ControlRunHandle` on the same grants, without an operation ID.
+Use `handle.cancel().await` to request cancellation without giving up the terminal;
+`handle.result().await` waits for the original output or error. Artifact transport
+remains open. Region, preparation, checkpoint and authoring result variants still
 require their local DTO features; fully feature-independent result metadata remains open. Minimal
 attachment can decode richer host capability vocabulary without claiming those
 execution capabilities. Raw canonical `Connection` results remain available.
@@ -1295,24 +1298,41 @@ terminal is an interruption. Heartbeats carry no output or replay position.
 The stream exposes `reference()`, `next()`, `result()` and `close(self)`. Its complete
 terminal result remains caller-owned. Cancelling a pending read preserves parser
 progress. Closing or dropping the owning stream requests cancellation through the
-original receipt; it does not prove physical retirement. This is the existing
-foreground stream contract. Drainable attached cancellation, collected `.start()`
-and `/runs/{id}/cancel` are not advertised by this unit. There is no automatic
+original receipt; it does not prove physical retirement. There is no automatic
 reconnect or resubmission after a lost acceptance or interrupted stream.
+
+**Collected runs** require `Info.runs.collected == true` (absent means false).
+`POST /zg/v1/runs/start` accepts the same request and requires the pinned grants.
+The original Service collector reserves capacity before inference submission
+and drains the nonstreaming receipt independently of the caller. The response
+owns its foreground `RunHandle`; `started` carries `{reference, cancel_token}`,
+followed by heartbeats and one `done` or `error`, never text deltas. The attached
+SDK drives only this bounded terminal transport on its Tokio runtime. Dropping a
+pending `result()` wait does not stop collection or discard a partial frame.
+Dropping the owning handle closes the response and requests cancellation.
+
+`POST /zg/v1/runs/cancel` requires the exact pinned Service and grants, full
+original `RunRef` and response's private 128-bit token. Its bool reply says
+whether cancellation reached a live completion. Even a `true` acknowledgement
+can race genuine completion. Only `result()` establishes the delivered terminal;
+transport loss is not a native outcome. One additional cancel-only request permit
+keeps the control reachable when all ordinary requests are busy; the global
+connection ceiling still applies. No retained Run operation, result lookup by ID,
+automatic retry, or physical retirement claim.
 
 Admission retains the existing 1 MiB input/result and 65,536-token adapter maxima.
 Run frames are bounded at 8 MiB to accommodate JSON escaping of a complete native
 result; observation frames retain their independent 64 KiB limit. Both reuse the
-same bounded SSE parser and caller-owned HTTP driver. Opening, heartbeat, idle,
-stalled-write and shared request/connection limits remain bounded. The server pulls
-from the original receipt only as response IO advances; host closure and peer loss
+same bounded SSE parser and request-owned HTTP driver. Opening, heartbeat, idle,
+stalled-write and shared request/connection limits remain bounded. On the streaming
+route the server pulls from the receipt as response IO advances; host closure and peer loss
 release that request owner while the original Service remains independently owned.
 
 ### Remaining route and lifecycle targets
 
 The broader table below includes target vocabulary. Current routes are `/info`,
-`/queries`, `/commands`, `/events` and SSE `/runs`; JSON terminal-only runs,
-independent run cancellation, durable reconciliation and artifact routes retain
+`/queries`, `/commands`, `/events`, SSE `/runs` and `/runs/start`, and scoped
+`/runs/cancel`; JSON terminal-only runs, durable reconciliation and artifact routes retain
 their actual consumer prerequisites.
 
 | Route family, under `/zg/v1` | Contract |
@@ -1323,11 +1343,11 @@ their actual consumer prerequisites.
 | `GET /operations/{id}` | Authorized status plus bounded terminal result/reference; pending, expired and unavailable remain distinct. |
 | `POST /operations/{id}/cancel` | Idempotent cancel request through the original operation; terminal outcome queried separately. |
 | `POST /runs` | Request-scoped native inference; JSON terminal result or SSE events plus terminal outcome. Uses original admission/receipt. |
-| `POST /runs/{id}/cancel` | Exact live request cancellation; not a claim of physical retirement. |
+| `POST /runs/start`, `POST /runs/cancel` | Collect on the original Service; cancel by exact response capability, not request ID alone. |
 | `GET /events?after=...` | Native bounded observation stream; cursor/retention/gap rules above. Snapshot handoff uses the typed observation query. |
 | `POST /artifacts`, `GET /artifacts/{id}/bytes` | Explicit bounded streamed import/read, with content identity, length/integrity checks and supported ranges. No large base64 control payloads. |
 
-A run SSE response begins with acceptance containing its exact RunRef before output deltas. Attached start returns that handle and collects the same stream internally. If transport fails before acceptance arrives, its closure cancels that request; do not blindly resubmit inference.
+A run SSE response begins with acceptance containing its exact RunRef. Attached start returns a handle to the terminal-only response, not an incremental text collector. If transport fails before acceptance arrives, its closure cancels that request; do not blindly resubmit inference.
 
 Routes expose the same typed handlers as direct Client. Do not hand-maintain an API per frontend. Native streaming disconnect requests cancellation only for its request-scoped run; disconnecting a command wait/observer does not cancel accepted service-owned work. Explicit background inference is a command with a supervised collector. A client run handle identifies the original request even when its output is collected asynchronously.
 
@@ -1795,8 +1815,8 @@ Transport loss and a replaced Service/grant context refuse without replay or sil
 reconnection. Plain embedded Web and TUI retain their existing behavior.
 
 TUI/Web attach-or-embed, exact loaded-owner/listener controls and owned SDK
-model handles use the original Service. Collected foreground handles,
-drainable cancellation and artifact streams remain open.
+model handles use the original Service. Collected foreground handles keep cancellation
+separate from terminal delivery. Artifact streams remain open.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
 

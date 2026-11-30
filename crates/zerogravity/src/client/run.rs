@@ -247,7 +247,15 @@ impl RunBuilder {
     }
     /// Starts a foreground collector on the Service's shared driver.
     /// Dropping the public handle requests cancellation; collection continues.
-    pub async fn start(mut self) -> std::result::Result<RunHandle, ServiceError> {
+    pub async fn start(self) -> std::result::Result<RunHandle, ServiceError> {
+        self.collect_with(|_| Ok(())).map(|(_, handle)| handle)
+    }
+    /// Capture acceptance from the original receipt before the collector can
+    /// consume it. Reservation always precedes native submission.
+    pub(crate) fn collect_with<T>(
+        mut self,
+        capture: impl FnOnce(&RunStream) -> std::result::Result<T, ServiceError>,
+    ) -> std::result::Result<(T, RunHandle), ServiceError> {
         let collector = self
             .target
             .as_ref()
@@ -258,7 +266,9 @@ impl RunBuilder {
             .clone();
         let reservation = collector.reserve()?;
         let stream = self.submit(false)?;
-        reservation.start(stream)
+        let reference = capture(&stream)?;
+        let handle = reservation.start(stream)?;
+        Ok((reference, handle))
     }
     pub async fn stream(mut self) -> std::result::Result<RunStream, ServiceError> {
         self.submit(true)
@@ -564,9 +574,29 @@ impl RunCompletion {
             wake.wake();
         }
     }
-    fn request_cancel(&self) {
-        self.cancel.store(true, Ordering::Release);
+    fn request_cancel(&self) -> bool {
+        {
+            let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.result.is_some() {
+                return false;
+            }
+            self.cancel.store(true, Ordering::Release);
+        }
         self.wake.wake_by_ref();
+        true
+    }
+}
+/// Non-owning cancellation of an original collected run. It retains neither the
+/// receipt nor its result, and never acquires background ownership.
+pub(crate) struct RunCancellation {
+    completion: std::sync::Weak<RunCompletion>,
+}
+impl RunCancellation {
+    /// True only when delivered to a live, nonterminal original completion.
+    pub(crate) fn request(&self) -> bool {
+        self.completion
+            .upgrade()
+            .is_some_and(|completion| completion.request_cancel())
     }
 }
 /// Foreground request owner. Drop requests cancellation while the Service's
@@ -593,6 +623,11 @@ impl RunHandle {
             },
             completion,
         )
+    }
+    pub(crate) fn cancel_control(&self) -> crate::client::RunCancellation {
+        RunCancellation {
+            completion: Arc::downgrade(&self.completion),
+        }
     }
     /// Requests cancellation; the terminal outcome remains the worker's result.
     pub fn cancel(&self) -> crate::Result<()> {
@@ -822,6 +857,51 @@ mod collector_tests {
             .wait_timeout_while(state, Duration::from_secs(5), |state| !state.cancelled)
             .unwrap();
         assert!(!timeout.timed_out() && state.cancelled);
+    }
+    #[test]
+    fn cancellation_control_is_weak_send_sync_and_terminal_aware() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<crate::client::RunCancellation>();
+        let (handle, completion) = RunHandle::new(Waker::noop().clone());
+        let cancellation = handle.cancel_control();
+        assert_eq!(Arc::strong_count(&completion), 2);
+        assert!(cancellation.request());
+        assert!(completion.cancel_requested());
+        assert!(cancellation.request());
+        completion.publish(Err(ServiceError::new(
+            499,
+            "cancelled",
+            "original terminal",
+        )));
+        assert!(!cancellation.request());
+        drop(completion);
+        let error = handle.wait().unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(error.message, "original terminal");
+        assert!(cancellation.completion.upgrade().is_none());
+        assert!(!cancellation.request());
+    }
+    #[test]
+    fn weak_control_requests_original_cancel_without_observing_result() {
+        let mut collector = Collector::start(1).unwrap();
+        let (stream, queue, released) = stream();
+        let handle = collector.handle().start(stream).unwrap();
+        let cancellation = handle.cancel_control();
+        assert!(cancellation.request());
+        cancelled(&queue);
+        assert!(released.try_recv().is_err());
+        assert!(cancellation.request());
+        send(
+            &queue,
+            ResponseEvent::Error(ServiceError::new(499, "cancelled", "original terminal")),
+        );
+        released.recv_timeout(Duration::from_secs(5)).unwrap();
+        let error = handle.wait().unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(error.message, "original terminal");
+        assert!(!cancellation.request());
+        collector.request_stop();
+        collector.join().unwrap();
     }
     #[test]
     fn collector_drains_bounded_original_without_result_poll_and_releases_terminal_owner() {

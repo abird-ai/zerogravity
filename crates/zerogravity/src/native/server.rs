@@ -25,7 +25,7 @@ use std::{
 };
 use tokio::{
     net::{UnixListener, UnixStream},
-    sync::{OwnedSemaphorePermit, RwLock, Semaphore},
+    sync::{OwnedSemaphorePermit, RwLock, Semaphore, TryAcquireError},
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
@@ -81,6 +81,8 @@ impl Server {
             dispatch: Mutex::new(()),
             workers: Arc::new(RwLock::new(())),
             requests: Arc::new(Semaphore::new(MAX_REQUESTS)),
+            cancel_requests: Arc::new(Semaphore::new(1)),
+            cancellations: Arc::new(runs::Cancellations::new()),
             stop: stop.clone(),
         });
         let task = tokio::spawn(serve(listener, bound, host, stop.clone()));
@@ -144,6 +146,10 @@ struct Host {
     // Read guards belong to blocking native scopes, even after HTTP cancellation.
     workers: Arc<RwLock<()>>,
     requests: Arc<Semaphore>,
+    // Only /runs/cancel may borrow this extra permit when shared admission is full.
+    // Its lease still lasts through the final socket write under MAX_CONNECTIONS.
+    cancel_requests: Arc<Semaphore>,
+    cancellations: Arc<runs::Cancellations>,
     stop: CancellationToken,
 }
 
@@ -171,6 +177,8 @@ async fn serve(
     };
     host.closed.store(true, Ordering::Release);
     host.requests.close();
+    host.cancel_requests.close();
+    host.cancellations.close();
     stop.cancel();
     drop(listener);
     while let Some(joined) = connections.join_next().await {
@@ -246,12 +254,14 @@ async fn handle(
     let command = path == "/zg/v1/commands";
     let events = path == "/zg/v1/events";
     let run = path == "/zg/v1/runs";
-    if (!info && !query && !command && !events && !run)
+    let run_start = path == "/zg/v1/runs/start";
+    let run_cancel = path == "/zg/v1/runs/cancel";
+    if (!info && !query && !command && !events && !run && !run_start && !run_cancel)
         || (!events && request.uri().query().is_some())
     {
         return refusal(404, "unknown_route", "Unknown native route");
     }
-    if run && request.headers().contains_key("last-event-id") {
+    if (run || run_start || run_cancel) && request.headers().contains_key("last-event-id") {
         return refusal(
             400,
             "unsupported_run_headers",
@@ -288,7 +298,8 @@ async fn handle(
     if host.closed.load(Ordering::Acquire) {
         return refusal(503, "host_closed", "Native host is closing");
     }
-    let Ok(permit) = host.requests.clone().try_acquire_owned() else {
+    let Ok(permit) = request_permit(&host.requests, run_cancel.then_some(&host.cancel_requests))
+    else {
         return refusal(429, "request_capacity", "Native request capacity reached");
     };
     if lease.set(permit).is_err() {
@@ -358,6 +369,7 @@ async fn handle(
         .context
         .grants
         .is_some_and(|grants| grants != host.adapter.grants())
+        || ((run_start || run_cancel) && request.context.grants.is_none())
     {
         return refusal(
             409,
@@ -367,6 +379,12 @@ async fn handle(
     }
     if run {
         return runs::open(host, lease, request.request).await;
+    }
+    if run_start {
+        return runs::start(host, lease, request.request).await;
+    }
+    if run_cancel {
+        return runs::cancel(host, lease, request.request).await;
     }
     let request = if query {
         wire::decode_query(request.request).map(Dispatch::Query)
@@ -395,6 +413,18 @@ async fn handle(
     match dispatched {
         Ok(response) => response,
         Err(error) => native_error(error),
+    }
+}
+
+// A cancel request uses ordinary capacity first. The extra bounded lane cannot
+// admit any other route, nor reopen admission after shared requests are closed.
+fn request_permit(
+    requests: &Arc<Semaphore>,
+    cancel_lane: Option<&Arc<Semaphore>>,
+) -> Result<OwnedSemaphorePermit, TryAcquireError> {
+    match (requests.clone().try_acquire_owned(), cancel_lane) {
+        (Err(TryAcquireError::NoPermits), Some(lane)) => lane.clone().try_acquire_owned(),
+        (result, _) => result,
     }
 }
 
@@ -496,4 +526,21 @@ fn response(status: StatusCode, bytes: Vec<u8>) -> Response<ResponseBody> {
         .headers_mut()
         .insert(header::CONNECTION, http::HeaderValue::from_static("close"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_lane_cannot_reopen_closed_shared_admission() {
+        let requests = Arc::new(Semaphore::new(0));
+        let lane = Arc::new(Semaphore::new(1));
+        requests.close();
+        assert!(matches!(
+            request_permit(&requests, Some(&lane)),
+            Err(TryAcquireError::Closed)
+        ));
+        assert_eq!(lane.available_permits(), 1);
+    }
 }

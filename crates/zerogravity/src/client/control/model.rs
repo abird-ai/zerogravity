@@ -1,5 +1,5 @@
 //! Exact model views and cold foreground runs over the original control client.
-use super::{ControlClient, ControlRunStream, Result, unexpected};
+use super::{ControlClient, ControlRunHandle, ControlRunStream, Result, unexpected};
 use crate::client::{
     ModelReference,
     adapter::{
@@ -78,7 +78,7 @@ impl ControlModelHandle {
 }
 
 /// A cold, caller-owned foreground request; no operation or collector is created.
-#[must_use = "run builders are cold until awaited or streamed"]
+#[must_use = "run builders are cold until awaited, started or streamed"]
 pub struct ControlRunBuilder {
     client: ControlClient,
     request: RunRequest,
@@ -99,6 +99,13 @@ impl ControlRunBuilder {
     pub fn max_result_bytes(mut self, bytes: usize) -> Self {
         self.request.max_result_bytes = bytes;
         self
+    }
+
+    /// Start the original bounded collector without incremental text delivery.
+    /// The returned foreground owner cancels on drop, rather than becoming a
+    /// background operation, and collection proceeds without result polling.
+    pub async fn start(self) -> Result<ControlRunHandle> {
+        self.client.start_run(self.request).await
     }
 
     /// Submit once through the existing foreground path, without an observe query.

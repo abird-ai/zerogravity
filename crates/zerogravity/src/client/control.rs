@@ -8,9 +8,11 @@ use super::{
     },
 };
 use std::fmt;
+mod collected;
 mod model;
 mod runs;
 pub use super::adapter::{ControlRunEvent, RunRef};
+pub use collected::ControlRunHandle;
 pub use model::{ControlModelHandle, ControlRunBuilder};
 pub use runs::ControlRunStream;
 

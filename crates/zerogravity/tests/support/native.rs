@@ -187,7 +187,7 @@ pub async fn info(endpoint: &Endpoint) -> Value {
     response.json()
 }
 
-pub async fn request_capacity(endpoint: &Endpoint) {
+pub async fn request_capacity(endpoint: &Endpoint, service_id: u64, grants: Grants) {
     let mut stalled = Vec::new();
     for _ in 0..16 {
         let mut peer = bounded(UnixStream::connect(endpoint.path())).await.unwrap();
@@ -209,6 +209,27 @@ pub async fn request_capacity(endpoint: &Endpoint) {
         }
     })
     .await;
+    // Cancellation can reach authorization even while all ordinary request leases
+    // are occupied. The extra permit must not sidestep the pinned host grants.
+    let reference = json!({
+        "service_id":service_id.to_string(), "request_id":"123", "task":null,
+        "model":{"service_id":service_id.to_string(), "registration_id":"7", "alias":"unused"},
+    });
+    let mut cancel = request(
+        service_id,
+        json!({
+            "reference":reference, "cancel_token":"0123456789abcdef0123456789abcdef",
+        }),
+    );
+    let route = "/zg/v1/runs/cancel";
+    assert_eq!(
+        post(endpoint, route, cancel.clone()).await.json()["error"]["code"],
+        "stale_grant_context"
+    );
+    cancel["context"]["grants"] = json!(grants);
+    let refused = post(endpoint, route, cancel).await;
+    assert_eq!(refused.status, 403);
+    assert_eq!(refused.json()["error"]["code"], "permission_denied");
     drop(stalled);
     bounded(async {
         loop {

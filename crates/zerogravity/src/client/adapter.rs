@@ -1762,8 +1762,13 @@ impl AdapterClient {
         })
     }
     fn error(&self, error: ControlError, operation: Option<OperationId>) -> ErrorInfo {
+        self.grants.error(error, operation)
+    }
+}
+
+impl Grants {
+    pub(super) fn error(&self, error: ControlError, operation: Option<OperationId>) -> ErrorInfo {
         let private_detail = self
-            .grants
             .private_details
             .then(|| error.to_string().into_boxed_str());
         let error = error.into_service();

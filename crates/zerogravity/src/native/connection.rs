@@ -114,7 +114,8 @@ impl Connection {
         )
         .map_err(|_| Error::Protocol("invalid_native_grants"))
     }
-    async fn request(
+    // Shared pinned envelope and standard Reply validation for native run signals.
+    pub(super) async fn request(
         &self,
         path: &'static str,
         request: Value,

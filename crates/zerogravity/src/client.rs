@@ -26,13 +26,13 @@ pub(crate) mod cache;
 mod native_load;
 use native_load::native_aliases;
 mod run;
-pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
+pub(crate) use run::{RunCancellation, RunCompletion};
 pub mod adapter;
 mod control;
 pub use control::{
     ControlClient, ControlError, ControlModelHandle, ControlRunBuilder, ControlRunEvent,
-    ControlRunStream, RunRef,
+    ControlRunHandle, ControlRunStream, RunRef,
 };
 mod observations;
 pub use observations::{

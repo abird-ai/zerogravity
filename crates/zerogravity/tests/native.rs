@@ -302,6 +302,7 @@ async fn protocol_authorization_context_and_bounds_precede_native_effects() {
     let adapter = fixture.adapter(&client);
     let id = adapter.service_id();
     let endpoint = fixture.endpoint();
+    let grants = adapter.grants();
     let host = start(Server::from_adapter(adapter), &endpoint).await;
     incompatible_version(&fixture, info(&endpoint).await).await;
     let chunked_body = serde_json::to_vec(&request(id, json!({"kind":"tasks"}))).unwrap();
@@ -373,7 +374,7 @@ async fn protocol_authorization_context_and_bounds_precede_native_effects() {
             .is_empty()
     );
 
-    request_capacity(&endpoint).await;
+    request_capacity(&endpoint, id, grants).await;
     // A refused request does not close admission for a valid peer.
     let connection = bounded(Connection::connect(&endpoint)).await.unwrap();
     assert!(matches!(

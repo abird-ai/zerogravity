@@ -11,13 +11,15 @@ use std::{fmt, io, time::Duration};
 mod connection;
 mod endpoint;
 mod events;
+mod run_capability;
+use run_capability::{CancelToken, RunCapability};
 mod runs;
 mod server;
 mod wire;
 pub use connection::Connection;
 pub use endpoint::{BoundEndpoint, Endpoint, EndpointOwnership};
 pub use events::ObservationStream;
-pub use runs::RunStream;
+pub use runs::{CollectedRun, RunStream};
 pub use server::{RunningServer, Server};
 
 pub const VERSION: u32 = 1;
@@ -55,6 +57,10 @@ impl Default for EventLimits {
 /// Request-scoped foreground transport bounds; absent on older control hosts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLimits {
+    /// Terminal-only, request-owned collection and explicit drainable cancellation.
+    /// Older streaming hosts omit this; it is transport support, not a run grant.
+    #[serde(default)]
+    pub collected: bool,
     pub max_frame_bytes: u32,
     pub max_result_bytes: u32,
     pub heartbeat_millis: u32,
@@ -63,6 +69,7 @@ pub struct RunLimits {
 impl Default for RunLimits {
     fn default() -> Self {
         Self {
+            collected: true,
             max_frame_bytes: MAX_RUN_FRAME_BYTES as u32,
             max_result_bytes: crate::client::adapter::MAX_RUN_RESULT_BYTES as u32,
             heartbeat_millis: EVENT_HEARTBEAT.as_millis() as u32,
@@ -75,6 +82,8 @@ impl Default for RunLimits {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub max_connections: u32,
+    /// Shared request permits. Collected runs have one additional cancel-only
+    /// permit under the same global connection ceiling.
     pub max_requests: u32,
     pub max_body_bytes: u32,
     pub max_response_bytes: u32,

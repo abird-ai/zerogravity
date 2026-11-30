@@ -1,6 +1,6 @@
 //! Bounded inference uses the original Service collector and retained operations.
 use super::{AdapterClient, CommandResult, Result};
-use crate::client::{ModelReference, RunBuilder, RunStream, TaskReference, Usage};
+use crate::client::{ModelReference, RunBuilder, RunHandle, RunStream, TaskReference, Usage};
 use crate::runtime::text::ServiceError;
 use serde::{Deserialize, Serialize};
 
@@ -73,30 +73,42 @@ impl AdapterClient {
             .map(CommandResult::Accepted)
             .map_err(|error| self.error(error, None))
     }
+    pub(crate) fn require_foreground(&self) -> Result<()> {
+        self.require(self.grants.run && self.grants.private_details)
+    }
     pub(crate) fn foreground_receipt(&self, request: RunRequest) -> Result<(RunRef, RunStream)> {
-        self.require(self.grants.run && self.grants.private_details)?;
+        self.require_foreground()?;
         let stream = self
             .run_builder(request)?
             .stream_blocking()
             .map_err(|error| self.error(error.into(), None))?;
+        let reference = self
+            .run_reference(&stream)
+            .map_err(|error| self.error(error.into(), None))?;
+        Ok((reference, stream))
+    }
+    /// Reserve the original collector before submitting a nonstreaming receipt.
+    /// No operation is recorded; the returned handle owns foreground cancellation.
+    pub(crate) fn collected_receipt(&self, request: RunRequest) -> Result<(RunRef, RunHandle)> {
+        self.require_foreground()?;
+        self.run_builder(request)?
+            .collect_with(|stream| self.run_reference(stream))
+            .map_err(|error| self.error(error.into(), None))
+    }
+    fn run_reference(&self, stream: &RunStream) -> std::result::Result<RunRef, ServiceError> {
         let request_id = stream.request_id().ok_or_else(|| {
-            self.error(
-                ServiceError::new(
-                    500,
-                    "missing_run_identity",
-                    "Original run identity is unavailable",
-                )
-                .into(),
-                None,
+            ServiceError::new(
+                500,
+                "missing_run_identity",
+                "Original run identity is unavailable",
             )
         })?;
-        let reference = RunRef {
+        Ok(RunRef {
             service_id: self.service_id(),
             request_id,
             model: stream.model().clone(),
             task: stream.task(),
-        };
-        Ok((reference, stream))
+        })
     }
     pub(crate) fn run_error(&self, error: ServiceError) -> super::ErrorInfo {
         self.error(error.into(), None)
