@@ -157,7 +157,10 @@ async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
             })
         }
         (Kind::Models, QueryResult::SourceInventory(inventory)) if key.shelf == Shelf::Catalog => {
-            Ok(Read::Sources(discovery::inventory_rows(inventory)))
+            Ok(Read::Sources(discovery::inventory_rows(
+                inventory,
+                control.source_management_available(),
+            )))
         }
         (Kind::Devices, QueryResult::DeviceInventory(inventory)) => Ok(Read::Devices(
             inventory

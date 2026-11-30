@@ -531,10 +531,11 @@ and pinned repository-file metadata through the accepted Web/native owners.
 Local entries stay observation-only. Source/page intent and original Service
 identity guard late results; Back/Refresh never replay online requests.
 
-Next: source editing against an exact retained host observation. Execution
-overrides, payload acquisition and remaining profile/transfer controls retain
-separate consumers.
-Future-action profile selection, execution overrides,
+Manage sources stages edits against an exact retained host observation. Hidden
+local roots stay with the original host; concurrent document changes refuse.
+Next: attached transfer observation and control, keeping partial checkpoints,
+live downloads and acquisition operations distinct. Named-profile controls,
+future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.
 

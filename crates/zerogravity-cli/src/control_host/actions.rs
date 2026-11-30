@@ -239,6 +239,7 @@ impl Slot {
                 acquisition = Some(value);
                 ("completed", "Original acquisition outcome ready".into())
             }
+            Ok(Completed::SourcesUpdated) => ("completed", "Discovery sources updated".into()),
             Ok(Completed::Message(message)) => ("completed", message),
             #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Cache {outcome,message,succeeded}) => {
@@ -369,7 +370,7 @@ impl Actions {
             | Request::Alias { .. }
             | Request::Reclaim { apply: true, .. } => true,
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Request::Acquire { .. } => true,
+            Request::Acquire { .. } | Request::ReplaceSources { .. } => true,
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Request::Pull(_) => true,
             _ => false,

@@ -286,11 +286,14 @@ impl Library {
             .flatten()
             .map(|(_, doc)| zerogravity::discovery::sources(&doc))
             .unwrap_or_else(zerogravity::discovery::defaults);
-        Self::with_sources(editor, sources)
+        let mut library = Self::empty(editor);
+        library.catalog.replace(source_rows(&sources));
+        library.configured_sources = sources;
+        library
     }
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub fn unavailable(editor: Target) -> Self {
-        let mut library = Self::with_sources(editor, Vec::new());
+        let mut library = Self::empty(editor);
         let notice = "Unavailable in attached TUI; host inventory and documents stay with the original Service";
         library.model_notice = Some(notice.into());
         library.device_notice = Some(notice.into());
@@ -298,9 +301,7 @@ impl Library {
         library.config_notice = Some(notice.into());
         library
     }
-    fn with_sources(editor: Target, sources: Vec<zerogravity::discovery::Source>) -> Self {
-        let mut catalog = Rows::default();
-        catalog.replace(source_rows(&sources));
+    fn empty(editor: Target) -> Self {
         Self {
             shelf: Shelf::Cached,
             execution_choices: execution::choices(&[]),
@@ -308,8 +309,8 @@ impl Library {
             cached: Rows::default(),
             #[cfg(all(feature = "cache", target_os = "linux"))]
             sources: Vec::new(),
-            catalog,
-            configured_sources: sources,
+            catalog: Rows::default(),
+            configured_sources: Vec::new(),
             discovery_source: None,
             discovery_query: String::new(),
             discovery_page: 0,
@@ -823,14 +824,20 @@ fn source_rows(sources: &[zerogravity::discovery::Source]) -> Vec<Row> {
             technical: vec![],
         })
         .collect::<Vec<_>>();
-    rows.push(Row {
+    rows.push(source_manager(
+        "Add, edit, disable or remove configured sources",
+    ));
+    rows
+}
+
+fn source_manager(description: &str) -> Row {
+    Row {
         key: Key::SourceManager,
         title: "Manage sources…".into(),
         annotation: None,
-        details: vec!["Add, edit, disable or remove configured sources".into()],
+        details: vec![description.into()],
         technical: vec![],
-    });
-    rows
+    }
 }
 
 fn models(control: ControlPlane<'_>) -> Models {

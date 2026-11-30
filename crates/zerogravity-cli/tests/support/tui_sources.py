@@ -1,4 +1,4 @@
-"""One real PTY Discover journey; Rust checks the original retained outcomes."""
+"""One real PTY Discover/edit journey; Rust checks original retained outcomes."""
 import os
 import select
 import time
@@ -28,6 +28,11 @@ def idle(terminal):
         assert terminal.proc.poll() is None
 
 
+def replace_draft(terminal, value, visible):
+    terminal.send(b"\x15\x1b[200~" + value.encode() + b"\x1b[201~", visible)
+    terminal.until(b"Configure sources")
+
+
 def exercise(Terminal, step, expected):
     repository = b"fixture/blocked"
     with Terminal("--connect") as terminal:
@@ -36,6 +41,16 @@ def exercise(Terminal, step, expected):
         terminal.send(b"m", b"Original host sources and catalog")
         terminal.until(b"host-hf")
         terminal.until(b"host-local")
+        if not expected["editable"]:
+            terminal.send(b"sManage sources", b"No matches")
+            terminal.send(b"\x1b", b"No matches")
+            terminal.send(b"o", b"attached TUI")
+            assert "Configure sources" not in terminal.screen.text()
+            safe(terminal, expected)
+            os.write(terminal.master, b"\x11")
+            terminal.finish()
+            step("sources_denied_restored", wait=False)
+            return
         # Two configured source rows precede the original intent catalogue.
         terminal.send(b"\x1b[B" * 2, b"qwen3.5-plus")
         terminal.send(b"D", b"Execution status: NOT IMPLEMENTED")
@@ -92,6 +107,47 @@ def exercise(Terminal, step, expected):
             assert "tokenizer.json" not in terminal.screen.text()
             terminal.send(b"\x1b", b"Original host sources and catalog")
 
+        inventory(terminal)
+        # Saturating Down must land on the manager after every host catalogue row.
+        terminal.send(b"\x1b[B" * expected["root_rows"], "Manage sources…".encode())
+        terminal.send(b"D", b"Edit the host source list")
+        terminal.send(b"\x1b", b"Original host sources and catalog")
+        terminal.send(b"o", b"Configure sources")
+        terminal.until(repository)
+        terminal.until(b"host-local")
+        invalid = "- name: invalid-source-draft\n  kind: ["
+        replace_draft(terminal, invalid, b"kind: [")
+        terminal.send(b"\x13", b"Invalid source list")
+        terminal.until(b"Configure sources")
+        terminal.until(b"invalid-source-draft")
+        terminal.until(b"kind: [")
+
+        replace_draft(terminal, expected["draft"], b"fixture/updated")
+        terminal.send(b"\x1b", b"Original host sources and catalog")
+        assert "Configure sources" not in terminal.screen.text()
+        step("sources_discarded")
+        terminal.send(b"o", b"Configure sources")
+        terminal.until(repository)
+        assert "fixture/updated" not in terminal.screen.text()
+        replace_draft(terminal, expected["draft"], b"fixture/updated")
+        terminal.send(b"\x13", b"Discovery sources updated")
+        assert "Configure sources" not in terminal.screen.text()
+        step("sources_saved")
+
+        # The refreshed inventory retains the manager selection at the far end.
+        terminal.until(b"> Manage sources")
+        terminal.send(b"o", b"Configure sources")
+        terminal.until(b"fixture/updated")
+        stale = expected["draft"].replace("fixture/updated", "fixture/stale-draft")
+        replace_draft(terminal, stale, b"fixture/stale-draft")
+        step("sources_conflict_ready")
+        terminal.send(b"\x13", b"Save refused")
+        terminal.until(b"reopen")
+        terminal.until(b"Configure sources")
+        for line in stale.splitlines():
+            terminal.until(line.encode())
+        terminal.send(b"\x1b", b"Original host sources and catalog")
+        terminal.send(b"r", b"> Manage sources")
         safe(terminal, expected)
         os.write(terminal.master, b"\x11")
         terminal.finish()

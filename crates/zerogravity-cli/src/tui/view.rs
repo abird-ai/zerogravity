@@ -129,6 +129,10 @@ pub(super) enum FormKind {
     SourceEdit {
         expected: Vec<zerogravity::discovery::Source>,
     },
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    AttachedSourceEdit {
+        observed: zerogravity::client::OperationId,
+    },
 
     #[cfg_attr(
         not(all(feature = "acquisition", target_os = "linux")),
@@ -156,27 +160,46 @@ pub(super) enum FormKind {
         file: Snapshot,
     },
 }
+impl FormKind {
+    pub fn attached_sources(&self) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            matches!(self, Self::AttachedSourceEdit { .. })
+        }
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        {
+            false
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Form {
     pub kind: FormKind,
     pub value: String,
 }
 impl Form {
+    fn yaml_editor(&self) -> bool {
+        matches!(self.kind, FormKind::RawYaml { .. }) || self.kind.attached_sources()
+    }
     fn multiline(&self) -> bool {
-        matches!(
-            self.kind,
-            FormKind::Prompt { .. }
-                | FormKind::PullSelection { .. }
-                | FormKind::ConfigValue { .. }
-                | FormKind::RawYaml { .. }
-                | FormKind::SourceEdit { .. }
-        )
+        self.yaml_editor()
+            || matches!(
+                self.kind,
+                FormKind::Prompt { .. }
+                    | FormKind::PullSelection { .. }
+                    | FormKind::ConfigValue { .. }
+                    | FormKind::SourceEdit { .. }
+            )
     }
     fn limit(&self) -> usize {
+        if self.yaml_editor() {
+            return zerogravity::pipelines::MAX_CONFIG_BYTES;
+        }
         match self.kind {
-            FormKind::ConfigValue { .. }
-            | FormKind::RawYaml { .. }
-            | FormKind::SourceEdit { .. } => zerogravity::pipelines::MAX_CONFIG_BYTES,
+            FormKind::ConfigValue { .. } | FormKind::SourceEdit { .. } => {
+                zerogravity::pipelines::MAX_CONFIG_BYTES
+            }
             _ => 32 * 1024,
         }
     }
@@ -1077,7 +1100,7 @@ impl Navigation {
             Modal::Form { form, editor } => {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let extend = key.modifiers.contains(KeyModifiers::SHIFT);
-                let raw = matches!(form.kind, FormKind::RawYaml { .. });
+                let raw = form.yaml_editor();
                 if (key.code == Enter && !raw) || (ctrl && key.code == Char('s') && raw) {
                     return self.accept_modal().expect("form submit");
                 }
@@ -2782,7 +2805,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             );
         }
         Modal::Form { form, editor } => {
-            let raw = matches!(form.kind, FormKind::RawYaml { .. });
+            let raw = form.yaml_editor();
             let popup = if raw { body } else { center(body, 76, 14) };
             frame.render_widget(Clear, popup);
             let (title, hint, mode) = match &form.kind {
@@ -2821,6 +2844,12 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::SourceEdit { .. } => (
                     " Configure sources ",
                     "Edit source list (YAML). kind: hugging_face, github or local; local scope is an absolute path. Ctrl-J adds a line.",
+                    "",
+                ),
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedSourceEdit { .. } => (
+                    " Configure sources ",
+                    "Ctrl-S save · Enter newline · Esc discard. Local roots hidden/preserved by name. Stale/unknown: cancel and reopen.",
                     "",
                 ),
                 FormKind::PullSource => (
@@ -2869,6 +2898,10 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 ),
             };
             let title = match &form.kind {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedSourceEdit { observed } => {
+                    format!("{title}· Service {} ", observed.service_id())
+                }
                 FormKind::ConfigValue { file, .. } | FormKind::RawYaml { file } => {
                     format!("{}· {} ", title, clean(&file.target.label()))
                 }
@@ -2887,6 +2920,13 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
             let header = match &form.kind {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedSourceEdit { .. } => format!(
+                    "{hint}\n{}",
+                    app.notice.as_deref().unwrap_or(
+                        "Staged YAML only; the original Service observation is never rebased."
+                    )
+                ),
                 FormKind::ConfigValue { key, .. } => format!("{key} · {hint}"),
                 FormKind::Prompt {
                     target: RunTarget::Source { source, .. },
@@ -2911,7 +2951,14 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             };
             let [head, input, controls] = Layout::vertical([
                 Constraint::Length(
-                    (if inner.width < 60 { 3 } else { 2 }).min(inner.height.saturating_sub(2)),
+                    (if form.kind.attached_sources() {
+                        6
+                    } else if inner.width < 60 {
+                        3
+                    } else {
+                        2
+                    })
+                    .min(inner.height.saturating_sub(2)),
                 ),
                 Constraint::Min(1),
                 Constraint::Length(1),
@@ -2931,7 +2978,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 true,
             );
             let accept = match form.kind {
-                FormKind::RawYaml { .. } => " Ctrl-S save ",
+                _ if raw => " Ctrl-S save ",
                 FormKind::Prompt { .. } => " Enter send ",
                 FormKind::ConfigValue { .. } => " Enter save ",
                 _ => " Enter accept ",
@@ -4079,13 +4126,9 @@ mod tests {
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]
-    #[test]
-    fn attached_views_preserve_original_facts_and_disable_unavailable_authority() {
-        use super::super::{
-            controls::Command,
-            host::{Permissions, Snapshot},
-        };
-        let mut app = App {
+    fn attached_app() -> App {
+        use super::super::host::{Permissions, Snapshot};
+        App {
             navigation: Navigation::default(),
             snapshot: Snapshot::attached(super::super::host::tests::portable()).unwrap(),
             connected: true,
@@ -4097,6 +4140,7 @@ mod tests {
                 stop: true,
                 load: false,
                 browse: false,
+                edit_sources: false,
                 online_browse: false,
                 repository: false,
                 cache: [false; 4],
@@ -4126,7 +4170,61 @@ mod tests {
             library: super::super::library::Library::unavailable(
                 super::super::work::Document::test_default().target,
             ),
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn pending_source_save_keeps_its_draft_until_the_user_leaves() {
+        use super::super::work::{Completed, Job, SourceJob};
+        let mut app = attached_app();
+        app.navigation.open(View::Models);
+        app.library.shelf = Shelf::Catalog;
+        app.library.rows_mut(Kind::Models).selected = Some(Key::SourceManager);
+        let observed = serde_json::from_value(serde_json::json!({
+            "service": app.snapshot.service_id().unwrap(), "sequence": 7
+        }))
+        .unwrap();
+        let form = || Form {
+            kind: FormKind::AttachedSourceEdit { observed },
+            value: "# my draft".into(),
         };
+        let pending = || {
+            let mut job = Job::ticket(&Request::ReplaceSources {
+                observed,
+                entries: Vec::new(),
+            });
+            job.sources = Some(SourceJob::Save(form()));
+            Some(job)
+        };
+        let refuse = |app: &mut App| {
+            let editor = app.job.take().unwrap().sources.unwrap();
+            app.finish_sources(editor, Ok(Completed::Message("not admitted".into())));
+        };
+        app.job = pending();
+        app.navigation
+            .key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        app.observe_editor_context();
+        refuse(&mut app);
+        assert!(matches!(&app.navigation.modal, Modal::Form {form: kept, ..} if *kept == form()));
+
+        app.navigation.dismiss_modal();
+        app.job = pending();
+        app.navigation.key(key(KeyCode::F(1)));
+        app.observe_editor_context();
+        app.navigation.key(key(KeyCode::Esc));
+        refuse(&mut app);
+        assert!(
+            app.navigation.idle(),
+            "late result reopened an abandoned draft"
+        );
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn attached_views_preserve_original_facts_and_disable_unavailable_authority() {
+        use super::super::{controls::Command, host::Snapshot};
+        let mut app = attached_app();
         app.navigation.open(View::Running);
         app.reconcile_owner();
         let scope = std::rc::Rc::new(Scope::capture(&app));

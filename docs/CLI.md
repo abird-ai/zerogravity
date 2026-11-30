@@ -277,8 +277,14 @@ These actions require the corresponding host grants. Local paths remain hidden;
 file sizes, roles and payload holds are observations, not permission to download.
 Back and Refresh return to host inventory without repeating a provider request.
 
+If the host grants source management and private details, **Manage sources…** opens
+the host’s source list as a YAML draft. **Ctrl-S** saves; **Esc** discards. You can
+edit remote definitions or disable/remove existing local sources, but cannot set
+a local path. If the host document changed, reopen the editor to read it again;
+the TUI never merges or resubmits the draft automatically.
+
 Attached loading uses fixed host configuration and cache policy. Per-request
-backend/device choices, source editing, partial transfers, Downloads, Profiles
+backend/device choices, partial transfers, Downloads, Profiles
 and Config remain unavailable in this TUI consumer; the attached Web UI
 retains its broader native management controls. Neither observation nor loading
 implicitly acquires model weights or reads client-local configuration/cache.

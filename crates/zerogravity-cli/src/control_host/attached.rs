@@ -547,7 +547,7 @@ impl Attached {
             return Err(Error::State("Unexpected source configuration outcome".into()).into());
         };
         if replacing {
-            return Ok(Completed::Message("Discovery sources updated".into()));
+            return Ok(Completed::SourcesUpdated);
         }
         if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
             return Err(Error::Limit("Source observation exceeds its entry limit".into()).into());
@@ -570,7 +570,7 @@ impl Attached {
             .collect();
         Ok(Completed::Discovery(Box::new(
             work::DiscoveryResult::Sources {
-                observed: format!("{:016x}{:016x}", id.service_id(), id.sequence()),
+                observed: id,
                 entries,
             },
         )))
@@ -1236,14 +1236,12 @@ pub(crate) fn browser_source_entry(
 
 fn restore_source_roots(
     original: &[zerogravity::client::adapter::SourceDefinition],
-    entries: Vec<work::SourceEdit>,
+    mut sources: Vec<zerogravity::discovery::Source>,
 ) -> zerogravity::Result<Vec<zerogravity::client::adapter::SourceDefinition>> {
     use zerogravity::discovery::Kind;
-    if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
+    if sources.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
         return Err(Error::Limit("Too many discovery sources".into()));
     }
-    let mut sources: Vec<zerogravity::discovery::Source> =
-        entries.into_iter().map(Into::into).collect();
     for source in &mut sources {
         let previous = original.iter().find(|old| old.name == source.name);
         if source.kind == Kind::Local {

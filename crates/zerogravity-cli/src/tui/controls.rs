@@ -293,6 +293,12 @@ impl Scope {
                         "o",
                         self.busy(),
                     ),
+                    Some(Key::SourceManager) => add(
+                        C::Library(L::OpenSource),
+                        "Edit host sources…",
+                        "o",
+                        self.busy(),
+                    ),
                     Some(Key::DiscoverBack | Key::DiscoverMore) => {
                         add(C::Library(L::OpenSource), "Open", "o", self.busy())
                     }
@@ -552,6 +558,7 @@ impl Scope {
                         self.cold_ready
                             && match self.selection {
                                 Some(Key::DiscoverBack) => true,
+                                Some(Key::SourceManager) => self.permissions.edit_sources,
                                 Some(Key::Repository { .. }) => self.permissions.repository,
                                 Some(Key::Source { .. } | Key::DiscoverMore) => {
                                     self.permissions.browse

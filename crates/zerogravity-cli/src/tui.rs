@@ -640,6 +640,8 @@ impl App {
     }
 
     fn poll_job(&mut self, host: &Host) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        self.observe_editor_context();
         let Some(job) = &self.job else {
             return false;
         };
@@ -656,9 +658,17 @@ impl App {
             return changed;
         };
         let mut job = self.job.take().expect("finished native ticket");
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(sources) = job.sources.take() {
+            self.finish_sources(sources, result);
+            // Shared action invalidation refreshes inventory, never the source
+            // observation or draft. Do not refresh/reopen a different view here.
+            return true;
+        }
         let message = match result {
-            Ok(Completed::Message(message)) => {
-                if job.title == "Update sources" && !self.permissions.attached {
+            Ok(Completed::Message(message)) => message,
+            Ok(Completed::SourcesUpdated) => {
+                if !self.permissions.attached {
                     match self.document.snapshot().read() {
                         Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
                             &doc.map(|(_, doc)| doc).unwrap_or_default(),
@@ -666,7 +676,7 @@ impl App {
                         Err(error) => self.notice = Some(error.to_string()),
                     }
                 }
-                message
+                "Discovery sources updated".into()
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Cache {
@@ -742,6 +752,147 @@ impl App {
         }
         self.refresh(host);
         true
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn source_editor_context(&self) -> bool {
+        self.navigation.idle()
+            && !self.navigation.inline_search()
+            && self.navigation.view() == View::Models
+            && self.library.shelf == library::Shelf::Catalog
+            && self.library.rows(Kind::Models).selected.as_ref() == Some(&Key::SourceManager)
+    }
+
+    // Poll between input events. Leaving the editor's context gives up only UI
+    // delivery; a redraw or ignored key must not discard a failed save's draft.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn observe_editor_context(&mut self) {
+        if !self.source_editor_context()
+            && let Some(editor) = self.job.as_mut().and_then(|job| job.sources.as_mut())
+        {
+            *editor = work::SourceJob::LeftEditor;
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn finish_sources(
+        &mut self,
+        job: work::SourceJob,
+        result: std::result::Result<Completed, zerogravity::runtime::text::ServiceError>,
+    ) {
+        match job {
+            work::SourceJob::LeftEditor => {}
+            work::SourceJob::Read => {
+                if !self.take_discover_intent() {
+                    return;
+                }
+                match result {
+                    Ok(Completed::Discovery(result)) => match *result {
+                        work::DiscoveryResult::Sources { observed, entries }
+                            if self.snapshot.service_id() == Some(observed.service_id()) =>
+                        {
+                            match serde_yaml::to_string(&entries) {
+                                Ok(value) => {
+                                    self.navigation.form_value(
+                                        FormKind::AttachedSourceEdit { observed },
+                                        value,
+                                    );
+                                    self.notice = None;
+                                }
+                                Err(error) => {
+                                    self.notice =
+                                        Some(format!("Cannot stage source YAML: {error}"));
+                                }
+                            }
+                        }
+                        _ => {
+                            self.notice =
+                                Some("Unexpected source observation; reopen sources".into());
+                        }
+                    },
+                    Ok(Completed::Message(message)) => self.notice = Some(message),
+                    Ok(_) => {
+                        self.notice = Some("Source observation unavailable; reopen sources".into());
+                    }
+                    Err(error) => {
+                        self.notice = Some(format!("Read sources failed: {error}; reopen sources"));
+                    }
+                }
+            }
+            work::SourceJob::Save(form) => {
+                let FormKind::AttachedSourceEdit { observed } = &form.kind else {
+                    return;
+                };
+                if self.snapshot.service_id() != Some(observed.service_id()) {
+                    return;
+                }
+                let message = match result {
+                    Ok(Completed::SourcesUpdated) => {
+                        self.notice = Some("Discovery sources updated".into());
+                        return;
+                    }
+                    // Messages can mean not admitted or acceptance unknown.
+                    Ok(Completed::Message(message)) => message,
+                    Ok(_) => "Source save outcome was not observed".into(),
+                    Err(error) => error.to_string(),
+                };
+                self.navigation.restore_form(form);
+                self.notice = Some(format!(
+                    "Save refused or outcome unknown; draft retained with original observation. Cancel and reopen before retrying. {message}"
+                ));
+            }
+        }
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn save_attached_sources(
+        &mut self,
+        host: &Host,
+        observed: zerogravity::client::OperationId,
+        value: String,
+    ) {
+        if !self.source_editor_context()
+            || self.snapshot.service_id() != Some(observed.service_id())
+        {
+            self.notice = Some(
+                "Source editor context changed; reopen sources on the intended Service".into(),
+            );
+            return;
+        }
+        let form = Form {
+            kind: FormKind::AttachedSourceEdit { observed },
+            value,
+        };
+        let request = serde_yaml::from_str::<Vec<work::SourceEdit>>(&form.value)
+            .map_err(|error| error.to_string())
+            .and_then(|entries| {
+                Request::replace_sources(observed, entries).map_err(|error| error.to_string())
+            });
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => {
+                self.navigation.restore_form(form);
+                self.notice = Some(format!(
+                    "Invalid source list: {error}; draft retained, nothing submitted"
+                ));
+                return;
+            }
+        };
+        // Submit is handled only with an empty native slot. Keep the exact YAML
+        // and original typed observation on its ticket, not a reconstructed list.
+        self.start(host, request);
+        if let Some(job) = &mut self.job {
+            job.sources = Some(work::SourceJob::Save(form));
+        } else {
+            self.navigation.restore_form(form);
+            let message = self
+                .notice
+                .take()
+                .unwrap_or_else(|| "Source save was not started".into());
+            self.notice = Some(format!(
+                "{message}; draft retained with original observation"
+            ));
+        }
     }
 
     fn handle(&mut self, host: &Host, action: Action) -> bool {
@@ -962,7 +1113,7 @@ impl App {
                     self.library.set_execution(digest, execution);
                 } else { self.notice = Some("Model or profile changed; choose execution again".into()); }
             }
-            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen | FormKind::DiscoverySearch { .. }) => {
+            Action::Submit(Form { kind, value }) if self.permissions.attached && !kind.attached_sources() && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen | FormKind::DiscoverySearch { .. }) => {
                 self.navigation.restore_form(Form { kind, value });
                 self.unavailable();
             }
@@ -1013,6 +1164,8 @@ impl App {
                         Err(_) => self.notice = Some("Invalid source list; edit the YAML and retry".into()),
                     }
                 }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                FormKind::AttachedSourceEdit { observed } => self.save_attached_sources(host, observed, value),
                 FormKind::PullSelection { source } => self.confirm_pull(host, &source, &value),
                 FormKind::Alias { digest } => self.start(host, Request::Alias { digest, name: value }),
                 FormKind::DeviceSource { device, load } => {
@@ -1491,6 +1644,22 @@ impl App {
                             locator: format!("hf:{repository}"),
                         },
                     );
+                }
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Some(Key::SourceManager) if self.permissions.attached => {
+                if !self.permissions.edit_sources
+                    || !self.navigation.idle()
+                    || self.job.is_some()
+                    || self.active.is_some()
+                {
+                    self.unavailable();
+                    return;
+                }
+                self.model_intent = self.model_selection();
+                self.start(host, Request::ReadSources);
+                if let Some(job) = &mut self.job {
+                    job.sources = Some(work::SourceJob::Read);
                 }
             }
             Some(Key::SourceManager) if !self.permissions.attached => {

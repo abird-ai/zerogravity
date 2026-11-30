@@ -1452,8 +1452,14 @@ read-only. The Actions ticket identifies the native result; publish only while i
 Service, observation revision and initiating row still match. Back/Refresh read
 inventory, not the last online request. No new protocol or payload path.
 
-Source editing, partials, Downloads, Profiles and Config remain unavailable. Logs show client actions, not host history. Opening Web
-from TUI shares its existing control owner and action slot.
+Manage sources uses the same `ReadSources`/`ReplaceSources` operations as Web.
+The TUI keeps the typed native observation with its draft; only Web encodes the
+32-character observation token. Explicit save revalidates the original host
+document, restoring omitted local roots by original name/kind. A conflict does
+not rebase the draft or replay the save. No client-local configuration is read.
+
+Partials, Downloads, Profiles and Config remain unavailable. Logs show client
+actions, not host history. Opening Web from TUI shares its control and action slot.
 
 A bounded, coalesced TUI observation worker keeps native reads off terminal input.
 Exit restores terminal state, cancels and joins observation, then joins the original

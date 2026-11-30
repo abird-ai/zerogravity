@@ -441,14 +441,10 @@ impl Input {
             Self::ReadSources => Request::ReadSources,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Self::ReplaceSources { observed, entries } => {
-                if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE
-                    || observed.len() != 32
+                if observed.len() != 32
                     || !observed
                         .bytes()
                         .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-                    || entries.iter().any(|entry| {
-                        entry.kind == zerogravity::discovery::Kind::Local && entry.scope.is_some()
-                    })
                 {
                     return None;
                 }
@@ -459,10 +455,7 @@ impl Input {
                 }
                 let observed =
                     serde_json::from_value(json!({"service":service,"sequence":sequence})).ok()?;
-                let sources: Vec<zerogravity::discovery::Source> =
-                    entries.iter().cloned().map(Into::into).collect();
-                zerogravity::discovery::validate(&sources).ok()?;
-                Request::ReplaceSources { observed, entries }
+                Request::replace_sources(observed, entries).ok()?
             }
             Self::Verify { digest: value } => Request::Verify(digest(value)?),
             Self::RemovalPreview { digest: value } => Request::Reclaim {
@@ -736,6 +729,16 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
     #[cfg(not(all(feature = "native", target_os = "linux")))]
     let acquisition: Option<Value> = None;
     let discovery = result.discovery.map(|discovery| {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let crate::control_host::work::DiscoveryResult::Sources { observed, entries } =
+            discovery.as_ref()
+        {
+            return json!({
+                "kind": "sources",
+                "observed": format!("{:016x}{:016x}", observed.service_id(), observed.sequence()),
+                "entries": entries,
+            });
+        }
         let value = json!(discovery);
         #[cfg(all(feature = "native", target_os = "linux"))]
         {

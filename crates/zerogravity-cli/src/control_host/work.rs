@@ -283,29 +283,15 @@ pub(crate) enum Request {
         feature = "native",
         target_os = "linux"
     ))]
-    #[cfg_attr(
-        not(feature = "web"),
-        allow(
-            dead_code,
-            reason = "attached cold controls currently have a Web consumer"
-        )
-    )]
     ReadSources,
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
         target_os = "linux"
     ))]
-    #[cfg_attr(
-        not(feature = "web"),
-        allow(
-            dead_code,
-            reason = "attached cold controls currently have a Web consumer"
-        )
-    )]
     ReplaceSources {
         observed: zerogravity::client::OperationId,
-        entries: Vec<SourceEdit>,
+        entries: Vec<zerogravity::discovery::Source>,
     },
     Inspect(String),
     Browse {
@@ -374,6 +360,33 @@ pub(crate) enum Request {
     PullPreview(crate::pull::native::Intent),
 }
 impl Request {
+    /// Shared pre-admission checks for root-free TUI/Web source drafts.
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    pub fn replace_sources(
+        observed: zerogravity::client::OperationId,
+        entries: Vec<SourceEdit>,
+    ) -> zerogravity::Result<Self> {
+        if entries.len() > zerogravity::client::adapter::MAX_MANAGEMENT_PAGE {
+            return Err(Error::Limit("Too many discovery sources".into()));
+        }
+        if entries
+            .iter()
+            .any(|entry| entry.kind == zerogravity::discovery::Kind::Local && entry.scope.is_some())
+        {
+            return Err(Error::Unsupported(
+                "Local source roots remain with the original host".into(),
+            ));
+        }
+        let entries: Vec<zerogravity::discovery::Source> =
+            entries.into_iter().map(Into::into).collect();
+        zerogravity::discovery::validate(&entries)?;
+        Ok(Self::ReplaceSources { observed, entries })
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             Self::Load {
@@ -507,7 +520,7 @@ pub(crate) enum DiscoveryResult {
         target_os = "linux"
     ))]
     Sources {
-        observed: String,
+        observed: zerogravity::client::OperationId,
         entries: Vec<SourceEdit>,
     },
     Page {
@@ -532,6 +545,7 @@ pub(crate) enum DiscoveryResult {
 }
 
 pub(crate) enum Completed {
+    SourcesUpdated,
     Message(String),
     #[cfg(all(
         any(feature = "tui", feature = "web"),
@@ -795,7 +809,7 @@ pub(super) fn perform(
             let result = cancellation.wait(sources.replace(snapshot, entries));
             selection.configuration_changed();
             result?;
-            Ok(Completed::Message("Discovery sources updated".into()))
+            Ok(Completed::SourcesUpdated)
         }
         Request::Inspect(digest) => cache_action(
             client,

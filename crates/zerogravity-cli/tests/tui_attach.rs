@@ -113,6 +113,10 @@ impl Fixture {
     }
 
     fn driver(&self, service_id: u64, learned: Option<&Path>) -> Driver {
+        self.driver_at(&self.endpoint, service_id, learned)
+    }
+
+    fn driver_at(&self, endpoint: &Path, service_id: u64, learned: Option<&Path>) -> Driver {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/tui_attach.py");
         let errors = self.root.join("pty-errors.log");
         let mut command = Command::new("python3");
@@ -121,7 +125,7 @@ impl Fixture {
             .arg(script)
             .arg(env!("CARGO_BIN_EXE_zerogravity"))
             .arg(&self.client)
-            .arg(&self.endpoint)
+            .arg(endpoint)
             .arg(service_id.to_string())
             .env("PYTHONDONTWRITEBYTECODE", "1")
             .stdin(Stdio::piped())

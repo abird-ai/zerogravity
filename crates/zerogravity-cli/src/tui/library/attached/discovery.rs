@@ -2,8 +2,10 @@
 use super::{Key, Row};
 use zerogravity::client::adapter::{SourceInventory, SourceKind};
 
-pub(super) fn inventory_rows(inventory: SourceInventory) -> Vec<Row> {
-    let mut rows = Vec::with_capacity(inventory.sources.len() + inventory.catalog.len());
+pub(super) fn inventory_rows(inventory: SourceInventory, edit_sources: bool) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(
+        inventory.sources.len() + inventory.catalog.len() + usize::from(edit_sources),
+    );
     for source in inventory.sources {
         let kind = match source.kind {
             SourceKind::Local => "Local folder",
@@ -42,7 +44,7 @@ pub(super) fn inventory_rows(inventory: SourceInventory) -> Vec<Row> {
                 } else {
                     "Open recommendations; online repository search is explicit".into()
                 },
-                "Observation only · no source editing or execution eligibility".into(),
+                "Browsing does not change the configuration or grant execution".into(),
             ],
             technical: vec![],
         });
@@ -84,6 +86,11 @@ pub(super) fn inventory_rows(inventory: SourceInventory) -> Vec<Row> {
             details,
             technical: vec!["Original host metadata; client build support is not inferred.".into()],
         });
+    }
+    if edit_sources {
+        rows.push(super::super::source_manager(
+            "Edit the host source list. Local roots stay hidden; nothing changes until you save.",
+        ));
     }
     rows
 }

@@ -2,7 +2,17 @@
 //! actual worker, cancellation, output and terminal result.
 use super::{library::Key, settings};
 pub(super) use crate::control_host::work::{Completed, Owner, Prompt, Request, Response};
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) use crate::control_host::work::{DiscoveryResult, SourceEdit};
 pub(super) use crate::control_host::{Document, combine};
+
+/// Only the initiating UI context may consume a source editor result.
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) enum SourceJob {
+    Read,
+    Save(super::view::Form),
+    LeftEditor,
+}
 
 impl Request {
     fn detail_key(&self) -> Option<Key> {
@@ -21,6 +31,8 @@ pub(super) struct Job {
     pub title: &'static str,
     pub detail_key: Option<Key>,
     pub retry: Option<settings::Action>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub sources: Option<SourceJob>,
 }
 impl Job {
     pub fn ticket(request: &Request) -> Self {
@@ -35,6 +47,8 @@ impl Job {
             title: request.title(),
             detail_key: request.detail_key(),
             retry,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            sources: None,
         }
     }
 }
