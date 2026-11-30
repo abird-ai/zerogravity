@@ -11,9 +11,9 @@ mod serving;
 
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub use cache::{CachedModelDetail, CachedModelSummary};
-pub use download_status::DownloadStatus;
+pub use download_status::{DownloadCommand, DownloadPhase, DownloadStatus};
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
-pub use downloads::{DownloadCommand, DownloadOperation, DownloadPhase, DownloadSummary};
+pub use downloads::{DownloadOperation, DownloadSummary};
 pub(crate) use events::ControlEventPage;
 pub use events::{
     ControlEvent, ControlEventKind, ControlEvents, ControlPoll, MAX_OBSERVATION_PAGE,

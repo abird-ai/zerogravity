@@ -46,6 +46,10 @@ mod listeners;
 #[path = "support/web_acquisition.rs"]
 mod acquisition;
 
+#[cfg(feature = "acquisition")]
+#[path = "support/web_transfers.rs"]
+mod transfers;
+
 struct Fixture {
     root: PathBuf,
     host: PathBuf,

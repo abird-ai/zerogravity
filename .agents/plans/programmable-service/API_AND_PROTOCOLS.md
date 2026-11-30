@@ -1518,7 +1518,39 @@ offline metadata supplies no pin and cannot make a floating revision acquirable.
 Known holds disable UI acquisition; original native checks remain authoritative.
 Exact file/subfolder bytes survive selection and submission. Native cancellation,
 retained outcomes and observer-only detach/reconnect use the existing owners.
-Live transfer pause/resume/progress and implicit load are not added to this consumer.
+Live transfer observation and controls use the separate original-owner projection
+below; acquisition still performs no implicit load.
+
+`Query::Download {}` observes the original current or last terminal download slot.
+Portable `DownloadView` carries an exact `DownloadRef { service_id, id }`, original
+phase/status, optional private source/path facts and bounded progress metadata.
+This is not a retained acquisition OperationId or a cold partial checkpoint key.
+A replacement transfer supersedes this view; no additional history store is added.
+
+Observation requires observe and actual host acquisition support. The independent,
+default-denied control_download grant permits service-wide pause/resume/cancel of
+that exact original slot. `Command::ControlDownload { reference, command }` checks
+Service identity and original live state, then invokes the existing control owner
+directly. It does not queue behind the occupied pull worker or create a retained
+management operation. Stale/terminal/state-conflicting native controls return
+409 `download_conflict`; closed Service remains 503 `service_closed`.
+`DownloadControlled(reference)` acknowledges only that control request. PauseRequested is distinct from the executor's Paused state;
+publication, checkpoints, transaction holds and cancellation remain native-owned.
+
+Attached browser input keeps `kind: download`, exact decimal `service_id` and
+`operation_id` (the native download id), and pause/resume/cancel. Embedded input
+keeps its local id without a Service field. Attached counters and rates use decimal
+strings and BigInt arithmetic; no network throughput or recovery guarantee is
+inferred from logical progress/checkpoint observations. Download query failure
+produces a transfer-specific warning while other live facts remain available.
+Original DownloadChanged events refresh live views; only terminal/cache effects
+refresh cold inventory. Controls do not replace the Web action receipt, and browser
+retirement/reload/reconnect neither cancel the owner nor replay a request.
+
+Explicit daemon/MCP `--allow control_download` enables only this authority; it
+needs compiled acquisition support but no new AcquisitionContext and creates no
+cache. Offline hosts may control existing work without acquiring anything. Both
+capabilities and wire DTOs remain usable from unlike-feature native/MCP clients.
 
 `Query::ProfileInventory { after, limit }` requires observe/manage_settings and
 a trusted named profile namespace. Portable `ProfilePage { entries, active, next }`

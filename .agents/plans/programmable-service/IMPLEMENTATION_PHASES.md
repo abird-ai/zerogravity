@@ -509,8 +509,14 @@ foreground request ownership and joins its observers; it does not cancel accepte
 host management work or shut down the foreign Service. Unsupported attached controls
 are unavailable, and native failures never create a local fallback.
 
-Next: original-owner live transfer observation/control, broader TUI native
-data/action parity and serialized UI attach-or-embed.
+Attached Downloads now observes the original current/last transfer and projects
+exact-reference pause/resume/cancel through independent fixed authority. Commands
+bypass the occupied acquisition worker without creating another operation/store;
+original checkpoint acknowledgement, locks, quota, publication and shutdown remain
+authoritative. Portable metadata preserves private fields and exact integer facts;
+Web reload/reconnect never replay control or replace the acquisition receipt.
+
+Next: broader TUI native data/action parity and serialized UI attach-or-embed.
 Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

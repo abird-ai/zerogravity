@@ -13,7 +13,7 @@ pub(crate) fn help(mcp: bool) {
     }
     println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
     println!(
-        "--allow: author,prepare,activate,run,manage_models,manage_sources,manage_settings,manage_listeners,maintain_cache,preview_acquisition,acquire,online_sources,private_details"
+        "--allow: author,prepare,activate,run,manage_models,manage_sources,manage_settings,manage_listeners,maintain_cache,preview_acquisition,acquire,control_download,online_sources,private_details"
     );
     println!(
         "Observation is enabled by default. Host creation options refuse attachment to an existing host."
@@ -210,6 +210,7 @@ mod host {
                                 "maintain_cache" => value.grants.maintain_cache = true,
                                 "preview_acquisition" => value.grants.preview_acquisition = true,
                                 "acquire" => value.grants.acquire = true,
+                                "control_download" => value.grants.control_download = true,
                                 "online_sources" => value.grants.online_sources = true,
                                 "private_details" => value.grants.private_details = true,
                                 _ => return Err(bad("unknown --allow grant; see command help")),
@@ -229,10 +230,13 @@ mod host {
                 return Err(bad("--offline conflicts with online_sources or acquire"));
             }
             if !cfg!(feature = "acquisition")
-                && (value.grants.preview_acquisition || value.grants.acquire)
+                && (value.grants.preview_acquisition
+                    || value.grants.acquire
+                    || value.grants.control_download)
             {
                 return Err(Error::Unsupported(
-                    "acquisition host grants require the acquisition feature".into(),
+                    "acquisition and download-control host grants require the acquisition feature"
+                        .into(),
                 ));
             }
             Ok(value)

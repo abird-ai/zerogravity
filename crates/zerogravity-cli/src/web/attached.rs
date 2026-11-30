@@ -54,6 +54,7 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
             value
         },
     );
+    let (download, download_warning) = download(control);
     let grants = control.client.grants();
     let capabilities = control.client.remote_capabilities();
     let settings = grants.manage_settings
@@ -79,6 +80,8 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
             "acquisition_preview":control.acquisition_available(false, false),
             "acquisition_online":control.acquisition_available(false, true),
             "acquisition_pull":control.acquisition_available(true, false),"actions":true,
+            "download_observation":control.download_observation_available(),
+            "control_download":control.download_control_available(),
             "invoke":grants.run && grants.private_details,"unload":grants.manage_models,"settings":settings,
             "load":load,"profiles":control.profile_management_available(),"devices":capabilities.is_some_and(|caps| caps.device_inventory),"model_inventory":capabilities.is_some_and(|caps| caps.cache_inventory || caps.source_inventory || caps.partial_inventory),
             "cache_inventory":capabilities.is_some_and(|caps| caps.cache_inventory),
@@ -91,8 +94,46 @@ pub(super) fn snapshot(control: &Attached, shared: &Shared) -> Result<Value> {
         "configuration":{"profile":null,"offline":false,"chat":presentation.chat,"theme":presentation.ui.theme.unwrap_or_default()},
         "execution_default":"Host policy",
         "runtime":{"status":owner.runtime.status,"models":models,"scheduler":scheduler},
-        "serving":serving,"download":null,"action":action,"web_action":web_action,
+        "serving":serving,"download":download,"download_warning":download_warning,
+        "action":action,"web_action":web_action,
     }))
+}
+
+fn download(control: &Attached) -> (Option<Value>, Option<&'static str>) {
+    if !control.download_observation_available() {
+        return (None, None);
+    }
+    match control.block_on(control.client.query(Query::Download {})) {
+        Ok(QueryResult::Download(None)) => (None, None),
+        Ok(QueryResult::Download(Some(row)))
+            if row.reference.service_id == control.client.service_id() && row.reference.id != 0 =>
+        {
+            (
+                Some(json!({
+                    "id":row.reference.id.to_string(),"service_id":row.reference.service_id.to_string(),
+                    "phase":row.phase,"status":row.status,"terminal":row.status.terminal(),
+                    "cancel_requested":row.cancel_requested,"source":row.source,
+                    "selected_files":row.selected_files.to_string(),"completed_files":row.completed_files.to_string(),
+                    "path":row.path,"file_complete":row.file_complete,
+                    "file_bytes":row.file_bytes.to_string(),
+                    "file_expected_bytes":row.file_expected_bytes.map(|bytes| bytes.to_string()),
+                    "file_maximum_bytes":row.file_maximum_bytes.to_string(),
+                    "total_bytes":row.total_bytes.to_string(),
+                    "total_expected_bytes":row.total_expected_bytes.map(|bytes| bytes.to_string()),
+                    "total_maximum_bytes":row.total_maximum_bytes.to_string(),
+                    "cached_bytes":row.cached_bytes.to_string(),"resumed_bytes":row.resumed_bytes.to_string(),
+                    "checkpoint_bytes":row.checkpoint_bytes.to_string(),
+                    "logical_bytes_per_second":row.logical_bytes_per_second.map(|bytes| bytes.to_string()),
+                    "snapshot":row.snapshot,
+                })),
+                None,
+            )
+        }
+        _ => (
+            None,
+            Some("Original host download observation unavailable. Refresh to observe again."),
+        ),
+    }
 }
 
 pub(super) fn models(

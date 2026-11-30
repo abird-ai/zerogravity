@@ -46,6 +46,8 @@ pub use control_snapshot::{
     ControlModel, ControlModelCapabilities, ControlPerformance, ControlRequestPerformance,
     ControlRuntime, ControlSnapshot, ControlStatus,
 };
+mod downloads;
+pub use downloads::{DownloadRef, DownloadSource, DownloadView};
 mod inventory;
 mod profiles;
 pub use inventory::{
@@ -103,6 +105,9 @@ pub struct Grants {
     pub preview_acquisition: bool,
     #[serde(default)]
     pub acquire: bool,
+    /// Control the original live download slot independently of acquisition authority.
+    #[serde(default)]
+    pub control_download: bool,
 }
 
 /// No native Client, runtime or execution handle is exposed by this view.
@@ -165,6 +170,10 @@ pub struct Capabilities {
     /// Cold checkpoint records; no active-transfer, recovery or acquisition authority.
     #[serde(default)]
     pub partial_inventory: bool,
+    #[serde(default)]
+    pub download_observation: bool,
+    #[serde(default)]
+    pub control_download: bool,
     #[serde(default)]
     pub device_inventory: bool,
     #[serde(default)]
@@ -333,6 +342,7 @@ pub enum DurableCommand {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Query {
     ControlSnapshot {},
+    Download {},
     CacheInventory {
         after: Option<String>,
         limit: usize,
@@ -499,6 +509,7 @@ pub enum Query {
 /// Capability vocabulary describes the host independently of local execution support.
 pub enum QueryResult {
     ControlSnapshot(Box<ControlSnapshot>),
+    Download(Option<DownloadView>),
     CacheInventory(CachePage),
     PartialInventory(PartialPage),
     DeviceInventory(DeviceInventory),
@@ -597,6 +608,10 @@ pub enum QueryResult {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Command {
+    ControlDownload {
+        reference: DownloadRef,
+        command: crate::control::DownloadCommand,
+    },
     Management {
         command: ManagementCommand,
     },
@@ -730,6 +745,7 @@ pub enum Command {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 /// Feature-specific results retain their original local feature requirements.
 pub enum CommandResult {
+    DownloadControlled(DownloadRef),
     SavedRecipe(RecipeRef),
     Draft(DraftRef),
     Revision(RevisionRef),
@@ -930,6 +946,11 @@ impl AdapterClient {
                 control_snapshot: self.grants.observe,
                 cache_inventory: self.cache_inventory_available(),
                 partial_inventory: self.cache_inventory_available(),
+                download_observation: self.grants.observe
+                    && cfg!(all(feature = "acquisition", target_os = "linux")),
+                control_download: self.grants.observe
+                    && self.grants.control_download
+                    && cfg!(all(feature = "acquisition", target_os = "linux")),
                 device_inventory: self.grants.observe,
                 source_inventory: self.source_inventory_available(),
                 profile_inventory: self.profile_inventory_available(),
@@ -1056,6 +1077,7 @@ impl AdapterClient {
         }
         match query {
             Query::Capabilities => unreachable!("capabilities handled above"),
+            Query::Download {} => self.download_view().map(QueryResult::Download),
             Query::ControlSnapshot {} => self
                 .control_snapshot()
                 .map(|value| QueryResult::ControlSnapshot(Box::new(value))),
@@ -1371,6 +1393,9 @@ impl AdapterClient {
     }
     pub fn command(&self, command: Command) -> Result<CommandResult> {
         match &command {
+            Command::ControlDownload { .. } => {
+                self.require(self.grants.observe && self.grants.control_download)?;
+            }
             Command::ActivateTask { .. }
             | Command::DeactivateTask { .. }
             | Command::ActivateTaskKeyed { .. }
@@ -1391,6 +1416,9 @@ impl AdapterClient {
         }
         let drafts = self.client.drafts();
         let result = match command {
+            Command::ControlDownload { reference, command } => {
+                return self.control_download(reference, command);
+            }
             Command::Management { command } => return self.management_command(command),
             Command::Run { request } => return self.run_request(request),
             #[cfg(all(feature = "cache", target_os = "linux"))]

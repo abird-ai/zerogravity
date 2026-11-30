@@ -1,6 +1,6 @@
 //! One control-owned operation view, not another transfer/cache executor.
 //! The caller runs the original synchronous transaction on its chosen worker.
-use super::{ControlEventKind, ControlPlane, DownloadStatus};
+use super::{ControlEventKind, ControlPlane, DownloadCommand, DownloadPhase, DownloadStatus};
 use crate::{
     Error, Result,
     acquisition::{
@@ -18,16 +18,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DownloadPhase {
-    Resolving,
-    Planning,
-    Transferring,
-    Verifying,
-    Publishing,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DownloadSummary {
@@ -113,13 +103,6 @@ impl Downloads {
             summary
         })
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DownloadCommand {
-    Pause,
-    Resume,
-    Cancel,
 }
 
 impl ControlPlane<'_> {

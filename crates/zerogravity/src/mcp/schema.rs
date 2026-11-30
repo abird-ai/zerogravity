@@ -52,6 +52,7 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
         command_supported(kind, remote)
             && match kind {
                 "run" => grants.run,
+                "control_download" => grants.observe && grants.control_download,
                 "management" => has_management_for(grants, remote),
                 "activate_task"
                 | "deactivate_task"
@@ -129,7 +130,8 @@ pub(super) fn has_management(grants: Grants) -> bool {
 // Attached discovery intersects the peer's pinned support with local DTOs/grants.
 pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
     let Some(caps) = remote else {
-        return kind != "listener" || cfg!(feature = "serve");
+        return (kind != "listener" || cfg!(feature = "serve"))
+            && (kind != "download" || cfg!(all(feature = "acquisition", target_os = "linux")));
     };
     let domain = |value| caps.definition_domains.contains(&value);
     let preparation = |value| caps.preparation_kinds.contains(&value);
@@ -174,6 +176,7 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
         "saved_mapping_recipe" => caps.recipe_store.is_some() && domain(DefinitionDomain::Mapping),
         "listener" => caps.listener_inspection,
         "control_snapshot" => caps.control_snapshot,
+        "download" => caps.download_observation,
         "cache_inventory" => caps.cache_inventory,
         "partial_inventory" => caps.partial_inventory,
         "device_inventory" => caps.device_inventory,
@@ -183,13 +186,17 @@ pub(super) fn query_supported(kind: &str, remote: Option<&Capabilities>) -> bool
     }
 }
 fn command_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
-    let Some(caps) = remote else { return true };
+    let Some(caps) = remote else {
+        return kind != "control_download"
+            || cfg!(all(feature = "acquisition", target_os = "linux"));
+    };
     let domain = |value| caps.definition_domains.contains(&value);
     let preparation = |value| caps.preparation_kinds.contains(&value);
     let durable = |value| caps.durable_commands.contains(&value);
     match kind {
         "management" => !caps.management_commands.is_empty(),
         "run" => caps.bounded_run,
+        "control_download" => caps.control_download,
         "activate_task" | "deactivate_task" | "reconcile_activation" => caps.task_activation,
         "activate_task_keyed" => caps.task_activation && durable(DurableCommand::ActivateTask),
         "deactivate_task_keyed" => caps.task_activation && durable(DurableCommand::DeactivateTask),
@@ -311,6 +318,116 @@ mod tests {
             .iter()
             .filter_map(kind)
             .collect()
+    }
+    #[test]
+    fn download_schema_requires_original_host_support_and_separate_control_authority() {
+        use crate::client::adapter::{DownloadRef, QueryResult};
+        use crate::control::DownloadCommand;
+        let advertises = |schema: &JsonObject, name: &str| {
+            schema
+                .get("oneOf")
+                .or_else(|| schema.get("anyOf"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|variant| kind(variant) == Some(name))
+        };
+        let service = crate::Service::embedded_blocking().unwrap();
+        let grants = Grants {
+            observe: true,
+            control_download: true,
+            ..Grants::default()
+        };
+        let QueryResult::Capabilities(mut capabilities) = service
+            .client()
+            .restricted(grants)
+            .query(Query::Capabilities)
+            .unwrap()
+        else {
+            panic!("capabilities")
+        };
+        assert_eq!(
+            capabilities.download_observation,
+            cfg!(all(feature = "acquisition", target_os = "linux"))
+        );
+        assert_eq!(
+            capabilities.control_download,
+            capabilities.download_observation
+        );
+        capabilities.download_observation = true;
+        capabilities.control_download = true;
+        assert!(advertises(
+            &query_for(grants, Some(&capabilities)),
+            "download"
+        ));
+        assert!(advertises(
+            &command_for(grants, Some(&capabilities)),
+            "control_download"
+        ));
+        for denied in [
+            Grants::default(),
+            Grants {
+                observe: true,
+                acquire: true,
+                ..Grants::default()
+            },
+            Grants {
+                control_download: true,
+                ..Grants::default()
+            },
+        ] {
+            assert!(!advertises(
+                &command_for(denied, Some(&capabilities)),
+                "control_download"
+            ));
+        }
+        capabilities.control_download = false;
+        assert!(!advertises(
+            &command_for(grants, Some(&capabilities)),
+            "control_download"
+        ));
+        capabilities.download_observation = false;
+        assert!(!advertises(
+            &query_for(grants, Some(&capabilities)),
+            "download"
+        ));
+        let mut legacy = serde_json::to_value(&capabilities).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("download_observation");
+        legacy.as_object_mut().unwrap().remove("control_download");
+        let legacy: Capabilities = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.download_observation && !legacy.control_download);
+        let command = Command::ControlDownload {
+            reference: DownloadRef {
+                service_id: u64::MAX,
+                id: 9_007_199_254_740_993,
+            },
+            command: DownloadCommand::Pause,
+        };
+        let encoded = encode(&command).unwrap();
+        assert_eq!(encoded["reference"]["service_id"], u64::MAX.to_string());
+        assert_eq!(encoded["reference"]["id"], "9007199254740993");
+        let Command::ControlDownload { reference, .. } =
+            decode_command(arguments(encoded.clone())).unwrap()
+        else {
+            panic!("download command")
+        };
+        assert_eq!(reference.id, 9_007_199_254_740_993);
+        for invalid in [
+            serde_json::json!(1),
+            serde_json::json!("01"),
+            serde_json::json!("-1"),
+        ] {
+            let mut malformed = encoded.clone();
+            malformed["reference"]["id"] = invalid;
+            assert!(decode_command(arguments(malformed)).is_err());
+        }
+        let mut unknown = encoded;
+        unknown["reference"]["operation_id"] = serde_json::json!("1");
+        assert!(decode_command(arguments(unknown)).is_err());
+        service.shutdown_blocking().unwrap();
     }
     #[test]
     fn acquisition_schema_intersects_native_support_and_portable_peer_commands() {

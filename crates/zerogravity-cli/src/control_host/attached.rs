@@ -217,6 +217,39 @@ impl Attached {
                             .any(|command| command == "load_configured")
                 })
     }
+    pub fn download_observation_available(&self) -> bool {
+        self.client.grants().observe
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|caps| caps.download_observation)
+    }
+    pub fn download_control_available(&self) -> bool {
+        self.download_observation_available()
+            && self.client.grants().control_download
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|caps| caps.control_download)
+    }
+    pub async fn control_download(
+        &self,
+        reference: zerogravity::client::adapter::DownloadRef,
+        command: zerogravity::control::DownloadCommand,
+    ) -> ActionResult<()> {
+        if !self.download_control_available() || reference.service_id != self.client.service_id() {
+            return Err(Error::Unsupported("Download control is unavailable".into()).into());
+        }
+        match self
+            .client
+            .command(Command::ControlDownload { reference, command })
+            .await
+            .map_err(failure)?
+        {
+            CommandResult::DownloadControlled(observed) if observed == reference => Ok(()),
+            _ => Err(Error::State("Unexpected download control acknowledgement".into()).into()),
+        }
+    }
     pub fn acquisition_available(&self, pull: bool, online: bool) -> bool {
         let grants = self.client.grants();
         let command = if pull { "pull" } else { "preview_pull" };

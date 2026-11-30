@@ -19,7 +19,8 @@ const attached = process.argv[3] === "--attached-download";
 const attachedProfiles = process.argv[3] === "--attached-profiles";
 const attachedListeners = process.argv[3] === "--attached-listeners";
 const attachedAcquisition = process.argv[3] === "--attached-acquisition";
-const externalHost = attached || attachedListeners || attachedAcquisition;
+const attachedTransfers = process.argv[3] === "--attached-transfers";
+const externalHost = attached || attachedListeners || attachedAcquisition || attachedTransfers;
 const input = externalHost ? createInterface({input:process.stdin, crlfDelay:Infinity}) : null;
 const commands = input?.[Symbol.asyncIterator]();
 async function readCommand() {
@@ -158,13 +159,91 @@ try {
   const viewport = (width,height) => bidi("browsingContext.setViewport",{context,viewport:{width,height},devicePixelRatio:1});
   await viewport(1440,900);
   await bidi("browsingContext.navigate",{context,url:privateUrl,wait:"complete"});
-  await waitFor(() => evaluate(attachedProfiles || attachedListeners || attachedAcquisition
+  await waitFor(() => evaluate(attachedProfiles || attachedListeners || attachedAcquisition || attachedTransfers
     ? "document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"
     : "document.body.innerText.includes('Local process') && document.body.innerText.includes('connected')"), "authenticated Home");
   assert.equal(await evaluate("location.hash"), "");
   assert.equal(await evaluate("document.querySelector('h1').textContent"), "Home");
-  if (!attached && !attachedProfiles && !attachedListeners && !attachedAcquisition) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
-  if (attachedAcquisition) {
+  if (!externalHost && !attachedProfiles) assert.equal(await evaluate("document.body.innerText.includes('offline')"), true);
+  if (attachedTransfers) {
+    const click = async label => waitFor(() => evaluate("(()=>{const button=Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()===" + JSON.stringify(label) + ");if(!button || button.disabled)return false;button.click();return true})()"),"enabled " + label);
+    const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");
+    const key = new URLSearchParams(new URL(privateUrl).hash.slice(1)).get("control");
+    const observation = async () => {
+      const response=await fetch(origin+"/zg/control/snapshot",{headers:{Authorization:"Bearer "+key}});
+      assert.equal(response.status,200);
+      return response.json();
+    };
+    const state = () => evaluate("document.querySelector('.panel-title .state')?.textContent");
+    const fact = name => evaluate("Array.from(document.querySelectorAll('.facts dt')).find(node=>node.textContent===" + JSON.stringify(name) + ")?.nextElementSibling.textContent");
+    const instrument = () => evaluate("(()=>{window.transferPosts=[];window.transferDisconnected=false;const original=window.fetch;window.fetch=function(resource,options){if(window.transferDisconnected&&String(resource).includes('/zg/control/snapshot'))return Promise.reject(new TypeError('Fixture disconnect'));if(String(resource).includes('/zg/control/actions')&&options?.method==='POST')window.transferPosts.push(JSON.parse(options.body));return original.apply(this,arguments)};return true})()");
+    const posts = async () => JSON.parse(await evaluate("JSON.stringify(window.transferPosts)"));
+    await go("Downloads");
+    await waitFor(async () => await state() === "paused","original attached safe pause");
+    const initial=await observation();
+    assert.equal(initial.capabilities.download_observation,true);
+    assert.equal(initial.capabilities.control_download,true);
+    const reference={service_id:initial.download.service_id,operation_id:initial.download.id};
+    for (const value of Object.values(reference)) assert.match(value,/^[1-9][0-9]*$/);
+    assert.equal(reference.service_id,initial.service_id);
+    assert.equal(await fact("Service"),reference.service_id);
+    assert.equal(await fact("Operation"),reference.operation_id);
+    for (const field of ["total_bytes","total_expected_bytes","total_maximum_bytes","cached_bytes","resumed_bytes","checkpoint_bytes"]) {
+      if (initial.download[field] != null) assert.match(initial.download[field],/^(0|[1-9][0-9]*)$/);
+    }
+    assert.equal((await fact("Accepted")).replace(/[^0-9]/g,""),initial.download.total_bytes);
+    await instrument();
+    console.log("transfer-browser-ready");
+    await click("Resume download");
+    await waitFor(async () => await state() === "running" && BigInt((await fact("Accepted")).replace(/[^0-9]/g,"")) > BigInt(initial.download.total_bytes),"original attached accepted prefix");
+    await click("Pause download");
+    console.log("transfer-browser-pause-requested");
+    await waitFor(async () => await state() === "paused" && BigInt((await observation()).download.checkpoint_bytes) > 0n,"original attached pause acknowledgement",30000);
+    const paused=await observation();
+    assert.equal(paused.download.id,reference.operation_id);
+    assert.equal(paused.download.service_id,reference.service_id);
+    assert.equal(paused.web_action,initial.web_action,"transfer command replaced original action receipt");
+    assert.deepEqual(await posts(),["resume","pause"].map(command=>({kind:"download",...reference,command})));
+    assert.equal((await fact("Observed checkpoint")).replace(/[^0-9]/g,""),paused.download.checkpoint_bytes);
+    console.log("transfer-browser-paused");
+    await bidi("browsingContext.reload",{context,wait:"complete"});
+    await waitFor(() => evaluate("document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.querySelector('.header-actions .state')?.textContent.trim()==='connected'"),"attached transfer reload");
+    await go("Downloads");
+    await waitFor(async () => await state() === "paused","same paused original transfer after reload");
+    const reloaded=await observation();
+    assert.equal(reloaded.download.id,reference.operation_id);
+    assert.equal(reloaded.download.service_id,reference.service_id);
+    assert.equal(reloaded.download.checkpoint_bytes,paused.download.checkpoint_bytes,"reload changed the original paused transfer");
+    assert.equal(reloaded.web_action,initial.web_action,"reload replayed original work");
+    await viewport(390,844);
+    await waitFor(() => evaluate("document.documentElement.scrollWidth <= innerWidth + 1"),"attached transfer mobile width");
+    await instrument();
+    await evaluate("(()=>{window.transferDisconnected=true;document.querySelector('.workspace-title button').click();return true})()");
+    await waitFor(() => evaluate("document.querySelector('.header-actions .state')?.textContent.trim()==='disconnected'"),"attached transfer observation disconnect");
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).filter(button=>/Pause download|Resume download|Cancel download/.test(button.textContent)).every(button=>button.disabled)"),true,"disconnected transfer offered a command");
+    assert.deepEqual(await posts(),[],"disconnect replayed transfer work");
+    await evaluate("(()=>{window.transferDisconnected=false;document.querySelector('.workspace-title button').click();return true})()");
+    await waitFor(async () => await state() === "paused" && await evaluate("document.querySelector('.header-actions .state')?.textContent.trim()==='connected'"),"same original paused transfer reconnect");
+    assert.deepEqual(await posts(),[],"reconnect replayed transfer work");
+    assert.equal((await observation()).download.id,reference.operation_id);
+    await click("Resume download");
+    console.log("transfer-browser-resumed");
+    await waitFor(async () => await state() === "durable","same original durable transfer",30000);
+    const final=await observation();
+    assert.equal(final.download.id,reference.operation_id);
+    assert.equal(final.download.service_id,reference.service_id);
+    assert.equal(final.download.terminal,true);
+    assert.equal(final.web_action,initial.web_action,"resume replaced original acquisition receipt");
+    assert.equal(final.runtime.status.loaded_owners,0,"transfer loaded a model");
+    assert.equal((await fact("Accepted")).replace(/[^0-9]/g,""),final.download.total_bytes);
+    assert.deepEqual(await posts(),[{kind:"download",...reference,command:"resume"}]);
+    assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).some(button=>/Pause download|Resume download|Cancel download/.test(button.textContent))"),false,"terminal transfer offered controls");
+    await bidi("session.end");
+    ws.close();
+    assert.equal((await fetch(origin+"/ui/")).status,200,"browser retirement stopped observer");
+    assert.equal((await observation()).download.id,reference.operation_id,"browser retirement replaced original transfer");
+    console.log("transfer-browser-done");
+  } else if (attachedAcquisition) {
     const click = async label => waitFor(() => evaluate("(()=>{const button=Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()===" + JSON.stringify(label) + ");if(!button || button.disabled)return false;button.click();return true})()"),"enabled " + label);
     const fill = (selector,value) => evaluate("(()=>{const field=document.querySelector(" + JSON.stringify(selector) + ");if(!field)throw Error('missing field');field.value=" + JSON.stringify(value) + ";field.dispatchEvent(new Event('input',{bubbles:true}));return true})()");
     const go = name => evaluate("document.querySelector(" + JSON.stringify('nav button[title="' + name + '"]') + ").click()");

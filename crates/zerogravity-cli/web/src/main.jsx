@@ -54,19 +54,38 @@ function Serve(props) {
   </section>;
 }
 function Download(props) {
+  const amount = value => props.value.attached ? value == null ? "Unknown" : BigInt(value).toLocaleString() + " bytes" : bytes(value);
+  const files = value => props.value.attached ? value == null ? "—" : BigInt(value).toLocaleString() : count(value);
+  const expected = row => row.total_expected_bytes != null && BigInt(row.total_expected_bytes) > 0n;
+  const progress = row => props.value.attached
+    ? Number((BigInt(row.total_bytes) < BigInt(row.total_expected_bytes) ? BigInt(row.total_bytes) : BigInt(row.total_expected_bytes)) * 10000n / BigInt(row.total_expected_bytes))
+    : Math.min(row.total_bytes, row.total_expected_bytes);
   const eta = row => {
+    if (props.value.attached) {
+      if (row.terminal || row.status !== "running" || row.logical_bytes_per_second == null || BigInt(row.logical_bytes_per_second) <= 0n || row.total_expected_bytes == null) return "Unknown";
+      const remaining = BigInt(row.total_expected_bytes) - BigInt(row.total_bytes);
+      const rate = BigInt(row.logical_bytes_per_second);
+      const seconds = ((remaining > 0n ? remaining : 0n) + rate - 1n) / rate;
+      const tenths = (seconds + 180n) / 360n;
+      return seconds < 60n ? seconds + " s" : seconds < 3600n ? ((seconds + 59n) / 60n) + " min" : (tenths / 10n) + "." + (tenths % 10n) + " h";
+    }
     if (row.terminal || row.status !== "running" || row.logical_bytes_per_second <= 0 || !row.logical_bytes_per_second || row.total_expected_bytes == null) return "Unknown";
     const seconds = Math.ceil(Math.max(0, row.total_expected_bytes - row.total_bytes) / row.logical_bytes_per_second);
     return seconds < 60 ? seconds + " s" : seconds < 3600 ? Math.ceil(seconds/60) + " min" : (seconds/3600).toFixed(1) + " h";
   };
-  const enabled = () => props.work?.connected() && !props.work.pending();
-  const command = (row, command) => props.work.dispatch({kind:"download",operation_id:row.id,command});
+  const controls = () => !props.value.attached || props.value.capabilities.control_download;
+  const enabled = () => controls() && !props.value.download_warning && props.work?.connected() && !props.work.pending() &&
+    (!props.value.attached || (props.value.download?.service_id === props.value.service_id && /^[1-9][0-9]*$/.test(props.value.download?.id)));
+  const command = (row, command) => {
+    if (enabled()) props.work.dispatch({kind:"download",operation_id:row.id,...(props.value.attached ? {service_id:row.service_id} : {}),command});
+  };
   return <section class="panel">
     <div class="panel-title"><h2>Transfer</h2><Show when={props.value.download}>{row => <State text={row().status} good={row().status === "durable"} warn={row().status === "durability_unknown" || row().status === "failed"}/>}</Show></div>
-    <Show when={props.value.download} fallback={<p class="subtle">{props.value.capabilities.acquisition ? "No download operation in this runtime." : "Acquisition is not compiled into this binary."}</p>}>{row =>
-      <><Facts items={[["Operation", row().id], ["Phase", human(row().phase)], ["Files", count(row().completed_files) + " / " + count(row().selected_files)], ["Accepted", bytes(row().total_bytes)], ["Expected", bytes(row().total_expected_bytes)], ["Maximum", bytes(row().total_maximum_bytes)], ["Cached / resumed", bytes(row().cached_bytes) + " / " + bytes(row().resumed_bytes)], ["Observed checkpoint", bytes(row().checkpoint_bytes)], ["Accepted logical rate", row().logical_bytes_per_second == null ? "Unknown" : bytes(row().logical_bytes_per_second) + "/s"], ["Estimated remaining",eta(row())]]}/>
-      <Show when={row().total_expected_bytes > 0}><progress aria-label="Accepted transfer bytes" value={Math.min(row().total_bytes, row().total_expected_bytes)} max={row().total_expected_bytes}/></Show>
-      <Show when={props.work && !row().terminal}>
+    <Show when={props.value.download_warning}><p class="notice" role="alert">{props.value.download_warning}</p></Show>
+    <Show when={props.value.download} fallback={<p class="subtle">{props.value.attached ? props.value.download_warning ? "The original transfer observation is unavailable." : !props.value.capabilities.download_observation ? "Live transfer observation is unavailable on the attached Service." : "No download operation is reported by the attached Service." : props.value.capabilities.acquisition ? "No download operation in this runtime." : "Acquisition is not compiled into this binary."}</p>}>{row =>
+      <><Facts items={[...(props.value.attached ? [["Service", row().service_id]] : []), ["Operation", row().id], ["Phase", human(row().phase)], ["Files", files(row().completed_files) + " / " + files(row().selected_files)], ["Accepted", amount(row().total_bytes)], ["Expected", amount(row().total_expected_bytes)], ["Maximum", amount(row().total_maximum_bytes)], ["Cached / resumed", amount(row().cached_bytes) + " / " + amount(row().resumed_bytes)], ["Observed checkpoint", amount(row().checkpoint_bytes)], ["Accepted logical rate", row().logical_bytes_per_second == null ? "Unknown" : amount(row().logical_bytes_per_second) + "/s"], ["Estimated remaining",eta(row())]]}/>
+      <Show when={expected(row())}><progress aria-label="Accepted transfer bytes" value={progress(row())} max={props.value.attached ? 10000 : row().total_expected_bytes}/></Show>
+      <Show when={props.work && controls() && !row().terminal && ["running","pause_requested","paused"].includes(row().status)}>
         <div class="form-actions">
           <button disabled={!enabled() || row().cancel_requested || row().phase === "publishing" || row().status !== "running"} onClick={() => command(row(),"pause")}>Pause download</button>
           <button disabled={!enabled() || row().cancel_requested || !["pause_requested","paused"].includes(row().status)} onClick={() => command(row(),"resume")}>Resume download</button>
@@ -74,6 +93,8 @@ function Download(props) {
         </div>
         <p class="field-hint">Commands target the observed transfer, not a new action. Pause/cancel requests are not completion acknowledgements.</p>
       </Show>
+      <Show when={props.value.attached && !controls()}><p class="note">This connection can observe the original transfer. Transfer control is unavailable.</p></Show>
+      <Show when={props.value.attached}><p class="note">Live transfer observations belong to the original Service. Cold transfer checkpoints are listed separately in Models.</p></Show>
       <Show when={row().cancel_requested}><p class="note">Cancellation requested; terminal outcome not inferred.</p></Show>
       <Show when={row().snapshot}><p class="mono wrap">{row().snapshot}</p></Show></>
     }</Show>
@@ -91,7 +112,7 @@ function Home(props) {
     </div>
     <QuickRun value={props.value} work={props.work} selection={props.selection} select={props.select}/>
     <ActionPanel value={props.value} work={props.work}/>
-    <div class="overview"><Serve value={props.value}/><Show when={!props.value.attached}><Download value={props.value}/></Show></div>
+    <div class="overview"><Serve value={props.value}/><Show when={!props.value.attached || props.value.capabilities.download_observation}><Download value={props.value}/></Show></div>
     <section class="panel">
       <div class="panel-title"><h2>Registered models</h2><button class="quiet" onClick={() => props.navigate("Running")}>Inspect</button></div>
       <Show when={props.value.runtime.models.length} fallback={<p class="subtle">No registered model owners on this Service.</p>}>
@@ -193,6 +214,7 @@ function App() {
   const availableViews = createMemo(() => views.filter(([name]) => !observation()?.attached ||
     ["Home","Running","Logs"].includes(name) || (name === "Config" && observation()?.capabilities.settings) ||
     (name === "Serve" && (observation()?.capabilities.listener_inspection || observation()?.capabilities.start_listener || observation()?.capabilities.stop_listener)) ||
+    (name === "Downloads" && observation()?.capabilities.download_observation) ||
     (name === "Profiles" && observation()?.capabilities.profiles) ||
     (name === "Models" && (observation()?.capabilities.model_inventory || observation()?.capabilities.acquisition_preview || observation()?.capabilities.acquisition_pull)) || (name === "Devices" && observation()?.capabilities.devices)));
   createEffect(() => { if (!availableViews().some(([name]) => name === view())) setView("Home"); });

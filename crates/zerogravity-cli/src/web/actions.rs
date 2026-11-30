@@ -125,10 +125,11 @@ enum Input {
         selection: String,
         confirm: bool,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
     Download {
+        service_id: Option<String>,
         operation_id: String,
-        command: DownloadCommand,
+        command: zerogravity::control::DownloadCommand,
     },
     Settings {
         action: super::settings::Input,
@@ -136,25 +137,6 @@ enum Input {
     Cancel {
         id: String,
     },
-}
-
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum DownloadCommand {
-    Pause,
-    Resume,
-    Cancel,
-}
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
-impl From<DownloadCommand> for zerogravity::control::DownloadCommand {
-    fn from(command: DownloadCommand) -> Self {
-        match command {
-            DownloadCommand::Pause => Self::Pause,
-            DownloadCommand::Resume => Self::Resume,
-            DownloadCommand::Cancel => Self::Cancel,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -322,8 +304,12 @@ enum Intent {
     Settings(super::settings::Input),
     Start(Request),
     Cancel(u64),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    Download(u64, zerogravity::control::DownloadCommand),
+    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    Download {
+        service_id: Option<u64>,
+        id: u64,
+        command: zerogravity::control::DownloadCommand,
+    },
 }
 #[cfg(all(feature = "native", target_os = "linux"))]
 fn default_listener_address() -> String {
@@ -535,11 +521,23 @@ impl Input {
                 selection,
                 confirm: true,
             } => Request::Pull(pull(&source, &selection)?),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
             Self::Download {
+                service_id,
                 operation_id,
                 command,
-            } => return Some(Intent::Download(id(&operation_id)?, command.into())),
+            } => {
+                let selected = id(&operation_id).filter(|value| *value != 0)?;
+                let service_id = match service_id {
+                    Some(value) => Some(id(&value).filter(|value| *value != 0)?),
+                    None => None,
+                };
+                return Some(Intent::Download {
+                    service_id,
+                    id: selected,
+                    command,
+                });
+            }
             Self::Settings { action } => return Some(Intent::Settings(action)),
             Self::Cancel { id: value } => return Some(Intent::Cancel(id(&value)?)),
             _ => return None,
@@ -655,16 +653,55 @@ pub(super) fn submit(
                 })?;
             Ok(("202 Accepted", json!({"id": id.to_string()})))
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
-        Intent::Download(id, command) => {
-            // Direct control of the original active transfer, independent of
-            // the shared action slot and its private native/Web receipts.
-            runtime
-                .ok_or("403 Forbidden")?
-                .control()
-                .control_download(id, command)
-                .map_err(|_| "409 Conflict")?;
-            Ok(("202 Accepted", json!({"operation_id": id.to_string()})))
+        #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+        Intent::Download {
+            service_id,
+            id,
+            command,
+        } => {
+            // Direct original-owner control; an active pull occupies Actions and
+            // the native management worker until its transaction retires.
+            #[cfg(feature = "native")]
+            if let super::Backend::Attached(control) = &shared.backend {
+                if !control.download_control_available() {
+                    return Err("403 Forbidden");
+                }
+                let service_id = service_id.ok_or("400 Bad Request")?;
+                if service_id != control.client.service_id() {
+                    return Err("409 Conflict");
+                }
+                let reference = zerogravity::client::adapter::DownloadRef { service_id, id };
+                control
+                    .block_on(control.control_download(reference, command))
+                    .map_err(|error| match error.status {
+                        401 | 403 => "403 Forbidden",
+                        500.. => "503 Service Unavailable",
+                        _ => "409 Conflict",
+                    })?;
+                return Ok((
+                    "202 Accepted",
+                    json!({
+                        "service_id": service_id.to_string(), "operation_id": id.to_string(),
+                    }),
+                ));
+            }
+            if service_id.is_some() {
+                return Err("403 Forbidden");
+            }
+            #[cfg(feature = "acquisition")]
+            {
+                runtime
+                    .ok_or("403 Forbidden")?
+                    .control()
+                    .control_download(id, command)
+                    .map_err(|_| "409 Conflict")?;
+                Ok(("202 Accepted", json!({"operation_id": id.to_string()})))
+            }
+            #[cfg(not(feature = "acquisition"))]
+            {
+                let _ = (id, command);
+                Err("403 Forbidden")
+            }
         }
         Intent::Cancel(id) => {
             shared
@@ -787,6 +824,56 @@ mod tests {
             );
         }
         assert!(decode(json!({"kind":"preview_acquisition", "request":{"kind":"catalog","target":"qwen35/0.8b"}, "offline":true})).is_some());
+    }
+
+    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[test]
+    fn download_input_preserves_exact_native_identity_without_an_action_submission() {
+        let decode = |value| {
+            serde_json::from_value::<Input>(value)
+                .ok()
+                .and_then(Input::validate)
+        };
+        let input = json!({"kind":"download", "service_id":u64::MAX.to_string(),
+            "operation_id":"9007199254740993", "command":"pause"});
+        assert!(matches!(
+            decode(input.clone()),
+            Some(Intent::Download {
+                service_id: Some(u64::MAX),
+                id: 9_007_199_254_740_993,
+                command: zerogravity::control::DownloadCommand::Pause
+            })
+        ));
+        for field in ["operation_id", "service_id"] {
+            for invalid in [
+                json!(1),
+                json!("0"),
+                json!("01"),
+                json!("-1"),
+                json!("18446744073709551616"),
+            ] {
+                let mut malformed = input.clone();
+                malformed[field] = invalid;
+                assert!(decode(malformed).is_none());
+            }
+        }
+        let mut embedded = input.clone();
+        embedded.as_object_mut().unwrap().remove("service_id");
+        assert!(matches!(
+            decode(embedded),
+            Some(Intent::Download {
+                service_id: None,
+                ..
+            })
+        ));
+        for command in ["start", "restart", "delete", "load"] {
+            let mut malformed = input.clone();
+            malformed["command"] = json!(command);
+            assert!(decode(malformed).is_none());
+        }
+        let mut malformed = input;
+        malformed["cache_root"] = json!("/tmp/cache");
+        assert!(decode(malformed).is_none());
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]

@@ -21,3 +21,24 @@ impl DownloadStatus {
         )
     }
 }
+
+/// Original transaction phase, portable without acquisition execution support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DownloadPhase {
+    Resolving,
+    Planning,
+    Transferring,
+    Verifying,
+    Publishing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum DownloadCommand {
+    Pause,
+    Resume,
+    Cancel,
+}
