@@ -124,6 +124,7 @@ pub(super) enum FormKind {
     PullSource,
     DiscoverySearch {
         source: String,
+        online: bool,
     },
     SourceEdit {
         expected: Vec<zerogravity::discovery::Source>,
@@ -2804,9 +2805,17 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "Numeric loopback IP:PORT; blank uses selected document/default.",
                     "",
                 ),
-                FormKind::DiscoverySearch { .. } => (
-                    " Search provider ",
-                    "Enter a repository query; submit to browse the provider.",
+                FormKind::DiscoverySearch { online, .. } => (
+                    if *online {
+                        " Search provider online "
+                    } else {
+                        " Search source "
+                    },
+                    if *online {
+                        "Enter a query; submit to contact the provider for metadata only."
+                    } else {
+                        "Enter a query; submit to browse without contacting a provider."
+                    },
                     "",
                 ),
                 FormKind::SourceEdit { .. } => (
@@ -3146,6 +3155,49 @@ fn item_line(
         line
     }
 }
+fn render_shelves(
+    frame: &mut Frame<'_>,
+    head: Rect,
+    navigation: &mut Navigation,
+    selected: Shelf,
+    theme: Theme,
+) -> u16 {
+    let mut x = head.x;
+    if head.height > 0 && head.width >= 30 {
+        for (shelf, title) in [
+            (Shelf::Cached, " Local "),
+            (Shelf::Catalog, " Discover "),
+            (Shelf::Partial, " Transfers "),
+        ] {
+            let width = title.len() as u16;
+            let rect = Rect::new(x, head.y, width, 1);
+            frame.render_widget(
+                Paragraph::new(text(title)).style(if selected == shelf {
+                    theme.selected()
+                } else {
+                    theme.surface().patch(theme.muted())
+                }),
+                rect,
+            );
+            navigation.hits.add(rect, Target::Shelf(shelf));
+            x += width + 1;
+        }
+    }
+    if head.height > 0 && head.width < 30 {
+        let title = format!(" {:?} › ", selected);
+        let width = (title.chars().count() as u16).min(head.width);
+        control(
+            frame,
+            navigation,
+            theme,
+            Rect::new(x, head.y, width, 1),
+            &title,
+            Target::Shelf(selected.next()),
+        );
+        x += width + 1;
+    }
+    x
+}
 fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, theme: Theme) {
     if app.permissions.attached && !app.library_available(kind) {
         let title = match kind {
@@ -3155,6 +3207,14 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             Kind::Config => "Config",
         };
         let inner = pane_body(frame, area, &mut app.navigation, theme, Pane::Main, title);
+        let inner = if kind == Kind::Models {
+            let [head, body] =
+                Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+            render_shelves(frame, head, &mut app.navigation, app.library.shelf, theme);
+            body
+        } else {
+            inner
+        };
         frame.render_widget(
             Paragraph::new(vec![
                 label("Unavailable in attached TUI", theme),
@@ -3162,11 +3222,15 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
                 text("Host inventory and documents are not observed by this screen."),
                 text("Use the attached Web or the original host controls."),
                 Line::default(),
-                text(if kind == Kind::Models {
-                    "This view uses only the original host cache; m cycles shelves."
-                } else {
-                    "No local configuration or cache is used."
-                }),
+                text(
+                    if kind == Kind::Models && app.library.shelf == Shelf::Cached {
+                        "This view uses only the original host cache; m cycles shelves."
+                    } else if kind == Kind::Models {
+                        "Select another shelf or press m to cycle."
+                    } else {
+                        "No local configuration or cache is used."
+                    },
+                ),
             ])
             .wrap(Wrap { trim: false }),
             inner,
@@ -3176,6 +3240,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     }
     let title = match kind {
         Kind::Models if area.width < 30 => format!(" Models · {:?} ", app.library.shelf),
+        Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Catalog => {
+            " Models · Host Discover ".into()
+        }
         Kind::Models if app.permissions.attached => " Models · Host cache ".into(),
         Kind::Models => " Models ".into(),
         Kind::Devices if app.permissions.attached => " Devices · Original host ".into(),
@@ -3201,6 +3268,9 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         _ if app.permissions.attached && !app.library_ready(kind) => {
             "Host inventory not observed".into()
         }
+        Kind::Models if app.permissions.attached && app.library.shelf == Shelf::Catalog => {
+            format!("{count} entries")
+        }
         Kind::Models if app.permissions.attached => format!("{count} cached snapshots"),
         Kind::Models => format!("{count} models"),
         Kind::Config if app.library.raw => "Raw YAML".into(),
@@ -3221,7 +3291,8 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     } else if kind == Kind::Models && app.document.snapshot().offline {
         status.push_str(" · Offline");
     }
-    let paged = app.permissions.attached && kind == Kind::Models;
+    let paged =
+        app.permissions.attached && kind == Kind::Models && app.library.shelf == Shelf::Cached;
     let [head, body] = Layout::vertical([
         Constraint::Length(if paged && inner.height >= 5 {
             2
@@ -3231,40 +3302,11 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         Constraint::Min(1),
     ])
     .areas(inner);
-    let mut x = head.x;
-    if kind == Kind::Models && head.height > 0 && head.width >= 30 {
-        for (shelf, title) in [
-            (Shelf::Cached, " Local "),
-            (Shelf::Catalog, " Discover "),
-            (Shelf::Partial, " Transfers "),
-        ] {
-            let width = title.len() as u16;
-            let rect = Rect::new(x, head.y, width, 1);
-            frame.render_widget(
-                Paragraph::new(text(title)).style(if app.library.shelf == shelf {
-                    theme.selected()
-                } else {
-                    theme.surface().patch(theme.muted())
-                }),
-                rect,
-            );
-            app.navigation.hits.add(rect, Target::Shelf(shelf));
-            x += width + 1;
-        }
-    }
-    if kind == Kind::Models && head.height > 0 && head.width < 30 {
-        let title = format!(" {:?} › ", app.library.shelf);
-        let width = (title.chars().count() as u16).min(head.width);
-        control(
-            frame,
-            &mut app.navigation,
-            theme,
-            Rect::new(x, head.y, width, 1),
-            &title,
-            Target::Shelf(app.library.shelf.next()),
-        );
-        x += width + 1;
-    }
+    let x = if kind == Kind::Models {
+        render_shelves(frame, head, &mut app.navigation, app.library.shelf, theme)
+    } else {
+        head.x
+    };
     #[cfg(all(feature = "native", target_os = "linux"))]
     if paged && head.height > 1 {
         let scope = std::rc::Rc::new(Scope::capture(app));
@@ -4054,6 +4096,9 @@ mod tests {
                 start: true,
                 stop: true,
                 load: false,
+                browse: false,
+                online_browse: false,
+                repository: false,
                 cache: [false; 4],
             },
             observer: None,
@@ -4070,7 +4115,7 @@ mod tests {
             job: None,
             cold_revision: 0,
             #[cfg(all(feature = "native", target_os = "linux"))]
-            cache_intent: None,
+            model_intent: None,
             active: None,
             selected: None,
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -4180,7 +4225,7 @@ mod tests {
             job: None,
             cold_revision: 0,
             #[cfg(all(feature = "native", target_os = "linux"))]
-            cache_intent: None,
+            model_intent: None,
             actions: crate::control_host::Actions::default(),
             active: None,
             selected: None,

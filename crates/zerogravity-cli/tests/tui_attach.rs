@@ -35,6 +35,12 @@ const INFERENCE: Duration = Duration::from_secs(180);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
 const LOCAL_CACHE: &[u8] = b"invalid client-local cache root; must never be opened\n";
 
+#[cfg(feature = "acquisition")]
+#[path = "support/repository_metadata.rs"]
+mod repository_metadata;
+#[path = "support/tui_sources.rs"]
+mod sources;
+
 #[cfg(feature = "cache")]
 #[path = "support/tui_cache.rs"]
 mod cache;

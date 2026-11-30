@@ -32,6 +32,9 @@ static ACQUISITION_STAGING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(feature = "acquisition")]
 #[path = "support/web_repository.rs"]
 mod repository;
+#[cfg(feature = "acquisition")]
+#[path = "support/repository_metadata.rs"]
+mod repository_metadata;
 
 #[cfg(feature = "cache")]
 #[path = "support/web_partials.rs"]

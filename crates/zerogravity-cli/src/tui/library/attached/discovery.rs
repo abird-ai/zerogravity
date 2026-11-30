@@ -1,0 +1,89 @@
+//! Initial host-only DTO projection. Browse and repository rows stay shared.
+use super::{Key, Row};
+use zerogravity::client::adapter::{SourceInventory, SourceKind};
+
+pub(super) fn inventory_rows(inventory: SourceInventory) -> Vec<Row> {
+    let mut rows = Vec::with_capacity(inventory.sources.len() + inventory.catalog.len());
+    for source in inventory.sources {
+        let kind = match source.kind {
+            SourceKind::Local => "Local folder",
+            SourceKind::HuggingFace => "Hugging Face",
+            SourceKind::Github => "GitHub",
+        };
+        rows.push(Row {
+            key: if source.enabled
+                && (source.configured || !matches!(source.kind, SourceKind::Local))
+            {
+                Key::Source {
+                    name: source.name.clone(),
+                    provider: !matches!(source.kind, SourceKind::Local),
+                }
+            } else {
+                Key::DiscoveryObservation(rows.len())
+            },
+            title: source.name,
+            annotation: Some(format!(
+                "{kind}{}",
+                if !source.enabled {
+                    " · disabled"
+                } else if matches!(source.kind, SourceKind::Local) && !source.configured {
+                    " · not configured"
+                } else {
+                    ""
+                }
+            )),
+            details: vec![
+                format!(
+                    "Enabled: {} · configured scope: {}",
+                    source.enabled, source.configured
+                ),
+                if matches!(source.kind, SourceKind::Local) {
+                    "Host-local metadata only · roots and selectors remain private".into()
+                } else {
+                    "Open recommendations; online repository search is explicit".into()
+                },
+                "Observation only · no source editing or execution eligibility".into(),
+            ],
+            technical: vec![],
+        });
+    }
+    for target in inventory.catalog {
+        // The native catalog carries original HF OWNER/REPO identities.
+        let key = target
+            .repository
+            .as_ref()
+            .map(|repository| Key::Repository {
+                locator: format!("hf:{repository}"),
+                target: Some(target.slug.clone()),
+            })
+            .unwrap_or(Key::DiscoveryObservation(rows.len()));
+        let mut details = vec![
+            format!("Catalog target: {}", target.slug),
+            format!("Task: {}", target.task),
+            format!("Source layout: {}", target.source_layout),
+            format!("Source status: {}", target.source_status),
+            format!("Execution status: {}", target.execution_status),
+            target.note,
+            if target.payload_hold {
+                "Payload hold · metadata inspection only".into()
+            } else {
+                "Catalog intent only · no recipe, payload verification or execution grant".into()
+            },
+        ];
+        if let Some(repository) = target.repository {
+            details.insert(0, format!("Repository: {repository}"));
+        }
+        rows.push(Row {
+            key,
+            title: target.slug,
+            annotation: Some(if target.payload_hold {
+                "Host catalog · payload hold".into()
+            } else {
+                format!("Host catalog · {}", target.task)
+            }),
+            details,
+            technical: vec!["Original host metadata; client build support is not inferred.".into()],
+        });
+    }
+    rows
+}

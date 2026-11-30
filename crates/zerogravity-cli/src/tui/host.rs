@@ -63,6 +63,9 @@ impl Host {
                     start: control.listener_command_available("start_listener"),
                     stop: control.listener_command_available("stop_listener"),
                     load: control.configured_load_available(),
+                    browse: control.source_browse_available(false),
+                    online_browse: control.source_browse_available(true),
+                    repository: control.repository_available(),
                     cache: [
                         "inspect_cache",
                         "verify_cache",
@@ -89,6 +92,10 @@ impl Host {
                     && *execution == crate::control_host::execution::Execution::default()
                     && (prompt.is_none() || permissions.run)
             }
+            Request::Browse { online, .. } => {
+                permissions.browse && (!online || permissions.online_browse)
+            }
+            Request::Repository { .. } => permissions.repository,
             Request::Inspect(_) => permissions.cache[0],
             Request::Verify(_) => permissions.cache[1],
             Request::Alias { .. } => permissions.cache[2],
@@ -117,6 +124,9 @@ pub(super) struct Permissions {
     pub start: bool,
     pub stop: bool,
     pub load: bool,
+    pub browse: bool,
+    pub online_browse: bool,
+    pub repository: bool,
     pub cache: [bool; 4],
 }
 impl Default for Permissions {
@@ -128,6 +138,9 @@ impl Default for Permissions {
             start: true,
             stop: true,
             load: true,
+            browse: true,
+            online_browse: true,
+            repository: true,
             cache: [true; 4],
         }
     }

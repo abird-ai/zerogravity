@@ -269,9 +269,17 @@ execution. Devices shows original host facts and is read-only. Use Refresh to
 observe cache changes made by another client process. Terminal cache effects
 observed through Web opened by this TUI refresh their shared view automatically.
 
+In **Models → Discover**, select a host source and press **o** to browse its local
+or curated entries without contacting a provider. **f** searches that source:
+local sources stay local; submitting an online search explicitly contacts the
+provider. Open an observed repository with **o** to inspect pinned file metadata.
+These actions require the corresponding host grants. Local paths remain hidden;
+file sizes, roles and payload holds are observations, not permission to download.
+Back and Refresh return to host inventory without repeating a provider request.
+
 Attached loading uses fixed host configuration and cache policy. Per-request
-backend/device choices are unavailable. Discovery, partial transfers, Downloads,
-Profiles and Config remain unavailable in this TUI consumer; the attached Web UI
+backend/device choices, source editing, partial transfers, Downloads, Profiles
+and Config remain unavailable in this TUI consumer; the attached Web UI
 retains its broader native management controls. Neither observation nor loading
 implicitly acquires model weights or reads client-local configuration/cache.
 

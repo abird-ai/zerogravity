@@ -14,11 +14,20 @@ use zerogravity::{Error, Result, Runtime, control::ControlPlane};
 pub(super) enum Key {
     Snapshot(String),
     Target(String),
-    Source(String),
-    Repository(String),
+    Source {
+        name: String,
+        provider: bool,
+    },
+    Repository {
+        locator: String,
+        target: Option<String>,
+    },
     #[cfg_attr(
-        not(all(feature = "acquisition", target_os = "linux")),
-        allow(dead_code, reason = "remote file observations require acquisition")
+        not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")),
+        allow(
+            dead_code,
+            reason = "remote file observations require a native consumer"
+        )
     )]
     RemoteFile {
         locator: String,
@@ -26,6 +35,7 @@ pub(super) enum Key {
         held: bool,
     },
     Local(String),
+    DiscoveryObservation(usize),
     DiscoverBack,
     DiscoverMore,
     SourceManager,
@@ -246,6 +256,7 @@ pub(super) struct Library {
     discovery_page: usize,
     discovery_cursor: Option<String>,
     discovery_next: Option<String>,
+    discovery_more: bool,
     discovery_online: bool,
     pub discovery_repository: Option<String>,
 
@@ -304,6 +315,7 @@ impl Library {
             discovery_page: 0,
             discovery_cursor: None,
             discovery_next: None,
+            discovery_more: false,
             discovery_online: false,
             discovery_repository: None,
             partial: Rows::default(),
@@ -339,16 +351,28 @@ impl Library {
         self.discovery_page = 0;
         self.discovery_cursor = None;
         self.discovery_next = None;
+        self.discovery_more = false;
         self.catalog.set_query(String::new());
         self.catalog.replace(source_rows(sources));
     }
 
     pub fn show_discovery(&mut self, result: crate::control_host::work::DiscoveryResult) {
         use crate::control_host::work::DiscoveryResult;
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        let attached = self.remote.is_some();
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        let attached = false;
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if attached {
+            if self.shelf != Shelf::Catalog || !self.remote_ready(Kind::Models) {
+                return;
+            }
+            self.discovery_changed();
+        }
         self.catalog.set_query(String::new());
-        match result {
+        let rows = match result {
             #[cfg(all(feature = "native", target_os = "linux"))]
-            DiscoveryResult::Sources { .. } => {}
+            DiscoveryResult::Sources { .. } => return,
             DiscoveryResult::Page {
                 source,
                 query,
@@ -360,36 +384,65 @@ impl Library {
                 self.discovery_query = query;
                 self.discovery_cursor = cursor;
                 self.discovery_online = online;
-                self.discovery_source = Some(source.clone());
+                self.discovery_source = Some(source);
                 self.discovery_repository = None;
                 self.discovery_page = page;
-                self.discovery_next = result.next_cursor.clone();
-                let mut rows = vec![back_row("Sources")];
-                rows.extend(result.entries.into_iter().map(|e| {
-                    let key = if e.locator.starts_with("hf:") || e.locator.starts_with("gh:") {
-                        if let Some(target) = &e.curated {
+                self.discovery_next = result.next_cursor;
+                self.discovery_more = result.more;
+                let mut rows = vec![back_row(if attached {
+                    "Back to Sources"
+                } else {
+                    "Sources"
+                })];
+                rows.extend(result.entries.into_iter().enumerate().map(|(index, e)| {
+                    let remote = e.locator.starts_with("hf:") || e.locator.starts_with("gh:");
+                    let key = if remote {
+                        if !attached && let Some(target) = &e.curated {
                             Key::Target(target.clone())
                         } else {
-                            Key::Repository(e.locator.clone())
+                            Key::Repository {
+                                locator: e.locator.clone(),
+                                target: None,
+                            }
                         }
+                    } else if attached {
+                        Key::DiscoveryObservation(index)
                     } else {
                         Key::Local(e.locator.clone())
                     };
+                    let mut details = vec![
+                        if attached && !remote {
+                            "Host observation · selector redacted or not reported".into()
+                        } else {
+                            e.locator
+                        },
+                        "Metadata observation · not execution eligibility".into(),
+                    ];
+                    if attached && let Some(target) = &e.curated {
+                        details.push(format!("Catalog target: {target}"));
+                    }
                     Row {
                         key,
                         title: e.name,
                         annotation: Some(if e.payload_hold {
                             "Payload hold".into()
+                        } else if attached && !remote {
+                            "Read-only host observation".into()
                         } else if e.curated.is_some() {
                             "Recommended".into()
                         } else {
                             e.bytes.map_or("Discovered".into(), format::bytes)
                         }),
-                        details: vec![
-                            e.locator,
-                            "Metadata observation · not execution eligibility".into(),
-                        ],
-                        technical: vec![],
+                        details,
+                        technical: if attached {
+                            vec![format!(
+                                "Size: {}",
+                                e.bytes
+                                    .map_or_else(|| "Not reported".into(), format::exact_bytes)
+                            )]
+                        } else {
+                            vec![]
+                        },
                     }
                 }));
                 if result.more {
@@ -401,20 +454,20 @@ impl Library {
                         technical: vec![],
                     });
                 }
-                self.catalog.selected = Some(Key::DiscoverBack);
-                self.catalog.replace(rows);
-                if self.catalog.visible().len() > 1 {
-                    self.catalog.move_selection(1);
-                }
+                rows
             }
-            #[cfg(all(feature = "native", target_os = "linux", not(feature = "acquisition")))]
-            DiscoveryResult::Repository { .. } => {}
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
             DiscoveryResult::Repository { result } => {
                 self.discovery_repository = Some(result.locator.clone());
-                let mut rows = vec![back_row("Repositories")];
-                #[cfg(feature = "model-qwen35")]
-                if let Some(target) = &result.curated
+                self.discovery_more = false;
+                let mut rows = vec![back_row(if attached {
+                    "Back to Sources"
+                } else {
+                    "Repositories"
+                })];
+                #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
+                if !attached
+                    && let Some(target) = &result.curated
                     && !result.payload_hold
                     && zerogravity::models::QwenPullRecipe::for_target(target).is_ok()
                 {
@@ -427,6 +480,20 @@ impl Library {
                     });
                 }
                 for file in result.files {
+                    let mut details = vec![
+                        format!("Role: {}", file.role),
+                        result.locator.clone(),
+                        if result.payload_hold {
+                            "Payload hold — no pull".into()
+                        } else if attached {
+                            "Read-only file metadata · no file selection or acquisition".into()
+                        } else {
+                            "Select files; resolver revalidates closure".into()
+                        },
+                    ];
+                    if attached && let Some(target) = &result.curated {
+                        details.push(format!("Catalog target: {target}"));
+                    }
                     rows.push(Row {
                         key: Key::RemoteFile {
                             locator: result.locator.clone(),
@@ -435,24 +502,20 @@ impl Library {
                         },
                         title: file.path,
                         annotation: Some(file.bytes.map_or("Unknown size".into(), format::bytes)),
-                        details: vec![
-                            format!("Role: {}", file.role),
-                            result.locator.clone(),
-                            if result.payload_hold {
-                                "Payload hold — no pull".into()
-                            } else {
-                                "Select files; resolver revalidates closure".into()
-                            },
-                        ],
-                        technical: vec![],
+                        details,
+                        technical: if attached { vec![
+                            format!("Size: {}", file.bytes.map_or_else(|| "Not reported".into(), format::exact_bytes)),
+                            "Pinned host metadata · not payload verification or execution eligibility".into(),
+                        ] } else { vec![] },
                     });
                 }
-                self.catalog.selected = Some(Key::DiscoverBack);
-                self.catalog.replace(rows);
-                if self.catalog.visible().len() > 1 {
-                    self.catalog.move_selection(1);
-                }
+                rows
             }
+        };
+        self.catalog.selected = Some(Key::DiscoverBack);
+        self.catalog.replace(rows);
+        if self.catalog.visible().len() > 1 {
+            self.catalog.move_selection(1);
         }
     }
     pub fn browse(
@@ -478,10 +541,13 @@ impl Library {
         self.discovery_source.clone()
     }
     pub fn next_discovery(&self) -> Option<crate::control_host::work::Request> {
+        if !self.discovery_more || self.discovery_repository.is_some() {
+            return None;
+        }
         Some(crate::control_host::work::Request::Browse {
             source: self.discovery_source.clone()?,
             query: self.discovery_query.clone(),
-            page: self.discovery_page + 1,
+            page: self.discovery_page.checked_add(1)?,
             cursor: self.discovery_next.clone(),
             online: self.discovery_online,
         })
@@ -667,7 +733,7 @@ impl Library {
             && !self
                 .remote
                 .as_ref()
-                .is_some_and(|remote| remote.matches(key))
+                .is_some_and(|remote| remote.matches(key, self.shelf))
         {
             return true;
         }
@@ -744,7 +810,10 @@ fn source_rows(sources: &[zerogravity::discovery::Source]) -> Vec<Row> {
         .iter()
         .filter(|s| s.enabled)
         .map(|s| Row {
-            key: Key::Source(s.name.clone()),
+            key: Key::Source {
+                name: s.name.clone(),
+                provider: s.kind != zerogravity::discovery::Kind::Local,
+            },
             title: s.name.clone(),
             annotation: Some(s.kind.label().into()),
             details: vec![

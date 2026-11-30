@@ -1,5 +1,6 @@
 //! Bounded portable cold observations projected into the existing rows.
-use super::{Key, Kind, Library, Observation, Reader, Row, Target, format};
+mod discovery;
+use super::{Key, Kind, Library, Observation, Reader, Row, Shelf, Target, format};
 use crate::control_host::attached::Attached;
 use std::sync::{
     Arc,
@@ -14,6 +15,7 @@ use zerogravity::{
 pub(super) struct ReadKey {
     service: u64,
     kind: Kind,
+    shelf: Shelf,
     after: Option<String>,
     revision: u64,
 }
@@ -24,22 +26,30 @@ pub(super) struct State {
     next: Option<String>,
     pub models_ready: bool,
     devices_ready: bool,
+    sources_ready: bool,
     pub refused: Vec<String>,
 }
 impl State {
-    pub fn matches(&self, key: &ReadKey) -> bool {
+    pub fn matches(&self, key: &ReadKey, shelf: Shelf) -> bool {
         key.service == self.control.client.service_id()
             && key.revision == self.revision
-            && (key.kind != Kind::Models || key.after == self.after)
+            && (key.kind != Kind::Models
+                || (key.shelf == shelf && (shelf != Shelf::Cached || key.after == self.after)))
     }
-    fn available(&self, kind: Kind) -> bool {
+    fn available(&self, kind: Kind, shelf: Shelf) -> bool {
         let grants = self.control.client.grants();
         let caps = self.control.client.remote_capabilities();
         grants.observe
             && match kind {
-                Kind::Models => {
-                    grants.maintain_cache && caps.is_some_and(|caps| caps.cache_inventory)
-                }
+                Kind::Models => match shelf {
+                    Shelf::Cached => {
+                        grants.maintain_cache && caps.is_some_and(|caps| caps.cache_inventory)
+                    }
+                    Shelf::Catalog => {
+                        grants.manage_sources && caps.is_some_and(|caps| caps.source_inventory)
+                    }
+                    Shelf::Partial => false,
+                },
                 Kind::Devices => caps.is_some_and(|caps| caps.device_inventory),
                 _ => false,
             }
@@ -51,21 +61,23 @@ pub(super) enum Read {
         next: Option<String>,
         refused: Vec<String>,
     },
+    Sources(Vec<Row>),
     Devices(Vec<Row>),
 }
 impl Reader {
-    fn attached(state: &State, kind: Kind, target: Target) -> Result<Self> {
+    fn attached(state: &State, kind: Kind, shelf: Shelf, target: Target) -> Result<Self> {
         let key = ReadKey {
             service: state.control.client.service_id(),
             kind,
-            after: (kind == Kind::Models)
+            shelf,
+            after: (kind == Kind::Models && shelf == Shelf::Cached)
                 .then(|| state.after.clone())
                 .flatten(),
             revision: state.revision,
         };
         let selected = key.clone();
         let control = state.control.clone();
-        let available = state.available(kind);
+        let available = state.available(kind, shelf);
         let cancel = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&cancel);
         let thread = std::thread::Builder::new()
@@ -97,12 +109,13 @@ impl Reader {
     }
 }
 async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
-    let query = match key.kind {
-        Kind::Models => Query::CacheInventory {
+    let query = match (key.kind, key.shelf) {
+        (Kind::Models, Shelf::Cached) => Query::CacheInventory {
             after: key.after.clone(),
             limit: 32,
         },
-        Kind::Devices => Query::DeviceInventory {},
+        (Kind::Models, Shelf::Catalog) => Query::SourceInventory {},
+        (Kind::Devices, _) => Query::DeviceInventory {},
         _ => {
             return Err(Error::Unsupported(
                 "This attached inventory is unavailable".into(),
@@ -115,7 +128,7 @@ async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
         .await
         .map_err(|_| Error::State("Original host inventory observation unavailable".into()))?;
     match (key.kind, value) {
-        (Kind::Models, QueryResult::CacheInventory(page)) => {
+        (Kind::Models, QueryResult::CacheInventory(page)) if key.shelf == Shelf::Cached => {
             let mut refused = Vec::new();
             let rows = page.entries.into_iter().map(|entry| {
                 if entry.route_refusal.is_some() { refused.push(entry.digest.clone()); }
@@ -142,6 +155,9 @@ async fn read(control: &Attached, key: &ReadKey) -> Result<Read> {
                 next: page.next,
                 refused,
             })
+        }
+        (Kind::Models, QueryResult::SourceInventory(inventory)) if key.shelf == Shelf::Catalog => {
+            Ok(Read::Sources(discovery::inventory_rows(inventory)))
         }
         (Kind::Devices, QueryResult::DeviceInventory(inventory)) => Ok(Read::Devices(
             inventory
@@ -194,6 +210,7 @@ impl Library {
             next: None,
             models_ready: false,
             devices_ready: false,
+            sources_ready: false,
             refused: Vec::new(),
         });
         library
@@ -201,20 +218,33 @@ impl Library {
     pub fn remote_revision(&self) -> u64 {
         self.remote.as_ref().map_or(0, |state| state.revision)
     }
+    pub(super) fn discovery_changed(&mut self) {
+        if let Some(state) = &mut self.remote {
+            state.revision = state.revision.wrapping_add(1);
+            self.detail = None;
+            self.model_notice = Some("Original host metadata · read-only · Back returns to Sources without online replay".into());
+        }
+    }
     pub fn remote_available(&self, kind: Kind) -> bool {
         self.remote
             .as_ref()
-            .is_some_and(|state| state.available(kind))
-            && (kind != Kind::Models || self.shelf == super::Shelf::Cached)
+            .is_some_and(|state| state.available(kind, self.shelf))
     }
     pub fn remote_ready(&self, kind: Kind) -> bool {
         self.remote.as_ref().is_some_and(|state| match kind {
-            Kind::Models => state.models_ready,
+            Kind::Models => match self.shelf {
+                Shelf::Cached => state.models_ready,
+                Shelf::Catalog => state.sources_ready,
+                Shelf::Partial => false,
+            },
             Kind::Devices => state.devices_ready,
             _ => false,
         })
     }
     pub fn remote_page(&self) -> (bool, bool) {
+        if self.shelf != Shelf::Cached {
+            return (false, false);
+        }
         self.remote.as_ref().map_or((false, false), |state| {
             (
                 state.after.is_some(),
@@ -237,7 +267,17 @@ impl Library {
                     state.models_ready = false;
                     state.next = None;
                     state.refused.clear();
+                    state.sources_ready = false;
                     self.cached.invalidate();
+                    self.catalog.invalidate();
+                    self.discovery_source = None;
+                    self.discovery_query.clear();
+                    self.discovery_page = 0;
+                    self.discovery_cursor = None;
+                    self.discovery_next = None;
+                    self.discovery_more = false;
+                    self.discovery_online = false;
+                    self.discovery_repository = None;
                 }
                 Kind::Devices => {
                     state.devices_ready = false;
@@ -276,12 +316,15 @@ impl Library {
     }
     fn start_attached(&mut self, kind: Kind) {
         let Some(state) = &self.remote else { return };
-        match Reader::attached(state, kind, self.editor.clone()) {
+        match Reader::attached(state, kind, self.shelf, self.editor.clone()) {
             Ok(reader) => self.reader = Some(reader),
             Err(_) => self.fail_attached(kind),
         }
     }
     pub fn page_attached(&mut self, next: bool) {
+        if self.shelf != Shelf::Cached {
+            return;
+        }
         let Some(state) = &mut self.remote else {
             return;
         };
@@ -331,6 +374,14 @@ impl Library {
                 state.refused = refused;
                 state.models_ready = true;
                 self.model_notice = Some("Fresh host page · maximum 32 rows".into());
+            }
+            Read::Sources(rows) => {
+                self.catalog.replace(rows);
+                state.sources_ready = true;
+                self.model_notice = Some(
+                    "Original host sources and catalog · metadata only · local roots private"
+                        .into(),
+                );
             }
             Read::Devices(rows) => {
                 self.devices.replace(rows);

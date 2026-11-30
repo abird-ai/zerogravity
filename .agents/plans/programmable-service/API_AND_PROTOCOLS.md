@@ -1444,8 +1444,15 @@ refresh/page changes invalidate stale selection-bound controls. Native reader/
 reference checks and retained operation results remain authoritative. Busy,
 referenced and incomplete outcomes remain failed actions, never successful removal.
 
-Discovery, partials, Downloads, Profiles and Config remain explicitly unavailable
-in this attached TUI unit. Logs show client actions, not host history. Opening Web
+The Discover shelf observes SourceInventory independently of cache authority. Open
+browses a configured local source or curated provider page; provider search and
+pinned repository inspection require explicit input and the original online grants.
+Only an observed remote repository is inspectable; local entries and files are
+read-only. The Actions ticket identifies the native result; publish only while its
+Service, observation revision and initiating row still match. Back/Refresh read
+inventory, not the last online request. No new protocol or payload path.
+
+Source editing, partials, Downloads, Profiles and Config remain unavailable. Logs show client actions, not host history. Opening Web
 from TUI shares its existing control owner and action slot.
 
 A bounded, coalesced TUI observation worker keeps native reads off terminal input.

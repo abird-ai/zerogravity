@@ -526,15 +526,14 @@ Attached Models now uses bounded original cache pages, exact digest controls and
 configured/cached load through the same native operations as Web. Devices projects
 original read-only observations. A cancellable joined cold reader preserves page
 intent and clears stale rows on failure; cache mutation results retain native
-reader/reference refusals and independent Service ownership. Attached policy,
-execution overrides, discovery, partial/profile and transfer controls remain
-unavailable unless their own consumer has landed.
+reader/reference refusals and independent Service ownership. Discover projects fixed-host source/catalog inventory, explicit bounded browsing
+and pinned repository-file metadata through the accepted Web/native owners.
+Local entries stay observation-only. Source/page intent and original Service
+identity guard late results; Back/Refresh never replay online requests.
 
-Next: attached TUI Discover from fixed-host source/catalog inventory through
-explicit bounded browsing to pinned repository-file metadata, reusing accepted
-Web/native owners. Redacted local entries stay observation-only; source/page intent
-and original Service identity guard late results. Source editing, payload
-acquisition and remaining profile/transfer controls retain separate consumers.
+Next: source editing against an exact retained host observation. Execution
+overrides, payload acquisition and remaining profile/transfer controls retain
+separate consumers.
 Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

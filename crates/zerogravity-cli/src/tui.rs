@@ -205,7 +205,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         job: None,
         cold_revision,
         #[cfg(all(feature = "native", target_os = "linux"))]
-        cache_intent: None,
+        model_intent: None,
         selected: None,
         #[cfg(all(feature = "native", target_os = "linux"))]
         listener_owner: None,
@@ -456,7 +456,7 @@ struct App {
     job: Option<Job>,
     cold_revision: u64,
     #[cfg(all(feature = "native", target_os = "linux"))]
-    cache_intent: Option<(u64, String)>,
+    model_intent: Option<(u64, u64, Key)>, // Service, observation revision and initiating row.
     selected: Option<Owner>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     listener_owner: Option<Owner>,
@@ -607,6 +607,19 @@ impl App {
             self.notice = Some("Host cache selection or observation changed; refresh and choose the exact digest again".into());
             return;
         }
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if self.permissions.attached
+            && matches!(request, Request::Browse { .. } | Request::Repository { .. })
+        {
+            self.model_intent = self.model_selection();
+            if self.navigation.view() != View::Models
+                || self.library.shelf != library::Shelf::Catalog
+                || self.model_intent.is_none()
+            {
+                self.unavailable();
+                return;
+            }
+        }
         let generates = request.generates();
         let mut job = Job::ticket(&request);
         match self.actions.start(&self.document, request, Origin::Native) {
@@ -674,6 +687,11 @@ impl App {
                 "Acquisition preview ready".into()
             }
             Ok(Completed::Discovery(result)) => {
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if self.permissions.attached && !self.take_discover_intent() {
+                    // The original action completed; the user has since left its context.
+                    return true;
+                }
                 self.library.show_discovery(*result);
                 self.navigation.shelf_changed(self.library.shelf);
                 "Source observations ready".into()
@@ -944,7 +962,7 @@ impl App {
                     self.library.set_execution(digest, execution);
                 } else { self.notice = Some("Model or profile changed; choose execution again".into()); }
             }
-            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen) => {
+            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen | FormKind::DiscoverySearch { .. }) => {
                 self.navigation.restore_form(Form { kind, value });
                 self.unavailable();
             }
@@ -980,9 +998,12 @@ impl App {
                 FormKind::RawYaml { file } => self.start(host, Request::Settings(settings::Action::Replace { file, yaml: value })),
 
                 FormKind::PullSource => self.pull_source(host, value),
-                FormKind::DiscoverySearch { source } => {
-                    let online = !self.document.snapshot().offline
-                        && cfg!(all(feature = "acquisition", target_os = "linux"));
+                FormKind::DiscoverySearch { source, online } => {
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    if self.permissions.attached && !self.take_discover_intent() {
+                        self.notice = Some("Source observation changed; choose the host source again".into());
+                        return false;
+                    }
                     let request = self.library.browse(source, value, online, 0);
                     self.start(host, request);
                 }
@@ -1050,7 +1071,7 @@ impl App {
             return;
         }
         match self.navigation.view() {
-            View::Models if self.library.shelf == library::Shelf::Cached => {
+            View::Models if self.library.shelf != library::Shelf::Partial => {
                 self.library.request_attached(Kind::Models, reset)
             }
             View::Devices => self.library.request_attached(Kind::Devices, false),
@@ -1060,13 +1081,30 @@ impl App {
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]
+    fn model_selection(&self) -> Option<(u64, u64, Key)> {
+        if !self.connected || !self.library.remote_ready(Kind::Models) {
+            return None;
+        }
+        Some((
+            self.snapshot.service_id()?,
+            self.library.remote_revision(),
+            self.library.rows(Kind::Models).selected()?.key.clone(),
+        ))
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    fn take_discover_intent(&mut self) -> bool {
+        self.navigation.view() == View::Models
+            && self.library.shelf == library::Shelf::Catalog
+            && self
+                .model_intent
+                .take()
+                .is_some_and(|intent| Some(intent) == self.model_selection())
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
     fn attached_intent_valid(&self, digest: &str) -> bool {
-        self.cache_intent
-            .as_ref()
-            .is_some_and(|(revision, selected)| {
-                *revision == self.library.remote_revision() && selected == digest
-            })
-            && self.library.remote_observed(digest)
+        self.library.remote_observed(digest) && self.model_intent == self.model_selection()
     }
 
     #[cfg(all(feature = "native", target_os = "linux"))]
@@ -1120,11 +1158,11 @@ impl App {
                 return;
             }
             LibraryAction::Cycle | LibraryAction::SelectShelf(_) if kind == Kind::Models => {
+                self.library.invalidate_attached(Kind::Models, false);
                 self.library.shelf = match action {
                     LibraryAction::SelectShelf(shelf) => shelf,
                     _ => self.library.shelf.next(),
                 };
-                self.library.invalidate_attached(Kind::Models, false);
                 self.navigation.shelf_changed(self.library.shelf);
                 self.refresh_attached_cold(false);
                 return;
@@ -1147,6 +1185,20 @@ impl App {
         }
         if !self.connected || !self.library_available(kind) || kind != Kind::Models {
             self.unavailable();
+            return;
+        }
+        if self.library.shelf == library::Shelf::Catalog {
+            if matches!(
+                action,
+                LibraryAction::OpenSource | LibraryAction::SearchSource
+            ) && self.library.remote_ready(kind)
+                && self.job.is_none()
+                && self.active.is_none()
+            {
+                self.discovery_action(host, action);
+            } else {
+                self.unavailable();
+            }
             return;
         }
         let Some(Key::Snapshot(digest)) = self
@@ -1174,11 +1226,11 @@ impl App {
                 },
             ),
             LibraryAction::Alias if self.permissions.cache[2] => {
-                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.model_intent = self.model_selection();
                 self.navigation.form(FormKind::Alias { digest });
             }
             LibraryAction::Reclaim(true) if self.permissions.cache[3] => {
-                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.model_intent = self.model_selection();
                 self.navigation.confirm(
                     format!("Remove exact host cached snapshot sha256:{digest}? Active readers or references refuse removal. Original host revalidates."),
                     view::Confirmation::Request(Request::Reclaim { digest, apply: true }),
@@ -1198,7 +1250,7 @@ impl App {
                     && self.snapshot.status().phase == RuntimePhase::Empty
                     && self.library.source_refusal(&digest).is_none() =>
             {
-                self.cache_intent = Some((self.library.remote_revision(), digest.clone()));
+                self.model_intent = self.model_selection();
                 self.navigation.form(FormKind::Prompt {
                     target: RunTarget::Source {
                         source: format!("sha256:{digest}"),
@@ -1249,68 +1301,11 @@ impl App {
                 Some("An action is already in progress; wait or request cancellation".into());
             return;
         }
-        if action == LibraryAction::OpenSource || action == LibraryAction::SearchSource {
-            let key = self.library.rows(kind).selected.clone();
-            if action == LibraryAction::SearchSource {
-                if let Some(source) = match &key {
-                    Some(Key::Source(source)) => Some(source.clone()),
-                    _ => self.library.current_discovery_source(),
-                } {
-                    self.navigation.form(FormKind::DiscoverySearch { source });
-                } else {
-                    self.notice = Some("Select a discovery source first".into());
-                }
-                return;
-            }
-            match key {
-                Some(Key::Source(source)) => {
-                    let request = self.library.browse(source, String::new(), false, 0);
-                    self.start(host, request);
-                }
-                Some(Key::DiscoverMore) => {
-                    if let Some(request) = self.library.next_discovery() {
-                        self.start(host, request);
-                    }
-                }
-                Some(Key::DiscoverBack) => {
-                    if let Some(request) = self.library.back_discovery() {
-                        self.start(host, request);
-                    } else {
-                        match self.document.snapshot().read() {
-                            Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
-                                &doc.map(|(_, doc)| doc).unwrap_or_default(),
-                            )),
-                            Err(error) => self.notice = Some(error.to_string()),
-                        }
-                    }
-                }
-                Some(Key::Repository(locator)) => self.start(host, Request::Repository { locator }),
-                Some(Key::Target(target)) => {
-                    if let Some(repository) =
-                        zerogravity::targets::find(&target).and_then(|t| t.repository)
-                    {
-                        self.start(
-                            host,
-                            Request::Repository {
-                                locator: format!("hf:{repository}"),
-                            },
-                        );
-                    }
-                }
-                Some(Key::SourceManager) => match self.document.snapshot().read() {
-                    Ok(doc) => {
-                        let expected = zerogravity::discovery::sources(
-                            &doc.map(|(_, doc)| doc).unwrap_or_default(),
-                        );
-                        let value =
-                            serde_yaml::to_string(&expected).expect("source list serialization");
-                        self.navigation
-                            .form_value(FormKind::SourceEdit { expected }, value);
-                    }
-                    Err(error) => self.notice = Some(error.to_string()),
-                },
-                _ => self.notice = Some("Select a discovery source or repository".into()),
-            }
+        if matches!(
+            action,
+            LibraryAction::OpenSource | LibraryAction::SearchSource
+        ) {
+            self.discovery_action(host, action);
             return;
         }
         if action == LibraryAction::Pull {
@@ -1420,6 +1415,100 @@ impl App {
                 self.notice = Some("Selected observation shown; not an execution or resume grant".into());
             }
             _ => self.notice = Some("Action requires a compatible observed selection".into()),
+        }
+    }
+
+    fn discovery_action(&mut self, host: &Host, action: LibraryAction) {
+        let key = self
+            .library
+            .rows(Kind::Models)
+            .selected()
+            .map(|row| row.key.clone());
+        if action == LibraryAction::SearchSource {
+            let (source, provider) = match key {
+                Some(Key::Source { name, provider }) => (name, provider),
+                _ if !self.permissions.attached
+                    && let Some(source) = self.library.current_discovery_source() =>
+                {
+                    (source, true)
+                }
+                _ => {
+                    self.notice = Some("Select a discovery source first".into());
+                    return;
+                }
+            };
+            let online = if self.permissions.attached {
+                if !self.permissions.browse || (provider && !self.permissions.online_browse) {
+                    self.unavailable();
+                    return;
+                }
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                {
+                    self.model_intent = self.model_selection();
+                }
+                provider
+            } else {
+                !self.document.snapshot().offline
+                    && cfg!(all(feature = "acquisition", target_os = "linux"))
+            };
+            self.navigation
+                .form(FormKind::DiscoverySearch { source, online });
+            return;
+        }
+        match key {
+            Some(Key::Source { name, .. }) => {
+                let request = self.library.browse(name, String::new(), false, 0);
+                self.start(host, request);
+            }
+            Some(Key::DiscoverBack) if self.permissions.attached => self.refresh_cold(host),
+            Some(Key::DiscoverMore) => {
+                if let Some(request) = self.library.next_discovery() {
+                    self.start(host, request);
+                }
+            }
+            Some(Key::DiscoverBack) => {
+                if let Some(request) = self.library.back_discovery() {
+                    self.start(host, request);
+                } else {
+                    match self.document.snapshot().read() {
+                        Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
+                            &doc.map(|(_, doc)| doc).unwrap_or_default(),
+                        )),
+                        Err(error) => self.notice = Some(error.to_string()),
+                    }
+                }
+            }
+            Some(Key::Repository { locator, .. }) => {
+                self.start(host, Request::Repository { locator })
+            }
+            Some(Key::Target(target)) if !self.permissions.attached => {
+                if let Some(repository) =
+                    zerogravity::targets::find(&target).and_then(|t| t.repository)
+                {
+                    self.start(
+                        host,
+                        Request::Repository {
+                            locator: format!("hf:{repository}"),
+                        },
+                    );
+                }
+            }
+            Some(Key::SourceManager) if !self.permissions.attached => {
+                match self.document.snapshot().read() {
+                    Ok(doc) => {
+                        let expected = zerogravity::discovery::sources(
+                            &doc.map(|(_, doc)| doc).unwrap_or_default(),
+                        );
+                        let value =
+                            serde_yaml::to_string(&expected).expect("source list serialization");
+                        self.navigation
+                            .form_value(FormKind::SourceEdit { expected }, value);
+                    }
+                    Err(error) => self.notice = Some(error.to_string()),
+                }
+            }
+            _ if self.permissions.attached => self.unavailable(),
+            _ => self.notice = Some("Select a discovery source or repository".into()),
         }
     }
 

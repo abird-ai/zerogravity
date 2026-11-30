@@ -272,6 +272,36 @@ impl Scope {
                 }
                 Listener::Transitioning | Listener::Unavailable => {}
             },
+            View::Models if self.permissions.attached && self.shelf == Shelf::Catalog => {
+                match &self.selection {
+                    Some(Key::Source { provider, .. }) => {
+                        add(C::Library(L::OpenSource), "Browse source", "o", self.busy());
+                        add(
+                            C::Library(L::SearchSource),
+                            if *provider {
+                                "Search online…"
+                            } else {
+                                "Search source…"
+                            },
+                            "f",
+                            self.busy(),
+                        );
+                    }
+                    Some(Key::Repository { .. }) => add(
+                        C::Library(L::OpenSource),
+                        "Inspect files online",
+                        "o",
+                        self.busy(),
+                    ),
+                    Some(Key::DiscoverBack | Key::DiscoverMore) => {
+                        add(C::Library(L::OpenSource), "Open", "o", self.busy())
+                    }
+                    _ => {}
+                }
+                if selected {
+                    add(C::Details, "Details", "D", None);
+                }
+            }
             View::Models => match &self.selection {
                 Some(Key::Snapshot(_)) => {
                     let load = self.load().or(self.source_refusal);
@@ -296,12 +326,12 @@ impl Scope {
                     add(C::Library(L::Reclaim(true)), "Remove", "x", self.busy());
                     add(C::Library(L::Execution), "Execution…", "e", self.busy());
                 }
-                Some(Key::Source(_))
+                Some(Key::Source { .. })
                 | Some(Key::DiscoverBack)
                 | Some(Key::DiscoverMore)
                 | Some(Key::SourceManager) => {
                     add(C::Library(L::OpenSource), "Open", "o", self.busy());
-                    if matches!(&self.selection, Some(Key::Source(_))) {
+                    if matches!(&self.selection, Some(Key::Source { .. })) {
                         add(
                             C::Library(L::SearchSource),
                             "Search repositories…",
@@ -310,7 +340,7 @@ impl Scope {
                         );
                     }
                 }
-                Some(Key::Repository(_)) => {
+                Some(Key::Repository { .. }) => {
                     add(C::Library(L::OpenSource), "Browse files", "o", self.busy());
                     add(C::Details, "Details", "D", None);
                 }
@@ -518,6 +548,22 @@ impl Scope {
                     C::Library(L::Verify) => self.permissions.cache[1] && self.cold_ready,
                     C::Library(L::Alias) => self.permissions.cache[2] && self.cold_ready,
                     C::Library(L::Reclaim(_)) => self.permissions.cache[3] && self.cold_ready,
+                    C::Library(L::OpenSource) => {
+                        self.cold_ready
+                            && match self.selection {
+                                Some(Key::DiscoverBack) => true,
+                                Some(Key::Repository { .. }) => self.permissions.repository,
+                                Some(Key::Source { .. } | Key::DiscoverMore) => {
+                                    self.permissions.browse
+                                }
+                                _ => false,
+                            }
+                    }
+                    C::Library(L::SearchSource) => {
+                        self.cold_ready
+                            && self.permissions.browse
+                            && matches!(self.selection, Some(Key::Source { provider, .. }) if !provider || self.permissions.online_browse)
+                    }
                     C::Library(L::FirstPage | L::NextPage) => self.shelf == Shelf::Cached,
                     C::Unload => self.permissions.unload,
                     C::Start => self.permissions.start,
