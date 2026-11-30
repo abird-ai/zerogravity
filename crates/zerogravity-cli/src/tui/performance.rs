@@ -83,6 +83,57 @@ fn target(device: &LayerDevice) -> String {
     }
 }
 
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) fn remote_model_name(model: &zerogravity::client::adapter::ControlModel) -> String {
+    model
+        .aliases
+        .iter()
+        .find(|alias| !(alias.len() == 64 && alias.bytes().all(|byte| byte.is_ascii_hexdigit())))
+        .or_else(|| model.aliases.first())
+        .cloned()
+        .unwrap_or_else(|| "Model".into())
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+pub(super) fn remote_details(model: &zerogravity::client::adapter::ControlModel) -> Vec<String> {
+    let performance = &model.performance;
+    let mut rows = vec![
+        format!(
+            "Registration {} · {}",
+            model.registration_id, model.lifecycle
+        ),
+        format!("Aliases: {}", model.aliases.join(", ")),
+        format!("Since loaded · {}", uptime(performance.loaded_ms)),
+        format!(
+            "Avg decode: {} · Avg TTFT: {}",
+            tps(performance.avg_decode_tps),
+            latency(performance.avg_ttft_ms)
+        ),
+        format!(
+            "{} completed · {} output tokens",
+            performance.completed_requests, performance.output_tokens
+        ),
+        format!("{} admitted requests", model.admitted_requests),
+    ];
+    if let Some(capability) = &model.capabilities {
+        if let Some(provider) = &capability.provider {
+            rows.push(format!("Actual execution: {provider}"));
+        }
+        if let Some(family) = &capability.family {
+            rows.push(format!("Family: {family}"));
+        }
+        rows.push(format!("Context capacity: {}", capability.context));
+        if let Some(snapshot) = &capability.snapshot {
+            rows.push(format!("Snapshot: sha256:{snapshot}"));
+        }
+        if let Some(bytes) = capability.source_host_reserved_bytes {
+            rows.push(format!("Retained source envelope: {bytes} bytes"));
+        }
+    }
+    rows.push("Layer placement, memory and source identity are not reported by this view.".into());
+    rows
+}
+
 pub(super) fn model_name(model: &ModelSnapshot) -> String {
     let digest = |alias: &str| alias.len() == 64 && alias.bytes().all(|c| c.is_ascii_hexdigit());
     if let Some(alias) = model.aliases.iter().find(|alias| !digest(alias)) {

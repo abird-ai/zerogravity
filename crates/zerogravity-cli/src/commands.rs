@@ -50,11 +50,16 @@ pub(super) fn run(command: Command) -> ExitCode {
         return finish("config", Err(error));
     }
     match command {
-        Command::Home { selection, offline } => {
+        Command::Home {
+            args,
+            selection,
+            offline,
+        } => {
             #[cfg(feature = "tui")]
             return finish(
                 "tui",
                 crate::tui::launch(
+                    &args,
                     selection
                         .as_ref()
                         .map(|(flag, value)| (*flag, value.as_str())),
@@ -63,7 +68,7 @@ pub(super) fn run(command: Command) -> ExitCode {
             );
             #[cfg(not(feature = "tui"))]
             {
-                let _ = (selection, offline);
+                let _ = (args, selection, offline);
                 usage();
                 ExitCode::SUCCESS
             }

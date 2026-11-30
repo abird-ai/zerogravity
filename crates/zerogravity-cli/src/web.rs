@@ -238,31 +238,6 @@ pub(crate) fn listen(args: &[String]) -> Result<SocketAddr> {
     Ok(address)
 }
 
-fn connect_options(args: &[String]) -> Result<(Option<String>, Vec<String>)> {
-    let mut connect = None;
-    let mut browser = Vec::new();
-    let mut arguments = args.iter();
-    while let Some(argument) = arguments.next() {
-        if argument == "--connect" || argument.starts_with("--connect=") {
-            if connect.is_some() {
-                return Err(Error::Malformed("duplicate web --connect".into()));
-            }
-            let endpoint = argument
-                .strip_prefix("--connect=")
-                .map(str::to_owned)
-                .or_else(|| arguments.next().cloned())
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| {
-                    Error::Malformed("web --connect requires a private endpoint path".into())
-                })?;
-            connect = Some(endpoint);
-        } else {
-            browser.push(argument.clone());
-        }
-    }
-    Ok((connect, browser))
-}
-
 #[cfg(all(feature = "native", target_os = "linux"))]
 pub(crate) fn run_control(
     control: zerogravity::client::ControlClient,
@@ -301,13 +276,7 @@ pub(crate) fn run_control(
     crate::output::operational::start(crate::output::operational::Mode::Web);
     let result = (|| {
         // Fail before exposing a browser endpoint when the original observation is unavailable.
-        control
-            .block_on(
-                control
-                    .client
-                    .query(zerogravity::client::adapter::Query::ControlSnapshot {}),
-            )
-            .map_err(|_| Error::State("Original host control snapshot is unavailable".into()))?;
+        control.snapshot()?;
         if stop.requested() {
             return Ok(());
         }
@@ -326,36 +295,97 @@ pub(crate) fn run_control(
 }
 
 pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
-    let (connect, browser_args) = connect_options(args)?;
-    let address = listen(&browser_args)?;
-    if let Some(endpoint) = connect {
-        if selection.is_some() || offline {
-            return Err(Error::Malformed(
-                "web --connect cannot apply host creation options".into(),
-            ));
-        }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    {
+        use crate::process_host::{UiClient, UiOptions, run_ui};
+        let (options, browser_args) = UiOptions::parse(args, selection, offline)?;
+        let address = listen(&browser_args)?;
+        let selection = selection.map(|(flag, value)| (flag.to_owned(), value.to_owned()));
         let stop = Stop::install()?;
-        #[cfg(all(feature = "native", target_os = "linux"))]
-        return crate::process_host::web_connect(&endpoint, address, stop);
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
-        {
-            let _ = (endpoint, stop);
-            return Err(Error::Unsupported(
-                "Web attachment requires Linux and the native feature".into(),
-            ));
+        crate::output::operational::start(crate::output::operational::Mode::Web);
+        let owned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let owner = std::sync::Arc::clone(&owned);
+        let result = run_ui(options, stop, move |client, stop| match client {
+            UiClient::Embedded { client } => {
+                owner.store(true, std::sync::atomic::Ordering::Relaxed);
+                let selection = selection
+                    .as_ref()
+                    .map(|(flag, value)| (flag.as_str(), value.as_str()));
+                let document = Selection::new(Document::new(selection, offline)?);
+                run_local(&client, address, document, &stop)
+            }
+            UiClient::Attached { control, handle } => run_control(control, address, handle, stop),
+        });
+        if owned.load(std::sync::atomic::Ordering::Relaxed) {
+            retired(&result);
         }
+        result
     }
-    let document = Selection::new(Document::new(selection, offline)?);
-    let stop = Stop::install()?;
-    crate::output::operational::start(crate::output::operational::Mode::Web);
-    let service = control_host::service()?;
-    let runtime = service.runtime();
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    {
+        let mut embedded = false;
+        let mut browser_args = Vec::new();
+        for argument in args {
+            let flag = argument
+                .split_once('=')
+                .map_or(argument.as_str(), |(flag, _)| flag);
+            match flag {
+                "--embedded" if argument == "--embedded" && !embedded => embedded = true,
+                "--connect" | "--endpoint" | "--instance" | "--allow" => {
+                    return Err(Error::Unsupported(
+                        "UI attachment requires Linux and the native feature".into(),
+                    ));
+                }
+                _ => browser_args.push(argument.clone()),
+            }
+        }
+        let address = listen(&browser_args)?;
+        let document = Selection::new(Document::new(selection, offline)?);
+        let stop = Stop::install()?;
+        crate::output::operational::start(crate::output::operational::Mode::Web);
+        let service = control_host::service()?;
+        let result = run_local(&service.client(), address, document, &stop);
+        let result = control_host::combine(
+            result,
+            service
+                .shutdown_blocking()
+                .map_err(zerogravity::control::ControlError::into_core),
+        );
+        retired(&result);
+        result
+    }
+}
+
+// The process sink outlives Service; publish only after its owned cleanup joins.
+fn retired(result: &Result<()>) {
+    use crate::output::operational::{self, Level};
+    let (level, message) = if result.is_ok() {
+        (Level::Info, "Web control host retired")
+    } else {
+        (
+            Level::Error,
+            "Web control host retirement finished with errors",
+        )
+    };
+    operational::status("control", level, message);
+}
+
+fn run_local(
+    client: &zerogravity::Client,
+    address: SocketAddr,
+    document: Selection,
+    stop: &Stop,
+) -> Result<()> {
+    if stop.requested() {
+        return Ok(());
+    }
+    let runtime = client.runtime();
     crate::output::operational::status(
         "control",
         crate::output::operational::Level::Info,
-        "Web control host started",
+        "Web control session started",
     );
-    let actions = Actions::new(&service.client());
+    let actions = Actions::new(client);
     let result = (|| {
         let control = runtime.control();
         let mut events = control.subscribe();
@@ -382,12 +412,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
         }
         host.close()
     })();
-    let result = control_host::combine(
-        control_host::combine(result, actions.shutdown()),
-        service
-            .shutdown_blocking()
-            .map_err(zerogravity::control::ControlError::into_core),
-    );
+    let result = control_host::combine(result, actions.shutdown());
     crate::output::operational::status(
         "control",
         if result.is_ok() {
@@ -395,7 +420,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
         } else {
             crate::output::operational::Level::Error
         },
-        "Web control host retired",
+        "Web control session finished",
     );
     result
 }

@@ -99,9 +99,31 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
             println!("Advanced cache maintenance requires Linux and the cache feature.");
         }
         Topic::Completion => println!("USAGE: zerogravity completion bash|zsh|fish|powershell"),
-        Topic::Web => println!(
-            "USAGE: zerogravity [--profile NAME | --config FILE] [--offline] web [--listen IP:PORT]\n       zerogravity web --connect PATH [--listen IP:PORT]\nStarts the local control UI (default 127.0.0.1:0). Explicit attachment requires Linux/native and observes the host configuration and fixed grants; host creation options are refused. Attached controls cover loaded-model observation, invocation, unload and fixed-host settings. Open the printed private URL in your browser. Control authentication is independent of inference API authentication. Ctrl-C closes this UI; an attached Service stays running."
-        ),
+        Topic::Tui | Topic::Web => {
+            let command = if topic == Topic::Tui { "tui" } else { "web" };
+            println!(
+                "USAGE: zerogravity {command} [--connect PATH | --embedded | --endpoint PATH | --instance NAME]"
+            );
+            println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
+            println!(
+                "Linux/native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Other builds embed locally."
+            );
+            println!(
+                "--embedded creates a private owner without endpoint discovery. --connect only attaches. Host creation flags refuse an existing Service; new endpoints observe by default, with additional remote authority selected by --allow."
+            );
+            if topic == Topic::Web {
+                println!(
+                    "Web options: [--listen IP:PORT], default 127.0.0.1:0. Open the printed private URL. Browser and native authentication remain independent."
+                );
+            } else {
+                println!(
+                    "Requires a capable terminal and the tui feature. Attached Home/Running/Serve use the original host; unsupported local configuration and inventory controls stay unavailable."
+                );
+            }
+            println!(
+                "Quitting an attached UI disconnects its observers and cancels its foreground request; accepted management work stays with the Service. Quitting an embedded owner joins its Service cleanup."
+            );
+        }
         Topic::Doctor => println!(
             "USAGE: zerogravity [--profile NAME | --config FILE] doctor [--format json]\nCold local configuration, cache metadata, device and source-path observations. No model load, remote access or execution qualification."
         ),

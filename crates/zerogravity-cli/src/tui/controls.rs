@@ -1,5 +1,6 @@
 //! Visible native actions. Bind to observed identities, not coordinates or
 //! simulated keystrokes. The original App handlers remain the effect owners.
+use super::host::{Listener, Permissions};
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
 use super::view::DownloadAction;
 use super::{
@@ -11,7 +12,7 @@ use super::{
 };
 use crate::control_host::{ActionSummary, Target};
 use std::rc::Rc;
-use zerogravity::{control::ServeSummary, diagnostics::RuntimePhase};
+use zerogravity::diagnostics::RuntimePhase;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Command {
@@ -58,31 +59,15 @@ impl Command {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Listener {
-    Unavailable,
-    Idle,
-    Transitioning,
-    Listening(u64),
-    Finished(u64),
-}
-impl From<ServeSummary> for Listener {
-    fn from(summary: ServeSummary) -> Self {
-        match summary {
-            ServeSummary::Unavailable => Self::Unavailable,
-            ServeSummary::Idle => Self::Idle,
-            ServeSummary::Transitioning => Self::Transitioning,
-            ServeSummary::Listening { binding, .. } => Self::Listening(binding.generation),
-            ServeSummary::Finished { binding } => Self::Finished(binding.generation),
-        }
-    }
-}
 
 /// One small binding per rendered action surface. No counter/progress
 /// snapshots or large text copies. ConfigFile snapshots share their bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Scope {
     view: View,
+    service_id: Option<u64>,
+    connected: bool,
+    permissions: Permissions,
     selection: Option<Key>,
     source_refusal: Option<&'static str>,
     shelf: Shelf,
@@ -129,6 +114,9 @@ impl Scope {
         };
         Self {
             view,
+            service_id: app.snapshot.service_id(),
+            connected: app.connected,
+            permissions: app.permissions,
             source_refusal: match &selection {
                 Some(Key::Snapshot(digest)) => app.library.source_refusal(digest),
                 _ => None,
@@ -139,13 +127,12 @@ impl Scope {
             editor,
             active_document: document.target,
             configuration_revision: app.document.configuration_revision(),
-            phase: app.snapshot.runtime.status.phase,
-            listener: app.snapshot.serving.into(),
+            phase: app.snapshot.status().phase,
+            listener: app.snapshot.listener(),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             download: app
                 .snapshot
-                .download
-                .as_ref()
+                .download()
                 .map(|d| (d.id, d.status, d.cancel_requested)),
             active: app.active.clone(),
             native_busy: app.job.is_some(),
@@ -457,10 +444,34 @@ impl Scope {
         if selected && matches!(self.view, View::Profiles | View::Config) {
             add(C::Details, "Details", "D", None);
         }
+        if self.permissions.attached {
+            for button in &mut out {
+                let allowed = match button.command {
+                    C::Run => self.permissions.run && self.owner.is_some(),
+                    C::Unload => self.permissions.unload,
+                    C::Start => self.permissions.start,
+                    C::Stop => self.permissions.stop,
+                    C::Details | C::LogDetails(_) | C::Logs(_) | C::FollowOutput | C::Cancel => {
+                        true
+                    }
+                    _ => false,
+                };
+                if !allowed {
+                    button.disabled = Some("Unavailable through attached TUI");
+                } else if !self.connected
+                    && matches!(button.command, C::Run | C::Unload | C::Start | C::Stop)
+                {
+                    button.disabled = Some("Original host observation unavailable");
+                }
+            }
+        }
         out
     }
     pub fn session_buttons(&self) -> Vec<Button> {
-        let web = (!cfg!(feature = "web")).then_some("Web not compiled");
+        let web = (!cfg!(feature = "web"))
+            .then_some("Web not compiled")
+            .or((self.permissions.attached && !self.connected)
+                .then_some("Original host observation unavailable"));
         vec![
             Button {
                 command: Command::OpenWeb,
@@ -472,7 +483,10 @@ impl Scope {
                 command: Command::Appearance,
                 label: "Appearance",
                 key: "T",
-                disabled: None,
+                disabled: self
+                    .permissions
+                    .attached
+                    .then_some("Host document unavailable in attached TUI"),
             },
             Button {
                 command: Command::Refresh,

@@ -86,7 +86,7 @@ and device constraints must be satisfied or refused.
 
 ## Discover and manage model sources
 
-The Models view in TUI and Web has **Local**, **Discover**, and
+The Models view in embedded TUI and in Web has **Local**, **Discover**, and
 **Transfers** shelves. Discover starts with named sources: Hugging Face
 (`hf`), GitHub (`github`), and local directories (`local`). Open a
 source for curated or configured repositories, search the provider explicitly,
@@ -218,8 +218,52 @@ listening endpoints. See [pipeline examples](../examples/pipelines/README.md).
 
 ## Native UI, Web and serving
 
-On a capable terminal, bare `zerogravity` opens the native control panel.
-Press **T** to open the active document's appearance setting, Enter to edit,
+On a capable terminal, bare `zerogravity` or `zerogravity tui` opens the
+native control panel. Linux builds with the `native` feature use the same
+serialized attachment policy for TUI, Web and MCP:
+
+| Mode | Behavior |
+| --- | --- |
+| `zerogravity tui` / `zerogravity web` | Attach to the default native instance; reserve its endpoint before creating a Service only when absence is verified. |
+| `--instance NAME` / `--endpoint PATH` | Use that instance or private absolute endpoint with the same attach-or-embed policy. |
+| `--connect PATH` | Only attach; report connection, authentication and compatibility failures. |
+| `--embedded` | Create an independent local owner without resolving or publishing a native endpoint. |
+
+The default instance uses the private `XDG_RUNTIME_DIR/abird/zerogravity`
+namespace. An unsafe or unavailable runtime directory, live unresponsive host,
+busy owner, authentication failure or incompatible protocol is an error.
+These errors never create a second Runtime. Builds without native attachment
+retain local embedding and accept `--embedded` explicitly.
+
+`--config`, `--profile`, `--offline` and `--allow` apply only to a newly created
+host; they refuse an existing host. A new UI retains its original local controls,
+while its published native endpoint grants observation by default. Use `--allow`
+to grant specific native operations, as described by `daemon --help`. Attached
+clients cannot enlarge those grants or choose new local filesystem roots.
+No model is loaded or acquired during startup.
+
+```sh
+zerogravity tui --embedded
+zerogravity web --instance workstation --listen 127.0.0.1:0
+zerogravity tui --connect /absolute/private/control.sock
+zerogravity daemon --instance workstation --allow run,manage_models,private_details
+```
+
+Quitting an attached UI cancels its foreground request and joins its observers;
+accepted management work and the external Service continue. Quitting the UI that
+owns an embedded Service joins that Service's cleanup and removes its original
+endpoint. Attached clients do not keep an embedded owner process alive. Use an
+explicit foreground daemon when work must outlive the UI. Reopening a UI makes a
+fresh connection; it never replays a lost mutation or reuses a replacement
+Service's stale model, listener or download references.
+
+Attached TUI currently supports Home/Running model observations, exact loaded
+model invocation and unloading, and the supported listener controls in Serve.
+Local configuration, profile, cache/source, device and transfer screens retain
+an explicit unavailable state in this attached consumer. The attached Web UI
+has the broader native management projections described by its controls.
+
+For an embedded native UI, press **T** to open the active document's appearance setting, Enter to edit,
 arrow keys to preview, Enter to apply or Esc to cancel. The Web header
 opens the same setting; changes are previews until saved. To set it directly:
 

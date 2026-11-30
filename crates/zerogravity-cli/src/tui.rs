@@ -4,6 +4,7 @@ mod choice;
 mod controls;
 mod editor;
 mod format;
+mod host;
 mod input;
 mod layout;
 pub(crate) mod library;
@@ -21,6 +22,7 @@ use crate::{
     output,
 };
 use crossterm::event::{self, Event, KeyEventKind};
+use host::{Host, Listener, Permissions, Snapshot};
 use library::{Key, Kind, Library};
 use std::time::{Duration, Instant};
 use view::{
@@ -30,47 +32,108 @@ use view::{
 use work::{Completed, Document, Job, Owner, Prompt, Request, Response};
 use zerogravity::{
     Result, Runtime,
-    control::{ControlPlane, ControlPoll, ControlSnapshot, ServeSummary},
+    control::{ControlPlane, ControlPoll},
     diagnostics::RuntimePhase,
-    models::ModelLifecycle,
 };
 
-pub(super) fn launch(selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
+pub(super) fn launch(
+    args: &[String],
+    selection: Option<(&str, &str)>,
+    offline: bool,
+) -> Result<()> {
     if !output::launch_interaction()? {
         output::usage();
         return Ok(());
     }
-    crate::config_cli::apply_presentation(selection)?;
-    if !output::reporter().run_interaction()? {
-        output::usage();
-        return Ok(());
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    {
+        let (options, remaining) = crate::process_host::UiOptions::parse(args, selection, offline)?;
+        if !remaining.is_empty() {
+            return Err(zerogravity::Error::Malformed(
+                "tui accepts only native process options; see tui --help".into(),
+            ));
+        }
+        let selected = selection.map(|(kind, value)| (kind.to_owned(), value.to_owned()));
+        let stop = terminal::Stop::install()?;
+        output::operational::start(output::operational::Mode::Interactive);
+        crate::process_host::run_ui(options, stop, move |client, stop| {
+            let selection = selected
+                .as_ref()
+                .map(|(kind, value)| (kind.as_str(), value.as_str()));
+            let (host, document) = match client {
+                crate::process_host::UiClient::Embedded { client } => {
+                    crate::config_cli::apply_presentation(selection)?;
+                    (Host::Embedded(client), Document::new(selection, offline)?)
+                }
+                crate::process_host::UiClient::Attached { control, handle } => (
+                    Host::Attached(crate::control_host::attached::Attached {
+                        client: control,
+                        handle,
+                    }),
+                    Document {
+                        target: control_host::Target {
+                            path: Default::default(),
+                            profile: None,
+                            allow_missing: false,
+                        },
+                        ui: Default::default(),
+                        chat: true,
+                        offline: false,
+                        execution_default: "Host policy".into(),
+                    },
+                ),
+            };
+            if !output::reporter().run_interaction()? {
+                output::usage();
+                return Ok(());
+            }
+            session(
+                &host,
+                Selection::new(document),
+                output::reporter().color_enabled(),
+                &stop,
+            )
+        })
     }
-    let document = Document::new(selection, offline)?;
-    let stop = terminal::Stop::install()?;
-    output::operational::start(output::operational::Mode::Interactive);
-    let service = control_host::service()?;
-    let result = session(
-        &service.client(),
-        Selection::new(document),
-        output::reporter().color_enabled(),
-        &stop,
-    );
-    let result = work::combine(
-        result,
-        service
-            .shutdown_blocking()
-            .map_err(zerogravity::control::ControlError::into_core),
-    );
-    output::operational::status(
-        "control",
-        if result.is_ok() {
-            crate::output::operational::Level::Info
-        } else {
-            crate::output::operational::Level::Error
-        },
-        "Interactive host retirement finished",
-    );
-    result
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    {
+        if !args.is_empty() && args != ["--embedded"] {
+            return Err(zerogravity::Error::Unsupported(
+                "TUI attachment requires Linux and the native feature".into(),
+            ));
+        }
+        crate::config_cli::apply_presentation(selection)?;
+        if !output::reporter().run_interaction()? {
+            output::usage();
+            return Ok(());
+        }
+        let document = Document::new(selection, offline)?;
+        let stop = terminal::Stop::install()?;
+        output::operational::start(output::operational::Mode::Interactive);
+        let service = control_host::service()?;
+        let result = session(
+            &Host::Embedded(service.client()),
+            Selection::new(document),
+            output::reporter().color_enabled(),
+            &stop,
+        );
+        let result = work::combine(
+            result,
+            service
+                .shutdown_blocking()
+                .map_err(zerogravity::control::ControlError::into_core),
+        );
+        output::operational::status(
+            "control",
+            if result.is_ok() {
+                crate::output::operational::Level::Info
+            } else {
+                crate::output::operational::Level::Error
+            },
+            "Interactive host retirement finished",
+        );
+        result
+    }
 }
 
 #[cfg(all(test, feature = "acquisition", target_os = "linux"))]
@@ -82,34 +145,60 @@ pub(crate) fn download_fixture_session(
     let mut document = Document::test_default();
     document.target.path = root.join("config.yaml");
     output::operational::start(output::operational::Mode::Interactive);
-    session(client, Selection::new(document), false, &stop)
+    session(
+        &Host::Embedded(client.clone()),
+        Selection::new(document),
+        false,
+        &stop,
+    )
 }
 
 /// Client-local session over the caller's runtime; effectful actions have
 /// explicit ownership, and view changes never retire shared owners.
-fn session(
-    client: &zerogravity::Client,
-    document: Selection,
-    color: bool,
-    stop: &terminal::Stop,
-) -> Result<()> {
-    let runtime = client.runtime();
+fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop) -> Result<()> {
+    let runtime = host.runtime();
     output::operational::status(
         "control",
         crate::output::operational::Level::Info,
         "Interactive session started",
     );
-    let control = runtime.control();
-    let mut events = control.subscribe();
-    let snapshot = control.snapshot()?;
-    let actions = Actions::new(client);
+    let control = runtime.map(Runtime::control);
+    let mut events = control.as_ref().map(|control| control.subscribe());
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let observer = host.observer()?;
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let snapshot = if let Some(observer) = &observer {
+        observer.request();
+        loop {
+            if stop.requested() {
+                return Ok(());
+            }
+            if let Some(result) = observer.poll() {
+                break result?;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    } else {
+        host.snapshot()?
+    };
+    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    let snapshot = host.snapshot()?;
+    let actions = host.actions();
     let mut app = App {
         navigation: Navigation::default(),
         snapshot,
+        connected: true,
+        permissions: host.permissions(),
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        observer,
         logs: logs::Logs::new(actions.clone()),
         #[cfg(feature = "web")]
         web: None,
-        library: Library::new(document.snapshot().target),
+        library: if host.permissions().attached {
+            Library::unavailable(document.snapshot().target)
+        } else {
+            Library::new(document.snapshot().target)
+        },
         notice: None,
         color,
         appearance: theme::Environment::detect(),
@@ -118,6 +207,8 @@ fn session(
         active: None,
         job: None,
         selected: None,
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        listener_owner: None,
         response: None,
         running_query: String::new(),
         performance: performance::History::default(),
@@ -125,7 +216,7 @@ fn session(
     app.reconcile_owner();
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     app.actions
-        .with_logs_mut(|ring| ring.observe_download(app.snapshot.download.as_ref()));
+        .with_logs_mut(|ring| ring.observe_download(app.snapshot.download()));
     let mut mouse_preference = app.document.snapshot().ui.mouse.unwrap_or_default();
     let mut terminal = terminal::Session::enter(mouse_preference != output::Switch::Never)?;
     let result = (|| {
@@ -134,12 +225,17 @@ fn session(
         let mut config_revision = app.document.configuration_revision();
         let mut log_revision = 0;
         while !stop.requested() {
-            dirty |= app.poll_job(runtime, control);
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if let Some(result) = app.observer.as_ref().and_then(host::Observer::poll) {
+                app.observed(result);
+                dirty = true;
+            }
+            dirty |= app.poll_job(host);
             let active = app.actions.active();
             let action_changed = active != app.active;
             app.active = active;
             dirty |= action_changed;
-            if app.library.poll(runtime) {
+            if runtime.is_some_and(|runtime| app.library.poll(runtime)) {
                 app.navigation.invalidate_pointer();
                 dirty = true;
             }
@@ -155,13 +251,15 @@ fn session(
                 }
                 app.navigation.cancel_pointer();
                 app.library.invalidate_config();
-                if let Ok(doc) = app.document.snapshot().read() {
+                if !app.permissions.attached
+                    && let Ok(doc) = app.document.snapshot().read()
+                {
                     app.library.sync_sources(&zerogravity::discovery::sources(
                         &doc.map(|(_, doc)| doc).unwrap_or_default(),
                     ));
                 }
                 if matches!(app.navigation.view(), View::Config | View::Profiles) {
-                    app.refresh_cold(runtime, control);
+                    app.refresh_cold(host);
                 }
                 dirty = true;
             }
@@ -171,6 +269,7 @@ fn session(
             let mut resync = false;
             // Bounded transient invalidations, not a second runtime history.
             for _ in 0..64 {
+                let Some(events) = events.as_mut() else { break };
                 match events.poll(Duration::ZERO) {
                     ControlPoll::Pending => break,
                     ControlPoll::Event(event) => {
@@ -190,15 +289,15 @@ fn session(
             }
             if changed
                 || action_changed
-                || ((app.live() || app.active.is_some())
+                || ((app.permissions.attached || app.live() || app.active.is_some())
                     && sampled.elapsed() >= Duration::from_secs(1))
             {
-                app.refresh(control);
+                app.refresh(host);
                 if resync
                     || (cache_changed && app.navigation.view() == View::Models)
                     || (devices_changed && app.navigation.view() == View::Devices)
                 {
-                    app.refresh_cold(runtime, control);
+                    app.refresh_cold(host);
                 }
                 sampled = Instant::now();
                 dirty = true;
@@ -235,7 +334,7 @@ fn session(
                 }
                 Event::Mouse(mouse) if terminal.mouse() => {
                     if let Some(action) = app.navigation.mouse(mouse) {
-                        if app.handle(runtime, control, action) {
+                        if app.handle(host, action) {
                             break;
                         }
                         dirty = true;
@@ -281,7 +380,7 @@ fn session(
                         app.cancel();
                     } else {
                         let action = app.navigation.key(key);
-                        if app.handle(runtime, control, action) {
+                        if app.handle(host, action) {
                             break;
                         }
                     }
@@ -299,6 +398,13 @@ fn session(
         app.web.take().map_or(Ok(()), crate::web::Host::close),
     );
     // Never hold raw terminal state over a synchronous load/retirement join.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    let restored = work::combine(
+        restored,
+        app.observer
+            .take()
+            .map_or(Ok(()), |mut observer| observer.close()),
+    );
     let joined = app.actions.shutdown();
     let observed = app.library.join();
     output::operational::status(
@@ -318,7 +424,11 @@ fn session(
 
 struct App {
     navigation: Navigation,
-    snapshot: ControlSnapshot,
+    snapshot: Snapshot,
+    connected: bool,
+    permissions: Permissions,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    observer: Option<host::Observer>,
     logs: logs::Logs,
     #[cfg(feature = "web")]
     web: Option<crate::web::Host>,
@@ -330,6 +440,8 @@ struct App {
     active: Option<ActionSummary>,
     job: Option<Job>,
     selected: Option<Owner>,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    listener_owner: Option<Owner>,
     response: Option<Response>,
     running_query: String,
     performance: performance::History,
@@ -337,6 +449,21 @@ struct App {
 }
 
 impl App {
+    fn unavailable(&mut self) {
+        self.notice = Some(
+            "This screen or action is unavailable in attached TUI; use the original host controls"
+                .into(),
+        );
+    }
+
+    fn host_label(&self) -> String {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(snapshot) = self.snapshot.remote() {
+            return format!("Attached Service {}", snapshot.service_id);
+        }
+        self.document.snapshot().target.label()
+    }
+
     fn theme(&self) -> theme::Theme {
         let mode = self
             .navigation
@@ -345,18 +472,12 @@ impl App {
         self.appearance.resolve(mode, self.color)
     }
     fn owners(&self) -> impl Iterator<Item = Owner> + '_ {
-        self.snapshot
-            .runtime
-            .catalog
-            .iter()
-            .filter(|model| model.lifecycle == ModelLifecycle::Ready)
-            .filter(|model| self.owner_matches(&model.aliases))
-            .filter_map(|model| {
-                model.aliases.first().map(|alias| Owner {
-                    alias: alias.clone(),
-                    registration: model.registration_id,
-                })
-            })
+        let query = if self.navigation.view() == View::Running {
+            self.running_query.to_ascii_lowercase()
+        } else {
+            String::new()
+        };
+        self.snapshot.owners(&query).into_iter()
     }
 
     fn owner_matches(&self, aliases: &[String]) -> bool {
@@ -451,7 +572,13 @@ impl App {
         }
     }
 
-    fn start(&mut self, _runtime: &Runtime, request: Request) {
+    fn start(&mut self, host: &Host, request: Request) {
+        if !self.connected || !host.allows(&request) {
+            self.notice = Some(
+                "Action unavailable through this connection; refresh the original host".into(),
+            );
+            return;
+        }
         if self.job.is_some() || self.active.is_some() {
             self.notice =
                 Some("An action is already in progress; wait or request cancellation".into());
@@ -476,7 +603,7 @@ impl App {
         }
     }
 
-    fn poll_job(&mut self, runtime: &Runtime, control: ControlPlane<'_>) -> bool {
+    fn poll_job(&mut self, host: &Host) -> bool {
         let Some(job) = &self.job else {
             return false;
         };
@@ -495,7 +622,7 @@ impl App {
         let mut job = self.job.take().expect("finished native ticket");
         let message = match result {
             Ok(Completed::Message(message)) => {
-                if job.title == "Update sources" {
+                if job.title == "Update sources" && !self.permissions.attached {
                     match self.document.snapshot().read() {
                         Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
                             &doc.map(|(_, doc)| doc).unwrap_or_default(),
@@ -505,9 +632,9 @@ impl App {
                 }
                 message
             }
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Cache { message, .. }) => message,
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Acquisition { .. }) => "Original acquisition outcome ready".into(),
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Ok(Completed::ConfirmPull { intent, message }) => {
@@ -537,7 +664,7 @@ impl App {
                 } else {
                     self.library.invalidate_config();
                 }
-                self.refresh_cold(runtime, control);
+                self.refresh_cold(host);
                 outcome.message
             }
             Err(error) => {
@@ -564,17 +691,17 @@ impl App {
         if let Some(key) = job.detail_key.take() {
             self.library.detail = Some((key, message));
         }
-        self.refresh(control);
+        self.refresh(host);
         true
     }
 
-    fn handle(&mut self, runtime: &Runtime, control: ControlPlane<'_>, action: Action) -> bool {
+    fn handle(&mut self, host: &Host, action: Action) -> bool {
         match action {
             Action::Bound(bound) => {
-                if !self.refresh(control) { return false; }
+                if !self.refresh(host) { return false; }
                 self.active = self.actions.active();
                 if bound.valid(self) {
-                    return self.handle(runtime, control, bound.command.action());
+                    return self.handle(host, bound.command.action());
                 }
                 self.notice = Some("Action target or availability changed; choose again".into());
             }
@@ -597,9 +724,13 @@ impl App {
             Action::ShowDetails => {
                 if self.navigation.view()==View::Running {
                     if let Some(model)=self.selected.as_ref().and_then(|owner|
-                        self.snapshot.runtime.catalog.iter().find(|model|model.registration_id==owner.registration)) {
+                        self.snapshot.native().into_iter().flat_map(|snapshot| snapshot.runtime.catalog.iter()).find(|model|model.registration_id==owner.registration)) {
                         let title=format!("Performance · registration {}",model.registration_id);
                         self.navigation.details(title,performance::details(model));
+                    }
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    if let Some(model) = self.selected.as_ref().and_then(|owner| self.snapshot.remote().and_then(|snapshot| snapshot.runtime.models.iter().find(|model| model.registration_id == owner.registration))) {
+                        self.navigation.details(format!("Performance · registration {}", model.registration_id), performance::remote_details(model));
                     }
                     return false;
                 }
@@ -626,21 +757,27 @@ impl App {
             }
             Action::FollowOutput => self.navigation.toggle_output_follow(),
             Action::Quit if self.live() || self.active.is_some() || self.web_owned() => self.navigation.confirm(
-                "Quit this process? Its Web/inference listeners and loaded models will be retired after owned work joins.".into(),
+                if self.permissions.attached {
+                    "Detach this TUI? Its foreground run is cancelled; accepted management work and loaded models stay with the original Service.".into()
+                } else {
+                    "Quit this process? Its Web/inference listeners and loaded models will be retired after owned work joins.".into()
+                },
                 view::Confirmation::Quit,
             ),
             Action::Quit | Action::Confirmed(view::Confirmation::Quit) => return true,
-            Action::Open => { self.notice=None; self.reconcile_owner(); self.refresh_cold(runtime,control); }
+            Action::Open => { self.notice=None; self.reconcile_owner(); self.refresh_cold(host); }
             Action::Refresh => {
-                self.refresh(control);
-                self.refresh_cold(runtime, control);
+                self.refresh(host);
+                self.refresh_cold(host);
             }
-            Action::Library(action) => self.library_action(runtime, control, action),
-            Action::Download(action) => self.download_action(control, action),
-            Action::Settings(action) => self.settings_action(runtime, action),
+            Action::Library(action) => if host.runtime().is_some() { self.library_action(host, action) } else { self.unavailable() },
+            Action::Download(action) => if let Some(runtime) = host.runtime() { self.download_action(host, runtime.control(), action) } else { self.unavailable() },
+            Action::Settings(action) => if let Some(runtime) = host.runtime() { self.settings_action(host, runtime, action) } else { self.unavailable() },
             Action::Logs(action) => self.log_action(action),
-            Action::OpenWeb => self.open_web(runtime),
+            Action::OpenWeb => self.open_web(host),
+            Action::Appearance if self.permissions.attached => self.unavailable(),
             Action::Appearance => {
+                let runtime = host.runtime().expect("embedded appearance");
                 // A shortcut to the same cold Config reader and typed setting.
                 // No file creation, preview or write on navigation.
                 self.library.set_editor(self.document.snapshot().target);
@@ -691,25 +828,28 @@ impl App {
             _ if self.active.is_some() || self.job.is_some() => {
                 self.notice = Some("An action is already in progress; wait or request cancellation".into());
             }
+            Action::Load if self.permissions.attached => self.unavailable(),
             Action::Load => {
-                if self.snapshot.runtime.status.phase != RuntimePhase::Empty {
+                if self.snapshot.status().phase != RuntimePhase::Empty {
                     self.notice = Some("Retire the current route set before loading another".into());
                 } else {
                     self.navigation.form(FormKind::Source { run: false });
                 }
             }
+            Action::Run if !self.connected || !self.permissions.run => self.unavailable(),
             Action::Run => {
                 if let Some(owner) = self.selected.clone() {
                     self.navigation.form(FormKind::Prompt {
                         target: RunTarget::Owner(owner),
                         chat: self.document.snapshot().chat,
                     });
-                } else if self.snapshot.runtime.status.phase == RuntimePhase::Empty {
+                } else if !self.permissions.attached && self.snapshot.status().phase == RuntimePhase::Empty {
                     self.navigation.form(FormKind::Source { run: true });
                 } else {
                     self.notice = Some("No ready model owner".into());
                 }
             }
+            Action::Unload if !self.connected || !self.permissions.unload => self.unavailable(),
             Action::Unload => {
                 if let Some(owner) = self.selected.clone() {
                     self.navigation.confirm(
@@ -718,20 +858,39 @@ impl App {
                     );
                 } else { self.notice = Some("No ready model owner".into()); }
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Start if self.permissions.attached => {
+                if !self.connected || !self.permissions.start || self.snapshot.listener() != Listener::Idle {
+                    self.unavailable();
+                } else if let Some(owner) = self.selected.clone() {
+                    self.listener_owner = Some(owner);
+                    self.navigation.form(FormKind::Listen);
+                } else { self.notice = Some("Choose a ready model registration first".into()); }
+            }
             Action::Start => {
-                if self.snapshot.serving == ServeSummary::Unavailable {
+                if self.snapshot.native().map_or(zerogravity::control::ServeSummary::Unavailable, |snapshot| snapshot.serving) == zerogravity::control::ServeSummary::Unavailable {
                     self.notice = Some("Inference API requires the optional serve feature".into());
-                } else if self.snapshot.serving != ServeSummary::Idle {
+                } else if self.snapshot.native().map_or(zerogravity::control::ServeSummary::Unavailable, |snapshot| snapshot.serving) != zerogravity::control::ServeSummary::Idle {
                     self.notice = Some("Stop the current listener first".into());
-                } else if self.snapshot.runtime.status.loaded_owners == 0 {
+                } else if self.snapshot.status().loaded_owners == 0 {
                     self.notice = Some("Load a model first (l)".into());
                 } else {
                     self.navigation.form(FormKind::Listen);
                 }
             }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::Stop if self.permissions.attached => {
+                if !self.connected || !self.permissions.stop { self.unavailable(); }
+                else if let Some(reference) = self.snapshot.remote().and_then(|snapshot| snapshot.serving.as_ref()).and_then(|listener| listener.reference) {
+                    self.navigation.confirm(
+                        format!("Stop and join original listener at {}? Loaded models remain with the Service.", reference.address),
+                        view::Confirmation::Request(Request::StopListener(reference)),
+                    );
+                } else { self.notice = Some("No observed listener to stop".into()); }
+            }
             Action::Stop => {
-                match self.snapshot.serving {
-                    ServeSummary::Listening { binding, .. } | ServeSummary::Finished { binding } => {
+                match self.snapshot.native().map_or(zerogravity::control::ServeSummary::Unavailable, |snapshot| snapshot.serving) {
+                    zerogravity::control::ServeSummary::Listening { binding, .. } | zerogravity::control::ServeSummary::Finished { binding } => {
                         self.navigation.confirm(
                             format!("Stop and join listener at {}? Loaded models will be retained.", binding.address),
                             view::Confirmation::Request(Request::Stop(binding.generation)),
@@ -748,8 +907,12 @@ impl App {
                     self.library.set_execution(digest, execution);
                 } else { self.notice = Some("Model or profile changed; choose execution again".into()); }
             }
+            Action::Submit(Form { kind, value }) if self.permissions.attached && !matches!(kind, FormKind::Prompt { target: RunTarget::Owner(_), .. } | FormKind::Listen) => {
+                self.navigation.restore_form(Form { kind, value });
+                self.unavailable();
+            }
             Action::Submit(Form { kind, value }) => match kind {
-                FormKind::Source { run: false } => self.start(runtime, Request::Load { source: value, prompt: None, execution: Execution::default() }),
+                FormKind::Source { run: false } => self.start(host, Request::Load { source: value, prompt: None, execution: Execution::default() }),
                 FormKind::Source { run: true } => self.navigation.form(FormKind::Prompt { target: RunTarget::Source { source: value, execution: Execution::default() }, chat: self.document.snapshot().chat }),
                 FormKind::Prompt { target, chat } => {
                     if self.navigation.view() == View::Models {
@@ -760,34 +923,45 @@ impl App {
                         RunTarget::Owner(owner) => Request::Invoke { owner, prompt },
                         RunTarget::Source { source, execution } => Request::Load { source, prompt: Some(prompt), execution },
                     };
-                    self.start(runtime, request);
+                    self.start(host, request);
                 }
-                FormKind::Listen => self.start(runtime, Request::Start(value)),
-                FormKind::ProfileCreate => self.start(runtime, Request::Settings(settings::Action::Create(value))),
-                FormKind::ProfileCopy { source } => self.start(runtime, Request::Settings(settings::Action::Copy { source, name: value })),
-                FormKind::ConfigValue { file, key } => self.start(runtime, Request::Settings(settings::Action::Set { file, key, value })),
-                FormKind::RawYaml { file } => self.start(runtime, Request::Settings(settings::Action::Replace { file, yaml: value })),
+                FormKind::Listen => {
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    if self.permissions.attached {
+                        if let (Some(owner), Ok(address)) = (self.listener_owner.take(), value.parse::<std::net::SocketAddr>()) {
+                            if address.ip().is_loopback() {
+                                self.start(host, Request::StartListener { owner, address });
+                            } else { self.notice = Some("Attached listeners require numeric loopback IP:PORT".into()); }
+                        } else { self.notice = Some("Choose the exact model again and supply numeric loopback IP:PORT".into()); }
+                    } else { self.start(host, Request::Start(value)); }
+                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    self.start(host, Request::Start(value));
+                },
+                FormKind::ProfileCreate => self.start(host, Request::Settings(settings::Action::Create(value))),
+                FormKind::ProfileCopy { source } => self.start(host, Request::Settings(settings::Action::Copy { source, name: value })),
+                FormKind::ConfigValue { file, key } => self.start(host, Request::Settings(settings::Action::Set { file, key, value })),
+                FormKind::RawYaml { file } => self.start(host, Request::Settings(settings::Action::Replace { file, yaml: value })),
 
-                FormKind::PullSource => self.pull_source(runtime, value),
+                FormKind::PullSource => self.pull_source(host, value),
                 FormKind::DiscoverySearch { source } => {
                     let online = !self.document.snapshot().offline
                         && cfg!(all(feature = "acquisition", target_os = "linux"));
                     let request = self.library.browse(source, value, online, 0);
-                    self.start(runtime, request);
+                    self.start(host, request);
                 }
                 FormKind::SourceEdit { expected } => {
                     match serde_yaml::from_str::<Vec<zerogravity::discovery::Source>>(&value) {
-                        Ok(entries) => self.start(runtime, Request::SaveSources { expected, entries }),
+                        Ok(entries) => self.start(host, Request::SaveSources { expected, entries }),
                         Err(_) => self.notice = Some("Invalid source list; edit the YAML and retry".into()),
                     }
                 }
-                FormKind::PullSelection { source } => self.confirm_pull(runtime, &source, &value),
-                FormKind::Alias { digest } => self.start(runtime, Request::Alias { digest, name: value }),
+                FormKind::PullSelection { source } => self.confirm_pull(host, &source, &value),
+                FormKind::Alias { digest } => self.start(host, Request::Alias { digest, name: value }),
                 FormKind::DeviceSource { device, load } => {
                     if load {
-                        self.start(runtime, Request::Load { source: value, prompt: None, execution: Execution::on_device(device) });
+                        self.start(host, Request::Load { source: value, prompt: None, execution: Execution::on_device(device) });
                     } else {
-                        self.start(runtime, Request::CheckFit { source: value, device });
+                        self.start(host, Request::CheckFit { source: value, device });
                     }
                 }
 
@@ -797,18 +971,13 @@ impl App {
                 if matches!(&request, Request::Pull(_)) {
                     self.navigation.open(View::Downloads);
                 }
-                self.start(runtime, request);
+                self.start(host, request);
             }
         }
         false
     }
 
-    fn library_action(
-        &mut self,
-        runtime: &Runtime,
-        control: ControlPlane<'_>,
-        action: LibraryAction,
-    ) {
+    fn library_action(&mut self, host: &Host, action: LibraryAction) {
         let kind = if self.navigation.view() == View::Devices {
             Kind::Devices
         } else {
@@ -832,7 +1001,7 @@ impl App {
                 return;
             }
             LibraryAction::Inspect if kind == Kind::Devices => {
-                self.refresh_cold(runtime, control);
+                self.refresh_cold(host);
                 return;
             }
             _ => {}
@@ -858,16 +1027,16 @@ impl App {
             match key {
                 Some(Key::Source(source)) => {
                     let request = self.library.browse(source, String::new(), false, 0);
-                    self.start(runtime, request);
+                    self.start(host, request);
                 }
                 Some(Key::DiscoverMore) => {
                     if let Some(request) = self.library.next_discovery() {
-                        self.start(runtime, request);
+                        self.start(host, request);
                     }
                 }
                 Some(Key::DiscoverBack) => {
                     if let Some(request) = self.library.back_discovery() {
-                        self.start(runtime, request);
+                        self.start(host, request);
                     } else {
                         match self.document.snapshot().read() {
                             Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
@@ -877,15 +1046,13 @@ impl App {
                         }
                     }
                 }
-                Some(Key::Repository(locator)) => {
-                    self.start(runtime, Request::Repository { locator })
-                }
+                Some(Key::Repository(locator)) => self.start(host, Request::Repository { locator }),
                 Some(Key::Target(target)) => {
                     if let Some(repository) =
                         zerogravity::targets::find(&target).and_then(|t| t.repository)
                     {
                         self.start(
-                            runtime,
+                            host,
                             Request::Repository {
                                 locator: format!("hf:{repository}"),
                             },
@@ -919,7 +1086,7 @@ impl App {
                     && let Some(Key::Target(target)) = self.library.rows(kind).selected.clone()
                     && let Ok(intent) = crate::pull::native::Intent::parse(&target, "")
                 {
-                    self.confirm_intent(runtime, intent);
+                    self.confirm_intent(host, intent);
                     return;
                 }
                 if let Some(Key::RemoteFile {
@@ -937,7 +1104,7 @@ impl App {
                         zerogravity::targets::find(&target).and_then(|t| t.repository)
                 {
                     self.start(
-                        runtime,
+                        host,
                         Request::Repository {
                             locator: format!("hf:{repository}"),
                         },
@@ -969,10 +1136,10 @@ impl App {
             return;
         }
         match (key, action) {
-            (Key::Snapshot(digest), LibraryAction::Inspect) => self.start(runtime, Request::Inspect(digest)),
-            (Key::Snapshot(digest), LibraryAction::Verify) => self.start(runtime, Request::Verify(digest)),
+            (Key::Snapshot(digest), LibraryAction::Inspect) => self.start(host, Request::Inspect(digest)),
+            (Key::Snapshot(digest), LibraryAction::Verify) => self.start(host, Request::Verify(digest)),
             (Key::Snapshot(digest), LibraryAction::Alias) => self.navigation.form(FormKind::Alias { digest }),
-            (Key::Snapshot(digest), LibraryAction::Reclaim(false)) => self.start(runtime, Request::Reclaim { digest, apply: false }),
+            (Key::Snapshot(digest), LibraryAction::Reclaim(false)) => self.start(host, Request::Reclaim { digest, apply: false }),
             (Key::Snapshot(digest), LibraryAction::Reclaim(true)) => self.navigation.confirm(
                 format!("Remove exact cached snapshot sha256:{digest}? Active readers or references refuse removal. No references are deleted; original owner revalidates."),
                 view::Confirmation::Request(Request::Reclaim { digest, apply: true }),
@@ -985,27 +1152,27 @@ impl App {
                 ));
             }
             (Key::Snapshot(digest), LibraryAction::Run) => {
-                if self.snapshot.runtime.status.phase != RuntimePhase::Empty {
+                if self.snapshot.status().phase != RuntimePhase::Empty {
                     self.notice = Some("Retire the current route set before loading another, or invoke its owner from Running".into());
                 } else {
                     self.navigation.form(FormKind::Prompt { target: RunTarget::Source { source: format!("sha256:{digest}"), execution: self.library.execution_for(&digest) }, chat: self.document.snapshot().chat });
                 }
             }
             (Key::Snapshot(digest), LibraryAction::Load(serve)) => {
-                if self.snapshot.runtime.status.phase != RuntimePhase::Empty {
+                if self.snapshot.status().phase != RuntimePhase::Empty {
                     self.notice = Some("Retire the current route set before loading another".into());
                 } else {
                     if serve { self.navigation.open(View::Serve); }
-                    self.start(runtime, Request::Load { source: format!("sha256:{digest}"), prompt: None, execution: self.library.execution_for(&digest) });
+                    self.start(host, Request::Load { source: format!("sha256:{digest}"), prompt: None, execution: self.library.execution_for(&digest) });
                 }
             }
             (Key::Local(source), LibraryAction::Run) => {
                 self.navigation.form(FormKind::Prompt { target: RunTarget::Source { source, execution: Default::default() }, chat: self.document.snapshot().chat });
             }
-            (Key::Local(source), LibraryAction::Load(_)) => self.start(runtime, Request::Load { source, prompt: None, execution: Default::default() }),
+            (Key::Local(source), LibraryAction::Load(_)) => self.start(host, Request::Load { source, prompt: None, execution: Default::default() }),
             (Key::Device(device), LibraryAction::Fit) => self.navigation.form(FormKind::DeviceSource { device, load: false }),
             (Key::Device(device), LibraryAction::Load(false)) => {
-                if self.snapshot.runtime.status.phase != RuntimePhase::Empty {
+                if self.snapshot.status().phase != RuntimePhase::Empty {
                     self.notice = Some("Retire the current route set before loading another".into());
                 } else {
                     self.navigation.form(FormKind::DeviceSource { device, load: true });
@@ -1018,7 +1185,7 @@ impl App {
         }
     }
 
-    fn pull_source(&mut self, runtime: &Runtime, source: String) {
+    fn pull_source(&mut self, host: &Host, source: String) {
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         {
             if self.document.snapshot().offline {
@@ -1035,47 +1202,46 @@ impl App {
                 } else {
                     self.library.shelf = library::Shelf::Catalog;
                     self.navigation.open(View::Models);
-                    self.start(runtime, Request::Repository { locator: source });
+                    self.start(host, Request::Repository { locator: source });
                 }
             } else {
-                self.confirm_pull(runtime, &source, "");
+                self.confirm_pull(host, &source, "");
             }
         }
         #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
         {
-            let _ = (runtime, source);
+            let _ = (host, source);
             self.notice =
                 Some("Acquisition requires the optional Linux acquisition feature".into());
         }
     }
-    fn confirm_pull(&mut self, runtime: &Runtime, source: &str, selection: &str) {
+    fn confirm_pull(&mut self, host: &Host, source: &str, selection: &str) {
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         {
             match crate::pull::native::Intent::parse(source, selection) {
-                Ok(intent) => self.confirm_intent(runtime, intent),
+                Ok(intent) => self.confirm_intent(host, intent),
                 Err(error) => self.notice = Some(error.to_string()),
             }
         }
         #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
         {
-            let _ = (runtime, source, selection);
+            let _ = (host, source, selection);
             self.notice = Some("Acquisition unavailable".into());
         }
     }
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    fn confirm_intent(&mut self, runtime: &Runtime, intent: crate::pull::native::Intent) {
-        self.start(runtime, Request::PullPreview(intent));
+    fn confirm_intent(&mut self, host: &Host, intent: crate::pull::native::Intent) {
+        self.start(host, Request::PullPreview(intent));
     }
 
-    fn download_action(&mut self, control: ControlPlane<'_>, action: DownloadAction) {
+    fn download_action(&mut self, host: &Host, control: ControlPlane<'_>, action: DownloadAction) {
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         {
             use zerogravity::control::DownloadCommand;
             // Exact observed id, never resolve "latest" at action time.
             let Some(download) = self
                 .snapshot
-                .download
-                .as_ref()
+                .download()
                 .filter(|download| !download.status.terminal())
             else {
                 if action == DownloadAction::Cancel {
@@ -1097,11 +1263,11 @@ impl App {
                 ),
                 Err(error) => error.to_string(),
             });
-            self.refresh(control);
+            self.refresh(host);
         }
         #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
         {
-            let _ = control;
+            let _ = (host, control);
             if action == DownloadAction::Cancel {
                 self.cancel();
             } else {
@@ -1111,11 +1277,11 @@ impl App {
     }
 
     fn live(&self) -> bool {
-        let runtime = &self.snapshot.runtime.status;
+        let runtime = self.snapshot.status();
         if runtime.loaded_owners != 0
             || matches!(
-                self.snapshot.serving,
-                ServeSummary::Listening { .. } | ServeSummary::Transitioning
+                self.snapshot.listener(),
+                Listener::Listening(_) | Listener::Transitioning
             )
         {
             return true;
@@ -1123,8 +1289,7 @@ impl App {
         #[cfg(all(feature = "acquisition", target_os = "linux"))]
         if self
             .snapshot
-            .download
-            .as_ref()
+            .download()
             .is_some_and(|d| !d.status.terminal())
         {
             return true;
@@ -1132,24 +1297,44 @@ impl App {
         false
     }
 
-    fn refresh(&mut self, control: ControlPlane<'_>) -> bool {
-        match control.snapshot() {
+    fn refresh(&mut self, host: &Host) -> bool {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        if let Some(observer) = &self.observer {
+            observer.request();
+            return self.connected;
+        }
+        self.observed(host.snapshot())
+    }
+
+    fn observed(&mut self, result: Result<Snapshot>) -> bool {
+        match result {
             Ok(snapshot) => {
                 self.snapshot = snapshot;
+                self.connected = true;
                 #[cfg(all(feature = "acquisition", target_os = "linux"))]
                 self.actions
-                    .with_logs_mut(|ring| ring.observe_download(self.snapshot.download.as_ref()));
+                    .with_logs_mut(|ring| ring.observe_download(self.snapshot.download()));
                 self.reconcile_owner();
                 true
             }
             Err(error) => {
-                self.notice = Some(format!("Observation failed: {error}"));
+                self.connected = false;
+                self.selected = None;
+                self.notice = Some(format!(
+                    "Observation unavailable: {error}. Refresh to reconnect; commands are disabled."
+                ));
                 false
             }
         }
     }
 
-    fn refresh_cold(&mut self, runtime: &Runtime, _control: ControlPlane<'_>) {
+    fn refresh_cold(&mut self, host: &Host) {
+        let Some(runtime) = host.runtime() else {
+            if self.navigation.view().library().is_some() {
+                self.unavailable();
+            }
+            return;
+        };
         let kind = match self.navigation.view() {
             View::Models => Kind::Models,
             View::Devices => Kind::Devices,
@@ -1160,7 +1345,7 @@ impl App {
         self.library.request(runtime, kind);
     }
 
-    fn settings_action(&mut self, runtime: &Runtime, action: SettingsAction) {
+    fn settings_action(&mut self, host: &Host, runtime: &Runtime, action: SettingsAction) {
         let kind = if self.navigation.view() == View::Profiles {
             Kind::Profiles
         } else {
@@ -1228,10 +1413,10 @@ impl App {
                 Err(error) => self.notice = Some(error.to_string()),
             },
             SettingsAction::Activate => {
-                self.start(runtime, Request::Settings(settings::Action::Activate(file)))
+                self.start(host, Request::Settings(settings::Action::Activate(file)))
             }
             SettingsAction::Validate => {
-                self.start(runtime, Request::Settings(settings::Action::Validate(file)))
+                self.start(host, Request::Settings(settings::Action::Validate(file)))
             }
             SettingsAction::Copy => self.navigation.form(FormKind::ProfileCopy { source: file }),
             SettingsAction::Remove => {
@@ -1288,9 +1473,13 @@ impl App {
         }
     }
 
-    fn open_web(&mut self, runtime: &Runtime) {
+    fn open_web(&mut self, host: &Host) {
         #[cfg(feature = "web")]
         {
+            if self.permissions.attached && !self.connected {
+                self.unavailable();
+                return;
+            }
             if self.web.as_ref().is_some_and(crate::web::Host::finished)
                 && let Err(error) = self.web.take().expect("finished host").close()
             {
@@ -1298,12 +1487,30 @@ impl App {
                 return;
             }
             if self.web.is_none() {
-                match crate::web::Host::start(
-                    runtime,
-                    "127.0.0.1:0".parse().expect("loopback default"),
-                    self.document.clone(),
-                    self.actions.clone(),
-                ) {
+                let address = "127.0.0.1:0".parse().expect("loopback default");
+                let result = if let Some(runtime) = host.runtime() {
+                    crate::web::Host::start(
+                        runtime,
+                        address,
+                        self.document.clone(),
+                        self.actions.clone(),
+                    )
+                } else {
+                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    {
+                        crate::web::Host::start_attached(
+                            host.attached_control().expect("attached host").clone(),
+                            address,
+                            self.document.clone(),
+                            self.actions.clone(),
+                        )
+                    }
+                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    {
+                        unreachable!("embedded host required")
+                    }
+                };
+                match result {
                     Ok(host) => self.web = Some(host),
                     Err(error) => {
                         self.notice = Some(format!("Web host failed: {error}"));
@@ -1316,8 +1523,8 @@ impl App {
         }
         #[cfg(not(feature = "web"))]
         {
-            let _ = runtime;
-            self.notice = Some("Embedded Web control requires the optional web feature".into());
+            let _ = host;
+            self.notice = Some("Web control requires the optional web feature".into());
         }
     }
 

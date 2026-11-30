@@ -1490,7 +1490,7 @@ fn serve_style(summary: ServeSummary, theme: Theme) -> ratatui::style::Style {
 fn downloads(app: &App) -> String {
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     {
-        app.snapshot.download.as_ref().map_or_else(
+        app.snapshot.download().map_or_else(
             || "No operation in this runtime".into(),
             |download| {
                 format!(
@@ -1509,7 +1509,7 @@ fn downloads(app: &App) -> String {
 
 fn download_rows(rows: &mut Vec<Line<'static>>, app: &App) {
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    if let Some(download) = &app.snapshot.download {
+    if let Some(download) = app.snapshot.download() {
         super::model_tasks::append_download(rows, download, false);
     }
     #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
@@ -1522,7 +1522,13 @@ struct Content {
     owners: Vec<(usize, Owner)>,
 }
 fn content(app: &App, theme: Theme, detail: Rect) -> Content {
-    let runtime = &app.snapshot.runtime;
+    let Some(snapshot) = app.snapshot.native() else {
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        return attached_content(app, theme);
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        unreachable!("native snapshot required");
+    };
+    let runtime = &snapshot.runtime;
     let mut rows = Vec::new();
     let mut detail_at = None;
     let mut owners = Vec::new();
@@ -1570,16 +1576,15 @@ fn content(app: &App, theme: Theme, detail: Rect) -> Content {
                 })
                 .style(theme.muted()),
             );
-            if app.snapshot.serving != ServeSummary::Unavailable {
+            if snapshot.serving != ServeSummary::Unavailable {
                 rows.push(Line::default());
                 rows.push(label("Inference API", theme));
                 rows.push(
-                    text(serve(app.snapshot.serving))
-                        .style(serve_style(app.snapshot.serving, theme)),
+                    text(serve(snapshot.serving)).style(serve_style(snapshot.serving, theme)),
                 );
             }
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
-            if app.snapshot.download.is_some() {
+            if snapshot.download.is_some() {
                 rows.push(Line::default());
                 rows.push(label("Downloads", theme));
                 rows.push(text(downloads(app)));
@@ -1649,9 +1654,7 @@ fn content(app: &App, theme: Theme, detail: Rect) -> Content {
         }
         View::Serve => {
             rows.push(label("OpenAI-compatible inference API", theme));
-            rows.push(
-                text(serve(app.snapshot.serving)).style(serve_style(app.snapshot.serving, theme)),
-            );
+            rows.push(text(serve(snapshot.serving)).style(serve_style(snapshot.serving, theme)));
             if let Some(scheduler) = &runtime.scheduler {
                 rows.push(text(format!(
                     "Context {} · output {} · active {}/{} · queued {}",
@@ -1685,6 +1688,189 @@ fn content(app: &App, theme: Theme, detail: Rect) -> Content {
         View::Profiles | View::Config | View::Logs => unreachable!("dedicated workspace renderer"),
     }
     let details = detail_at.map_or_else(Vec::new, |at| rows.split_off(at));
+    Content {
+        rows,
+        details,
+        owners,
+    }
+}
+
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn attached_content(app: &App, theme: Theme) -> Content {
+    let snapshot = app.snapshot.remote().expect("attached snapshot");
+    let runtime = &snapshot.runtime;
+    let mut rows = Vec::new();
+    let mut details = Vec::new();
+    let mut owners = Vec::new();
+    if !app.connected {
+        rows.push(
+            text("Original host observation unavailable · actions disabled").style(theme.warning()),
+        );
+        rows.push(text(
+            "Showing the last observation; Refresh reconnects without replay.",
+        ));
+    }
+    match app.navigation.view {
+        View::Home => {
+            rows.push(label(
+                format!("Attached Service {}", snapshot.service_id),
+                theme,
+            ));
+            rows.push(text(format!(
+                "{} model owners loaded · {}",
+                runtime.status.loaded_owners, runtime.status.phase
+            )));
+            if runtime.status.failed {
+                rows.push(text("Original runtime reports failure").style(theme.danger()));
+            }
+            if let Some(scheduler) = &runtime.scheduler {
+                rows.push(text(format!(
+                    "{} active · {} queued",
+                    scheduler.counters.active, scheduler.queue.pending
+                )));
+            }
+            rows.push(Line::default());
+            rows.push(text(match &app.selected {
+                Some(owner) => format!(
+                    "Quick run with {} · registration {}",
+                    owner.alias, owner.registration
+                ),
+                None => "Choose a ready registration on the original host.".into(),
+            }));
+            rows.push(
+                text("Execution and configuration follow the original host policy.")
+                    .style(theme.muted()),
+            );
+            rows.push(
+                text("Quit detaches this TUI; the original Service keeps its owners.")
+                    .style(theme.muted()),
+            );
+            if let Some(listener) = &snapshot.serving {
+                rows.push(Line::default());
+                rows.push(label("Inference API", theme));
+                rows.push(text(match &listener.reference {
+                    Some(reference) => format!("{} · {}", listener.state, reference.address),
+                    None => listener.state.clone(),
+                }));
+            }
+        }
+        View::Running => {
+            rows.push(text(format!(
+                "{} registered model owners",
+                runtime.status.loaded_owners
+            )));
+            for model in &runtime.models {
+                if !app.owner_matches(&model.aliases) {
+                    continue;
+                }
+                if model.lifecycle == "ready"
+                    && let Some(alias) = model.aliases.first()
+                {
+                    owners.push((
+                        rows.len(),
+                        Owner {
+                            alias: alias.clone(),
+                            registration: model.registration_id,
+                        },
+                    ));
+                }
+                let selected = app
+                    .selected
+                    .as_ref()
+                    .is_some_and(|owner| owner.registration == model.registration_id);
+                let provider = model
+                    .capabilities
+                    .as_ref()
+                    .and_then(|cap| cap.provider.as_deref())
+                    .unwrap_or("Not reported");
+                let line = text(format!(
+                    "{} {} · {} · {} · registration {}{}",
+                    if selected { ">" } else { "●" },
+                    super::performance::remote_model_name(model),
+                    provider,
+                    model.lifecycle,
+                    model.registration_id,
+                    if model.admitted_requests == 0 {
+                        String::new()
+                    } else {
+                        format!(" · {} admitted", model.admitted_requests)
+                    },
+                ));
+                rows.push(if selected {
+                    line.style(theme.selected())
+                } else {
+                    line
+                });
+            }
+            if !app.running_query.is_empty() && owners.is_empty() {
+                rows.push(text("No matches").style(theme.muted()));
+            }
+            if let Some(model) = app.selected.as_ref().and_then(|owner| {
+                runtime
+                    .models
+                    .iter()
+                    .find(|model| model.registration_id == owner.registration)
+            }) {
+                details.push(label(super::performance::remote_model_name(model), theme));
+                details.extend(
+                    super::performance::remote_details(model)
+                        .into_iter()
+                        .map(text),
+                );
+            }
+        }
+        View::Serve => {
+            rows.push(label("Original inference API listener", theme));
+            match &snapshot.serving {
+                Some(listener) => {
+                    rows.push(text(listener.state.clone()));
+                    if let Some(reference) = &listener.reference {
+                        rows.push(text(format!("Address: {}", reference.address)));
+                        rows.push(text(format!(
+                            "Service {} · generation {}",
+                            reference.service_id, reference.generation
+                        )));
+                    }
+                    rows.push(
+                        text("Connection and request counters are not reported.")
+                            .style(theme.muted()),
+                    );
+                }
+                None => rows
+                    .push(text("Serving is unavailable on the original host").style(theme.muted())),
+            }
+            if let Some(scheduler) = &runtime.scheduler {
+                rows.push(text(format!(
+                    "Context {} · output {} · active {}/{} · queued {}",
+                    scheduler.context_tokens,
+                    scheduler.output_tokens,
+                    scheduler.counters.active,
+                    scheduler.active_limit,
+                    scheduler.queue.pending
+                )));
+            }
+            rows.push(Line::default());
+            rows.push(text(
+                "Start uses the selected exact model and numeric loopback IP:PORT.",
+            ));
+            rows.push(
+                text("Host profile credentials and remote binding are unavailable here.")
+                    .style(theme.muted()),
+            );
+        }
+        View::Downloads => {
+            rows.push(label("Original transfers", theme));
+            rows.push(text(
+                "Transfer observation and controls are unavailable in attached TUI.",
+            ));
+            rows.push(
+                text("Use the attached Web or the original host controls.").style(theme.muted()),
+            );
+        }
+        View::Models | View::Devices | View::Profiles | View::Config | View::Logs => {
+            unreachable!("dedicated workspace renderer")
+        }
+    }
     Content {
         rows,
         details,
@@ -2147,7 +2333,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
         Constraint::Length(2),
     ])
     .areas(area);
-    let profile = clean(&app.document.snapshot().target.label());
+    let profile = clean(&app.host_label());
     let nav_width = if area.width < 70 { 6 } else { 0 };
     let [nav_button, identity] =
         Layout::horizontal([Constraint::Length(nav_width), Constraint::Min(1)]).areas(header);
@@ -2306,7 +2492,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     label("Open this private URL in a browser", theme),
                     text(url),
                     Line::default(),
-                    text("Same process and runtime. Keep the control credential private."),
+                    text(if app.permissions.attached { "Same original Service and action slot. Keep the control credential private." } else { "Same process and runtime. Keep the control credential private." }),
                     text(
                         "Esc / Enter closes this view; the listener remains owned by this process.",
                     ),
@@ -2860,8 +3046,7 @@ fn render_rail(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme) {
         identity,
     );
     frame.render_widget(
-        Paragraph::new(text(format!(" {}", app.document.snapshot().target.label())))
-            .style(theme.muted()),
+        Paragraph::new(text(format!(" {}", app.host_label()))).style(theme.muted()),
         profile,
     );
     let (body, offset) = scroll_rows(
@@ -2936,6 +3121,29 @@ fn item_line(
     }
 }
 fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, theme: Theme) {
+    if app.permissions.attached {
+        let title = match kind {
+            Kind::Models => "Models",
+            Kind::Devices => "Devices",
+            Kind::Profiles => "Profiles",
+            Kind::Config => "Config",
+        };
+        let inner = pane_body(frame, area, &mut app.navigation, theme, Pane::Main, title);
+        frame.render_widget(
+            Paragraph::new(vec![
+                label("Unavailable in attached TUI", theme),
+                Line::default(),
+                text("Host inventory and documents are not observed by this screen."),
+                text("Use the attached Web or the original host controls."),
+                Line::default(),
+                text("No local configuration or cache is used."),
+            ])
+            .wrap(Wrap { trim: false }),
+            inner,
+        );
+        pane_actions(frame, &mut app.navigation, theme, area);
+        return;
+    }
     let title = match kind {
         Kind::Models if area.width < 30 => format!(" Models · {:?} ", app.library.shelf),
         Kind::Models => " Models ".into(),
@@ -3240,10 +3448,18 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme) {
         &mut app.navigation,
         theme,
         Pane::Main,
-        "Operational logs",
+        if app.permissions.attached {
+            "Attached client actions"
+        } else {
+            "Operational logs"
+        },
     );
     pane_actions(frame, &mut app.navigation, theme, area);
-    let location = crate::output::operational::location();
+    let location = if app.permissions.attached {
+        None
+    } else {
+        crate::output::operational::location()
+    };
     let [head, path, body] = Layout::vertical([
         Constraint::Length(1.min(inner.height)),
         Constraint::Length(u16::from(location.is_some() && inner.height >= 3)),
@@ -3275,7 +3491,11 @@ fn render_logs(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme) {
         .then(|| rows.iter().position(|row| Some(row.sequence) == selected))
         .flatten();
     let lines = if rows.is_empty() {
-        vec![text("No notifications received.")]
+        vec![text(if app.permissions.attached {
+            "No client action notifications received. Original host history is not observed."
+        } else {
+            "No notifications received."
+        })]
     } else {
         rows.iter()
             .map(|entry| {
@@ -3439,9 +3659,9 @@ fn render_workspace(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: The
         app.performance
             .observe(app.selected.as_ref().and_then(|owner| {
                 app.snapshot
-                    .runtime
-                    .catalog
-                    .iter()
+                    .native()
+                    .into_iter()
+                    .flat_map(|snapshot| snapshot.runtime.catalog.iter())
                     .find(|model| model.registration_id == owner.registration)
             }));
     }
@@ -3650,7 +3870,6 @@ fn center(area: Rect, width: u16, height: u16) -> Rect {
 mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
-    use zerogravity::Runtime;
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
@@ -3728,12 +3947,133 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "native", target_os = "linux"))]
     #[test]
-    fn actual_owner_snapshot_renders_wide_and_narrow() {
-        let runtime = Runtime::builder().build().unwrap();
+    fn attached_views_preserve_original_facts_and_disable_unavailable_authority() {
+        use super::super::{
+            controls::Command,
+            host::{Permissions, Snapshot},
+        };
         let mut app = App {
             navigation: Navigation::default(),
-            snapshot: runtime.control().snapshot().unwrap(),
+            snapshot: Snapshot::attached(super::super::host::tests::portable()).unwrap(),
+            connected: true,
+            permissions: Permissions {
+                attached: true,
+                run: false,
+                unload: true,
+                start: true,
+                stop: true,
+            },
+            observer: None,
+            logs: super::super::logs::Logs::default(),
+            #[cfg(feature = "web")]
+            web: None,
+            notice: None,
+            color: false,
+            appearance: super::super::theme::Environment::detect(),
+            document: crate::control_host::Selection::new(
+                super::super::work::Document::test_default(),
+            ),
+            actions: crate::control_host::Actions::default(),
+            job: None,
+            active: None,
+            selected: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            listener_owner: None,
+            response: None,
+            running_query: String::new(),
+            performance: Default::default(),
+            library: super::super::library::Library::unavailable(
+                super::super::work::Document::test_default().target,
+            ),
+        };
+        app.navigation.open(View::Running);
+        app.reconcile_owner();
+        let scope = std::rc::Rc::new(Scope::capture(&app));
+        assert!(
+            scope
+                .buttons()
+                .iter()
+                .any(|button| button.command == Command::Run && button.disabled.is_some())
+        );
+        let unload = Bound::new(Command::Unload, &scope);
+        assert!(unload.valid(&app));
+        app.connected = false;
+        assert!(!unload.valid(&app));
+        app.connected = true;
+        let mut replacement = super::super::host::tests::portable();
+        replacement.service_id += 1;
+        replacement
+            .serving
+            .as_mut()
+            .unwrap()
+            .reference
+            .as_mut()
+            .unwrap()
+            .service_id += 1;
+        app.snapshot = Snapshot::attached(replacement).unwrap();
+        assert!(!unload.valid(&app));
+        app.snapshot = Snapshot::attached(super::super::host::tests::portable()).unwrap();
+        let observed = attached_content(&app, app.theme());
+        let details = observed
+            .details
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(details.contains("9007199254740995"));
+        assert!(details.contains("12.5 tok/s") && details.contains("Avg TTFT: —"));
+        assert!(details.contains("not reported"));
+        for (width, height) in [(110, 28), (48, 22)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| render(frame, &mut app)).unwrap();
+            for view in [
+                View::Home,
+                View::Serve,
+                View::Models,
+                View::Devices,
+                View::Profiles,
+                View::Config,
+                View::Downloads,
+            ] {
+                app.navigation.open(view);
+                terminal.draw(|frame| render(frame, &mut app)).unwrap();
+                assert!(
+                    Scope::capture(&app)
+                        .buttons()
+                        .iter()
+                        .filter(|button| matches!(
+                            button.command,
+                            Command::Load | Command::Settings(_) | Command::Library(_)
+                        ))
+                        .all(|button| button.disabled.is_some())
+                );
+            }
+        }
+        app.connected = false;
+        app.navigation.open(View::Home);
+        let stale = attached_content(&app, app.theme())
+            .rows
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(stale.contains("last observation") && stale.contains("actions disabled"));
+    }
+
+    #[test]
+    fn actual_owner_snapshot_renders_wide_and_narrow() {
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let runtime = host.runtime().unwrap();
+        let mut app = App {
+            navigation: Navigation::default(),
+            snapshot: runtime.control().snapshot().unwrap().into(),
+            connected: true,
+            permissions: Default::default(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            observer: None,
             logs: super::super::logs::Logs::default(),
             #[cfg(feature = "web")]
             web: None,
@@ -3747,6 +4087,8 @@ mod tests {
             actions: crate::control_host::Actions::default(),
             active: None,
             selected: None,
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            listener_owner: None,
             response: None,
             running_query: String::new(),
             performance: super::super::performance::History::default(),
@@ -3872,11 +4214,11 @@ mod tests {
         assert_eq!(app.navigation.view(), View::Models);
         let action = app.navigation.key(key(KeyCode::Char('s')));
         assert_eq!(action, Action::Search(SearchEdit::Focus));
-        app.handle(&runtime, runtime.control(), action);
+        app.handle(&host, action);
         for c in "gemma".chars() {
             let action = app.navigation.key(key(KeyCode::Char(c)));
             assert!(matches!(action, Action::Search(_)));
-            assert!(!app.handle(&runtime, runtime.control(), action));
+            assert!(!app.handle(&host, action));
         }
         assert_eq!(app.search_query(), "gemma");
         assert_eq!(app.library.rows(Kind::Models).visible().len(), 1);
@@ -3898,36 +4240,34 @@ mod tests {
         for c in "q8:/?".chars() {
             let action = app.navigation.key(key(KeyCode::Char(c)));
             assert!(matches!(action, Action::Search(_)));
-            assert!(!app.handle(&runtime, runtime.control(), action));
+            assert!(!app.handle(&host, action));
         }
         assert_eq!(app.search_query(), "gemmaq8:/?");
         assert!(app.library.rows(Kind::Models).selected().is_none());
         assert!(!app.handle(
-            &runtime,
-            runtime.control(),
+            &host,
             Action::RowActions(Kind::Models, Key::Snapshot("b".repeat(64)))
         ));
         assert!(app.navigation.idle());
         let action = app.navigation.key(key(KeyCode::Esc));
-        app.handle(&runtime, runtime.control(), action);
+        app.handle(&host, action);
         assert_eq!(app.search_query(), "gemmaq8:/?");
         assert!(!app.navigation.inline_search());
         assert_eq!(app.navigation.key(key(KeyCode::Char('9'))), Action::Open);
         assert_eq!(app.navigation.key(key(KeyCode::Char('4'))), Action::Open);
         let action = app.navigation.key(key(KeyCode::Char('s')));
-        app.handle(&runtime, runtime.control(), action);
+        app.handle(&host, action);
         let action = app
             .navigation
             .key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-        app.handle(&runtime, runtime.control(), action);
+        app.handle(&host, action);
         let action = app.navigation.key(key(KeyCode::Esc));
-        app.handle(&runtime, runtime.control(), action);
+        app.handle(&host, action);
         assert!(app.search_query().is_empty());
         assert_eq!(app.library.rows(Kind::Models).visible().len(), 2);
         // Right-click/ellipsis is selection + menu only, never work.
         app.handle(
-            &runtime,
-            runtime.control(),
+            &host,
             Action::RowActions(Kind::Models, Key::Snapshot("b".repeat(64))),
         );
         assert!(
@@ -3935,7 +4275,7 @@ mod tests {
         );
         assert!(app.active.is_none());
         app.navigation.dismiss_modal();
-        app.handle(&runtime, runtime.control(), Action::ShowDetails);
+        app.handle(&host, Action::ShowDetails);
         terminal.draw(|frame| render(frame, &mut app)).unwrap();
         let text = terminal
             .backend()
@@ -4022,10 +4362,8 @@ mod tests {
             alias: "fixture".into(),
             registration: 9,
         });
-        app.snapshot
-            .runtime
-            .catalog
-            .push(zerogravity::models::ModelSnapshot {
+        app.snapshot.native_mut().unwrap().runtime.catalog.push(
+            zerogravity::models::ModelSnapshot {
                 registration_id: 9,
                 source: zerogravity::identity::SourceIdentity::unbound(),
                 aliases: vec!["fixture".into()],
@@ -4043,8 +4381,14 @@ mod tests {
                 },
                 independent_retirement: true,
                 capabilities: None,
-            });
-        app.snapshot.runtime.status.loaded_owners = 1;
+            },
+        );
+        app.snapshot
+            .native_mut()
+            .unwrap()
+            .runtime
+            .status
+            .loaded_owners = 1;
         let mut dashboard = Terminal::new(TestBackend::new(110, 28)).unwrap();
         dashboard.draw(|frame| render(frame, &mut app)).unwrap();
         let buffer = dashboard.backend().buffer();
@@ -4092,7 +4436,7 @@ mod tests {
         assert!(bound.valid(&app));
         app.selected = None;
         assert!(!bound.valid(&app));
-        app.snapshot = runtime.control().snapshot().unwrap();
+        app.snapshot = runtime.control().snapshot().unwrap().into();
 
         // Render bounded response text on its own viewport. Changing
         // model-detail scroll/focus cannot move or resume that response.
@@ -4181,6 +4525,6 @@ mod tests {
             Some(Action::Bound(bound)) if bound.command==super::super::controls::Command::Run)
         );
         app.navigation.dismiss_modal();
-        runtime.shutdown().unwrap();
+        service.shutdown_blocking().unwrap();
     }
 }

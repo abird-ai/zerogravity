@@ -357,6 +357,7 @@ mod tests {
         assert_eq!(
             parse([] as [&str; 0]),
             Command::Home {
+                args: Vec::new(),
                 selection: None,
                 offline: false
             }

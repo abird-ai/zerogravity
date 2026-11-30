@@ -243,13 +243,25 @@ pub(super) struct Library {
 
 impl Library {
     pub fn new(editor: Target) -> Self {
-        let mut catalog = Rows::default();
         let sources = editor
             .read()
             .ok()
             .flatten()
             .map(|(_, doc)| zerogravity::discovery::sources(&doc))
             .unwrap_or_else(zerogravity::discovery::defaults);
+        Self::with_sources(editor, sources)
+    }
+    pub fn unavailable(editor: Target) -> Self {
+        let mut library = Self::with_sources(editor, Vec::new());
+        let notice = "Unavailable in attached TUI; host inventory and documents stay with the original Service";
+        library.model_notice = Some(notice.into());
+        library.device_notice = Some(notice.into());
+        library.profile_notice = Some(notice.into());
+        library.config_notice = Some(notice.into());
+        library
+    }
+    fn with_sources(editor: Target, sources: Vec<zerogravity::discovery::Source>) -> Self {
+        let mut catalog = Rows::default();
         catalog.replace(source_rows(&sources));
         Self {
             shelf: Shelf::Cached,
@@ -306,7 +318,7 @@ impl Library {
         use crate::control_host::work::DiscoveryResult;
         self.catalog.set_query(String::new());
         match result {
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", target_os = "linux"))]
             DiscoveryResult::Sources { .. } => {}
             DiscoveryResult::Page {
                 source,
@@ -366,12 +378,7 @@ impl Library {
                     self.catalog.move_selection(1);
                 }
             }
-            #[cfg(all(
-                feature = "web",
-                feature = "native",
-                target_os = "linux",
-                not(feature = "acquisition")
-            ))]
+            #[cfg(all(feature = "native", target_os = "linux", not(feature = "acquisition")))]
             DiscoveryResult::Repository { .. } => {}
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             DiscoveryResult::Repository { result } => {

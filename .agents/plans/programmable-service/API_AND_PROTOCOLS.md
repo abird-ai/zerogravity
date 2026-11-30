@@ -1192,8 +1192,9 @@ Borrowed `Client::runtime()`, direct `ModelHandle` and foreground run builders k
 their original owners. No replacement Runtime/Shared is constructed.
 Owned foreground streaming now uses `ControlClient::run`, described below.
 `Client::connect` with borrowed handle parity, collected foreground handles,
-artifact transport and TUI/Web attachment remain subsequent consumers. Feature-specific region,
-preparation, checkpoint and authoring result variants still require their local
+artifact transport and broader attached TUI cold-data/action parity remain subsequent
+consumers. Feature-specific region, preparation, checkpoint and authoring result
+variants still require their local
 DTO features; fully feature-independent result metadata remains open. Minimal
 attachment can decode richer host capability vocabulary without claiming those
 execution capabilities. Raw canonical `Connection` results remain available.
@@ -1396,13 +1397,45 @@ then releases endpoint ownership. A peer closing an attached MCP connection leav
 its foreign Service alive. Native task failure and failed startup retain the lock
 until owned Service cleanup completes. No detached daemon is created.
 
-On Linux, CLI `web,native` adds explicit `zerogravity web --connect PATH`
-with the existing private loopback UI. It authenticates before binding the Web
-listener and refuses local `--config`/`--profile`/`--offline` policy.
-Connection/authentication/version/capability failures never create a Service.
-One process-owned Tokio reactor drives native IO while the existing synchronous
-Web host and action workers use its handle. The original signal owner spans
-authentication and UI lifetime; closing this UI never retires its foreign Service.
+### Native UI attachment and serialized bootstrap
+
+On Linux with `native`, bare `zerogravity`, `zerogravity tui` and `zerogravity web`
+use the same serialized endpoint selection as MCP. `--endpoint PATH` and
+`--instance NAME` select automatic attachment or reserved embedding; the default
+is the private `default` instance. Only verified absence permits reservation and
+Service construction. Explicit `--connect PATH` never embeds; `--embedded` never
+resolves or publishes an endpoint. Builds without native attachment keep embedded
+UI behavior and accept explicit `--embedded`.
+
+The UI process reserves before constructing Service and retains original endpoint
+ownership through presentation exit, native transport failure and joined Service
+cleanup. One process-owned Tokio reactor drives native IO; the existing synchronous
+presentation and action workers use its handle. A newly embedded UI retains its
+full local Client while its published native endpoint defaults to observe-only;
+`--allow` adds only explicit remote grants. Host configuration, profile, offline
+and grant flags refuse an existing Service. Attached startup reads no client-local
+configuration or cache and acquires no model payload.
+
+Attached TUI Home/Running observe the original portable control snapshot and exact
+model registrations. Prompt/run and unload reuse the existing shared Actions and
+ControlClient, original foreground receipt and retained management operation.
+Serve observes the original listener and dispatches supported start/stop through
+fixed grants, the exact ready model and full Service/generation/address reference.
+Unknown lifecycle/phase values refuse; unavailable source, placement or memory
+facts are not reconstructed. Cold Models, Devices, Downloads, Profiles and Config
+controls remain explicitly unavailable in this first TUI unit. Logs show client
+actions, not host history. Opening Web from TUI shares its existing control owner
+and action slot.
+
+A bounded, coalesced TUI observation worker keeps native reads off terminal input.
+Exit restores terminal state, cancels and joins observation, then joins the original
+action workers. Losing an attached UI cancels only its foreground receipt; accepted
+management remains Service-owned. Transport loss or replacement Service/grants
+invalidates controls without adopting stale references or replaying mutations.
+
+Attached Web authenticates and obtains the original snapshot before binding its
+existing private loopback listener. Its original signal owner spans discovery and
+UI lifetime; closing this UI never retires its foreign Service.
 
 The bounded `ControlSnapshot` query requires `observe` and advertises
 `Capabilities.control_snapshot`. It projects original runtime status, exact
@@ -1695,8 +1728,9 @@ cancellation and reports an unobserved outcome rather than inventing a terminal.
 Transport loss and a replaced Service/grant context refuse without replay or silent
 reconnection. Plain embedded Web and TUI retain their existing behavior.
 
-Broader TUI/Web parity and serialized UI attach-or-embed, borrowed Client/ModelHandle
-parity, collected foreground handles and artifact streams remain open.
+Broader attached TUI cold-data/action parity, borrowed Client/ModelHandle parity,
+collected foreground handles and artifact streams remain open. Serialized UI
+attach-or-embed and the bounded loaded-owner/listener TUI consumer are implemented.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
 

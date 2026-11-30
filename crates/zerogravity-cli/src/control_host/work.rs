@@ -54,7 +54,11 @@ impl Cancellation {
             worker: Mutex::new(None),
         }))
     }
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     pub fn attached() -> Self {
         Self(Arc::new(CancellationState {
             client: None,
@@ -71,11 +75,19 @@ impl Cancellation {
             self.0.detached.store(true, Ordering::Release);
         }
     }
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     pub(super) fn detached(&self) -> bool {
         self.0.detached.load(Ordering::Acquire)
     }
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     pub(super) fn observer_stop(&self) -> &AtomicBool {
         &self.0.detached
     }
@@ -132,7 +144,11 @@ pub(crate) struct Prompt {
     pub chat: bool,
 }
 
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SourceEdit {
@@ -142,7 +158,11 @@ pub(crate) struct SourceEdit {
     pub scope: Option<String>,
     pub enabled: bool,
 }
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
 impl From<SourceEdit> for zerogravity::discovery::Source {
     fn from(source: SourceEdit) -> Self {
         Self {
@@ -154,8 +174,19 @@ impl From<SourceEdit> for zerogravity::discovery::Source {
     }
 }
 
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "web"),
+    allow(
+        dead_code,
+        reason = "attached profile controls currently have a Web consumer"
+    )
+)]
 pub(crate) enum AttachedProfile {
     Create(String),
     Copy {
@@ -170,7 +201,11 @@ pub(crate) enum AttachedProfile {
         value: Option<String>,
     },
 }
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
 impl AttachedProfile {
     fn title(&self) -> &'static str {
         match self {
@@ -197,25 +232,77 @@ pub(crate) enum Request {
     Unload(Owner),
     Start(String),
     Stop(u64),
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     StartListener {
         owner: Owner,
         address: std::net::SocketAddr,
     },
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     StopListener(zerogravity::client::adapter::ListenerReference),
     Settings(settings::Action),
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     AttachedSettings {
         observed: zerogravity::client::OperationId,
         key: String,
         value: Option<String>,
     },
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     AttachedProfile(AttachedProfile),
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     ReadSources,
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     ReplaceSources {
         observed: zerogravity::client::OperationId,
         entries: Vec<SourceEdit>,
@@ -249,12 +336,34 @@ pub(crate) enum Request {
         source: String,
         device: String,
     },
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     PreviewAcquisition {
         request: zerogravity::client::adapter::AcquisitionRequest,
         offline: bool,
     },
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(
+            dead_code,
+            reason = "attached cold controls currently have a Web consumer"
+        )
+    )]
     Acquire {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
@@ -275,18 +384,42 @@ impl Request {
             Self::Unload(_) => "Unload",
             Self::Start(_) => "Start listener",
             Self::Stop(_) => "Stop listener",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::StartListener { .. } => "Start listener",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::StopListener(_) => "Stop listener",
             Self::Settings(action) => action.title(),
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::AttachedSettings { .. } => "Update host configuration",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::AttachedProfile(action) => action.title(),
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::ReadSources => "Read sources",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::ReplaceSources { .. } => "Update sources",
             Self::Inspect(_) => "Inspect snapshot",
             Self::Browse { .. } => "Browse source",
@@ -297,9 +430,17 @@ impl Request {
             Self::Reclaim { apply: true, .. } => "Remove snapshot",
             Self::Alias { .. } => "Create alias",
             Self::CheckFit { .. } => "Check device policy",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::PreviewAcquisition { .. } => "Acquisition preview",
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Self::Acquire { .. } => "Acquire source",
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             Self::Pull(_) => "Pull model",
@@ -360,7 +501,11 @@ impl Response {
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum DiscoveryResult {
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     Sources {
         observed: String,
         entries: Vec<SourceEdit>,
@@ -375,7 +520,11 @@ pub(crate) enum DiscoveryResult {
     },
     #[cfg(any(
         all(feature = "acquisition", target_os = "linux"),
-        all(feature = "web", feature = "native", target_os = "linux")
+        all(
+            any(feature = "tui", feature = "web"),
+            feature = "native",
+            target_os = "linux"
+        )
     ))]
     Repository {
         result: zerogravity::discovery::Repository,
@@ -384,13 +533,33 @@ pub(crate) enum DiscoveryResult {
 
 pub(crate) enum Completed {
     Message(String),
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     Acquisition {
+        #[cfg_attr(
+            not(feature = "web"),
+            allow(dead_code, reason = "structured attached outcome is rendered by Web")
+        )]
         operation_id: zerogravity::client::OperationId,
+        #[cfg_attr(
+            not(feature = "web"),
+            allow(dead_code, reason = "structured attached outcome is rendered by Web")
+        )]
         outcome: Box<zerogravity::client::adapter::ManagementOutcome>,
     },
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     Cache {
+        #[cfg_attr(
+            not(feature = "web"),
+            allow(dead_code, reason = "structured attached outcome is rendered by Web")
+        )]
         outcome: Box<zerogravity::client::adapter::ManagementOutcome>,
         message: String,
         succeeded: bool,
@@ -784,7 +953,11 @@ fn execute(
                 .into())
             }
         }
-        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        #[cfg(all(
+            any(feature = "tui", feature = "web"),
+            feature = "native",
+            target_os = "linux"
+        ))]
         Request::AttachedSettings { .. }
         | Request::PreviewAcquisition { .. }
         | Request::Acquire { .. }
@@ -1115,8 +1288,11 @@ fn invoke(
     }
 }
 
-// Pure browser grammar; repository metadata never selects a local/object source.
-#[cfg(feature = "web")]
+// Pure presentation grammar; metadata never selects a local/object source.
+#[cfg(any(
+    feature = "web",
+    all(feature = "tui", feature = "native", target_os = "linux")
+))]
 pub(crate) fn repository_locator(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
         return None;
@@ -1155,7 +1331,10 @@ pub(crate) fn repository_locator(value: &str) -> Option<String> {
     }
     Some(normalized)
 }
-#[cfg(feature = "web")]
+#[cfg(any(
+    feature = "web",
+    all(feature = "tui", feature = "native", target_os = "linux")
+))]
 pub(crate) fn repository_identity(value: &str) -> Option<(&str, &str, Option<&str>)> {
     let (provider, value) = value.split_once(':')?;
     if !matches!(provider, "hf" | "gh") {

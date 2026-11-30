@@ -32,15 +32,19 @@ fn catalog_repository(key: &Key) -> Option<&'static str> {
 
 fn registration_matches(app: &App, key: &Key, registration: u64) -> bool {
     digest(key).is_some_and(|digest| {
-        app.snapshot.runtime.catalog.iter().any(|model| {
-            model.registration_id == registration
-                && model
-                    .capabilities
-                    .as_ref()
-                    .and_then(|cap| cap.details.artifact.as_ref())
-                    .and_then(|artifact| artifact.cache_snapshot.as_deref())
-                    == Some(digest)
-        })
+        app.snapshot
+            .native()
+            .into_iter()
+            .flat_map(|snapshot| snapshot.runtime.catalog.iter())
+            .any(|model| {
+                model.registration_id == registration
+                    && model
+                        .capabilities
+                        .as_ref()
+                        .and_then(|cap| cap.details.artifact.as_ref())
+                        .and_then(|artifact| artifact.cache_snapshot.as_deref())
+                        == Some(digest)
+            })
     })
 }
 
@@ -101,7 +105,10 @@ fn relation(app: &App, key: &Key, task: &Task) -> Option<Relation> {
 
 fn execution(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme: Theme) {
     let Some(digest) = digest(key) else { return };
-    for model in &app.snapshot.runtime.catalog {
+    let Some(snapshot) = app.snapshot.native() else {
+        return;
+    };
+    for model in &snapshot.runtime.catalog {
         let Some(cap) = &model.capabilities else {
             continue;
         };
@@ -194,7 +201,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
         }
     }
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
-    if let Some(download) = &app.snapshot.download
+    if let Some(download) = app.snapshot.download()
         && !download.status.terminal()
     {
         let relation = if download

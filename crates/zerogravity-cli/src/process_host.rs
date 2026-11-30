@@ -1,4 +1,16 @@
 //! Foreground process ownership and native attachment policy.
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
+mod ui;
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
+pub(crate) use ui::{UiClient, UiOptions, run_ui};
 pub(crate) fn help(mcp: bool) {
     if mcp {
         println!(
@@ -47,57 +59,6 @@ pub(crate) fn run(
     }
 }
 
-/// Drive one native reactor while the existing synchronous Web host and action
-/// workers borrow its handle. Attachment never creates or retires a Service.
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
-pub(crate) fn web_connect(
-    path: &str,
-    address: std::net::SocketAddr,
-    stop: crate::control_host::Stop,
-) -> zerogravity::Result<()> {
-    #[cfg(all(feature = "native", target_os = "linux"))]
-    {
-        use zerogravity::{Error, client::ControlClient, native::Endpoint};
-        let endpoint = Endpoint::new(path).map_err(|e| Error::State(e.to_string()))?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        runtime.block_on(async move {
-            // The original signal owner is installed before authentication and
-            // transferred into the Web loop; no startup signal gap exists.
-            let control = tokio::select! {
-                biased;
-                () = async {
-                    loop {
-                        if stop.requested() {
-                            return;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                    }
-                } => return Ok(()),
-                result = ControlClient::connect(&endpoint) =>
-                    result.map_err(|e| Error::State(e.to_string()))?,
-            };
-            if stop.requested() {
-                return Ok(());
-            }
-            let handle = tokio::runtime::Handle::current();
-            tokio::task::spawn_blocking(move || {
-                crate::web::run_control(control, address, handle, stop)
-            })
-            .await
-            .map_err(|e| Error::State(format!("attached Web host failed: {e}")))?
-        })
-    }
-    #[cfg(not(all(feature = "native", target_os = "linux")))]
-    {
-        let _ = (path, address, stop);
-        Err(zerogravity::Error::Unsupported(
-            "Web attachment requires Linux and the native feature".into(),
-        ))
-    }
-}
-
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod host {
     use std::{
@@ -127,6 +88,9 @@ mod host {
 
     pub(super) struct Options {
         mcp: bool,
+        attach: bool,
+        #[cfg(any(feature = "tui", feature = "web"))]
+        ui: bool,
         endpoint: Option<PathBuf>,
         instance: Option<String>,
         connect: bool,
@@ -142,6 +106,23 @@ mod host {
             selection: Option<(&'static str, String)>,
             offline: bool,
         ) -> Result<Self> {
+            Self::parse_mode(mcp, false, args, selection, offline)
+        }
+        #[cfg(any(feature = "tui", feature = "web"))]
+        pub(super) fn parse_ui(
+            args: Vec<String>,
+            selection: Option<(&'static str, String)>,
+            offline: bool,
+        ) -> Result<Self> {
+            Self::parse_mode(false, true, args, selection, offline)
+        }
+        fn parse_mode(
+            mcp: bool,
+            ui: bool,
+            args: Vec<String>,
+            selection: Option<(&'static str, String)>,
+            offline: bool,
+        ) -> Result<Self> {
             if mcp && !cfg!(feature = "mcp") {
                 return Err(Error::Unsupported(
                     "MCP process hosting requires the mcp feature".into(),
@@ -149,6 +130,9 @@ mod host {
             }
             let mut value = Self {
                 mcp,
+                attach: mcp || ui,
+                #[cfg(any(feature = "tui", feature = "web"))]
+                ui,
                 endpoint: None,
                 instance: None,
                 connect: false,
@@ -169,12 +153,12 @@ mod host {
                     .map_or((raw.as_str(), None), |(a, b)| (a, Some(b)));
                 match flag {
                     "--stdio" if inline.is_none() && mcp && !stdio => stdio = true,
-                    "--embedded" if inline.is_none() && mcp && !mode => {
+                    "--embedded" if inline.is_none() && (mcp || ui) && !mode => {
                         value.embedded = true;
                         mode = true;
                     }
                     "--endpoint" | "--connect" | "--instance"
-                        if !mode && (mcp || flag != "--connect") =>
+                        if !mode && (mcp || ui || flag != "--connect") =>
                     {
                         let item = inline
                             .map(str::to_owned)
@@ -252,14 +236,70 @@ mod host {
         }
     }
 
+    pub(super) enum Bootstrap {
+        Attached(ControlClient),
+        Reserved(BoundEndpoint),
+        Embedded,
+    }
+    impl Options {
+        /// Probe and reserve once for every process presentation.
+        pub(super) async fn bootstrap(&self, cancel: &AtomicBool) -> Result<Option<Bootstrap>> {
+            if cancel.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            if self.embedded {
+                return Ok(Some(Bootstrap::Embedded));
+            }
+            let endpoint = self.endpoint()?;
+            if self.attach {
+                let connected = tokio::select! {
+                    biased;
+                    _ = signal(cancel) => return Ok(None),
+                    result = ControlClient::connect(&endpoint) => result,
+                };
+                match connected {
+                    Ok(attached) => {
+                        if self.host_policy {
+                            return Err(bad(
+                                "host creation options cannot apply to an attached Service",
+                            ));
+                        }
+                        return Ok(Some(Bootstrap::Attached(attached)));
+                    }
+                    Err(error)
+                        if !self.connect
+                            && matches!(
+                                &error,
+                                zerogravity::native::Error::Io {
+                                    kind: io::ErrorKind::NotFound
+                                        | io::ErrorKind::ConnectionRefused,
+                                    ..
+                                }
+                            ) => {}
+                    Err(error) => return Err(failure(error)),
+                }
+            }
+            // Binding repeats live-owner checks under the original lifetime lock.
+            let bound = tokio::select! {
+                biased;
+                _ = signal(cancel) => return Ok(None),
+                result = endpoint.bind() => result.map_err(failure)?,
+            };
+            if cancel.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            Ok(Some(Bootstrap::Reserved(bound)))
+        }
+    }
+
     /// Drop also joins the Service on unwind before the original endpoint lock drops.
-    struct Owner {
+    pub(super) struct Owner {
         service: Option<Service>,
         native: Option<RunningServer>,
         _ownership: Option<EndpointOwnership>,
     }
     impl Owner {
-        async fn create(
+        pub(super) async fn create(
             options: &Options,
             bound: Option<BoundEndpoint>,
         ) -> Result<(Self, AdapterClient)> {
@@ -310,9 +350,15 @@ mod host {
             } else {
                 None
             };
+            let builder = Service::builder().operational(crate::output::operational::service_log());
+            #[cfg(any(feature = "tui", feature = "web"))]
+            let builder = if options.ui {
+                builder.runtime_builder(crate::control_host::runtime_builder())
+            } else {
+                builder
+            };
             owner.service = Some(
-                Service::builder()
-                    .operational(crate::output::operational::service_log())
+                builder
                     .build()
                     .await
                     .map_err(zerogravity::control::ControlError::into_core)?,
@@ -352,7 +398,11 @@ mod host {
             }
             Ok((owner, adapter))
         }
-        async fn cleanup(&mut self) -> Result<()> {
+        #[cfg(any(feature = "tui", feature = "web"))]
+        pub(super) fn client(&self) -> zerogravity::client::Client {
+            self.service.as_ref().expect("created Service").client()
+        }
+        pub(super) async fn cleanup(&mut self) -> Result<()> {
             if let Some(native) = &self.native {
                 native.request_shutdown();
             }
@@ -376,7 +426,7 @@ mod host {
                 (Ok(()), later) => later,
             }
         }
-        async fn stopped(&mut self) -> Result<()> {
+        pub(super) async fn stopped(&mut self) -> Result<()> {
             match self.native.as_mut() {
                 Some(native) => native.stopped().await.map_err(failure),
                 None => std::future::pending().await,
@@ -410,75 +460,29 @@ mod host {
     pub(super) async fn run(options: Options) -> Result<()> {
         let cancel = Arc::new(AtomicBool::new(false));
         let _signals = crate::signals::CancellationSignals::register(cancel.clone())?;
-        let mut owner;
-        #[cfg(feature = "mcp")]
-        let control;
-        if options.embedded {
-            let (created, adapter) = Owner::create(&options, None).await?;
-            owner = created;
-            #[cfg(feature = "mcp")]
-            {
-                control = ControlClient::from(adapter);
-            }
-            #[cfg(not(feature = "mcp"))]
-            {
-                let _ = adapter;
-            }
-        } else {
-            let endpoint = options.endpoint()?;
-            if options.mcp {
-                let connected = tokio::select! {
-                    biased;
-                    _ = signal(&cancel) => return Ok(()),
-                    result = ControlClient::connect(&endpoint) => result,
-                };
-                match connected {
-                    Ok(attached) => {
-                        if options.host_policy {
-                            return Err(bad(
-                                "host creation options cannot apply to an attached Service",
-                            ));
-                        }
-                        #[cfg(feature = "mcp")]
-                        {
-                            return session(attached, None, &cancel).await;
-                        }
-                        #[cfg(not(feature = "mcp"))]
-                        {
-                            let _ = attached;
-                            return Err(bad("MCP feature required"));
-                        }
-                    }
-                    Err(error)
-                        if !options.connect
-                            && matches!(
-                                &error,
-                                zerogravity::native::Error::Io {
-                                    kind: io::ErrorKind::NotFound
-                                        | io::ErrorKind::ConnectionRefused,
-                                    ..
-                                }
-                            ) => {}
-                    Err(error) => return Err(failure(error)),
+        let Some(bootstrap) = options.bootstrap(&cancel).await? else {
+            return Ok(());
+        };
+        let bound = match bootstrap {
+            Bootstrap::Attached(attached) => {
+                #[cfg(feature = "mcp")]
+                {
+                    return session(attached, None, &cancel).await;
+                }
+                #[cfg(not(feature = "mcp"))]
+                {
+                    let _ = attached;
+                    return Err(bad("MCP feature required"));
                 }
             }
-            // This is the only ownership decision. No Service exists before bind.
-            let bound = tokio::select! {
-                biased;
-                _ = signal(&cancel) => return Ok(()),
-                result = endpoint.bind() => result.map_err(failure)?,
-            };
-            let (created, adapter) = Owner::create(&options, Some(bound)).await?;
-            owner = created;
-            #[cfg(feature = "mcp")]
-            {
-                control = ControlClient::from(adapter);
-            }
-            #[cfg(not(feature = "mcp"))]
-            {
-                let _ = adapter;
-            }
-        }
+            Bootstrap::Reserved(bound) => Some(bound),
+            Bootstrap::Embedded => None,
+        };
+        let (mut owner, adapter) = Owner::create(&options, bound).await?;
+        #[cfg(feature = "mcp")]
+        let control = ControlClient::from(adapter);
+        #[cfg(not(feature = "mcp"))]
+        let _ = adapter;
         let result = if options.mcp {
             #[cfg(feature = "mcp")]
             {

@@ -95,7 +95,11 @@ pub(crate) struct WebResult {
 #[derive(Default)]
 struct Slot {
     client: Option<Client>,
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     attached: Option<super::attached::Attached>,
     next: u64,
     closed: bool,
@@ -153,7 +157,11 @@ impl Slot {
                 }
                 (false, None, causes)
             }
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Ok(Completed::Cache {
                 message, succeeded, ..
             }) => (
@@ -309,7 +317,11 @@ impl Actions {
         slot.logs = Arc::new(Mutex::new(Ring::with_log(client.operational())));
         Self(Arc::new(Mutex::new(slot)))
     }
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        any(feature = "tui", feature = "web"),
+        feature = "native",
+        target_os = "linux"
+    ))]
     pub fn attached(control: super::attached::Attached) -> Self {
         let mut slot = Slot::default();
         slot.attached = Some(control);
@@ -352,23 +364,43 @@ impl Actions {
             );
         join(slot.finished.take())?;
         let client = slot.client.clone();
-        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        #[cfg(all(
+            any(feature = "tui", feature = "web"),
+            feature = "native",
+            target_os = "linux"
+        ))]
         let attached = slot.attached.clone();
         if client.is_none() {
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             if attached.is_none() {
                 return Err(Error::State("Action host has no control client".into()));
             }
-            #[cfg(not(all(feature = "web", feature = "native", target_os = "linux")))]
+            #[cfg(not(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            )))]
             return Err(Error::State("Action host has no native Service".into()));
         }
         let selection = selection.clone();
         let document = selection.snapshot();
         let cancel = match &client {
             Some(client) => work::Cancellation::new(client.clone()),
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             None => work::Cancellation::attached(),
-            #[cfg(not(all(feature = "web", feature = "native", target_os = "linux")))]
+            #[cfg(not(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            )))]
             None => unreachable!("checked native client"),
         };
         let response = Arc::new(Mutex::new(Response::default()));
@@ -396,7 +428,11 @@ impl Actions {
             .name("zg-control-action".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+                    #[cfg(all(
+                        any(feature = "tui", feature = "web"),
+                        feature = "native",
+                        target_os = "linux"
+                    ))]
                     if let Some(attached) = &attached {
                         return attached.perform(
                             &selection,

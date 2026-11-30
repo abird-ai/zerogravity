@@ -94,11 +94,19 @@ impl FinishedTask {
     pub fn new(task: Task, result: &super::work::ActionResult<Completed>) -> Self {
         let (failed, message) = match result {
             Ok(Completed::Message(message)) => (false, message.clone()),
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Ok(Completed::Cache {
                 message, succeeded, ..
             }) => (!*succeeded, message.clone()),
-            #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+            #[cfg(all(
+                any(feature = "tui", feature = "web"),
+                feature = "native",
+                target_os = "linux"
+            ))]
             Ok(Completed::Acquisition { .. }) => {
                 (false, "Original acquisition outcome ready".into())
             }

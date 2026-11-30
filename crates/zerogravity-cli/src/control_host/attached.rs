@@ -129,6 +129,28 @@ impl Attached {
     pub fn block_on<T>(&self, future: impl std::future::Future<Output = T>) -> T {
         self.handle.block_on(future)
     }
+    pub fn snapshot(
+        &self,
+    ) -> zerogravity::Result<Box<zerogravity::client::adapter::ControlSnapshot>> {
+        self.block_on(self.snapshot_async())
+    }
+    pub async fn snapshot_async(
+        &self,
+    ) -> zerogravity::Result<Box<zerogravity::client::adapter::ControlSnapshot>> {
+        let result = self
+            .client
+            .query(Query::ControlSnapshot {})
+            .await
+            .map_err(|error| Error::State(error.to_string()))?;
+        match result {
+            QueryResult::ControlSnapshot(snapshot)
+                if snapshot.service_id == self.client.service_id() =>
+            {
+                Ok(snapshot)
+            }
+            _ => Err(Error::State("Original control snapshot unavailable".into())),
+        }
+    }
     pub async fn management(&self, command: ManagementCommand) -> ActionResult<OperationId> {
         match self
             .client
@@ -217,6 +239,7 @@ impl Attached {
                             .any(|command| command == "load_configured")
                 })
     }
+    #[cfg(feature = "web")]
     pub fn download_observation_available(&self) -> bool {
         self.client.grants().observe
             && self
@@ -224,6 +247,7 @@ impl Attached {
                 .remote_capabilities()
                 .is_some_and(|caps| caps.download_observation)
     }
+    #[cfg(feature = "web")]
     pub fn download_control_available(&self) -> bool {
         self.download_observation_available()
             && self.client.grants().control_download
@@ -232,6 +256,7 @@ impl Attached {
                 .remote_capabilities()
                 .is_some_and(|caps| caps.control_download)
     }
+    #[cfg(feature = "web")]
     pub async fn control_download(
         &self,
         reference: zerogravity::client::adapter::DownloadRef,
@@ -957,8 +982,10 @@ impl Attached {
                     Some(ControlRunEvent::Done(result)) => {
                         let mut output = response.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         output.done(&result.text);
-                        output.usage = Some(work::Usage { prompt_tokens: result.usage.prompt_tokens, completion_tokens: result.usage.completion_tokens, finish_reason: result.finish_reason });
-                        return Ok(Completed::Message("Request completed".into()));
+                        let message = format!("{} output tokens · {} prompt tokens · {}", result.usage.completion_tokens, result.usage.prompt_tokens, result.finish_reason);
+                        #[cfg(feature = "web")]
+                        { output.usage = Some(work::Usage { prompt_tokens: result.usage.prompt_tokens, completion_tokens: result.usage.completion_tokens, finish_reason: result.finish_reason }); }
+                        return Ok(Completed::Message(message));
                     }
                     None => return Err(Error::State("Original run ended without an observed terminal outcome".into()).into()),
                 },
@@ -1145,7 +1172,7 @@ impl Attached {
                         }
                     })
                 }
-                _ => Err(Error::Unsupported("This action is unavailable through the attached Web view".into()).into()),
+                _ => Err(Error::Unsupported("This action is unavailable through the attached presentation".into()).into()),
             }
         })
     }

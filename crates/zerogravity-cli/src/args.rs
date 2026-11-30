@@ -180,6 +180,7 @@ pub(super) enum Topic {
     Profile,
     Config,
     Doctor,
+    Tui,
     Web,
     Completion,
     Help,
@@ -258,6 +259,12 @@ pub(super) const TREE: &[Node] = &[
         topic: Topic::Doctor,
         name: "doctor",
         description: "Diagnose local configuration and hardware",
+        children: &[],
+    },
+    Node {
+        topic: Topic::Tui,
+        name: "tui",
+        description: "Open the native UI, attached or embedded",
         children: &[],
     },
     Node {
@@ -341,6 +348,7 @@ pub(super) enum ModelCommand {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Home {
+        args: Vec<String>,
         selection: Option<(&'static str, String)>,
         offline: bool,
     },
@@ -435,6 +443,7 @@ fn parse_command(args: &[String], g: &mut Globals) -> Result<Command, &'static s
         }
         unsupported_format(g.format)?;
         return Ok(Command::Home {
+            args: Vec::new(),
             selection: g.document.take(),
             offline: g.offline,
         });
@@ -746,10 +755,33 @@ fn parse_command(args: &[String], g: &mut Globals) -> Result<Command, &'static s
                 }
             }
         }
-        "web" => {
-            let args = g.flat(rest, |raw| raw == "--listen", false)?;
+        "tui" | "web" => {
+            let args = g.flat(
+                rest,
+                |raw| {
+                    matches!(
+                        raw,
+                        "--listen" | "--endpoint" | "--instance" | "--connect" | "--allow"
+                    )
+                },
+                true,
+            )?;
             if help(&args) {
-                Command::HelpTopic(Topic::Web, None)
+                Command::HelpTopic(
+                    if name == "tui" {
+                        Topic::Tui
+                    } else {
+                        Topic::Web
+                    },
+                    None,
+                )
+            } else if name == "tui" {
+                unsupported_format(g.format)?;
+                Command::Home {
+                    args,
+                    selection: g.document.take(),
+                    offline: g.offline,
+                }
             } else {
                 Command::Web {
                     args,
@@ -940,6 +972,29 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_host_options_preserve_values_and_configuration_scope() {
+        assert!(matches!(
+            parse(["tui", "--connect", "--profile"]),
+            Command::Home { args, selection: None, offline: false }
+                if args == ["--connect", "--profile"]
+        ));
+        assert!(matches!(
+            parse(["tui", "--embedded", "--profile", "local", "--offline"]),
+            Command::Home { args, selection: Some(("--profile", name)), offline: true }
+                if args == ["--embedded"] && name == "local"
+        ));
+        assert!(matches!(
+            parse(["web", "--endpoint", "--quiet", "--listen", "127.0.0.1:0"]),
+            Command::Web { args, selection: None, offline: false }
+                if args == ["--endpoint", "--quiet", "--listen", "127.0.0.1:0"]
+        ));
+        assert_eq!(
+            parse(["tui", "--help"]),
+            Command::HelpTopic(Topic::Tui, None)
+        );
+    }
 
     #[test]
     fn discovery_accepts_trailing_globals_without_reinterpreting_cursor() {

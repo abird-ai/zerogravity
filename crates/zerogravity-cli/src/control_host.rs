@@ -1,6 +1,10 @@
 //! Foreground interactive host policy, shared by native and browser clients.
 mod actions;
-#[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    any(feature = "tui", feature = "web"),
+    feature = "native",
+    target_os = "linux"
+))]
 pub(crate) mod attached;
 pub(crate) mod execution;
 pub(crate) mod inventory;
@@ -199,7 +203,7 @@ impl Selection {
     }
 }
 
-fn runtime_builder() -> zerogravity::RuntimeBuilder {
+pub(crate) fn runtime_builder() -> zerogravity::RuntimeBuilder {
     Runtime::builder().limits(zerogravity::runtime::SchedulerLimits {
         max_active: 32 * zerogravity::runtime::text::MAX_ACTIVE_PER_WORKER,
         max_queued: None,
@@ -208,6 +212,10 @@ fn runtime_builder() -> zerogravity::RuntimeBuilder {
 }
 
 /// The foreground application owns the Service; native and Web views borrow it.
+#[cfg(any(
+    not(all(feature = "native", target_os = "linux")),
+    all(test, feature = "tui", feature = "web")
+))]
 pub(crate) fn service() -> Result<zerogravity::Service> {
     zerogravity::Service::builder()
         .runtime_builder(runtime_builder())
@@ -252,6 +260,10 @@ impl Stop {
     }
     pub fn requested(&self) -> bool {
         self.flag.load(Ordering::Acquire)
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        self.flag.clone()
     }
 }
 #[cfg(unix)]

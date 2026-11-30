@@ -516,7 +516,16 @@ original checkpoint acknowledgement, locks, quota, publication and shutdown rema
 authoritative. Portable metadata preserves private fields and exact integer facts;
 Web reload/reconnect never replay control or replace the acquisition receipt.
 
-Next: broader TUI native data/action parity and serialized UI attach-or-embed.
+Native TUI and Web now share serialized attach-or-embed with daemon/MCP ownership:
+reserve before Service creation; retain the original lock through joined cleanup;
+only verified absence permits embedding. Explicit embedded/connect modes and fixed
+host policy remain. Attached TUI Home/Running/Serve reuse original portable facts,
+exact loaded-model/listener references and the existing Actions/ControlClient.
+A bounded observation worker keeps terminal input responsive and joins on exit.
+Cold TUI inventories/settings/transfers remain explicitly unavailable; accepted
+Web consumers remain their implementation reference.
+
+Next: broader attached TUI cold-data/action parity.
 Future-action profile selection, execution overrides,
 borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
 cancellation, artifact transport and fully feature-independent metadata remain open.

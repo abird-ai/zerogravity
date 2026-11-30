@@ -6,7 +6,7 @@ The historical queue narratives and P-level labels below preserve owner scopes, 
 
 Current source, tests, and this queue are authoritative; Git retains retired history.
 Cross-window entrypoint: [CURRENT_HANDOFF.md](../docs/CURRENT_HANDOFF.md).
-Full takeover context: [30 Nov native-transfer recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md). Signed transfer controls at 196f5e05 are accepted; broader TUI attachment and serialized UI attach-or-embed are next in the native/UI lane.
+Full takeover context: [30 Nov native-transfer recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md). Signed transfer controls at 196f5e05 are accepted. Serialized TUI/Web attach-or-embed and original loaded-owner/listener TUI controls now pass the final isolated gate (3,117/0/127, 381 suites) and actual cached CPU PTY lifecycle. Broader attached TUI cold-data/action parity follows through the accepted Web/native owners; the owning programmable-service TODO records exact scope, failures, cleanup and remaining limits.
 The Phase 1 exit pack links the complete dated history, Phase 2.1
 UX-1 entry, original design and plan/open-work/Git inventories. The previous
 foundations pack remains historical; live source and owning TODOs are authoritative.
