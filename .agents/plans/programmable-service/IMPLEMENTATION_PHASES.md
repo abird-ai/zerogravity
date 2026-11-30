@@ -539,9 +539,11 @@ previews metadata and requires explicit consent to pull an immutable selection
 through the original Service. Neither refresh nor detach replays the operation.
 Attached TUI Profiles pages the original host namespace and uses retained
 Settings observations for named edits, copy, validation and confirmed removal.
-This does not switch host policy. Future-action profile selection, execution overrides,
-borrowed `Client::connect`/ModelHandle parity, collected `.start()`/drainable
-cancellation, artifact transport and fully feature-independent metadata remain open.
+This does not switch host policy. The Rust SDK can explicitly connect to the
+same host and stream or await a run on an exact model registration. Its owned
+handle exposes no borrowed Runtime. Future-action profile selection, execution
+overrides, collected `.start()`/drainable cancellation, artifact transport and
+fully feature-independent metadata remain open.
 
 M1 can use an embedded Client before M2 exists; M2 can serve native clients before M1 exists. Their integration proves the same SDK/MCP operation against an embedded and attached Service, with correct disconnect and owner-shutdown behavior.
 

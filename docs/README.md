@@ -8,6 +8,17 @@ implementation, tests and remaining work are tracked in
 ## Read according to your purpose
 
 For everyday use, start with the [CLI and local control guide](CLI.md).
+For a Rust client connecting to a running Linux host, see the
+[attached model example](../crates/zerogravity/examples/attached_run.rs). With a
+`ModelReference` serialized by the Rust SDK, run:
+
+```sh
+cargo run -p zerogravity --no-default-features --features native \
+  --example attached_run -- "$MODEL_REF_JSON" 'Continue: 1, 2, 3,' 2
+```
+
+The example uses the existing default endpoint and prints the host's complete
+result. It does not load a model, read weights locally, or start a Service.
 
 | Audience | Start here | Then |
 |---|---|---|

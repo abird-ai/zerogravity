@@ -8,8 +8,10 @@ use super::{
     },
 };
 use std::fmt;
+mod model;
 mod runs;
 pub use super::adapter::{ControlRunEvent, RunRef};
+pub use model::{ControlModelHandle, ControlRunBuilder};
 pub use runs::ControlRunStream;
 
 /// Native failures and transport uncertainty remain distinct. Never retry a

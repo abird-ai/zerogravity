@@ -240,6 +240,10 @@ path = "tests/qwen35_cuda_lifecycle.rs"
 required-features = ["qwen35-cuda-qualification", "zerogravity-gpu/hardware-abort-probe"]
 
 [[example]]
+name = "attached_run"
+required-features = ["native"]
+
+[[example]]
 name = "mcp_stdio"
 path = "examples/mcp_stdio.rs"
 required-features = ["mcp"]

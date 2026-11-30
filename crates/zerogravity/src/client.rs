@@ -30,7 +30,10 @@ pub(crate) use run::RunCompletion;
 pub use run::{RunBuilder, RunEvent, RunHandle, RunResult, RunStream, Usage, UsageScope};
 pub mod adapter;
 mod control;
-pub use control::{ControlClient, ControlError, ControlRunEvent, ControlRunStream, RunRef};
+pub use control::{
+    ControlClient, ControlError, ControlModelHandle, ControlRunBuilder, ControlRunEvent,
+    ControlRunStream, RunRef,
+};
 mod observations;
 pub use observations::{
     MAX_OBSERVATION_PAGE, OBSERVATION_CAPACITY, ObservationCursor, ObservationEvent,
@@ -102,6 +105,20 @@ pub struct Client {
 impl Client {
     pub(crate) fn new(shared: Arc<Shared>) -> Self {
         Self { shared }
+    }
+    /// Connect to an existing Service. The returned owned control view has no
+    /// borrowed Runtime or shutdown authority. Failure never starts a host.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub async fn connect(
+        endpoint: &crate::native::Endpoint,
+    ) -> std::result::Result<ControlClient, crate::native::Error> {
+        ControlClient::connect(endpoint).await
+    }
+    /// Connect to the existing default host under `$XDG_RUNTIME_DIR` without
+    /// creating directories, acquiring a host lock, or falling back to embed.
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub async fn connect_local() -> std::result::Result<ControlClient, crate::native::Error> {
+        Self::connect(&crate::native::Endpoint::existing_default()?).await
     }
     pub fn restricted(&self, grants: adapter::Grants) -> adapter::AdapterClient {
         adapter::AdapterClient::new(self.clone(), grants)

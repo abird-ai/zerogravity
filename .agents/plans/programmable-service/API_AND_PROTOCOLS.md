@@ -1188,14 +1188,24 @@ transport/protocol completion. No mutation is automatically retried. Disconnect
 ends the request/wait scope; accepted work remains with its original Service,
 collector, receipt, cancellation and bounded retention owners.
 
-Borrowed `Client::runtime()`, direct `ModelHandle` and foreground run builders keep
-their original owners. No replacement Runtime/Shared is constructed.
-Owned foreground streaming now uses `ControlClient::run`, described below.
-`Client::connect` with borrowed handle parity, collected foreground handles,
-artifact transport and broader attached TUI cold-data/action parity remain subsequent
-consumers. Feature-specific region, preparation, checkpoint and authoring result
-variants still require their local
-DTO features; fully feature-independent result metadata remains open. Minimal
+`Client::connect(&endpoint)` returns that same owned `ControlClient`.
+`Client::connect_local()` looks up the existing default Unix endpoint under
+`$XDG_RUNTIME_DIR`; it creates no directory, host lock or Service. Borrowed
+`Client::runtime()` and direct `ModelHandle` remain direct. Neither attachment
+constructor manufactures a Runtime or shutdown authority.
+
+`control.model(reference).await` and `model.inspect().await` require `observe`:
+`Query::Model` must return the exact Service, registration and alias. Inspection
+is not a reservation or a promise of readiness. The cold `model.run(input)`
+builder submits the retained reference once when awaited or streamed; the host
+revalidates it at admission. Await drains the original `ControlRunStream` to
+`RunOutput`; `.stream().await` exposes its original receipt and deltas. Both
+require `run` and `private_details`. `ControlClient::run(RunRequest)` still works
+without `observe` for callers that already have a reference. Defaults are chat,
+256 tokens and 1 MiB of result text; exceeding a host limit is a refusal, not a
+silent clamp. Collected `.start()`, drainable cancellation and artifact transport
+remain open. Region, preparation, checkpoint and authoring result variants still
+require their local DTO features; fully feature-independent result metadata remains open. Minimal
 attachment can decode richer host capability vocabulary without claiming those
 execution capabilities. Raw canonical `Connection` results remain available.
 
@@ -1784,9 +1794,9 @@ cancellation and reports an unobserved outcome rather than inventing a terminal.
 Transport loss and a replaced Service/grant context refuse without replay or silent
 reconnection. Plain embedded Web and TUI retain their existing behavior.
 
-Broader attached TUI cold-data/action parity, borrowed Client/ModelHandle parity,
-collected foreground handles and artifact streams remain open. Serialized UI
-attach-or-embed and the bounded loaded-owner/listener TUI consumer are implemented.
+TUI/Web attach-or-embed, exact loaded-owner/listener controls and owned SDK
+model handles use the original Service. Collected foreground handles,
+drainable cancellation and artifact streams remain open.
 
 Remote HTTPS and credentials are explicit later configuration; default native attachment remains local. Browser-facing endpoints retain origin/CSRF and safe-projection rules. Distinct instance names do not coordinate GPU memory: shared-device processes need original parent-authoritative envelopes or disjoint devices.
 

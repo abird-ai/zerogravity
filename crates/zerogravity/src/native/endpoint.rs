@@ -37,6 +37,15 @@ impl Endpoint {
     /// Resolve a named host beneath the private absolute XDG runtime directory.
     /// Missing or unsafe XDG_RUNTIME_DIR is an error; no temporary fallback exists.
     pub fn for_instance(name: &str) -> Result<Self, Error> {
+        Self::instance(name, true)
+    }
+
+    /// Look up the default host without creating even its runtime directory.
+    pub(crate) fn existing_default() -> Result<Self, Error> {
+        Self::instance("default", false)
+    }
+
+    fn instance(name: &str, create_directory: bool) -> Result<Self, Error> {
         if name.is_empty()
             || name.len() > 48
             || !name
@@ -51,9 +60,11 @@ impl Endpoint {
         let mut directory = open_directory(&runtime)?;
         private_directory(&directory)?;
         for name in ["abird", "zerogravity"] {
-            match fs::mkdirat(&directory, name, Mode::RWXU) {
-                Ok(()) | Err(rustix::io::Errno::EXIST) => {}
-                Err(error) => return Err(io_error(error.into())),
+            if create_directory {
+                match fs::mkdirat(&directory, name, Mode::RWXU) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(io_error(error.into())),
+                }
             }
             directory = os(fs::openat(
                 &directory,

@@ -415,17 +415,21 @@ In real applications, await service shutdown on error paths as well. A small str
 
 ### Attach to a running service
 
+On Linux with the `native` feature, use a `ModelReference` returned by the host's
+model inventory or load operation. The client needs no local model/backend.
+
 ```rust
-use zerogravity::Client;
-
-let zg = Client::connect_local().await?;
-let model = zg.load("catalog:qwen3.5-0.8b").await?;
-println!("{}", model.run("Hello").await?.text());
-
-zg.close().await?; // disconnects this client
+let zg = zerogravity::Client::connect_local().await?;
+let model = zg.model(reference).await?;
+let answer = model.run("Hello").max_tokens(16).await?;
+println!("{}", answer.text);
 ```
 
-The service remains alive. Client::connect(endpoint) supports explicit remote attachment. Service::embedded() always embeds; auto discovery belongs in CLI/UI bootstrap. Client clones share transport resources, but close releases only that client view; existing derived handles retain their own valid references. Load reuses a registration only when the immutable source and effective load policy match. Otherwise it returns a typed conflict or creates a separately admitted registration where supported; it never replaces active work implicitly.
+`Client::connect(&endpoint)` selects an explicit private Unix endpoint. Both
+constructors return `ControlClient`, not a borrowed Runtime or Service owner.
+Lookup observes one exact registration; it does not reserve or load the model.
+Dropping the handle does not unload it. See the runnable
+[`attached_run` example](../../../crates/zerogravity/examples/attached_run.rs).
 
 ### Stream and control execution
 

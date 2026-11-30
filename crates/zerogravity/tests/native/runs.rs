@@ -6,7 +6,7 @@ use super::support::*;
 mod language_pipeline;
 use serde_json::{Value, json};
 use zerogravity::{
-    Service,
+    Client, Service,
     client::{
         ControlClient, ControlError, ModelReference,
         adapter::{
@@ -54,12 +54,16 @@ fn exact(mut value: Value) -> Value {
     value
 }
 
-async fn refusal(client: &ControlClient, request: RunRequest) -> ErrorInfo {
-    match bounded(client.run(request)).await {
+fn native_refusal<T>(result: Result<T, ControlError>) -> ErrorInfo {
+    match result {
         Err(ControlError::Native(error)) => error,
         Err(error) => panic!("original native refusal expected: {error}"),
-        Ok(_) => panic!("refused foreground request was accepted"),
+        Ok(_) => panic!("refused control request was accepted"),
     }
+}
+
+async fn refusal(client: &ControlClient, request: RunRequest) -> ErrorInfo {
+    native_refusal(bounded(client.run(request)).await)
 }
 
 #[tokio::test]
@@ -72,10 +76,12 @@ async fn foreground_refusals_preserve_native_grants_bounds_and_exact_targets() {
     for grants in [
         Grants::default(),
         Grants {
+            observe: true,
             run: true,
             ..Default::default()
         },
         Grants {
+            observe: true,
             private_details: true,
             ..Default::default()
         },
@@ -88,7 +94,22 @@ async fn foreground_refusals_preserve_native_grants_bounds_and_exact_targets() {
         let adapter = client.restricted(grants);
         let direct = ControlClient::from(adapter.clone());
         let host = start(Server::from_adapter(adapter), &endpoint).await;
-        let attached = bounded(ControlClient::connect(&endpoint)).await.unwrap();
+        let attached: ControlClient = bounded(Client::connect(&endpoint)).await.unwrap();
+        // Eager lookup needs observe, independently of run/private_details.
+        let lookup = native_refusal(bounded(direct.model(missing(direct.service_id()))).await);
+        assert_eq!(
+            lookup.code.as_ref(),
+            if grants.observe {
+                "stale_registration"
+            } else {
+                "permission_denied"
+            }
+        );
+        assert!(lookup.operation.is_none());
+        assert_eq!(
+            native_refusal(bounded(attached.model(missing(direct.service_id()))).await),
+            lookup
+        );
         let original = refusal(&direct, request(missing(direct.service_id()))).await;
         assert_eq!(
             refusal(&attached, request(missing(direct.service_id()))).await,
@@ -193,15 +214,25 @@ async fn foreground_refusals_preserve_native_grants_bounds_and_exact_targets() {
 #[tokio::test]
 #[ignore = "existing authorized local Qwen 0.8B GGUF; run alone with --exact; no download"]
 async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_loss() {
-    use std::time::Duration;
+    use std::{os::unix::fs::PermissionsExt, time::Duration};
     use zerogravity::{
         authoring::{TaskBinding, TaskDefinition},
-        client::{ControlRunEvent, ControlRunStream},
+        client::{
+            ControlModelHandle, ControlRunBuilder, ControlRunEvent, ControlRunStream,
+            adapter::{ModelView, RunOutput},
+        },
         models::ModelLoadRequest,
         pipelines::ModelInstance,
         runtime::TextConfig,
     };
 
+    fn owned_run(model: &ControlModelHandle) -> ControlRunBuilder {
+        model
+            .run("Continue: 1, 2, 3,")
+            .chat(false)
+            .max_tokens(2)
+            .max_result_bytes(1024)
+    }
     async fn inference<T>(future: impl std::future::Future<Output = T>) -> T {
         tokio::time::timeout(Duration::from_secs(180), future)
             .await
@@ -284,7 +315,18 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
     let service = Service::embedded().await.unwrap();
     let client = service.client();
     let fixture = Fixture::new();
-    let endpoint = fixture.endpoint();
+    let attached_example = std::env::var_os("ZG_ATTACHED_RUN_EXAMPLE");
+    let endpoint = if attached_example.is_some() {
+        for directory in ["abird", "abird/zerogravity"] {
+            let directory = fixture.root.join(directory);
+            std::fs::create_dir(&directory).unwrap();
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        zerogravity::native::Endpoint::new(fixture.root.join("abird/zerogravity/default.sock"))
+            .unwrap()
+    } else {
+        fixture.endpoint()
+    };
     let adapter = client.restricted(Grants {
         observe: true,
         run: true,
@@ -292,8 +334,8 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
         ..Default::default()
     });
     let direct = ControlClient::from(adapter.clone());
-    let mut host = Some(start(Server::from_adapter(adapter), &endpoint).await);
-    let attached = bounded(ControlClient::connect(&endpoint)).await.unwrap();
+    let mut host = Some(start(Server::from_adapter(adapter.clone()), &endpoint).await);
+    let attached: ControlClient = bounded(Client::connect(&endpoint)).await.unwrap();
     let exercise: Result<(), Box<dyn std::error::Error>> = async {
         let model = inference(client.load(ModelLoadRequest::CpuText {
             declared: vec![("foreground".into(), source)],
@@ -305,10 +347,36 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
             },
         }))
         .await?;
-        let reference = model.reference().clone();
+        let reference = model.reference();
+        // Borrowed direct inspection and inference keep their original native APIs.
+        assert_eq!(model.inspect()?.registration_id, reference.registration_id);
         let expected = inference(model.run("Continue: 1, 2, 3,").chat(false).max_tokens(2)).await?;
-        let first = complete(inference(direct.run(request(reference.clone()))).await?).await?;
-        let second = complete(inference(attached.run(request(reference.clone()))).await?).await?;
+        let direct_model: ControlModelHandle = bounded(direct.model(reference.clone())).await?;
+        assert_eq!(direct_model.reference(), reference);
+        let first = complete(inference(owned_run(&direct_model).stream()).await?).await?;
+        drop(direct_model);
+        retired(&service).await;
+
+        let bound: ControlModelHandle = bounded(attached.model(reference.clone())).await?;
+        assert_eq!(bound.reference(), reference);
+        let view: ModelView = bounded(bound.inspect()).await?;
+        assert_eq!(view.references, vec![reference.clone()]);
+        assert!(view.ready);
+        assert_eq!(view.admitted_requests, 0);
+        // Constructing/dropping a builder or its unpolled future submits nothing.
+        let before_cold = service.runtime().scheduler_snapshot()?.unwrap();
+        drop(owned_run(&bound));
+        drop(owned_run(&bound).stream());
+        tokio::task::yield_now().await;
+        let after_cold = service.runtime().scheduler_snapshot()?.unwrap();
+        assert_eq!(before_cold.counters, after_cold.counters);
+        assert_eq!(before_cold.queue, after_cold.queue);
+        let pending = owned_run(&bound).stream();
+        drop(bound);
+        drop(attached);
+        // The builder owns its control view after both parent handles are gone.
+        let second = complete(inference(pending).await?).await?;
+        assert_eq!(client.inspect()?.runtime.status.loaded_models, 1);
         for (run, delivered, output) in [&first, &second] {
             assert_eq!(run.service_id, direct.service_id());
             assert_eq!(run.model, reference);
@@ -319,7 +387,37 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
             assert_eq!(output.model, reference);
             assert!(output.task.is_none());
         }
-        assert_ne!(first.0.request_id, second.0.request_id);
+        let attached: ControlClient = bounded(Client::connect(&endpoint)).await?;
+        let bound: ControlModelHandle = bounded(attached.model(reference.clone())).await?;
+        let mut foreign = serde_json::to_value(&reference)?;
+        foreign["service_id"] = json!(direct.service_id().wrapping_add(1));
+        let foreign: ModelReference = serde_json::from_value(foreign)?;
+        let original = native_refusal(bounded(direct.model(foreign.clone())).await);
+        assert_eq!(original.code.as_ref(), "wrong_service");
+        assert!(original.operation.is_none());
+        assert_eq!(
+            native_refusal(bounded(attached.model(foreign)).await),
+            original
+        );
+
+        // Observe can bind the live model without granting output/inference.
+        let observer = client.restricted(Grants {
+            observe: true,
+            ..Default::default()
+        });
+        let observer_endpoint =
+            zerogravity::native::Endpoint::new(fixture.root.join("observer.sock"))?;
+        let observer_host = start(Server::from_adapter(observer), &observer_endpoint).await;
+        let denial = async {
+            let control = bounded(Client::connect(&observer_endpoint)).await?;
+            let observed = bounded(control.model(reference.clone())).await?;
+            Ok::<_, ControlError>(native_refusal(bounded(owned_run(&observed).stream()).await))
+        }
+        .await;
+        bounded(observer_host.shutdown()).await?;
+        let denial = denial?;
+        assert_eq!(denial.code.as_ref(), "permission_denied");
+        assert!(denial.operation.is_none());
 
         let graph = language_pipeline::graph(
             ["writer", "reviewer"]
@@ -374,11 +472,21 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
             max_tokens: 32,
             ..request(reference.clone())
         };
-        let abandoned = inference(direct.run(longer.clone())).await?;
+        let abandoned = inference(direct.run(longer)).await?;
         active(&service).await;
         abandoned.close();
         retired(&service).await;
-        let abandoned = inference(attached.run(longer)).await?;
+        let after_close = service
+            .runtime()
+            .scheduler_snapshot()?
+            .unwrap()
+            .counters
+            .cancelled;
+        assert!(
+            after_close > before,
+            "explicit close cancels the original receipt"
+        );
+        let abandoned = inference(owned_run(&bound).max_tokens(32).stream()).await?;
         active(&service).await;
         // Control remains independently usable while the original request is live.
         bounded(attached.capabilities()).await?;
@@ -391,30 +499,96 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
             .counters
             .cancelled;
         assert!(
-            after > before,
-            "owner loss reaches original scheduler cancellation"
+            after > after_close,
+            "owned-builder stream drop reaches original scheduler cancellation"
         );
+        let view: ModelView = bounded(bound.inspect()).await?;
+        assert!(view.ready);
+        assert_eq!(view.references, vec![reference.clone()]);
+        assert_eq!(view.admitted_requests, 0);
+        assert_eq!(client.inspect()?.runtime.status.loaded_models, 1);
 
-        let retry = complete(inference(attached.run(request(reference.clone()))).await?).await?;
-        assert_eq!(retry.2.text, expected.text());
-        assert_eq!(retry.2.usage, *expected.usage());
-        assert_eq!(retry.2.finish_reason, expected.finish_reason);
-        assert!(
-            client
-                .operations()
-                .list(None, 64)?
-                .entries
-                .iter()
-                .all(|operation| {
-                    !matches!(operation.kind, zerogravity::service::OperationKind::Run)
-                }),
-            "foreground runs do not become retained background operations"
+        // Reuse the existing retry for IntoFuture, optionally through the public
+        // connect_local example in a separate process with no config or cache.
+        let retry: RunOutput = if let Some(executable) = attached_example {
+            let executable = std::fs::canonicalize(executable)?;
+            let reference_json = serde_json::to_string(&reference)?;
+            let root = fixture.root.clone();
+            let output = inference(tokio::task::spawn_blocking(move || {
+                use std::{
+                    io,
+                    process::{Command, Stdio},
+                    time::Instant,
+                };
+                let mut child = Command::new(executable)
+                    .args([reference_json.as_str(), "Continue: 1, 2, 3,", "2"])
+                    .env_clear()
+                    .env("XDG_RUNTIME_DIR", &root)
+                    .current_dir(root.join("abird/zerogravity"))
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()?;
+                // Kill and reap inside the blocking task before the outer
+                // inference deadline; timing out a JoinHandle cannot stop it.
+                let deadline = Instant::now() + Duration::from_secs(170);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(_)) => return child.wait_with_output(),
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        status => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return Err(match status {
+                                Err(error) => error,
+                                _ => io::Error::new(
+                                    io::ErrorKind::TimedOut,
+                                    "attached_run example deadline",
+                                ),
+                            });
+                        }
+                    }
+                }
+            }))
+            .await??;
+            assert!(
+                output.status.success(),
+                "attached_run example failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stdout.len() <= BODY_LIMIT,
+                "bounded example JSON output"
+            );
+            serde_json::from_slice(&output.stdout)?
+        } else {
+            inference(async { owned_run(&bound).await }).await?
+        };
+        let mut request_ids = [
+            expected.request_id.expect("original borrowed request ID"),
+            first.0.request_id,
+            second.0.request_id,
+            retry.request_id.expect("original collected request ID"),
+        ];
+        request_ids.sort_unstable();
+        assert!(request_ids.windows(2).all(|ids| ids[0] != ids[1]));
+        assert_eq!(retry.text, expected.text());
+        assert_eq!(retry.usage, *expected.usage());
+        assert_eq!(retry.finish_reason, expected.finish_reason);
+        assert_eq!(retry.model, reference);
+        assert!(retry.task.is_none());
+        assert_eq!(
+            bounded(attached.capabilities()).await?.service_id,
+            direct.service_id()
         );
-        let mut interrupted = inference(attached.run(RunRequest {
-            max_tokens: 32,
-            ..request(reference.clone())
-        }))
-        .await?;
+        assert!(bounded(bound.inspect()).await?.ready);
+        assert!(
+            !client.inspect()?.runtime.status.closed,
+            "child/client exit cannot shut down its host"
+        );
+        let mut interrupted = inference(owned_run(&bound).max_tokens(32).stream()).await?;
         active(&service).await;
         bounded(host.take().unwrap().shutdown()).await?;
         let mut failed = false;
@@ -433,8 +607,44 @@ async fn learned_foreground_streams_match_original_output_and_cancel_on_owner_lo
         assert!(failed, "active transport close remains an error");
         retired(&service).await;
         assert!(!client.inspect()?.runtime.status.closed);
-        inference(client.unload(reference)).await?;
+        assert_eq!(client.inspect()?.runtime.status.loaded_models, 1);
+        inference(client.unload(reference.clone())).await?;
         assert_eq!(client.inspect()?.runtime.status.loaded_models, 0);
+        assert!(
+            model.inspect().is_err(),
+            "the original borrowed handle is stale too"
+        );
+
+        // Restore only the endpoint, not the Service or model. The old bound
+        // handle must now report native staleness rather than transport failure.
+        host = Some(start(Server::from_adapter(adapter), &endpoint).await);
+        let original = refusal(&direct, request(reference.clone())).await;
+        assert_eq!(original.code.as_ref(), "stale_registration");
+        assert!(original.operation.is_none());
+        assert_eq!(
+            native_refusal(bounded(attached.model(reference.clone())).await),
+            original
+        );
+        assert_eq!(bound.reference(), reference);
+        assert_eq!(
+            native_refusal(bounded(owned_run(&bound).stream()).await),
+            original
+        );
+        drop(bound);
+        drop(attached);
+        assert!(!client.inspect()?.runtime.status.closed);
+        assert_eq!(client.inspect()?.runtime.status.loaded_models, 0);
+        assert!(
+            client
+                .operations()
+                .list(None, 64)?
+                .entries
+                .iter()
+                .all(|operation| {
+                    !matches!(operation.kind, zerogravity::service::OperationKind::Run)
+                }),
+            "foreground, stale and denied builders never retain Run operations"
+        );
         Ok(())
     }
     .await;
