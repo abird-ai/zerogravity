@@ -1,4 +1,4 @@
-//! Loopback-only embedded control transport. The process host, not a browser
+//! Loopback-default embedded control transport. The process host, not a browser
 //! connection, owns the runtime and the shared action slot.
 mod actions;
 #[cfg(all(feature = "native", target_os = "linux"))]
@@ -10,7 +10,7 @@ mod wire;
 use crate::control_host::{self, Actions, Document, Selection, Stop};
 use std::{
     fmt::Write as _,
-    net::{SocketAddr, TcpListener},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -20,6 +20,7 @@ use std::{
 };
 use zerogravity::{Error, Result, Runtime};
 
+const DEFAULT_PORT: u16 = 8080;
 const CONNECTIONS: usize = 8;
 const EVENT_STREAMS: usize = 4;
 
@@ -41,7 +42,6 @@ impl Backend {
 struct Shared {
     backend: Backend,
     address: SocketAddr,
-    authority: String,
     key: String,
     stop: AtomicBool,
     streams: AtomicUsize,
@@ -89,7 +89,6 @@ impl Host {
         selection: Selection,
         actions: Actions,
     ) -> Result<Self> {
-        require_loopback(address)?;
         let mut random = [0u8; 32];
         getrandom::fill(&mut random)
             .map_err(|_| Error::State("OS control credential generation failed".into()))?;
@@ -100,18 +99,9 @@ impl Host {
         let listener = TcpListener::bind(address)?;
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let authority = if address.port() == 80 {
-            match address.ip() {
-                std::net::IpAddr::V4(ip) => ip.to_string(),
-                std::net::IpAddr::V6(ip) => format!("[{ip}]"),
-            }
-        } else {
-            address.to_string()
-        };
         let shared = Arc::new(Shared {
             backend,
             address,
-            authority,
             key,
             stop: AtomicBool::new(false),
             streams: AtomicUsize::new(0),
@@ -135,10 +125,34 @@ impl Host {
     /// Intentional user-visible capability handoff, never an HTTP request
     /// target, event payload, diagnostic log, or inference API credential.
     pub fn private_url(&self) -> String {
+        let mut address = self.shared.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(if address.is_ipv4() {
+                Ipv4Addr::LOCALHOST.into()
+            } else {
+                Ipv6Addr::LOCALHOST.into()
+            });
+        }
         format!(
             "http://{}/ui/#control={}",
-            self.shared.authority, self.shared.key
+            authority(address),
+            self.shared.key
         )
+    }
+
+    fn announce(&self) -> Result<()> {
+        use std::io::Write;
+        let mut output = std::io::stdout().lock();
+        if !self.shared.address.ip().is_loopback() {
+            writeln!(
+                output,
+                "Listening on {} (plain HTTP). Use the host’s numeric IP for remote access; keep the control URL private.",
+                self.shared.address
+            )?;
+        }
+        writeln!(output, "Web UI: {}", self.private_url())?;
+        output.flush()?;
+        Ok(())
     }
 
     pub fn finished(&self) -> bool {
@@ -166,13 +180,14 @@ impl Drop for Host {
     }
 }
 
-fn require_loopback(address: SocketAddr) -> Result<()> {
-    if !address.ip().is_loopback() {
-        return Err(Error::Unsupported(
-            "Web control listener must be numeric loopback".into(),
-        ));
+fn authority(address: SocketAddr) -> String {
+    if address.port() != 80 {
+        return address.to_string();
     }
-    Ok(())
+    match address.ip() {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    }
 }
 
 fn accept(listener: TcpListener, shared: &Shared) -> Result<()> {
@@ -190,9 +205,7 @@ fn accept(listener: TcpListener, shared: &Shared) -> Result<()> {
                     }
                 }
                 match listener.accept() {
-                    Ok((socket, peer))
-                        if peer.ip().is_loopback() && clients.len() < CONNECTIONS =>
-                    {
+                    Ok((socket, _)) if clients.len() < CONNECTIONS => {
                         let worker = thread::Builder::new()
                             .name("zg-web-client".into())
                             .spawn_scoped(scope, move || {
@@ -222,20 +235,35 @@ fn accept(listener: TcpListener, shared: &Shared) -> Result<()> {
 
 pub(crate) fn listen(args: &[String]) -> Result<SocketAddr> {
     let raw = match args {
-        [] => "127.0.0.1:0",
+        [] => return Ok((Ipv4Addr::LOCALHOST, DEFAULT_PORT).into()),
         [flag, value] if flag == "--listen" => value.as_str(),
         [option] if option.starts_with("--listen=") => &option["--listen=".len()..],
         _ => {
-            return Err(Error::Malformed(
-                "web accepts only --listen IP:PORT; see web --help".into(),
+            return Err(Error::InvalidInput(
+                "web accepts only --listen ADDRESS; see web --help".into(),
             ));
         }
     };
-    let address = raw
-        .parse::<SocketAddr>()
-        .map_err(|_| Error::Malformed("web --listen requires numeric IP:PORT".into()))?;
-    require_loopback(address)?;
-    Ok(address)
+    if let Ok(address) = raw.parse::<SocketAddr>() {
+        return Ok(address);
+    }
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
+    }
+    if let Some(ip) = raw.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Ok(ip) = ip.parse::<Ipv6Addr>()
+    {
+        return Ok((ip, DEFAULT_PORT).into());
+    }
+    if let Some(port) = raw.strip_prefix(':')
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(port) = port.parse::<u16>()
+    {
+        return Ok((Ipv4Addr::LOCALHOST, port).into());
+    }
+    Err(Error::InvalidInput(
+        "web --listen expects a numeric IP, IP:PORT, [IPv6]:PORT, or :PORT".into(),
+    ))
 }
 
 #[cfg(all(feature = "native", target_os = "linux"))]
@@ -281,11 +309,7 @@ pub(crate) fn run_control(
             return Ok(());
         }
         let host = Host::start_attached(control, address, selection, actions.clone())?;
-        use std::io::Write;
-        let mut output = std::io::stdout().lock();
-        writeln!(output, "Web UI: {}", host.private_url())?;
-        output.flush()?;
-        drop(output);
+        host.announce()?;
         while !stop.requested() && !host.finished() {
             thread::sleep(Duration::from_millis(100));
         }
@@ -390,11 +414,7 @@ fn run_local(
         let control = runtime.control();
         let mut events = control.subscribe();
         let host = Host::start(runtime, address, document, actions.clone())?;
-        use std::io::Write;
-        let mut output = std::io::stdout().lock();
-        writeln!(output, "Web UI: {}", host.private_url())?;
-        output.flush()?;
-        drop(output);
+        host.announce()?;
         while !stop.requested() && !host.finished() {
             actions.observe();
             actions.with_logs_mut(|ring| {
@@ -429,14 +449,29 @@ fn run_local(
 mod tests {
     use super::*;
     #[test]
-    fn numeric_loopback_only_before_host_effects() {
-        assert_eq!(listen(&[]).unwrap(), "127.0.0.1:0".parse().unwrap());
-        assert!(listen(&["--listen=[::1]:0".into()]).is_ok());
+    fn web_listen_defaults_only_omitted_parts() {
+        assert_eq!(listen(&[]).unwrap(), "127.0.0.1:8080".parse().unwrap());
+        for (value, expected) in [
+            (":0", "127.0.0.1:0"),
+            (":3000", "127.0.0.1:3000"),
+            ("0.0.0.0", "0.0.0.0:8080"),
+            ("0.0.0.0:0", "0.0.0.0:0"),
+            ("10.1.2.3:9090", "10.1.2.3:9090"),
+            ("::", "[::]:8080"),
+            ("[::]", "[::]:8080"),
+            ("[::]:0", "[::]:0"),
+        ] {
+            assert_eq!(
+                listen(&["--listen".into(), value.into()]).unwrap(),
+                expected.parse().unwrap()
+            );
+        }
         for input in [
-            "--listen=0.0.0.0:0",
+            "--listen=",
             "--listen=localhost:0",
-            "--listen=10.0.0.1:80",
-            "--listen=::1:0",
+            "--listen=:+1",
+            "--listen=:65536",
+            "--listen=0.0.0.0:",
             "--api-key=x",
         ] {
             assert!(listen(&[input.into()]).is_err(), "{input}");

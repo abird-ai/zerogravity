@@ -113,7 +113,7 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
             );
             if topic == Topic::Web {
                 println!(
-                    "Web options: [--listen IP:PORT], default 127.0.0.1:0. Open the printed private URL. Browser and native authentication remain independent."
+                    "Web options: [--listen ADDRESS], default 127.0.0.1:8080. Use a numeric IP, IP:PORT, [IPv6]:PORT, or :PORT. Port 0 asks the OS; 0.0.0.0 binds all IPv4 interfaces. Keep the printed control URL private. Browser and native authentication remain independent."
                 );
             } else {
                 println!(

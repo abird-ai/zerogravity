@@ -25,13 +25,13 @@ class Client:
         self.key = parsed.fragment.removeprefix("control=")
         assert len(self.key) == 64 and all(c in "0123456789abcdef" for c in self.key)
 
-    def connection(self):
-        return http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+    def connection(self, destination="127.0.0.1"):
+        return http.client.HTTPConnection(destination, self.port, timeout=8)
 
-    def request(self, path, *, auth=True, headers=None, method="GET", body=None):
+    def request(self, path, *, auth=True, headers=None, method="GET", body=None, destination="127.0.0.1"):
         fields = {"Authorization": "Bearer " + self.key} if auth else {}
         fields.update(headers or {})
-        with contextlib.closing(self.connection()) as connection:
+        with contextlib.closing(self.connection(destination)) as connection:
             connection.request(method, path, body=body, headers=fields)
             response = connection.getresponse()
             return response.status, dict(response.getheaders()), response.read()
@@ -108,7 +108,33 @@ class Client:
             assert connection.connect_ex(("127.0.0.1", self.port)) != 0
 
 
-def smoke(binary):
+def wildcard_requests(client, destination):
+    # HTTPConnection connects to this IP and supplies its numeric Host, not
+    # the wildcard bind address or the loopback URL from the launch banner.
+    authority = f"{destination}:{client.port}"
+    def request(path, **kwargs):
+        return client.request(path, destination=destination, **kwargs)[0]
+    path = "/zg/control/snapshot"
+    assert request("/ui/", auth=False) == 200
+    assert request(path, auth=False) == 401
+    assert request(path, headers={"Origin": "http://" + authority}) == 200
+    for wrong in [client.address, f"0.0.0.0:{client.port}", f"localhost:{client.port}"]:
+        assert request(path, headers={"Host": wrong}) == 400
+        assert request(path, headers={"Origin": "http://" + wrong}) == 403
+    assert client.request(path, headers={"Host": authority})[0] == 400
+    # There is no action #1. Only the authorized same-origin POST should
+    # reach the action owner and get its 409 without starting any work.
+    def post(*, auth=True, **headers):
+        return request("/zg/control/actions", method="POST", auth=auth, body=b'{"kind":"cancel","id":"1"}',
+                       headers={"Content-Type": "application/json", **headers})
+    assert post() == post(Origin=client.origin) == 403
+    assert post(auth=False, Origin="http://" + authority) == 401
+    assert post(Origin="http://" + authority) == 409
+
+
+def smoke(binary, *, non_loopback=False):
+    if {name for _, name in socket.if_nameindex()} != {"lo"}:
+        raise RuntimeError("Wildcard Web fixture requires an isolated loopback-only network namespace")
     with tempfile.TemporaryDirectory(prefix="zg-web-") as tmp:
         root = Path(tmp)
         profiles = root / "config/abird/zerogravity/profiles"
@@ -138,16 +164,24 @@ def smoke(binary):
                 client.key,
             ])
             return [value["event"] for value in values]
-        invalid = subprocess.run([binary, "web", "--listen", "0.0.0.0:0"], env=env,
-                                 cwd=root, capture_output=True)
-        assert invalid.returncode != 0 and b"loopback" in invalid.stderr
-        process = subprocess.Popen([binary, "--offline", "--profile", "desk", "web", "--listen", "127.0.0.1:0"],
-                                   env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        invalid = subprocess.run([binary, "web", "--listen", "localhost:0"], env=env,
+                                 cwd=root, capture_output=True, timeout=10)
+        assert invalid.returncode != 0 and b"Web UI:" not in invalid.stdout
+        process = subprocess.Popen([binary, "--offline", "--profile", "desk", "web", "--listen", "0.0.0.0:0"],
+                                   env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         try:
-            assert select.select([process.stdout], [], [], 10)[0], "control listener did not report its endpoint"
-            line = process.stdout.readline().decode().strip()
-            assert line.startswith("Web UI: "), "control listener failed to start"
-            client = Client(line.removeprefix("Web UI: "))
+            startup = []
+            for _ in range(2):
+                assert select.select([process.stdout], [], [], 10)[0], "control listener did not report its endpoint"
+                startup.append(process.stdout.readline().decode().strip())
+            url, = [line.removeprefix("Web UI: ") for line in startup if line.startswith("Web UI: ")]
+            client = Client(url)
+            notice, = [line for line in startup if not line.startswith("Web UI: ")]
+            assert f"0.0.0.0:{client.port}" in notice and client.key not in notice
+            wildcard_requests(client, "127.0.0.2")
+            if non_loopback:
+                wildcard_requests(client, "192.0.2.1")
+            print("Web wildcard bind: usable launch URL, distinct destination Host/Origin enforcement and independent bearer")
             status, headers, html = client.request("/ui/", auth=False)
             assert status == 200 and headers["Content-Type"].startswith("text/html")
             assert headers["Cache-Control"] == "no-store"
@@ -478,7 +512,16 @@ def controlled_download(binary):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 2 and sys.argv[2] == "--download-fixture":
-        controlled_download(str(Path(sys.argv[1]).resolve()))
+    binary = str(Path(sys.argv[1]).resolve())
+    if sys.argv[2:] == ["--download-fixture"]:
+        controlled_download(binary)
+    elif sys.argv[2:] == ["--isolated-bind"]:
+        smoke(binary, non_loopback=True)
+    elif {name for _, name in socket.if_nameindex()} == {"lo"}:
+        smoke(binary)
     else:
-        smoke(str(Path(sys.argv[1]).resolve()))
+        # Never expose the fixture on a developer's LAN. Configure a second,
+        # non-loopback peer address only in our freshly created namespace.
+        subprocess.run(["unshare", "--user", "--map-root-user", "--net", "--", "sh", "-ec",
+                        'ip link set lo up; ip addr add 192.0.2.1/32 dev lo; exec "$@"', "sh",
+                        sys.executable, "-B", __file__, binary, "--isolated-bind"], check=True)

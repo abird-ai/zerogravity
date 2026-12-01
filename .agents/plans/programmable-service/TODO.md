@@ -2195,6 +2195,17 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   passed, 0 failed, 128 ignored across 385 Rust suites, plus release CLI and
   offline installer. No downloads or device changes.
 
+### feat(web): honor explicit listener addresses
+
+- [x] Standalone Web defaults to `127.0.0.1:8080`; an explicit numeric address
+  selects the interface(s), port zero selects an OS port. Check numeric Host
+  and browser Origin against each connection's local destination; no forwarded
+  authority or change to bearer, host grants, native or inference listeners.
+- [x] Isolated HTTP checks exercised a non-loopback peer on fixed and ephemeral
+  wildcard binds, a specific interface, IPv6 wildcard and loopback defaults.
+  Isolated `scripts/check.sh` passed (3,170 passed, 0 failed, 128 ignored),
+  including the release Web control fixture and offline installer.
+
 ## Uncommitted
 
 ### Documentation and prerequisite

@@ -1530,8 +1530,11 @@ management remains Service-owned. Transport loss or replacement Service/grants
 invalidates controls without adopting stale references or replaying mutations.
 
 Attached Web authenticates and obtains the original snapshot before binding its
-existing private loopback listener. Its original signal owner spans discovery and
-UI lifetime; closing this UI never retires its foreign Service.
+browser listener (default `127.0.0.1:8080`; `web --listen` may select an interface,
+a wildcard or port zero). Numeric Host and Origin follow the accepted connection's
+local destination, not the wildcard; the independent browser bearer and original
+native grants still apply. The signal owner spans discovery and UI lifetime;
+closing this UI never retires its foreign Service.
 
 The bounded `ControlSnapshot` query requires `observe` and advertises
 `Capabilities.control_snapshot`. It projects original runtime status, exact

@@ -258,6 +258,22 @@ zerogravity tui --connect /absolute/private/control.sock
 zerogravity daemon --instance workstation --allow run,manage_models,maintain_cache,private_details
 ```
 
+`web` defaults to `127.0.0.1:8080`. In `--listen`, an omitted port means
+8080; `:PORT` uses loopback and port `0` lets the OS pick. For example:
+
+```sh
+zerogravity web --listen 0.0.0.0     # all IPv4 interfaces, port 8080
+zerogravity web --listen '[::]:0'    # IPv6 wildcard, OS-assigned port
+zerogravity web --listen :0          # loopback, OS-assigned port
+```
+
+For a wildcard bind the CLI prints the actual port and a local control URL.
+On another machine, replace only the loopback IP with the server’s reachable
+numeric IP (bracket IPv6); keep the port and `#control=…` fragment. That URL
+grants control under the host’s permissions. HTTP is unencrypted; use a trusted
+network or an encrypted tunnel. This option changes only the browser listener,
+not the native socket or the model inference listener.
+
 Quitting an attached UI cancels its foreground request and joins its observers;
 accepted management work and the external Service continue. Quitting the UI that
 owns an embedded Service joins that Service's cleanup and removes its original

@@ -11,8 +11,11 @@ and physical-device owners. Profiles / Config / Logs use the shared
 configuration owner and bounded foreground operational observations.
 
 Run **zerogravity web** (or **zerogravity --profile NAME --offline web**).
-The host prints a private loopback URL; open it in your browser. Use
---listen 127.0.0.1:PORT for a fixed port, or the default ephemeral port.
+The default is `127.0.0.1:8080`; `--listen :0` requests a free loopback port.
+To listen on every IPv4 interface, use `--listen 0.0.0.0` (port 8080) or
+`--listen 0.0.0.0:0` (OS-assigned port). For remote access, replace the
+loopback IP in the printed private URL with the server's numeric IP. Keep the
+port and control fragment. Use plain HTTP only on trusted networks or via a tunnel.
 The native TUI Home/Serve **b** action exposes the same-process private
 URL without launching a second runtime. Closing a browser tab does not
 retire its host. Ctrl-C/SIGTERM or confirmed native process quit joins
@@ -98,16 +101,19 @@ Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management
 work and the original Service remain with the native host. A foreground cancel
 requests cancellation without claiming a terminal that was not observed.
-Default `zerogravity web` continues to embed its own Service.
+On Linux with native support, bare `zerogravity web` attaches to the default
+Service if present, otherwise it creates one. `--embedded` always creates a
+separate owner.
 
 ## Browser control boundary
 
 The random 256-bit control credential is transferred in the URL fragment,
 removed from the visible URL, and held in tab-scoped session storage until
-lock/tab close. It is independent of the OpenAI inference key. Loopback,
-numeric Host, same-origin checks and explicit bearer are required for
-owner data; public static assets contain no credentials. There is no
-remote bind. POST also requires the exact Origin and application/json.
+lock/tab close. It is independent of the OpenAI inference key. On every bind,
+Host must match the accepted connection's numeric destination, not the wildcard
+or a forwarded header. Owner data requires the bearer and same-origin checks;
+public static assets contain no credentials. POST also requires the exact
+Origin and application/json.
 
 The wire accepts only typed actions: POST /zg/control/actions admits one
 explicit action and returns a decimal string identity. GET

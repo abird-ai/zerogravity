@@ -106,7 +106,7 @@ try {
       ? child(binary, ["--ignored", "--exact", "pull::monitor::tests::monitor_child", "--nocapture"], {
           ...hostEnv, ZG_MONITOR_FIXTURE:join(root,"cache/abird/zerogravity/models"), ZG_MONITOR_MODE:"web",
         }, "pipe")
-      : child(binary, residentRoot ? ["--offline","--profile","local","web"] : ["--offline", "web"], hostEnv);
+      : child(binary, ["--offline", ...(residentRoot ? ["--profile", "local"] : []), "web", "--listen", ":0"], hostEnv);
   }
   const privateUrl = externalHost ? await readCommand() : await line(host, /Web UI: (http:\/\/127\.0\.0\.1:\d+\/ui\/#control=[a-f0-9]{64})/);
   const origin = new URL(privateUrl).origin;

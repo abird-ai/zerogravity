@@ -148,10 +148,20 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
     let mut headers = [httparse::EMPTY_HEADER; 32];
     let mut request = httparse::Request::new(&mut headers);
     request.parse(&buffer[..end]).map_err(io::Error::other)?;
-    let authority = shared.address.to_string();
+    // A wildcard is a bind address, not a browser origin. Validate against the
+    // destination of this connection, never a forwarded or arbitrary Host.
+    let local = socket.local_addr()?;
     let host = header(request.headers, "Host");
+    let mut address = local;
+    if let std::net::SocketAddr::V6(v6) = local
+        && let Some(ip) = v6.ip().to_ipv4_mapped()
+        && matches!(host, Ok(Some(h)) if !h.starts_with(b"["))
+    {
+        address = (ip, v6.port()).into();
+    }
+    let authority = super::authority(address);
     if request.version != Some(1)
-        || !matches!(host, Ok(Some(value)) if value == shared.authority.as_bytes() || value == authority.as_bytes())
+        || !matches!(host, Ok(Some(value)) if value == authority.as_bytes() || (address.port() == 80 && value == address.to_string().as_bytes()))
         || header(request.headers, "Transfer-Encoding") != Ok(None)
         || header(request.headers, "Expect") != Ok(None)
     {
@@ -218,7 +228,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
     ) || action_id.is_some()
         || config_name.is_some();
     if control {
-        let origin = format!("http://{}", shared.authority);
+        let origin = format!("http://{authority}");
         let origin_ok = header(request.headers, "Origin").is_ok_and(|value| {
             if post {
                 value == Some(origin.as_bytes())
