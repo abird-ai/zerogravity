@@ -420,6 +420,7 @@ impl Input {
             {
                 Request::Browse {
                     source,
+                    expected_kind: None,
                     query,
                     page,
                     cursor,

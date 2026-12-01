@@ -139,6 +139,7 @@ impl AdapterClient {
                         curated: entry.curated,
                         payload_hold: entry.payload_hold,
                         bytes: entry.bytes,
+                        search: None, // curated inventory, not a provider search response
                     })
                     .collect(),
             );
@@ -687,6 +688,7 @@ mod tests {
                     curated: None,
                     payload_hold: true,
                     bytes: Some(u64::MAX),
+                    search: None,
                 }],
             )]),
             catalog: vec![],
@@ -700,6 +702,36 @@ mod tests {
         assert_eq!(
             serde_json::to_value(restored).unwrap(),
             serde_json::to_value(original).unwrap()
+        );
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn search_facts_are_an_optional_response_extension_with_exact_counts() {
+        // Older hosts omit `search`. Older readers of SourceEntry ignore
+        // unknown response fields (unlike the strict command grammar).
+        let old = serde_json::json!({"name":"org/repo", "locator":"gh:org/repo",
+            "curated":null, "payload_hold":false, "bytes":null});
+        let mut entry: SourceEntry = crate::wire::decode_response(old.clone()).unwrap();
+        assert!(entry.search.is_none());
+        assert_eq!(crate::wire::encode(&entry).unwrap(), old);
+        entry.search = Some(crate::discovery::SearchFacts {
+            stars: Some(u64::MAX),
+            ..Default::default()
+        });
+        let encoded = crate::wire::encode(&entry).unwrap();
+        assert_eq!(encoded["search"]["stars"], u64::MAX.to_string());
+        let restored: SourceEntry = crate::wire::decode_response(encoded.clone()).unwrap();
+        assert_eq!(restored.search.unwrap().stars, Some(u64::MAX));
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        struct OlderReader {
+            name: String,
+        }
+        assert_eq!(
+            crate::wire::decode_response::<OlderReader>(encoded)
+                .unwrap()
+                .name,
+            "org/repo"
         );
     }
 

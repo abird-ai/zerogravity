@@ -32,6 +32,7 @@ pub(super) enum Target {
     SessionMenu,
     ResponseTab,
     SearchFocus,
+    SearchSource,
     SearchClear,
     Command(Bound),
     AcceptModal,

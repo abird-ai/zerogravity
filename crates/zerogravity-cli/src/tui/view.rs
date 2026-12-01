@@ -122,10 +122,6 @@ pub(super) enum FormKind {
         allow(dead_code, reason = "acquisition forms are optional")
     )]
     PullSource,
-    DiscoverySearch {
-        source: String,
-        online: bool,
-    },
     SourceEdit {
         expected: Vec<zerogravity::discovery::Source>,
     },
@@ -340,7 +336,7 @@ pub(super) struct Navigation {
     pointer: Pointer,
     too_small: bool,
     split_visible: bool,
-    search: Option<Editor>,
+    search: Option<SearchField>,
     search_width: u16,
     library_anchors: [Anchor<Key>; 6],
     running_anchor: Anchor<Owner>,
@@ -404,6 +400,10 @@ pub(super) enum Action {
     Open,
     ShowDetails,
     OpenActions,
+    OpenModelRow,
+    ModelTabDelta(isize),
+    DiscoverBack,
+    SubmitSearch(SourceDraft),
     OpenSessionMenu,
     RowActions(Kind, Key),
     OwnerActions(Owner),
@@ -450,6 +450,26 @@ pub(super) enum Action {
 /// Text input is interpreted only by the inline filter, never as an
 /// operation shortcut. Actual query storage remains with each observed list.
 #[derive(Debug, PartialEq, Eq)]
+pub(super) struct SourceTarget {
+    pub source: String,
+    pub kind: zerogravity::discovery::Kind,
+    pub online: bool,
+    pub service: Option<u64>,
+    pub revision: u64,
+    pub configuration: u64,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct SourceDraft {
+    pub target: SourceTarget,
+    pub query: String,
+}
+#[derive(Debug)]
+struct SearchField {
+    editor: Editor,
+    source: Option<SourceDraft>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum SearchEdit {
     Focus,
     Insert(String),
@@ -487,15 +507,45 @@ impl Navigation {
     pub fn inline_search(&self) -> bool {
         self.idle() && self.view.searchable() && self.search.is_some()
     }
+    pub fn source_draft(&self) -> Option<&SourceDraft> {
+        self.search.as_ref()?.source.as_ref()
+    }
+    pub fn source_draft_mut(&mut self) -> Option<&mut SourceDraft> {
+        self.search.as_mut()?.source.as_mut()
+    }
+    pub fn focus_filter(&mut self) {
+        if self.source_draft().is_some() {
+            self.search = None;
+        }
+    }
+    pub fn focus_source(&mut self, target: SourceTarget) {
+        if self
+            .source_draft()
+            .is_some_and(|draft| draft.target == target)
+        {
+            return;
+        }
+        self.focus(Pane::Main);
+        self.search = Some(SearchField {
+            editor: Editor::new("", 0),
+            source: Some(SourceDraft {
+                target,
+                query: String::new(),
+            }),
+        });
+    }
     pub fn edit_search(&mut self, value: &mut String, edit: SearchEdit) -> bool {
         if !self.idle() || !self.view.searchable() {
             return false;
         }
         if self.search.is_none() {
             self.focus(Pane::Main);
-            self.search = Some(Editor::new(value, value.len()));
+            self.search = Some(SearchField {
+                editor: Editor::new(value, value.len()),
+                source: None,
+            });
         }
-        let editor = self.search.as_mut().expect("focused search");
+        let editor = &mut self.search.as_mut().expect("focused search").editor;
         let escape = edit == SearchEdit::Escape;
         match edit {
             SearchEdit::Focus => {}
@@ -1020,6 +1070,7 @@ impl Navigation {
                         Action::OpenSessionMenu
                     }
                     Target::SearchFocus => Action::Search(SearchEdit::Focus),
+                    Target::SearchSource => Action::Library(LibraryAction::SearchSource),
                     Target::SearchClear => Action::Search(SearchEdit::Clear),
                     Target::RowMenu(kind, key) => {
                         self.focus(Pane::Main);
@@ -1407,9 +1458,20 @@ impl Navigation {
             if let Some(edit) = edit {
                 return Action::Search(edit);
             }
-            if editing && matches!(key.code, Tab | Enter) {
-                self.search = None;
+            // Unhandled Ctrl chords are not a request to leave the field.
+            // Ctrl-arrows below are explicit workspace commands.
+            if editing && ctrl && !matches!(key.code, Left | Right | Up | Down) {
                 return Action::Redraw;
+            }
+            if editing && key.code == Enter {
+                if key.kind != crossterm::event::KeyEventKind::Press {
+                    return Action::Redraw;
+                }
+                return self
+                    .search
+                    .take()
+                    .and_then(|field| field.source)
+                    .map_or(Action::Redraw, Action::SubmitSearch);
             }
             // Arrow navigation, menu, Alt commands and explicit view changes
             // leave the inline field but retain the live filter.
@@ -1576,12 +1638,21 @@ impl Navigation {
             Char('[') if !self.rail() && matches!(self.view, View::Models | View::Profiles) => {
                 Action::Library(LibraryAction::FirstPage)
             }
+            Left | Right
+                if pane == Pane::Main && self.view == View::Models && key.modifiers.is_empty() =>
+            {
+                Action::ModelTabDelta(if key.code == Right { 1 } else { -1 })
+            }
+            Backspace
+                if pane == Pane::Main && self.view == View::Models && key.modifiers.is_empty() =>
+            {
+                Action::DiscoverBack
+            }
             Char('m') if !self.rail() && self.view == View::Models => {
                 Action::Library(LibraryAction::Cycle)
             }
-            Enter if !self.rail() && matches!(self.view, View::Models | View::Devices) => {
-                Action::OpenActions
-            }
+            Enter if !self.rail() && self.view == View::Models => Action::OpenModelRow,
+            Enter if !self.rail() && self.view == View::Devices => Action::OpenActions,
             Char('i') if !self.rail() && matches!(self.view, View::Models | View::Devices) => {
                 Action::Library(LibraryAction::Inspect)
             }
@@ -2520,29 +2591,62 @@ fn render_search(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme)
     }
     let value = app.search_query().to_owned();
     let focused = app.navigation.inline_search();
-    let clear_width = if value.is_empty() || area.width < 16 {
-        0
+    let current = app.source_target();
+    let draft = app.navigation.source_draft();
+    let target = draft.map(|d| &d.target).or(current.as_ref());
+    // A nonempty row filter always remains visible until explicitly switching modes.
+    let default_source = !focused && value.is_empty() && current.is_some();
+    let search_mode = draft.is_some() || default_source;
+    let filter_label = if area.width >= 36 {
+        " Filter [s] "
     } else {
-        4
+        "Filter "
     };
-    let [label, field, clear] = Layout::horizontal([
-        Constraint::Length(8),
+    let source_label = target.map_or_else(String::new, |t| {
+        format!(" Search {} [f] ", clean(&t.source))
+    });
+    let [filter, source, field, clear] = Layout::horizontal([
+        Constraint::Length(filter_label.len() as u16),
+        Constraint::Length((source_label.width() as u16).min(area.width / 2)),
         Constraint::Min(1),
-        Constraint::Length(clear_width),
+        Constraint::Length(if value.is_empty() || area.width < 24 {
+            0
+        } else {
+            3
+        }),
     ])
     .areas(area);
-    frame.render_widget(
-        Paragraph::new(" Search ").style(if focused {
-            theme.accent()
-        } else {
-            theme.muted()
-        }),
-        label,
-    );
-    app.navigation.hits.add(label, Target::SearchFocus);
+    for (rect, label, active, hit) in [
+        (filter, filter_label, !search_mode, Target::SearchFocus),
+        (
+            source,
+            source_label.as_str(),
+            search_mode,
+            Target::SearchSource,
+        ),
+    ] {
+        if !rect.is_empty() {
+            button(
+                frame,
+                &mut app.navigation.hits,
+                rect,
+                label,
+                if active {
+                    theme.selected()
+                } else {
+                    theme.muted()
+                },
+                Some(hit),
+            );
+        }
+    }
     let mut inactive = Editor::new(&value, value.len());
     app.navigation.search_width = field.width.saturating_sub(1);
-    let editor = app.navigation.search.as_mut().unwrap_or(&mut inactive);
+    let editor = app
+        .navigation
+        .search
+        .as_mut()
+        .map_or(&mut inactive, |f| &mut f.editor);
     render_editor(
         frame,
         &mut app.navigation.hits,
@@ -2554,11 +2658,19 @@ fn render_search(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme)
     );
     if value.is_empty() && !focused {
         frame.render_widget(
-            Paragraph::new("Press s to search…").style(theme.raised().patch(theme.muted())),
+            Paragraph::new(if default_source {
+                "Click or f to search · Enter submits"
+            } else {
+                "Press s to filter rows…"
+            })
+            .style(theme.raised().patch(theme.muted())),
             field,
         );
     }
-    if clear_width > 0 {
+    if default_source {
+        app.navigation.hits.add(field, Target::SearchSource);
+    }
+    if !clear.is_empty() {
         control(
             frame,
             &mut app.navigation,
@@ -2655,6 +2767,26 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 "in progress"
             }
         )
+    } else if let Some(draft) = app.navigation.source_draft() {
+        if app.source_target().as_ref() != Some(&draft.target) {
+            "Source observation changed · Esc discards · nothing submitted".into()
+        } else {
+            let source = clean(&draft.target.source);
+            if draft.target.online {
+                format!(
+                    "Search provider online: {source} · Enter submits metadata query · Ctrl-U clear · Esc discard"
+                )
+            } else {
+                format!(
+                    "Search source: {source} · Enter searches {} without contacting a provider · Ctrl-U clear · Esc discard",
+                    if draft.target.kind != zerogravity::discovery::Kind::Local {
+                        "curated metadata"
+                    } else {
+                        "local metadata"
+                    }
+                )
+            }
+        }
     } else {
         app.notice.clone().unwrap_or_else(|| "Ready".into())
     };
@@ -2685,7 +2817,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
     frame.render_widget(
         Paragraph::new(vec![
             text(if app.navigation.view.searchable() {
-                "s search  ·  1–9 views  ·  F4 actions  ·  Ctrl-Q quit"
+                "s filter  ·  1–9 views  ·  F4 actions  ·  Ctrl-Q quit"
             } else {
                 "F4 actions  ·  Ctrl-Q quit"
             })
@@ -2782,8 +2914,9 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     text("1–9       Views · Alt+: go to view"),
                     text("Tab       Cycle pane focus"),
                     text("↑ ↓       Select / scroll"),
-                    text("s / Ctrl-F  Focus search"),
-                    text("Esc / Enter / Tab   List focus · Ctrl-U clear"),
+                    text("s / Ctrl-F  Filter rows · Ctrl-U clear"),
+                    text("Discover: f search source · Enter submit · Esc discard"),
+                    text("Models: ←/→ shelves · Backspace parent list"),
                     text("Enter     Selected model / device actions"),
                     text("          Open profile or edit setting"),
                     text("F4 / …    Context actions · right-click row"),
@@ -3050,19 +3183,6 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::Listen => (
                     " Start inference API ",
                     "Numeric loopback IP:PORT; blank uses selected document/default.",
-                    "",
-                ),
-                FormKind::DiscoverySearch { online, .. } => (
-                    if *online {
-                        " Search provider online "
-                    } else {
-                        " Search source "
-                    },
-                    if *online {
-                        "Enter a query; submit to contact the provider for metadata only."
-                    } else {
-                        "Enter a query; submit to browse without contacting a provider."
-                    },
                     "",
                 ),
                 FormKind::SourceEdit { .. } => (
@@ -3523,7 +3643,7 @@ fn render_shelves(
     theme: Theme,
 ) -> u16 {
     let mut x = head.x;
-    if head.height > 0 && head.width >= 30 {
+    if head.height > 0 && head.width >= 36 {
         for (shelf, title) in [
             (Shelf::Cached, " Local "),
             (Shelf::Catalog, " Discover "),
@@ -3542,9 +3662,19 @@ fn render_shelves(
             navigation.hits.add(rect, Target::Shelf(shelf));
             x += width + 1;
         }
+        frame.render_widget(
+            Paragraph::new("←/→").style(theme.muted()),
+            Rect::new(x, head.y, 3, 1),
+        );
+        x += 4;
     }
-    if head.height > 0 && head.width < 30 {
-        let title = format!(" {:?} › ", selected);
+    if head.height > 0 && head.width < 36 {
+        let name = match selected {
+            Shelf::Cached => "Local",
+            Shelf::Catalog => "Discover",
+            Shelf::Partial => "Transfers",
+        };
+        let title = format!(" {name} ←/→ ");
         let width = (title.chars().count() as u16).min(head.width);
         control(
             frame,
@@ -3865,7 +3995,10 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
                 app.navigation
                     .hits
                     .add(rect, Target::Row(kind, key.clone()));
-                if collection.selected.as_ref() == Some(key) && rect.width >= 7 {
+                if key != &Key::DiscoverBack
+                    && collection.selected.as_ref() == Some(key)
+                    && rect.width >= 7
+                {
                     let menu = Rect::new(rect.right() - 4, rect.y, 4, 1);
                     control(
                         frame,
@@ -4523,6 +4656,7 @@ pub(super) mod tests {
             listener_owner: None,
             response: None,
             running_query: String::new(),
+            abandoned_discovery: None,
             performance: Default::default(),
             acquisition: Default::default(),
             profiles: Default::default(),
@@ -4701,12 +4835,9 @@ pub(super) mod tests {
         assert!(stale.contains("last observation") && stale.contains("actions disabled"));
     }
 
-    #[test]
-    fn actual_owner_snapshot_renders_wide_and_narrow() {
-        let service = zerogravity::Service::builder().build_blocking().unwrap();
-        let host = super::super::Host::Embedded(service.client());
+    fn embedded_app(host: &super::super::Host) -> App {
         let runtime = host.runtime().unwrap();
-        let mut app = App {
+        App {
             navigation: Navigation::default(),
             snapshot: runtime.control().snapshot().unwrap().into(),
             connected: true,
@@ -4733,6 +4864,7 @@ pub(super) mod tests {
             listener_owner: None,
             response: None,
             running_query: String::new(),
+            abandoned_discovery: None,
             performance: super::super::performance::History::default(),
             #[cfg(all(feature = "native", target_os = "linux"))]
             acquisition: Default::default(),
@@ -4741,7 +4873,103 @@ pub(super) mod tests {
             library: super::super::library::Library::new(
                 super::super::work::Document::test_default().target,
             ),
+        }
+    }
+
+    #[test]
+    fn discover_field_click_edits_only_the_pinned_query() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let mut app = embedded_app(&host);
+        app.navigation.open(View::Models);
+        app.library.shelf = Shelf::Catalog;
+        app.library
+            .show_sources(&zerogravity::discovery::defaults());
+        let mut terminal = Terminal::new(TestBackend::new(96, 24)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let first_row = (0..96)
+            .map(|x| terminal.backend().buffer()[(x, 0)].symbol())
+            .collect::<String>();
+        let column = first_row[..first_row.find("Click or f").unwrap()].width() as u16 + 1;
+        let mouse = |kind| MouseEvent {
+            kind,
+            column,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
         };
+        let nav = &mut app.navigation;
+        assert!(
+            nav.mouse(mouse(MouseEventKind::Down(MouseButton::Left)))
+                .is_none()
+        );
+        let click = nav
+            .mouse(mouse(MouseEventKind::Up(MouseButton::Left)))
+            .unwrap();
+        assert_eq!(click, Action::Library(LibraryAction::SearchSource));
+        app.handle(&host, click);
+        let original = app.library.rows(Kind::Models).selected.clone();
+        let press = |app: &mut App, code| {
+            let action = app.navigation.key(key(code));
+            app.handle(&host, action);
+        };
+        press(&mut app, KeyCode::Char('q'));
+        press(&mut app, KeyCode::Backspace);
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(
+            app.navigation
+                .key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)),
+            Action::Redraw
+        );
+        assert!(app.navigation.inline_search() && app.navigation.source_draft().is_some());
+        assert_eq!(app.search_query(), "q");
+        assert_eq!(app.library.rows(Kind::Models).query(), "");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.navigation.source_draft().is_none());
+        assert_eq!(app.library.rows(Kind::Models).selected, original);
+        press(&mut app, KeyCode::Char('f'));
+        assert!(app.search_query().is_empty());
+        press(&mut app, KeyCode::Char('x'));
+        app.document.configuration_changed();
+        press(&mut app, KeyCode::Enter);
+        assert!(app.notice.as_deref().unwrap().contains("Nothing submitted"));
+        assert!(app.job.is_none());
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    fn background_discovery_leaves_the_current_filter_focused() {
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let mut app = embedded_app(&host);
+        for (view, shelf) in [(View::Logs, Shelf::Catalog), (View::Models, Shelf::Cached)] {
+            app.navigation.open(view);
+            app.library.shelf = shelf;
+            app.edit_search(SearchEdit::Insert("working".into()));
+            app.show_discovery(crate::control_host::work::DiscoveryResult::Page {
+                source: "hf".into(),
+                query: String::new(),
+                page: 0,
+                cursor: None,
+                online: false,
+                result: zerogravity::discovery::Page {
+                    entries: vec![],
+                    more: false,
+                    next_cursor: None,
+                },
+            });
+            assert!(app.navigation.inline_search(), "lost {view:?} filter focus");
+            assert_eq!(app.search_query(), "working");
+        }
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[test]
+    fn actual_owner_snapshot_renders_wide_and_narrow() {
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let runtime = host.runtime().unwrap();
+        let mut app = embedded_app(&host);
         let scope = std::rc::Rc::new(Scope::capture(&app));
         let bound = Bound::new(super::super::controls::Command::Load, &scope);
         assert!(bound.valid(&app));
@@ -4825,7 +5053,7 @@ pub(super) mod tests {
                 .collect::<String>()
         };
         let bar = row(0);
-        assert!(bar.contains("Search") && bar.contains("Press s to search"));
+        assert!(bar.contains("Filter [s]") && bar.contains("Press s to filter"));
         for redundant in [
             "Load",
             "Run",

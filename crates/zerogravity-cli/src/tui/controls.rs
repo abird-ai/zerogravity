@@ -77,6 +77,7 @@ pub(super) struct Scope {
     connected: bool,
     permissions: Permissions,
     selection: Option<Key>,
+    search_source: Option<super::view::SourceTarget>,
     source_refusal: Option<&'static str>,
     shelf: Shelf,
     owner: Option<Owner>,
@@ -177,6 +178,7 @@ impl Scope {
                 _ => None,
             },
             selection,
+            search_source: app.source_target(),
             shelf: app.library.shelf,
             owner: app.selected.clone(),
             editor,
@@ -383,18 +385,8 @@ impl Scope {
             },
             View::Models if self.permissions.attached && self.shelf == Shelf::Catalog => {
                 match &self.selection {
-                    Some(Key::Source { provider, .. }) => {
+                    Some(Key::Source { .. }) => {
                         add(C::Library(L::OpenSource), "Browse source", "o", self.busy());
-                        add(
-                            C::Library(L::SearchSource),
-                            if *provider {
-                                "Search online…"
-                            } else {
-                                "Search source…"
-                            },
-                            "f",
-                            self.busy(),
-                        );
                     }
                     Some(Key::Repository { .. }) => add(
                         C::Library(L::OpenSource),
@@ -459,14 +451,6 @@ impl Scope {
                 | Some(Key::DiscoverMore)
                 | Some(Key::SourceManager) => {
                     add(C::Library(L::OpenSource), "Open", "o", self.busy());
-                    if matches!(&self.selection, Some(Key::Source { .. })) {
-                        add(
-                            C::Library(L::SearchSource),
-                            "Search repositories…",
-                            "f",
-                            self.busy(),
-                        );
-                    }
                 }
                 Some(Key::Repository { .. }) => {
                     add(C::Library(L::OpenSource), "Browse files", "o", self.busy());
@@ -678,6 +662,18 @@ impl Scope {
                 active.cancel_requested.then_some("Cancellation requested"),
             );
         }
+        if let Some(target) = &self.search_source {
+            add(
+                C::Library(L::SearchSource),
+                if target.online {
+                    "Search online"
+                } else {
+                    "Search source"
+                },
+                "f",
+                self.busy(),
+            );
+        }
         if selected && matches!(self.view, View::Profiles | View::Config) {
             add(C::Details, "Details", "D", None);
         }
@@ -722,11 +718,7 @@ impl Scope {
                                 _ => false,
                             }
                     }
-                    C::Library(L::SearchSource) => {
-                        self.cold_ready
-                            && self.permissions.browse
-                            && matches!(self.selection, Some(Key::Source { provider, .. }) if !provider || self.permissions.online_browse)
-                    }
+                    C::Library(L::SearchSource) => self.search_source.is_some(),
                     C::Library(L::FirstPage | L::NextPage) => {
                         (self.view == View::Profiles && self.permissions.profiles)
                             || (self.view == View::Models

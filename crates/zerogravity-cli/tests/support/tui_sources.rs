@@ -130,6 +130,26 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 "inventory/curated browse contacted a provider"
             );
             driver.proceed();
+            driver.step("sources_local_draft", LIMIT);
+            // The filtered history was restored and the local query is visible,
+            // but Enter has not been pressed. Only the curated Browse and
+            // optional explicit pin/tree inspection may have reached the owner.
+            let operations = || test_client.operations().list(None, 64).unwrap().entries;
+            let admitted = operations();
+            assert_eq!(
+                admitted.len(),
+                1 + usize::from(cfg!(feature = "acquisition"))
+            );
+            assert_eq!(
+                admitted
+                    .iter()
+                    .filter(|e| e.kind == OperationKind::Browse)
+                    .count(),
+                1
+            );
+            #[cfg(feature = "acquisition")]
+            assert_eq!(metadata.count(), 2);
+            driver.proceed();
             driver.step("sources_local_blocked", LIMIT);
             #[cfg(feature = "acquisition")]
             {
@@ -140,9 +160,24 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 );
                 metadata.released.store(false, Ordering::Release);
             }
+            #[cfg(feature = "acquisition")]
+            let before_draft: Vec<_> = operations().into_iter().map(|e| e.id).collect();
             driver.proceed();
             #[cfg(feature = "acquisition")]
             {
+                driver.step("sources_online_draft", LIMIT);
+                assert_eq!(
+                    operations().into_iter().map(|e| e.id).collect::<Vec<_>>(),
+                    before_draft,
+                    "Back, typing or discarding a provider query admitted host work"
+                );
+                assert_eq!(
+                    metadata.count(),
+                    2,
+                    "draft contacted the repository transport"
+                );
+                assert_eq!(metadata.unexpected.load(Ordering::Acquire), 0);
+                driver.proceed();
                 driver.step("sources_late_submitted", LIMIT);
                 metadata.wait_entered(2);
                 driver.proceed();

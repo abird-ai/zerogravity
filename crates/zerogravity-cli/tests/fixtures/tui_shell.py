@@ -202,7 +202,7 @@ def menu_action(terminal,index,count,expected,seconds=10,opener=b"\x1bOS"):
 
 def filter_text(terminal,value,expected,seconds=10):
     terminal.send(b"\x06\x15" + value,expected,seconds)
-    os.write(terminal.master,b"\t")
+    os.write(terminal.master,b"\r")  # finish the local filter without switching panes
 
 
 def mouse_interaction(root):
@@ -451,9 +451,19 @@ def editor_and_choices(root):
 
         # Search the existing catalog locally and replace the visible
         # query via a drag selection, not a remote provider query.
-        terminal.send(alt(b"4"),b"Local")
-        terminal.send(click(35,2),b"Hugging Face")
-        terminal.send(b"o",b"Qwen/Qwen3.5-0.8B")
+        terminal.send(alt(b"4"), b"No cached models")
+        # A repaint can place the words of an empty-state message separately
+        # with ANSI cursor movements. Match the shelf-specific word.
+        terminal.send(b"\x1b[C", b"Hugging")
+        terminal.send(b"\t", b"Selected *")
+        terminal.send(b"\x1b[Z", b"Name *")
+        terminal.send(b"\x1b[C", b"partial")
+        terminal.send(b"\x1b[D", b"Hugging")
+        terminal.send(b"\x1b[D", b"cached")
+        terminal.send(click(48,2), b"partial")
+        terminal.send(click(27,2), b"cached")
+        terminal.send(click(35,2), b"Hugging")
+        terminal.send(b"o", b"Qwen/Qwen3.5-0.8B")
         # Ordinary digits navigate until search is explicitly focused.
         terminal.send(b"9",b"Operational logs")
         terminal.send(b"4",b"Discover")
@@ -465,7 +475,7 @@ def editor_and_choices(root):
         terminal.send(b"9",b"Operational logs")
         terminal.send(b"4",b"gemma-q8:/?")
         terminal.send(b"s\x15gemma-",b"> google/gemma-4-E2B-it")
-        x=31
+        x = 23 + len(" Filter [s]  Search hf [f] ")  # first field cell after the rail + mode buttons
         terminal.send(drag(x,0,x+6,0)+b"qwen3.5",b"> Qwen/Qwen3.5-0.8B")
         terminal.send(alt(b"m"),b"Transfers")
         terminal.send(alt(b"m"),b"Local")
@@ -508,7 +518,7 @@ def compact_ergonomics(root):
         time.sleep(0.2)
         terminal.send(alt(b":"),b"Go to")
         terminal.send(b"\x1b[B"*8,b"> Logs")
-        terminal.send(b"\r",b"Search")
+        terminal.send(b"\r",b"Filter")
         terminal.send(b"\x1bOP",b"Help")
         terminal.send(b"\x1b[4~",b"quit")
         os.write(terminal.master,b"\x1b")

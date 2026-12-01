@@ -16,7 +16,7 @@ pub(super) enum Key {
     Target(String),
     Source {
         name: String,
-        provider: bool,
+        kind: zerogravity::discovery::Kind,
     },
     Repository {
         locator: String,
@@ -282,11 +282,13 @@ pub(super) struct Library {
     #[cfg(all(feature = "cache", target_os = "linux"))]
     sources: Vec<zerogravity::control::CachedModelSummary>,
     catalog: Rows,
+    // At most one source list and one result page; Back never replays a provider read.
+    source_list: Option<Rows>,
+    result_list: Option<Rows>,
     configured_sources: Vec<zerogravity::discovery::Source>,
     pub discovery_source: Option<String>,
     pub discovery_query: String,
     discovery_page: usize,
-    discovery_cursor: Option<String>,
     discovery_next: Option<String>,
     discovery_more: bool,
     discovery_online: bool,
@@ -342,11 +344,12 @@ impl Library {
             #[cfg(all(feature = "cache", target_os = "linux"))]
             sources: Vec::new(),
             catalog: Rows::default(),
+            source_list: None,
+            result_list: None,
             configured_sources: Vec::new(),
             discovery_source: None,
             discovery_query: String::new(),
             discovery_page: 0,
-            discovery_cursor: None,
             discovery_next: None,
             discovery_more: false,
             discovery_online: false,
@@ -416,11 +419,12 @@ impl Library {
     }
     pub fn show_sources(&mut self, sources: &[zerogravity::discovery::Source]) {
         self.configured_sources = sources.to_vec();
+        self.source_list = None;
+        self.result_list = None;
         self.discovery_source = None;
         self.discovery_repository = None;
         self.discovery_query.clear();
         self.discovery_page = 0;
-        self.discovery_cursor = None;
         self.discovery_next = None;
         self.discovery_more = false;
         self.catalog.set_query(String::new());
@@ -440,7 +444,6 @@ impl Library {
             }
             self.discovery_changed();
         }
-        self.catalog.set_query(String::new());
         let rows = match result {
             #[cfg(all(feature = "native", target_os = "linux"))]
             DiscoveryResult::Sources { .. } => return,
@@ -448,23 +451,22 @@ impl Library {
                 source,
                 query,
                 page,
-                cursor,
                 online,
                 result,
+                ..
             } => {
+                if self.source_list.is_none() {
+                    self.source_list = Some(std::mem::take(&mut self.catalog));
+                }
+                self.result_list = None;
                 self.discovery_query = query;
-                self.discovery_cursor = cursor;
                 self.discovery_online = online;
                 self.discovery_source = Some(source);
                 self.discovery_repository = None;
                 self.discovery_page = page;
                 self.discovery_next = result.next_cursor;
                 self.discovery_more = result.more;
-                let mut rows = vec![back_row(if attached {
-                    "Back to Sources"
-                } else {
-                    "Sources"
-                })];
+                let mut rows = vec![back_row("Sources")];
                 rows.extend(result.entries.into_iter().enumerate().map(|(index, e)| {
                     let remote = e.locator.starts_with("hf:") || e.locator.starts_with("gh:");
                     let key = if remote {
@@ -486,14 +488,30 @@ impl Library {
                     let can_seed = attached && key.can_seed_acquisition();
                     #[cfg(not(all(feature = "native", target_os = "linux")))]
                     let can_seed = false;
-                    let mut details = vec![
-                        if attached && !remote {
+                    let mut details = repository_details(&e);
+                    if !remote {
+                        details.push(if attached {
                             "Host observation · selector redacted or not reported".into()
                         } else {
-                            e.locator
-                        },
-                        "Metadata observation · not execution eligibility".into(),
-                    ];
+                            e.locator.clone()
+                        });
+                    }
+                    if remote {
+                        details.push(format!("Repository: {}", e.locator));
+                        if !attached
+                            && let Some(target) =
+                                e.curated.as_deref().and_then(zerogravity::targets::find)
+                            && target.repository == Some(e.name.as_str())
+                        {
+                            details.push(format!("Catalog task: {}", target.task.label()));
+                            details.push(target.note.into());
+                        }
+                    }
+                    let mut technical =
+                        vec!["Metadata observation · not execution eligibility".into()];
+                    if let Some(bytes) = e.bytes {
+                        technical.push(format!("Size: {}", format::exact_bytes(bytes)));
+                    }
                     if attached && let Some(target) = &e.curated {
                         details.push(format!("Catalog target: {target}"));
                     }
@@ -523,15 +541,7 @@ impl Library {
                             e.bytes.map_or("Discovered".into(), format::bytes)
                         }),
                         details,
-                        technical: if attached {
-                            vec![format!(
-                                "Size: {}",
-                                e.bytes
-                                    .map_or_else(|| "Not reported".into(), format::exact_bytes)
-                            )]
-                        } else {
-                            vec![]
-                        },
+                        technical,
                     }
                 }));
                 if result.more {
@@ -547,12 +557,16 @@ impl Library {
             }
             #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
             DiscoveryResult::Repository { result } => {
+                if self.source_list.is_none() {
+                    self.source_list = Some(std::mem::take(&mut self.catalog));
+                } else if self.discovery_repository.is_none() {
+                    self.result_list = Some(std::mem::take(&mut self.catalog));
+                }
                 self.discovery_repository = Some(result.locator.clone());
-                self.discovery_more = false;
-                let mut rows = vec![back_row(if attached {
-                    "Back to Sources"
-                } else {
+                let mut rows = vec![back_row(if self.result_list.is_some() {
                     "Repositories"
+                } else {
+                    "Sources"
                 })];
                 #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
                 if !attached
@@ -567,6 +581,10 @@ impl Library {
                         details: vec![target.clone()],
                         technical: vec![],
                     });
+                }
+                let summary = inspected_listing(&result.files);
+                if let Some(results) = self.result_list.as_mut() {
+                    remember_listing(results, &result, &summary);
                 }
                 for file in result.files {
                     let key = Key::RemoteFile {
@@ -605,9 +623,15 @@ impl Library {
                         ] } else { vec![] },
                     });
                 }
+                // Keep the original first selectable file/recipe; also show
+                // the listing on Back when the provider returned no candidates.
+                for row in rows.iter_mut().take(2) {
+                    row.details.insert(0, summary.clone());
+                }
                 rows
             }
         };
+        self.catalog.query.clear();
         self.catalog.selected = Some(Key::DiscoverBack);
         self.catalog.replace(rows);
         if self.catalog.visible().len() > 1 {
@@ -615,47 +639,76 @@ impl Library {
         }
     }
     pub fn browse(
-        &self,
         source: String,
+        kind: zerogravity::discovery::Kind,
         query: String,
         online: bool,
-        page: usize,
     ) -> crate::control_host::work::Request {
         crate::control_host::work::Request::Browse {
             source,
+            expected_kind: online.then_some(kind),
             query,
-            page,
-            cursor: if page == 0 {
-                None
-            } else {
-                self.discovery_cursor.clone()
-            },
+            page: 0,
+            cursor: None,
             online,
         }
     }
-    pub fn current_discovery_source(&self) -> Option<String> {
-        self.discovery_source.clone()
+    pub fn search_source(&self) -> Option<(String, zerogravity::discovery::Kind)> {
+        if self.shelf != Shelf::Catalog {
+            return None;
+        }
+        let source = if let Some(name) = &self.discovery_source {
+            self.source_list
+                .as_ref()?
+                .rows
+                .iter()
+                .find(|r| matches!(&r.key, Key::Source { name: n, .. } if n == name))?
+        } else if self.source_list.is_none() {
+            self.catalog.selected()?
+        } else {
+            return None;
+        };
+        match &source.key {
+            Key::Source { name, kind } => Some((name.clone(), *kind)),
+            _ => None,
+        }
     }
     pub fn next_discovery(&self) -> Option<crate::control_host::work::Request> {
         if !self.discovery_more || self.discovery_repository.is_some() {
             return None;
         }
+        let (source, kind) = self.search_source()?;
         Some(crate::control_host::work::Request::Browse {
-            source: self.discovery_source.clone()?,
+            source,
+            expected_kind: self.discovery_online.then_some(kind),
             query: self.discovery_query.clone(),
             page: self.discovery_page.checked_add(1)?,
             cursor: self.discovery_next.clone(),
             online: self.discovery_online,
         })
     }
-    pub fn back_discovery(&self) -> Option<crate::control_host::work::Request> {
-        self.discovery_repository.as_ref()?;
-        Some(self.browse(
-            self.discovery_source.clone()?,
-            self.discovery_query.clone(),
-            self.discovery_online,
-            self.discovery_page,
-        ))
+    pub fn pop_discovery(&mut self) -> bool {
+        if self.shelf != Shelf::Catalog {
+            return false;
+        }
+        if let Some(results) = self.result_list.take() {
+            self.catalog = results;
+        } else if let Some(sources) = self.source_list.take() {
+            self.catalog = sources;
+            self.discovery_source = None;
+            self.discovery_query.clear();
+            self.discovery_page = 0;
+            self.discovery_next = None;
+            self.discovery_more = false;
+            self.discovery_online = false;
+        } else {
+            return false;
+        }
+        self.discovery_repository = None;
+        self.detail = None;
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        self.discovery_changed();
+        true
     }
 
     #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -917,6 +970,122 @@ impl Library {
     }
 }
 
+/// Pure projection of the selected row; changing selection performs no IO.
+fn repository_details(entry: &zerogravity::discovery::Entry) -> Vec<String> {
+    // Local display names have no slash; a remote repo name may be visible
+    // even when the host withholds its selector and richer private details.
+    let Some((publisher, _)) = entry.name.split_once('/') else {
+        return Vec::new();
+    };
+    let mut details = vec![format!("Publisher: {publisher}")];
+    if let Some(facts) = &entry.search {
+        if let Some(summary) = &facts.summary {
+            details.push(format!("Summary: {summary}"));
+        }
+        if let Some(task) = &facts.task {
+            details.push(format!("Task: {task}"));
+        }
+        if !facts.tags.is_empty() {
+            details.push(format!("Tags: {}", facts.tags.join(", ")));
+        }
+        for (label, count) in [
+            ("Downloads (30 days)", facts.downloads),
+            ("Likes", facts.likes),
+            ("Stars", facts.stars),
+            ("Listed files", facts.listed_files),
+        ] {
+            if let Some(count) = count {
+                details.push(format!("{label}: {count}"));
+            }
+        }
+        if let Some(bytes) = facts.storage_bytes {
+            details.push(format!("Hub storage: {}", format::bytes(bytes)));
+        }
+        if let Some(kb) = facts.size_kb {
+            details.push(format!("Repository size: {kb} KB"));
+        }
+    }
+    details
+}
+
+#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
+    let missing = files.iter().filter(|file| file.bytes.is_none()).count();
+    let mut summary = format!("Inspected listing: {} files", files.len());
+    if missing < files.len() {
+        let sum = files
+            .iter()
+            .filter_map(|file| file.bytes)
+            .try_fold(0u64, u64::checked_add);
+        match sum {
+            Some(sum) => summary.push_str(&format!(
+                " · {} in reported sizes",
+                format::exact_bytes(sum)
+            )),
+            None => summary.push_str(" · reported sizes exceed u64"),
+        }
+    }
+    if missing != 0 {
+        summary.push_str(&format!(" · missing sizes: {missing}"));
+    }
+    if let Some(readme) = files.iter().map(|file| &file.path).find(|path| {
+        path.len() <= 256
+            && path.rsplit('/').next().is_some_and(|name| {
+                ["README", "README.md", "README.rst", "README.txt"]
+                    .iter()
+                    .any(|readme| name.eq_ignore_ascii_case(readme))
+            })
+    }) {
+        summary.push_str(&format!(" · README: {readme}"));
+    }
+    summary
+}
+
+#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+fn remember_listing(rows: &mut Rows, result: &zerogravity::discovery::Repository, summary: &str) {
+    let Some((base, pin)) = result.locator.rsplit_once('@') else {
+        return;
+    };
+    if pin.len() != 40 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let Some(row) = rows
+        .rows
+        .iter_mut()
+        .find(|row| Some(&row.key) == rows.selected.as_ref())
+    else {
+        return;
+    };
+    let matches = match &row.key {
+        Key::Repository {
+            locator,
+            target,
+            held,
+        } => locator == base && target == &result.curated && *held == result.payload_hold,
+        Key::Target(slug) => {
+            result.curated.as_ref() == Some(slug)
+                && zerogravity::targets::find(slug).is_some_and(|target| {
+                    base.strip_prefix("hf:")
+                        .is_some_and(|repo| target.repository == Some(repo))
+                        && target.payload_hold == result.payload_hold
+                })
+        }
+        _ => false,
+    };
+    if matches {
+        // Replace, do not accumulate summaries across reinspections. This is
+        // presentation text on an existing result row, never a revision seed.
+        row.details
+            .retain(|line| !line.starts_with("Inspected listing:"));
+        let index = usize::from(
+            row.details
+                .first()
+                .is_some_and(|s| s.starts_with("Publisher:")),
+        );
+        row.details.insert(index, format!("{summary} · @{pin}"));
+    }
+}
+
 fn back_row(label: &str) -> Row {
     Row {
         key: Key::DiscoverBack,
@@ -933,7 +1102,7 @@ fn source_rows(sources: &[zerogravity::discovery::Source]) -> Vec<Row> {
         .map(|s| Row {
             key: Key::Source {
                 name: s.name.clone(),
-                provider: s.kind != zerogravity::discovery::Kind::Local,
+                kind: s.kind,
             },
             title: s.name.clone(),
             annotation: Some(s.kind.label().into()),
@@ -1157,6 +1326,99 @@ mod tests {
         assert_eq!(rows.visible().len(), count);
         assert!(rows.selected().is_some());
     }
+    #[cfg(all(any(feature = "native", feature = "acquisition"), target_os = "linux"))]
+    #[test]
+    fn back_restores_filtered_results_selection_and_opaque_next_cursor() {
+        use crate::control_host::work::{DiscoveryResult, Request};
+        let mut library = Library::new(super::super::work::Document::test_default().target);
+        library.shelf = Shelf::Catalog;
+        let source = zerogravity::discovery::defaults().remove(0);
+        library.catalog.set_query(source.name.clone());
+        library.show_discovery(DiscoveryResult::Page {
+            source: source.name.clone(),
+            query: "original".into(),
+            page: 2,
+            cursor: Some("current".into()),
+            online: true,
+            result: zerogravity::discovery::Page {
+                entries: zerogravity::discovery::curated(&source),
+                more: true,
+                next_cursor: Some("following".into()),
+            },
+        });
+        library.catalog.set_query("gemma".into());
+        let selected = library.catalog.selected().unwrap().key.clone();
+        library.show_discovery(DiscoveryResult::Repository {
+            result: zerogravity::discovery::Repository {
+                locator: "hf:example/selected".into(),
+                files: vec![],
+                payload_hold: false,
+                curated: None,
+            },
+        });
+        assert!(library.next_discovery().is_none());
+        assert!(library.pop_discovery());
+        assert_eq!(library.catalog.query(), "gemma");
+        assert_eq!(library.catalog.selected().unwrap().key, selected);
+        assert!(
+            matches!(library.next_discovery(), Some(Request::Browse { page: 3, cursor: Some(c), query, online: true, .. }) if c == "following" && query == "original")
+        );
+        assert!(library.pop_discovery());
+        assert_eq!(library.catalog.query(), source.name);
+        assert_eq!(library.search_source(), Some((source.name, source.kind)));
+        assert!(!library.pop_discovery());
+        assert!(library.next_discovery().is_none());
+    }
+    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[test]
+    fn inspected_listing_counts_only_reported_files_and_stays_with_its_repository() {
+        use zerogravity::discovery::{File, Repository};
+        let file = |path: &str, bytes| File {
+            path: path.into(),
+            bytes,
+            role: "metadata".into(),
+        };
+        let files = vec![file("README.md", Some(100)), file("model.gguf", None)];
+        let summary = inspected_listing(&files);
+        assert!(summary.contains("2 files") && summary.contains("100 bytes"));
+        assert!(summary.contains("missing sizes: 1") && summary.contains("README: README.md"));
+        assert!(
+            inspected_listing(&[file("a", Some(u64::MAX)), file("b", Some(1))])
+                .contains("exceed u64")
+        );
+        let mut rows = Rows::default();
+        rows.replace(vec![Row {
+            key: Key::Repository {
+                locator: "hf:team/model".into(),
+                target: None,
+                held: false,
+            },
+            title: "team/model".into(),
+            annotation: None,
+            details: vec![],
+            technical: vec![],
+        }]);
+        let mut result = Repository {
+            locator: "hf:team/model@main".into(),
+            files,
+            payload_hold: false,
+            curated: None,
+        };
+        remember_listing(&mut rows, &result, &summary);
+        let pin = "e".repeat(40);
+        result.locator = format!("gh:team/model@{pin}");
+        remember_listing(&mut rows, &result, &summary);
+        assert!(rows.selected().unwrap().details.is_empty());
+        result.locator = format!("hf:team/model@{pin}");
+        for _ in 0..2 {
+            remember_listing(&mut rows, &result, &summary);
+        }
+        assert_eq!(
+            rows.selected().unwrap().details,
+            [format!("{summary} · @{pin}")]
+        );
+    }
+
     #[test]
     fn exact_selection_survives_reordering_and_stale_rows_clear() {
         let row = |id: &str| Row {

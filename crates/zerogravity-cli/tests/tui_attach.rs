@@ -134,12 +134,9 @@ impl Fixture {
     }
 
     fn driver_at(&self, endpoint: &Path, service_id: u64, learned: Option<&Path>) -> Driver {
-        self.driver_binary_at(
-            std::ffi::OsStr::new(env!("CARGO_BIN_EXE_zerogravity")),
-            endpoint,
-            service_id,
-            learned,
-        )
+        let binary = std::env::var_os("ZG_ATTACHED_TUI_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_zerogravity").into());
+        self.driver_binary_at(&binary, endpoint, service_id, learned)
     }
 
     #[cfg(feature = "cache")]

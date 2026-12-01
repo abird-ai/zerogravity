@@ -7,25 +7,22 @@ pub(super) fn inventory_rows(inventory: SourceInventory, edit_sources: bool) -> 
         inventory.sources.len() + inventory.catalog.len() + usize::from(edit_sources),
     );
     for source in inventory.sources {
-        let kind = match source.kind {
-            SourceKind::Local => "Local folder",
-            SourceKind::HuggingFace => "Hugging Face",
-            SourceKind::Github => "GitHub",
-        };
+        let kind = zerogravity::discovery::Kind::from(source.kind);
         rows.push(Row {
             key: if source.enabled
                 && (source.configured || !matches!(source.kind, SourceKind::Local))
             {
                 Key::Source {
                     name: source.name.clone(),
-                    provider: !matches!(source.kind, SourceKind::Local),
+                    kind,
                 }
             } else {
                 Key::DiscoveryObservation(rows.len())
             },
             title: source.name,
             annotation: Some(format!(
-                "{kind}{}",
+                "{}{}",
+                kind.label(),
                 if !source.enabled {
                     " · disabled"
                 } else if matches!(source.kind, SourceKind::Local) && !source.configured {
@@ -79,6 +76,9 @@ pub(super) fn inventory_rows(inventory: SourceInventory, edit_sources: bool) -> 
             "Catalog metadata is not payload verification or an acquisition permit".into(),
         ];
         if let Some(repository) = target.repository {
+            if let Some((publisher, _)) = repository.split_once('/') {
+                details.insert(0, format!("Publisher: {publisher}"));
+            }
             details.insert(0, format!("Repository: {repository}"));
         }
         rows.push(Row {

@@ -322,6 +322,7 @@ pub(crate) enum Request {
     Inspect(String),
     Browse {
         source: String,
+        expected_kind: Option<zerogravity::discovery::Kind>,
         query: String,
         page: usize,
         cursor: Option<String>,
@@ -737,6 +738,7 @@ pub(super) fn perform(
     match request {
         Request::Browse {
             source,
+            expected_kind,
             query,
             page,
             cursor,
@@ -746,6 +748,7 @@ pub(super) fn perform(
                 cancellation.wait(client.sources(document.target.native()?).browse(
                     zerogravity::client::SourceQuery {
                         source,
+                        expected_kind,
                         query,
                         page,
                         cursor,

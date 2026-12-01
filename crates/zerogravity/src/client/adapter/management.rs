@@ -163,7 +163,7 @@ pub enum SettingsChange {
     Set { path: String, yaml: String },
     Unset { path: String },
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum SourceKind {
@@ -180,15 +180,29 @@ pub struct SourceDefinition {
     pub scope: Option<String>,
     pub enabled: bool,
 }
+impl From<crate::discovery::Kind> for SourceKind {
+    fn from(kind: crate::discovery::Kind) -> Self {
+        match kind {
+            crate::discovery::Kind::HuggingFace => Self::HuggingFace,
+            crate::discovery::Kind::Github => Self::Github,
+            crate::discovery::Kind::Local => Self::Local,
+        }
+    }
+}
+impl From<SourceKind> for crate::discovery::Kind {
+    fn from(kind: SourceKind) -> Self {
+        match kind {
+            SourceKind::HuggingFace => Self::HuggingFace,
+            SourceKind::Github => Self::Github,
+            SourceKind::Local => Self::Local,
+        }
+    }
+}
 impl From<crate::discovery::Source> for SourceDefinition {
     fn from(source: crate::discovery::Source) -> Self {
         Self {
             name: source.name,
-            kind: match source.kind {
-                crate::discovery::Kind::HuggingFace => SourceKind::HuggingFace,
-                crate::discovery::Kind::Github => SourceKind::Github,
-                crate::discovery::Kind::Local => SourceKind::Local,
-            },
+            kind: source.kind.into(),
             scope: source.scope,
             enabled: source.enabled,
         }
@@ -198,11 +212,7 @@ impl From<SourceDefinition> for crate::discovery::Source {
     fn from(source: SourceDefinition) -> Self {
         Self {
             name: source.name,
-            kind: match source.kind {
-                SourceKind::HuggingFace => crate::discovery::Kind::HuggingFace,
-                SourceKind::Github => crate::discovery::Kind::Github,
-                SourceKind::Local => crate::discovery::Kind::Local,
-            },
+            kind: source.kind.into(),
             scope: source.scope,
             enabled: source.enabled,
         }
@@ -213,6 +223,10 @@ impl From<SourceDefinition> for crate::discovery::Source {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct SourceBrowseRequest {
     pub source: String,
+    // None retains the original strict request grammar on older hosts. A
+    // requested pin is never retried as an unpinned browse on refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_kind: Option<SourceKind>,
     #[serde(default)]
     pub query: String,
     #[serde(default)]
@@ -259,6 +273,8 @@ pub struct SourceEntry {
     pub curated: Option<String>,
     pub payload_hold: bool,
     pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<crate::discovery::SearchFacts>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
@@ -651,6 +667,7 @@ impl AdapterClient {
                         .sources(self.configuration_target()?)
                         .browse(SourceQuery {
                             source: query.source,
+                            expected_kind: query.expected_kind.map(Into::into),
                             query: query.query,
                             page: query.page,
                             cursor: query.cursor,
@@ -928,6 +945,7 @@ impl AdapterClient {
                     source,
                     query: SourceBrowseRequest {
                         source: page.query.source.clone(),
+                        expected_kind: page.query.expected_kind.map(Into::into),
                         query: page.query.query.clone(),
                         page: page.query.page,
                         cursor: page.query.cursor.clone(),
@@ -944,6 +962,13 @@ impl AdapterClient {
                             curated: e.curated.clone(),
                             payload_hold: e.payload_hold,
                             bytes: e.bytes,
+                            search: if self.grants.private_details
+                                && page.source.kind != crate::discovery::Kind::Local
+                            {
+                                e.search.clone()
+                            } else {
+                                None
+                            },
                         })
                         .collect(),
                     more: page.result.more,
@@ -1595,6 +1620,87 @@ mod tests {
             TaskOperationState::Failed(_)
         ));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn online_browse_refuses_same_name_rebound_to_another_provider() {
+        use crate::discovery::{Kind, Source};
+        let service = crate::Service::embedded_blocking().unwrap();
+        let (root, context) = context();
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.yaml");
+        std::fs::write(&path, crate::configuration::INITIAL).unwrap();
+        let edit = |kind, scope: &str| {
+            crate::discovery::replace(
+                &crate::configuration::ConfigFile::open(path.clone()).unwrap(),
+                &[Source {
+                    name: "registry".into(),
+                    kind,
+                    scope: Some(scope.into()),
+                    enabled: true,
+                }],
+            )
+            .unwrap();
+        };
+        let adapter = service
+            .client()
+            .restricted(Grants {
+                observe: true,
+                manage_sources: true,
+                online_sources: true,
+                private_details: true,
+                ..Default::default()
+            })
+            .with_management(context);
+        // Exact repository scopes keep this test free of network IO even if
+        // the owner check regresses and the wrong online search is dispatched.
+        edit(Kind::HuggingFace, "fixture/original");
+        let QueryResult::SourceInventory(inventory) =
+            adapter.query(Query::SourceInventory {}).unwrap()
+        else {
+            panic!("inventory")
+        };
+        let source = &inventory.sources[0];
+        let browse = |online| {
+            accepted(
+                &adapter,
+                ManagementCommand::BrowseSources {
+                    query: SourceBrowseRequest {
+                        source: source.name.clone(),
+                        expected_kind: Some(source.kind),
+                        online,
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        edit(Kind::Github, "fixture/replacement");
+        assert!(
+            matches!(terminal(&adapter, browse(true)), TaskOperationState::Failed(error)
+            if error.private_detail.as_deref().is_some_and(|message| message.contains("source provider changed")))
+        );
+        // This is not a freeze of the original bytes or scope. The same
+        // provider can serve its newly configured repository.
+        edit(Kind::HuggingFace, "fixture/updated");
+        assert!(
+            matches!(terminal(&adapter, browse(false)), TaskOperationState::ManagementSucceeded(ManagementOutcome::Browse { entries, query, .. })
+            if entries.len() == 1 && entries[0].name == "fixture/updated" && query.expected_kind == Some(SourceKind::HuggingFace))
+        );
+        service.shutdown_blocking().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn source_browse_pin_is_omitted_for_legacy_requests_and_strictly_typed_when_present() {
+        let old = serde_json::json!({"source":"registry","query":"","page":0,"cursor":null,"online":true,"offline":false});
+        let mut query: SourceBrowseRequest = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(query.expected_kind, None);
+        assert_eq!(serde_json::to_value(&query).unwrap(), old);
+        query.expected_kind = Some(SourceKind::Github);
+        let mut pinned = serde_json::to_value(query).unwrap();
+        assert_eq!(pinned["expected_kind"], "github");
+        pinned["expected_kind"] = "other-provider".into();
+        assert!(serde_json::from_value::<SourceBrowseRequest>(pinned).is_err());
     }
 
     #[test]

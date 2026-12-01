@@ -125,8 +125,16 @@ scope is an absolute directory; its immediate model candidates are listed.
 Configure local roots in the CLI/native TUI; the Web client can browse
 configured roots but cannot grant itself new filesystem access. TUI source
 management uses the configuration editor, Web uses named source controls.
-In TUI, select Discover, use `o` to open a source or repository, `f` to
-search a provider, and `d` to preview acquisition. With `--offline`,
+In the TUI Models list, **← / →** switches Local, Discover and Transfers;
+**Tab / Shift-Tab** moves pane focus. In Discover, **s** filters the rows you
+already see. **f** uses the same top field to search the selected source;
+the mode labels are clickable. Typing a provider query does not contact it:
+**Enter** submits, **Esc** discards. Select a result to see its publisher and
+available summary, tags, activity and size information. Use **o** to open a
+source or inspect a repository's file listing. **Backspace** outside the field,
+**Enter** on the back row, or one click on **‹ Sources** / **‹ Repositories**
+returns to the previous list without repeating a provider request. Use **d**
+to stage acquisition separately. With `--offline` in the embedded TUI,
 provider search uses the curated/configured references; no remote request
 is made. Normal online discovery uses the existing Hugging Face/GitHub
 credential policy and provider-specific pagination (`--page`; Hugging Face
@@ -300,7 +308,8 @@ local sources stay local; submitting an online search explicitly contacts the
 provider. Open an observed repository with **o** to inspect pinned file metadata.
 These actions require the corresponding host grants. Local paths remain hidden;
 file sizes, roles and payload holds are observations, not permission to download.
-Back and Refresh return to host inventory without repeating a provider request.
+Back restores the previous list; Refresh rereads host inventory. Neither replays
+a provider search.
 
 If the host grants source management and private details, **Manage sources…** opens
 the host’s source list as a YAML draft. **Ctrl-S** saves; **Esc** discards. You can
@@ -397,10 +406,11 @@ retains direct YAML value editing. The relevant pane has one action menu
 when the selected row is not visible or a list is absent. The footer
 Menu (F10) holds Web, Appearance, Refresh and Quit.
 
-In searchable views, press s or Ctrl-F, or click the inline field to
-focus search. Only focused search consumes typing and paste. Ctrl-U
-clears; Esc, Enter or Tab returns to list focus while retaining the
-filter. Arrow keys select/scroll results. Bare 1–9 switches views
+In filterable views, press **s** or **Ctrl-F**, or click **Filter**, to narrow
+visible rows. Only the focused field consumes typing and paste. **Ctrl-U**
+clears; **Esc** or **Enter** leaves the local filter in place. In Discover,
+**Search** edits a separate source query in the same field; only Enter submits
+it. **Tab** changes pane focus. Up/Down selects or scrolls. Bare 1–9 switches views
 outside search; Alt+1–9 also works from search. Alt+letter invokes
 the indicated operation shortcut (Models Load for Serve is Alt+s).
 F1/Alt+? shows help, Alt+: opens the destination palette, Ctrl-Q

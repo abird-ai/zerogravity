@@ -775,15 +775,13 @@ impl Attached {
         else {
             return Err(Error::State("Unexpected source browse outcome".into()).into());
         };
-        let same_kind = matches!(
-            (source.kind, observed.kind),
-            (SourceKind::Local, SourceKind::Local)
-                | (SourceKind::HuggingFace, SourceKind::HuggingFace)
-                | (SourceKind::Github, SourceKind::Github)
-        );
         if observed.name != query.source
             || !observed.enabled
-            || !same_kind
+            || observed.kind != source.kind
+            || query
+                .expected_kind
+                .is_some_and(|kind| kind != observed.kind)
+            || returned.expected_kind != query.expected_kind
             || returned.source != query.source
             || returned.query != query.query
             || returned.page != query.page
@@ -796,9 +794,15 @@ impl Attached {
             )
             .into());
         }
+        let private = self.client.grants().private_details;
         let entries = entries
             .into_iter()
-            .map(|entry| browser_source_entry(source.kind, entry))
+            .map(|mut entry| {
+                if !private {
+                    entry.search = None;
+                }
+                browser_source_entry(source.kind, entry)
+            })
             .collect::<zerogravity::Result<Vec<_>>>()?;
         Ok(Completed::Discovery(Box::new(
             work::DiscoveryResult::Page {
@@ -1168,8 +1172,8 @@ impl Attached {
                         }
                     }),
                 request @ (Request::Inspect(_) | Request::Verify(_) | Request::Alias {..} | Request::Reclaim {..}) => self.cache(request,cancellation,progress).await,
-                Request::Browse {source,query,page,cursor,online} => self.browse(SourceBrowseRequest {
-                    source,query,page,cursor,online,offline:!online,
+                Request::Browse {source,expected_kind,query,page,cursor,online} => self.browse(SourceBrowseRequest {
+                    source,expected_kind:expected_kind.map(Into::into),query,page,cursor,online,offline:!online,
                 },cancellation).await.map_err(|error| {
                     if error.code == "native_transport" { error } else {
                         ServiceError::new(error.status, "native_discovery",
@@ -1395,7 +1399,16 @@ pub(crate) fn browser_source_entry(
     } else {
         String::new()
     };
+    // Never introduce extra host text for a local or redacted selector.
+    let search = if remote && !locator.is_empty() {
+        entry
+            .search
+            .and_then(zerogravity::discovery::SearchFacts::bounded)
+    } else {
+        None
+    };
     Ok(zerogravity::discovery::Entry {
+        search,
         name: entry.name,
         locator,
         curated: entry.curated.filter(|slug| component(slug)),

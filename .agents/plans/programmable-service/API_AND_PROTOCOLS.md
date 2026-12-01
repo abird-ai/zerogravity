@@ -1488,9 +1488,11 @@ The Discover shelf observes SourceInventory independently of cache authority. Op
 browses a configured local source or curated provider page; provider search and
 pinned repository inspection require explicit input and the original online grants.
 Only an observed remote repository is inspectable; local entries are read-only.
-Staging a selected pinned file is separate from inspecting its metadata. The Actions ticket identifies the native result; publish only while its
-Service, observation revision and initiating row still match. Back/Refresh read
-inventory, not the last online request. No new protocol or payload path.
+Staging a selected pinned file is separate from inspecting its metadata. The Actions
+ticket identifies the native result; publish only while its Service, observation
+revision and initiating row still match. Back restores the observed parent list,
+selection and local filter without I/O; Refresh invalidates history and reads the
+source inventory, never the last online request.
 
 Manage sources uses the same `ReadSources`/`ReplaceSources` operations as Web.
 The TUI keeps the typed native observation with its draft; only Web encodes the
@@ -1863,6 +1865,11 @@ Defaulted source_inventory/source_browse_online capabilities report actual conte
 grants and compiled support. Source command advertisement requires fixed configuration.
 Online metadata additionally needs immutable online_sources and acquisition/Linux
 support. MCP query discovery intersects these same native capabilities.
+The optional typed `BrowseSources.query.expected_kind` binds explicit TUI online
+search/pagination to the selected provider. Resolve name and compare kind on the
+same configuration snapshot used for dispatch. Never retry without a supplied
+pin. Optional repository search facts are bounded observations from the original
+response, not selectors or acquisition sizes; omit them for local/redacted entries.
 
 Attached Models combines independently authorized cache and source observations;
 source-only grants need no cache context. Discover exposes read-only host sources

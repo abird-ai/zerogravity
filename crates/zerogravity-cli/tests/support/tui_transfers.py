@@ -52,7 +52,7 @@ def exercise(Terminal, step, expected):
         for key in (b"s", b"c"):
             terminal.send(key, TITLE)
             owner(terminal, expected, "Paused", 256)
-            assert "Search" not in terminal.screen.text(), "Downloads s entered search"
+            assert "Filter [s]" not in terminal.screen.text(), "Downloads s entered the top field"
         safe(terminal, expected)
         step("transfer_denied")
         detach(terminal)
@@ -63,7 +63,7 @@ def exercise(Terminal, step, expected):
         owner(terminal, expected, "Paused", 256)
         step("transfer_reconnected")
         terminal.send(b"s", b"Status: Running")
-        assert "Search" not in terminal.screen.text(), "Downloads s did not resume"
+        assert "Filter [s]" not in terminal.screen.text(), "Downloads s entered the top field"
         owner(terminal, expected, "Running", 256)
         step("transfer_resumed")
         os.write(terminal.master, b"c")

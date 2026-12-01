@@ -90,7 +90,7 @@ pub fn browse(
                 .map(|s| format!("&author={}", encode(s)))
                 .unwrap_or_default();
             format!(
-                "{origin}/api/models?search={}&limit={PAGE}&sort=downloads&direction=-1{author}{next}",
+                "{origin}/api/models?search={}&limit={PAGE}&sort=downloads&direction=-1&cardData=true{author}{next}",
                 encode(query)
             )
         }
@@ -144,10 +144,22 @@ pub fn browse(
     let bytes = response.read_bounded(1024 * 1024, cancel)?;
     let json: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|_| bad("invalid provider discovery metadata"))?;
+    let result = search_page(source, p, &json, page, next_cursor)?;
+    check(source, cancel)?;
+    Ok(result)
+}
+
+fn search_page(
+    source: &Source,
+    p: Provider,
+    json: &serde_json::Value,
+    page: usize,
+    next_cursor: Option<String>,
+) -> Result<Page> {
     let items = if p == Provider::GitHub {
         json.get("items")
     } else {
-        Some(&json)
+        Some(json)
     }
     .and_then(|v| v.as_array())
     .ok_or_else(|| bad("invalid provider discovery response"))?;
@@ -165,16 +177,63 @@ pub fn browse(
                     "id"
                 })?
                 .as_str()?;
-            (repo(name) && in_scope(source, name) && seen.insert(name))
-                .then(|| entry(source.kind, name.to_owned()))
+            (repo(name) && in_scope(source, name) && seen.insert(name)).then(|| {
+                let mut hit = entry(source.kind, name.to_owned());
+                hit.search = search_facts(p, row);
+                hit
+            })
         })
         .collect();
-    check(source, cancel)?;
     Ok(Page {
         entries,
         more: next_cursor.is_some() || (p == Provider::GitHub && items.len() == PAGE && page < 33),
         next_cursor,
     })
+}
+
+// Only selected public-facing fields from this one search response. A model
+// card's YAML metadata is not its README; do not fetch it or infer file sizes.
+fn search_facts(provider: Provider, row: &serde_json::Value) -> Option<SearchFacts> {
+    let text = |path| row.pointer(path)?.as_str().map(str::to_owned);
+    let tags = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tag| tag.as_str())
+            .take(SearchFacts::TAG_LIMIT)
+            .map(str::to_owned)
+            .collect()
+    };
+    match provider {
+        Provider::HuggingFace => SearchFacts {
+            summary: text("/description")
+                .or_else(|| text("/cardData/description"))
+                .or_else(|| text("/cardData/summary")),
+            task: text("/pipeline_tag").or_else(|| text("/cardData/pipeline_tag")),
+            tags: tags(row.get("tags").unwrap_or(&row["cardData"]["tags"])),
+            downloads: row["downloads"].as_u64(),
+            likes: row["likes"].as_u64(),
+            storage_bytes: row["usedStorage"].as_u64(),
+            listed_files: row["siblings"]
+                .as_array()
+                .filter(|files| {
+                    files
+                        .iter()
+                        .all(|file| file["rfilename"].as_str().is_some_and(|s| !s.is_empty()))
+                })
+                .map(|files| files.len() as u64),
+            ..Default::default()
+        },
+        Provider::GitHub => SearchFacts {
+            summary: text("/description"),
+            tags: tags(&row["topics"]),
+            stars: row["stargazers_count"].as_u64(),
+            size_kb: row["size"].as_u64(),
+            ..Default::default()
+        },
+    }
+    .bounded()
 }
 
 /// Resolve current branch/default or explicitly selected revision, then use the
@@ -270,6 +329,77 @@ impl HttpTransport for MetadataTransport<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hugging_face_search_keeps_card_metadata_but_not_manifests_or_payload_sizes() {
+        let source = defaults().remove(0);
+        let response = serde_json::json!([
+            {"id":"Qwen/Qwen3-0.6B", "pipeline_tag":"text-generation", "likes":0,
+             "downloads":18421, "tags":["transformers", "safetensors", "text-generation"],
+             "cardData":{"description":"Small causal\nlanguage model.", "license":"apache-2.0"},
+             "usedStorage":1234567890, "siblings":[{"rfilename":"config.json"},{"rfilename":"model.safetensors"}]},
+            {"id":"team/metadata-only", "safetensors":{"total":7000000000_u64}, "siblings":null},
+            {"id":"../invalid"}]);
+        let page = search_page(
+            &source,
+            Provider::HuggingFace,
+            &response,
+            0,
+            Some("next".into()),
+        )
+        .unwrap();
+        assert_eq!(page.entries.len(), 2);
+        assert!(page.more);
+        let hit = &page.entries[0];
+        assert_eq!(hit.locator, "hf:Qwen/Qwen3-0.6B");
+        assert_eq!(hit.bytes, None);
+        let facts = hit.search.as_ref().unwrap();
+        assert_eq!(
+            facts.summary.as_deref(),
+            Some("Small causal language model.")
+        );
+        assert_eq!(facts.task.as_deref(), Some("text-generation"));
+        assert_eq!(
+            facts.tags,
+            ["transformers", "safetensors", "text-generation"]
+        );
+        assert_eq!((facts.likes, facts.downloads), (Some(0), Some(18421)));
+        assert_eq!(
+            (facts.storage_bytes, facts.listed_files),
+            (Some(1234567890), Some(2))
+        );
+        let encoded = serde_json::to_string(facts).unwrap();
+        assert!(!encoded.contains("model.safetensors"));
+        assert!(page.entries[1].search.is_none()); // parameter count is not storage
+    }
+
+    #[test]
+    fn github_search_keeps_only_bounded_display_fields_and_reported_units() {
+        let mut source = defaults().remove(1);
+        source.scope = Some("ggml-org".into());
+        let response = serde_json::json!({"total_count":921, "items":[
+            {"full_name":"ggml-org/llama.cpp", "owner":{"login":"ggml-org"},
+             "description":"LLM inference in C/C++", "stargazers_count":91234, "size":83456,
+             "topics":["gguf", "inference", "bad\u{1b}[31m", "a".repeat(100), "cpu", "llm", "models", "c", "extra"],
+             "html_url":"https://github.com/ggml-org/llama.cpp"},
+            {"full_name":"outside/not-in-scope"},
+            {"full_name":"ggml-org/sparse", "description":"x\u{202e}y", "size":-1}
+        ]});
+        let page = search_page(&source, Provider::GitHub, &response, 0, None).unwrap();
+        assert_eq!(page.entries.len(), 2);
+        let hit = &page.entries[0];
+        assert_eq!(hit.locator, "gh:ggml-org/llama.cpp");
+        let facts = hit.search.as_ref().unwrap();
+        assert_eq!(facts.summary.as_deref(), Some("LLM inference in C/C++"));
+        assert_eq!((facts.stars, facts.size_kb), (Some(91234), Some(83456)));
+        assert_eq!(
+            (facts.storage_bytes, facts.listed_files, hit.bytes),
+            (None, None, None)
+        );
+        assert_eq!(facts.tags.len(), 7);
+        assert_eq!(facts.tags[2].len(), 64);
+        assert!(page.entries[1].search.is_none());
+    }
+
     struct NoRequests;
     impl HttpTransport for NoRequests {
         fn get(

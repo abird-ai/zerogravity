@@ -323,7 +323,7 @@ impl Library {
         if let Some(state) = &mut self.remote {
             state.revision = state.revision.wrapping_add(1);
             self.detail = None;
-            self.model_notice = Some("Original host metadata · explicit consent required; preview optional · Back returns to Sources without online replay".into());
+            self.model_notice = Some("Original host metadata · explicit consent required; preview optional · Backspace returns to the previous list".into());
         }
     }
     pub fn remote_available(&self, kind: Kind) -> bool {
@@ -384,11 +384,16 @@ impl Library {
                     }
                     if shelf.is_none_or(|shelf| shelf == Shelf::Catalog) {
                         state.sources_ready = false;
+                        // Refresh returns to the source root: retain only its own filter
+                        // and preferred key, not child results or their query.
+                        if let Some(root) = self.source_list.take() {
+                            self.catalog = root;
+                        }
+                        self.result_list = None;
                         self.catalog.invalidate();
                         self.discovery_source = None;
                         self.discovery_query.clear();
                         self.discovery_page = 0;
-                        self.discovery_cursor = None;
                         self.discovery_next = None;
                         self.discovery_more = false;
                         self.discovery_online = false;
@@ -622,6 +627,8 @@ mod tests {
         );
         rows[0].title = "not-the-catalog-target".into();
         library.publish_attached(Read::Sources(rows));
+        library.catalog.set_query("CATALOG-target".into());
+        let root_selection = library.catalog.selected.clone();
         assert_eq!(
             library.acquisition_seed(),
             Some(AcquisitionRequest::Catalog {
@@ -691,6 +698,7 @@ mod tests {
                 entries: vec![Entry {
                     name: target.into(),
                     locator: "hf:fixture/loose".into(),
+                    search: None,
                     curated: None,
                     payload_hold: false,
                     bytes: None,
@@ -708,6 +716,14 @@ mod tests {
                 .can_seed_acquisition()
         );
         assert_eq!(library.acquisition_seed(), None);
+        // A cold refresh on shelf reentry keeps the root's filter/selection,
+        // never a child query or an actionable stale row.
+        library.catalog.set_query("model.safetensors".into());
+        library.clear_attached(Kind::Models, Some(Shelf::Catalog));
+        assert_eq!(library.catalog.query(), "CATALOG-target");
+        assert_eq!(library.catalog.selected, root_selection);
+        assert!(library.catalog.selected().is_none());
+        assert!(!library.pop_discovery());
         drop(library);
         service.shutdown_blocking().unwrap();
     }

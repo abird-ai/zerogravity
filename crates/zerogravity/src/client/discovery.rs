@@ -51,6 +51,8 @@ impl SourceSnapshot {
 #[derive(Clone, Debug, Default)]
 pub struct SourceQuery {
     pub source: String,
+    /// Optional precondition on the named source, not a provider override.
+    pub expected_kind: Option<Kind>,
     pub query: String,
     pub page: usize,
     pub cursor: Option<String>,
@@ -89,6 +91,12 @@ impl SourcePage {
                     .saturating_add(entry.name.capacity())
                     .saturating_add(entry.locator.capacity())
                     .saturating_add(entry.curated.as_ref().map_or(0, String::capacity))
+                    .saturating_add(
+                        entry
+                            .search
+                            .as_ref()
+                            .map_or(0, discovery::SearchFacts::heap_bytes),
+                    )
             },
         )
     }
@@ -106,6 +114,13 @@ impl SourceQuery {
             .find(|source| source.name == self.source && source.enabled)
             .cloned()
             .ok_or_else(|| Error::State("Discovery source changed or is disabled".into()))?;
+        // Compare the observation to the very source we will dispatch. A
+        // separate inventory check cannot close a race with a config edit.
+        if self.expected_kind.is_some_and(|kind| kind != source.kind) {
+            return Err(Error::State(
+                "Discovery source provider changed; refresh before browsing".into(),
+            ));
+        }
         if self.cursor.is_some() && (!self.online || source.kind == Kind::Local) {
             return Err(Error::Malformed("unexpected discovery cursor".into()));
         }

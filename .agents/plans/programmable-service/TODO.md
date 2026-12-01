@@ -2177,7 +2177,7 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   tree verified. Full isolated `scripts/check.sh`: 3,169 passed, 0 failed,
   128 ignored across 385 Rust suites, plus release TUI/Web and offline installer.
 
-### feat(ui): run once with a host profile
+### 85565b75 — feat(ui): run once with a host profile
 
 - [x] From attached TUI/Web Config, bind a fresh prompt draft to a stored named
   profile observation and a ready registration. Show chat/raw and token limit.
@@ -2195,7 +2195,7 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   passed, 0 failed, 128 ignored across 385 Rust suites, plus release CLI and
   offline installer. No downloads or device changes.
 
-### feat(web): honor explicit listener addresses
+### 3cfe2274 — feat(web): honor explicit listener addresses
 
 - [x] Standalone Web defaults to `127.0.0.1:8080`; an explicit numeric address
   selects the interface(s), port zero selects an OS port. Check numeric Host
@@ -2205,6 +2205,27 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   wildcard binds, a specific interface, IPv6 wildcard and loopback defaults.
   Isolated `scripts/check.sh` passed (3,170 passed, 0 failed, 128 ignored),
   including the release Web control fixture and offline installer.
+
+### feat(tui): simplify model discovery
+
+- [x] Switch Models shelves with Left/Right; Tab/Shift-Tab still move pane
+  focus. Use one field for local filtering or an explicitly submitted source
+  search. Bind an online search and continuation to the reviewed provider kind
+  in the same host configuration snapshot that resolves the request.
+- [x] Restore the prior source/result list, filter, selection and next cursor on
+  Back without replay. A late result cannot reopen an abandoned page or move
+  focus out of another view's filter. A cold refresh drops stale child rows.
+- [x] Show publisher, available provider/catalog facts and exact repository
+  identity. Explicit inspection shows listed files, reported/missing sizes and
+  README filename if present. No payload, README body or download estimate.
+- [x] A separate `tui,native` frontend drove the acquisition-enabled host through
+  local, curated and explicit provider browsing; typing and Back issued no
+  provider requests. Fixed grants and private host roots stayed intact.
+- [x] Release PTYs exercised mouse/keyboard shelves, pane focus, filter edits
+  and exact repository details. Final isolated `scripts/check.sh`: 3,183 passed,
+  0 failed, 128 ignored across 385 Rust suites, plus Web and offline installer.
+  An earlier Web listener `endpoint_busy` did not reproduce in three isolated
+  repeats or the complete rerun with four test threads.
 
 ## Uncommitted
 

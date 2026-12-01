@@ -220,6 +220,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         profiles: Default::default(),
         response: None,
         running_query: String::new(),
+        abandoned_discovery: None,
         performance: performance::History::default(),
     };
     app.reconcile_owner();
@@ -486,6 +487,7 @@ struct App {
     profiles: profiles::State,
     response: Option<Response>,
     running_query: String,
+    abandoned_discovery: Option<u64>,
     performance: performance::History,
     library: Library,
 }
@@ -531,7 +533,44 @@ impl App {
             .iter()
             .any(|alias| alias.to_ascii_lowercase().contains(&query))
     }
+    fn source_target(&self) -> Option<view::SourceTarget> {
+        if self.navigation.view() != View::Models
+            || !self.connected
+            || !self.library_ready(Kind::Models)
+        {
+            return None;
+        }
+        let (source, kind) = self.library.search_source()?;
+        let provider = kind != zerogravity::discovery::Kind::Local;
+        let offline = self.document.snapshot().offline;
+        let online = if self.permissions.attached {
+            if !self.permissions.browse
+                || (provider && (!self.permissions.online_browse || offline))
+            {
+                return None;
+            }
+            provider
+        } else {
+            provider && !offline && cfg!(all(feature = "acquisition", target_os = "linux"))
+        };
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        let revision = self.library.remote_revision();
+        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        let revision = 0;
+        Some(view::SourceTarget {
+            source,
+            kind,
+            online,
+            revision,
+            service: self.snapshot.service_id(),
+            configuration: self.document.configuration_revision(),
+        })
+    }
+
     fn search_query(&self) -> &str {
+        if let Some(draft) = self.navigation.source_draft() {
+            return &draft.query;
+        }
         let view = self.navigation.view();
         if let Some(kind) = view.library() {
             self.library.rows(kind).query()
@@ -544,11 +583,19 @@ impl App {
         }
     }
     fn edit_search(&mut self, edit: view::SearchEdit) {
+        if edit == view::SearchEdit::Focus {
+            self.navigation.focus_filter();
+        }
         let mut query = self.search_query().to_owned();
-        if !self.navigation.edit_search(&mut query, edit) {
+        let leave = edit == view::SearchEdit::Escape;
+        if !self.navigation.edit_search(&mut query, edit) || leave {
             return;
         }
         if query == self.search_query() {
+            return;
+        }
+        if let Some(draft) = self.navigation.source_draft_mut() {
+            draft.query = query;
             return;
         }
         if let Some(kind) = self.navigation.view().library() {
@@ -702,6 +749,7 @@ impl App {
             return changed;
         };
         let mut job = self.job.take().expect("finished native ticket");
+        let abandoned = self.abandoned_discovery.take() == Some(job.id);
         #[cfg(all(feature = "native", target_os = "linux"))]
         if let Some(profile) = job.profile.take() {
             self.finish_profile(profile, result);
@@ -755,14 +803,14 @@ impl App {
                     .confirm(message, view::Confirmation::Request(Request::Pull(*intent)));
                 "Acquisition preview ready".into()
             }
+            Ok(Completed::Discovery(_)) if abandoned => return true,
             Ok(Completed::Discovery(result)) => {
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 if self.permissions.attached && !self.take_discover_intent() {
                     // The original action completed; the user has since left its context.
                     return true;
                 }
-                self.library.show_discovery(*result);
-                self.navigation.shelf_changed(self.library.shelf);
+                self.show_discovery(*result);
                 "Source observations ready".into()
             }
             #[cfg(all(feature = "cache", target_os = "linux"))]
@@ -964,7 +1012,24 @@ impl App {
                 }
                 self.notice = Some("Action target or availability changed; choose again".into());
             }
-            Action::OpenActions => self.navigation.menu(controls::Menu::new(self,false)),
+            Action::ModelTabDelta(delta) if self.navigation.view() == View::Models => {
+                let mut shelf = self.library.shelf;
+                for _ in 0..delta.rem_euclid(3) { shelf = shelf.next(); }
+                if shelf != self.library.shelf { return self.handle(host, Action::Library(LibraryAction::SelectShelf(shelf))); }
+            }
+            Action::ModelTabDelta(_) => {},
+            Action::DiscoverBack => {
+                if self.navigation.view() == View::Models && self.library.shelf == library::Shelf::Catalog
+                    && self.navigation.idle() && !self.navigation.inline_search()
+                    && self.library.pop_discovery() {
+                    // Leave any admitted work alone; only discard late discovery rows.
+                    self.abandoned_discovery = self.job.as_ref().map(|job| job.id);
+                    self.navigation.reveal_library(self.library.rows(Kind::Models).index());
+                    self.notice = None;
+                }
+            }
+            Action::OpenModelRow if self.library.rows(Kind::Models).selected().is_some_and(|row| row.key == Key::DiscoverBack) => return self.handle(host, Action::DiscoverBack),
+            Action::OpenModelRow | Action::OpenActions => self.navigation.menu(controls::Menu::new(self,false)),
             Action::OpenSessionMenu => self.navigation.menu(controls::Menu::new(self,true)),
             Action::RowActions(kind,key) => {
                 if self.select_row(kind,key) {
@@ -980,6 +1045,14 @@ impl App {
                 }
             }
             Action::Search(edit) => self.edit_search(edit),
+            Action::SubmitSearch(draft) => {
+                if self.navigation.idle() && !self.navigation.inline_search() && self.source_target().as_ref() == Some(&draft.target) {
+                    let request = Library::browse(draft.target.source, draft.target.kind, draft.query, draft.target.online);
+                    self.start(host, request);
+                } else {
+                    self.notice = Some("Source observation changed; choose the source again. Nothing submitted.".into());
+                }
+            }
             Action::ShowDetails => {
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 if self.permissions.attached && self.navigation.view() == View::Downloads {
@@ -1107,7 +1180,8 @@ impl App {
                 {
                     self.invalidate_profile_intent();
                 }
-                self.select_row(kind,key);
+                let back = kind == Kind::Models && key == Key::DiscoverBack;
+                if self.select_row(kind,key) && back { return self.handle(host, Action::DiscoverBack); }
             }
             Action::Scroll(pane, motion) => {
                 let at_end = self.navigation.scroll(pane, motion,self.library.shelf);
@@ -1231,7 +1305,7 @@ impl App {
                     self.library.set_execution(digest, execution);
                 } else { self.notice = Some("Model or profile changed; choose execution again".into()); }
             }
-            Action::Submit(Form { kind, value }) if self.permissions.attached && !kind.attached_sources() && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen | FormKind::DiscoverySearch { .. }) => {
+            Action::Submit(Form { kind, value }) if self.permissions.attached && !kind.attached_sources() && !matches!(kind, FormKind::Prompt { .. } | FormKind::Alias { .. } | FormKind::Listen) => {
                 self.navigation.restore_form(Form { kind, value });
                 self.unavailable();
             }
@@ -1267,15 +1341,6 @@ impl App {
                 FormKind::RawYaml { file } => self.start(host, Request::Settings(settings::Action::Replace { file, yaml: value })),
 
                 FormKind::PullSource => self.pull_source(host, value),
-                FormKind::DiscoverySearch { source, online } => {
-                    #[cfg(all(feature = "native", target_os = "linux"))]
-                    if self.permissions.attached && !self.take_discover_intent() {
-                        self.notice = Some("Source observation changed; choose the host source again".into());
-                        return false;
-                    }
-                    let request = self.library.browse(source, value, online, 0);
-                    self.start(host, request);
-                }
                 FormKind::SourceEdit { expected } => {
                     match serde_yaml::from_str::<Vec<zerogravity::discovery::Source>>(&value) {
                         Ok(entries) => self.start(host, Request::SaveSources { expected, entries }),
@@ -1368,7 +1433,13 @@ impl App {
         Some((
             self.snapshot.service_id()?,
             self.library.remote_revision(),
-            self.library.rows(Kind::Models).selected()?.key.clone(),
+            match self.library.rows(Kind::Models).selected() {
+                Some(row) => row.key.clone(),
+                None => {
+                    let (name, kind) = self.library.search_source()?;
+                    Key::Source { name, kind }
+                }
+            },
         ))
     }
 
@@ -1720,6 +1791,13 @@ impl App {
         }
     }
 
+    fn show_discovery(&mut self, result: crate::control_host::work::DiscoveryResult) {
+        self.library.show_discovery(result);
+        if self.navigation.view() == View::Models && self.library.shelf == library::Shelf::Catalog {
+            self.navigation.shelf_changed(library::Shelf::Catalog);
+        }
+    }
+
     fn discovery_action(&mut self, host: &Host, action: LibraryAction) {
         let key = self
             .library
@@ -1727,57 +1805,26 @@ impl App {
             .selected()
             .map(|row| row.key.clone());
         if action == LibraryAction::SearchSource {
-            let (source, provider) = match key {
-                Some(Key::Source { name, provider }) => (name, provider),
-                _ if !self.permissions.attached
-                    && let Some(source) = self.library.current_discovery_source() =>
-                {
-                    (source, true)
-                }
-                _ => {
-                    self.notice = Some("Select a discovery source first".into());
-                    return;
-                }
-            };
-            let online = if self.permissions.attached {
-                if !self.permissions.browse || (provider && !self.permissions.online_browse) {
-                    self.unavailable();
-                    return;
-                }
-                #[cfg(all(feature = "native", target_os = "linux"))]
-                {
-                    self.model_intent = self.model_selection();
-                }
-                provider
+            if let Some(target) = self.source_target() {
+                self.navigation.focus_source(target);
+            } else if self.permissions.attached {
+                self.unavailable();
             } else {
-                !self.document.snapshot().offline
-                    && cfg!(all(feature = "acquisition", target_os = "linux"))
-            };
-            self.navigation
-                .form(FormKind::DiscoverySearch { source, online });
+                self.notice = Some("Select a discovery source first".into());
+            }
             return;
         }
         match key {
-            Some(Key::Source { name, .. }) => {
-                let request = self.library.browse(name, String::new(), false, 0);
+            Some(Key::Source { name, kind }) => {
+                let request = Library::browse(name, kind, String::new(), false);
                 self.start(host, request);
             }
-            Some(Key::DiscoverBack) if self.permissions.attached => self.refresh_cold(host),
+            Some(Key::DiscoverBack) => {
+                self.handle(host, Action::DiscoverBack);
+            }
             Some(Key::DiscoverMore) => {
                 if let Some(request) = self.library.next_discovery() {
                     self.start(host, request);
-                }
-            }
-            Some(Key::DiscoverBack) => {
-                if let Some(request) = self.library.back_discovery() {
-                    self.start(host, request);
-                } else {
-                    match self.document.snapshot().read() {
-                        Ok(doc) => self.library.show_sources(&zerogravity::discovery::sources(
-                            &doc.map(|(_, doc)| doc).unwrap_or_default(),
-                        )),
-                        Err(error) => self.notice = Some(error.to_string()),
-                    }
                 }
             }
             Some(Key::Repository { locator, .. }) => {

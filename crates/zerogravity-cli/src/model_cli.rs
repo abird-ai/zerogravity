@@ -191,6 +191,7 @@ fn discovery_with_client(
     let curated = offline && source.kind != Kind::Local;
     let mut result = wait(native.browse(SourceQuery {
         source: name.clone(),
+        expected_kind: None,
         query: if curated { String::new() } else { query.into() },
         page,
         // Legacy local/curated views ignore remote cursors.

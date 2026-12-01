@@ -121,6 +121,75 @@ pub(crate) fn replace_observed(
     file.replace_observed(&bytes)
 }
 
+/// Display-only facts from a repository search hit, never selectors, file
+/// manifests, download estimates or execution policy. Missing is not zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SearchFacts {
+    pub summary: Option<String>,
+    pub task: Option<String>,
+    pub tags: Vec<String>,
+    pub downloads: Option<u64>,
+    pub likes: Option<u64>,
+    pub stars: Option<u64>,
+    pub listed_files: Option<u64>,
+    pub storage_bytes: Option<u64>,
+    /// GitHub's search API reports repository size in KB, not payload bytes.
+    pub size_kb: Option<u64>,
+}
+impl SearchFacts {
+    const TAG_LIMIT: usize = 8;
+
+    /// Apply the same display boundary to a provider response and an attached
+    /// host's optional projection. Never pass terminal escapes or bidi controls.
+    pub fn bounded(mut self) -> Option<Self> {
+        fn line(value: &str, limit: usize) -> Option<String> {
+            let mut out = String::new();
+            let mut space = false;
+            for c in value.chars() {
+                if c.is_whitespace() {
+                    space = !out.is_empty();
+                    continue;
+                }
+                if c.is_control()
+                    || matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                {
+                    return None;
+                }
+                if out.len() + usize::from(space) + c.len_utf8() > limit {
+                    break;
+                }
+                if space {
+                    out.push(' ');
+                    space = false;
+                }
+                out.push(c);
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        self.summary = self.summary.as_deref().and_then(|s| line(s, 384));
+        self.task = self.task.as_deref().and_then(|s| line(s, 80));
+        self.tags = self
+            .tags
+            .iter()
+            .take(Self::TAG_LIMIT)
+            .filter_map(|s| line(s, 64))
+            .collect();
+        (self != Self::default()).then_some(self)
+    }
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.tags.iter().fold(
+            self.tags
+                .capacity()
+                .saturating_mul(std::mem::size_of::<String>())
+                .saturating_add(self.summary.as_ref().map_or(0, String::capacity))
+                .saturating_add(self.task.as_ref().map_or(0, String::capacity)),
+            |bytes, tag| bytes.saturating_add(tag.capacity()),
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
@@ -132,6 +201,10 @@ pub struct Entry {
     pub payload_hold: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    // This strict legacy projection is also used by the Web action result.
+    // The native optional response extension lives on adapter::SourceEntry.
+    #[serde(skip)]
+    pub search: Option<SearchFacts>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Page {
@@ -203,6 +276,7 @@ fn entry(kind: Kind, name: String) -> Entry {
             }),
         name,
         bytes: None,
+        search: None,
     }
 }
 pub fn curated(source: &Source) -> Vec<Entry> {
@@ -290,6 +364,7 @@ pub fn local(source: &Source, query: &str, page: usize, cancel: &AtomicBool) -> 
         entries.push(Entry {
             name: name.into(),
             locator: locator.into(),
+            search: None,
             curated: None,
             payload_hold: false,
             bytes: if file_type.is_file() {
