@@ -536,11 +536,13 @@ pub(super) fn acquire_for_run(
     crate::command_host::with_default_service(|service| {
         let runtime = service.runtime();
         let request = recipe.request();
+        let filtered = recipe.filter_request()?;
+        let selection = filtered
+            .as_ref()
+            .map_or(HubSelection::Files(&request), HubSelection::Filters);
         let mut bounds = PullLimits::default();
         bounds.cache.max_snapshot_bytes = recipe.bytes();
-        let hub = runtime
-            .artifacts()
-            .hub(HubSelection::Files(&request), bounds, None, None)?;
+        let hub = runtime.artifacts().hub(selection, bounds, None, None)?;
         let terminal = monitor::TerminalInput::prepare()?;
         let client = HttpsClient::from_env(
             "https://huggingface.co",

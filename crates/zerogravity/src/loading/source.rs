@@ -16,6 +16,8 @@ pub struct MissingSource {
 #[cfg(all(feature = "cache", target_os = "linux"))]
 impl MissingSource {
     #[cfg(all(feature = "model-qwen35", feature = "text"))]
+    // A missing source acquires the preferred native manifest, not a recreated
+    // legacy manifest. Existing legacy snapshots are resolved before this path.
     pub fn expected_snapshot(&self) -> Result<&'static str> {
         #[cfg(feature = "model-qwen35")]
         if let Some(digest) = crate::models::qwen_source_snapshot(&self.target) {

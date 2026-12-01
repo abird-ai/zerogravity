@@ -379,6 +379,19 @@ Git history; current source and this TODO supersede their archived checklists.
   split filenames still refuse. HF/GitHub scoped closure, distinct directory
   families, publication and offline reuse passed the native quant fixture.
 
+### feat(acquisition): restore the official Qwen 0.8B recipe
+
+- Normal provider closure at `Qwen/Qwen3.5-0.8B@2fc06364715b967f1860aea9cf38778875588b17`
+  selects the approved 11 members (1,769,917,190 bytes), not the README or
+  `.gitattributes`. Check the prospective manifest before transfer and its
+  immutable identity again at publication. Keep original first-seen/LFS facts.
+- Modern snapshot `2814682c31ff3b26be3edd5cbef59f2c01246021ee6523b18a9e6d9e76151634`
+  and legacy `d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c`
+  refer to the same authenticated members with distinct provenance. Exact pins
+  never switch; a name finds the available approved snapshot. Actual cached
+  bytes replayed via the native HF resolver, original transfer and fresh cache;
+  corruption refused. No HF weight download or production-cache mutation.
+
 ## Uncommitted
 
 - [x] Provider-first native discovery: named HF/GitHub/local instances in

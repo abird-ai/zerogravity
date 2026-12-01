@@ -50,8 +50,9 @@ impl From<QwenCudaStatePolicy> for crate::gpu::CudaSourceStatePolicy {
 #[path = "qwen35_source/source_inventory.rs"]
 pub(crate) mod qwen_source_inventory;
 
-/// Approved exact HF source metadata, independent of any compiled backend.
-/// This neither acquires the source nor qualifies any execution.
+/// Preferred exact HF acquisition identity, independent of any compiled backend.
+/// Separately approved legacy snapshots remain selectable by pin or cached-name
+/// fallback. This neither acquires the source nor qualifies any execution.
 #[cfg(feature = "model-qwen35")]
 pub fn qwen_source_snapshot(target: &str) -> Option<&'static str> {
     qwen_source_inventory::snapshot_for_target(target)
@@ -114,11 +115,18 @@ pub fn find_named_cached(
         return Ok(Some(selected));
     }
     #[cfg(feature = "model-qwen35")]
-    if let Some(digest) = qwen_source_snapshot(name) {
-        if pin.is_some_and(|pin| pin != digest) {
-            return Err(Error::Malformed("explicit snapshot does not match the approved catalog default; select the desired digest directly".into()));
+    if qwen_source_inventory::for_target(name).is_some() {
+        if let Some(pin) = pin {
+            if qwen_target_for_snapshot(pin) != Some(name) {
+                return Err(Error::Malformed("explicit snapshot does not match an approved catalog source; select the desired digest directly".into()));
+            }
+            return metadata.snapshot_optional(pin);
         }
-        return metadata.snapshot_optional(digest);
+        for spec in qwen_source_inventory::for_target_snapshots(name) {
+            if let Some(snapshot) = metadata.snapshot_optional(spec.snapshot_sha)? {
+                return Ok(Some(snapshot));
+            }
+        }
     }
     Ok(None)
 }

@@ -321,7 +321,11 @@ impl PreparedQwen {
     }
 }
 
-#[cfg(any(feature = "cpu", feature = "cuda", feature = "hip", feature = "vulkan"))]
+// Cold target inspection needs the reader even without an execution backend.
+#[cfg_attr(
+    not(any(feature = "cpu", feature = "cuda", feature = "hip", feature = "vulkan")),
+    allow(dead_code)
+)]
 pub(crate) mod source;
 
 /// Cold source selection and owner-retaining CPU materialization.

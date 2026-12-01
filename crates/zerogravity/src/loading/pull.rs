@@ -308,16 +308,17 @@ impl PullRequest {
                     return Err(Error::Limit("approved source exceeds existing cache disk policy; acquire explicitly with sufficient disk limit".into()));
                 }
                 let request = recipe.request();
+                let filtered = recipe.filter_request()?;
+                let selection = filtered
+                    .as_ref()
+                    .map_or(HubSelection::Files(&request), HubSelection::Filters);
                 let limits = self.limits;
                 if recipe.bytes() > limits.cache.max_snapshot_bytes {
                     return Err(Error::Limit(
                         "approved source exceeds caller snapshot bound".into(),
                     ));
                 }
-                let hub =
-                    runtime
-                        .artifacts()
-                        .hub(HubSelection::Files(&request), limits, None, None)?;
+                let hub = runtime.artifacts().hub(selection, limits, None, None)?;
                 let client = self.hub_client(Provider::HuggingFace, self.timeout)?;
                 let admission = transfer_admission(self.memory_bytes)?;
                 let operation = control
@@ -531,6 +532,10 @@ fn refuse_payload_hold(selection: HubSelection<'_>) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(all(test, feature = "model-qwen35"))]
+#[path = "qwen08_tests.rs"]
+mod qwen08_tests;
 
 #[cfg(test)]
 mod tests {

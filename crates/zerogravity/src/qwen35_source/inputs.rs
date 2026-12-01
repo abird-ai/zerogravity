@@ -32,12 +32,18 @@ impl Inputs<'_> {
                 all(feature = "model-qwen35", feature = "cuda")
             ))]
             Self::Snapshot(_, expected) => {
-                if !std::ptr::eq(selected, *expected) {
+                // Modern and legacy manifests can bind the same exact config
+                // and member inventory. Preserve the requested manifest identity
+                // for require_inventory/open, rather than silently repinning it.
+                if selected.target != expected.target
+                    || selected.config_sha != expected.config_sha
+                    || selected.inventory != expected.inventory
+                {
                     return Err(Error::State(
                         "selected snapshot/config source differs".into(),
                     ));
                 }
-                Ok(selected)
+                Ok(*expected)
             }
         }
     }

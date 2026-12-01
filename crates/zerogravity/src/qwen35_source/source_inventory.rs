@@ -33,23 +33,33 @@ pub(crate) struct Spec {
     pub(crate) snapshot_sha: &'static str,
 }
 
+// Same 11 authenticated payloads and immutable commit; only native manifest
+// provenance differs. The modern identity was independently checked against the
+// pinned HF tree (LFS only for the shard/tokenizer) and all cached raw bytes.
+// Keep the legacy manifest valid, but never manufacture it by stripping facts.
+const QWEN08: Spec = Spec {
+    target: "qwen3.5-0.8b",
+    family: "0.8b",
+    snapshot_sha: "2814682c31ff3b26be3edd5cbef59f2c01246021ee6523b18a9e6d9e76151634",
+    repository: "Qwen/Qwen3.5-0.8B",
+    revision: "2fc06364715b967f1860aea9cf38778875588b17",
+    config_sha: "b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204",
+    index_sha: "d8a08838a613b025eb7952ed9db11696213e57e76a375661ef5c12f9dd5dcf4e",
+    manifest_sha: "c4c1d349743c0e0ba51ab07f769348e6b13f9896c354303c7af5e839c11dbf09",
+    inventory: include_str!("../qwen35_cuda/source08.json"),
+    hidden: 1024,
+    member_count: 11,
+    shard_count: 1,
+    tensor_limit: 1024,
+    named_members: true,
+    max_source: 2 * 1024 * MIB as u64,
+};
+
 static SPECS: &[Spec] = &[
+    QWEN08,
     Spec {
-        target: "qwen3.5-0.8b",
-        family: "0.8b",
         snapshot_sha: "d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c",
-        repository: "Qwen/Qwen3.5-0.8B",
-        revision: "2fc06364715b967f1860aea9cf38778875588b17",
-        config_sha: "b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204",
-        index_sha: "d8a08838a613b025eb7952ed9db11696213e57e76a375661ef5c12f9dd5dcf4e",
-        manifest_sha: "c4c1d349743c0e0ba51ab07f769348e6b13f9896c354303c7af5e839c11dbf09",
-        inventory: include_str!("../qwen35_cuda/source08.json"),
-        hidden: 1024,
-        member_count: 11,
-        shard_count: 1,
-        tensor_limit: 1024,
-        named_members: true,
-        max_source: 2 * 1024 * MIB as u64,
+        ..QWEN08
     },
     Spec {
         target: "qwen3.5-2b",
@@ -88,7 +98,12 @@ static SPECS: &[Spec] = &[
 ];
 
 pub(crate) fn for_target(target: &str) -> Option<&'static Spec> {
-    SPECS.iter().find(|spec| spec.target == target)
+    for_target_snapshots(target).next()
+}
+// Preferred acquisition identity first, then any separately approved legacy
+// identity. Consumers must retain the selected digest, not normalize a pin.
+pub(crate) fn for_target_snapshots(target: &str) -> impl Iterator<Item = &'static Spec> + '_ {
+    SPECS.iter().filter(move |spec| spec.target == target)
 }
 pub(crate) fn for_snapshot(snapshot: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.snapshot_sha == snapshot)
@@ -157,8 +172,12 @@ pub(crate) fn digest(hex: &str) -> [u8; 32] {
 fn approved_snapshot_metadata_is_available_without_backend_selection() {
     for spec in SPECS {
         assert_eq!(
+            crate::models::qwen_target_for_snapshot(spec.snapshot_sha),
+            Some(spec.target)
+        );
+        assert_eq!(
             crate::models::qwen_source_snapshot(spec.target),
-            Some(spec.snapshot_sha)
+            Some(for_target(spec.target).unwrap().snapshot_sha)
         );
         assert_eq!(spec.snapshot_sha.len(), 64);
     }
