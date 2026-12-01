@@ -371,18 +371,23 @@ impl Scope {
                     add(C::Load, "Load", "l", self.load());
                 }
             }
-            View::Serve => match self.listener {
-                Listener::Listening(_) | Listener::Finished(_) => {
-                    add(C::Stop, "Stop", "t", self.busy())
-                }
-                Listener::Idle => {
-                    add(C::Start, "Start", "s", self.busy().or(choose_owner));
-                    if self.owner.is_none() {
-                        add(C::Load, "Load", "l", self.load());
+            View::Serve => {
+                let blocked = self
+                    .busy()
+                    .or((!self.connected).then_some("Listener observation unavailable"));
+                match self.listener {
+                    Listener::Listening(_) | Listener::Finished(_) => {
+                        add(C::Stop, "Stop", "t", blocked)
                     }
+                    Listener::Idle => {
+                        add(C::Start, "Start", "s", blocked.or(choose_owner));
+                        if self.owner.is_none() {
+                            add(C::Load, "Load", "l", self.load());
+                        }
+                    }
+                    Listener::Transitioning | Listener::Unavailable => {}
                 }
-                Listener::Transitioning | Listener::Unavailable => {}
-            },
+            }
             View::Models if self.permissions.attached && self.shelf == Shelf::Catalog => {
                 match &self.selection {
                     Some(Key::Source { .. }) => {

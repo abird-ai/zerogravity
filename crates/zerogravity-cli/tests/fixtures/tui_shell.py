@@ -69,12 +69,12 @@ class Terminal:
                 self.transcript.extend(data)
         del self.pending[:match.end()]
 
-    def send(self, value, expected, seconds=10):
+    def send(self, value, expected, seconds=10, *, pattern=False):
         self.pending.clear()
         while select.select([self.master], [], [], 0)[0]:
             self.transcript.extend(os.read(self.master, 65536))
         os.write(self.master, value)
-        self.until(expected, seconds)
+        self.until(expected, seconds, pattern=pattern)
 
     def private_web_url(self):
         # The exact private capability is intentionally not retained in
@@ -1122,6 +1122,10 @@ elif sys.argv[2] == "--settings-fixture":
 elif sys.argv[2] == "--mouse-fixture":
     with tempfile.TemporaryDirectory(prefix="zg-tui-mouse-") as tmp:
         mouse_interaction(Path(tmp))
+elif sys.argv[2] == "--serve-mouse-fixture":
+    from tui_serve_mouse import exercise
+    with tempfile.TemporaryDirectory(prefix="zg-serve-mouse-") as tmp:
+        exercise(Path(tmp), Terminal, alt, click)
 elif sys.argv[2] == "--controls-fixture":
     with tempfile.TemporaryDirectory(prefix="zg-tui-controls-") as tmp:
         mouse_controls(Path(tmp))

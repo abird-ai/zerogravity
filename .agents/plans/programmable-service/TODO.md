@@ -2520,6 +2520,11 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
 - [x] Add serialized TUI/Web attach-or-embed through existing daemon/MCP endpoint
   ownership: reserve before Service construction, embed only on verified absence,
   preserve explicit embedded/connect modes and fixed grants/policy, join cleanup.
+- [x] Expose Serve Start/Stop directly on the pane. Real embedded Qwen CPU PTY:
+  mouse Start left listener idle in its address form, accepted `127.0.0.1:0`,
+  then `/v1/models` returned 200. Stop kept that endpoint live until exact
+  confirmation; afterward TCP refused connections and registration 1 stayed
+  Ready. Compact and wide hit targets, attached grants and stale controls passed.
 - [x] Attach TUI Home/Running/Serve to original portable observations and exact
   loaded-model/listener actions. Reuse Actions/ControlClient and foreground receipts;
   restore the terminal before joined observer cleanup, with no local config reads,

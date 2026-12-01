@@ -550,7 +550,10 @@ Control authentication is independent of optional inference API
 authentication. Closing an attached browser does not stop the native host.
 Ctrl-C stops the foreground host and joins its work.
 
-Serving requires the serve feature and an eligible loaded model route.
+In the terminal **Serve** view, use **Start serving** (`s`) on a ready model
+or **Stop serving** (`t`) on the observed listener. Stopping the listener
+does not unload the model. Serving requires the serve feature and an eligible
+loaded model route.
 The local API supports Models, Responses and conversation resources,
 Chat/legacy Completions, capability-gated embeddings and finite speech,
 and qualified text Realtime. Unsupported routes, models, parameters and

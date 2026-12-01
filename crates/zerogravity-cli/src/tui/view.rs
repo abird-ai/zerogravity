@@ -4340,6 +4340,61 @@ fn render_response(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Them
     });
 }
 
+/// The menu and the visible button use the same command, refusal and observed identities.
+fn serve_control(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &mut App,
+    theme: Theme,
+    rows: &mut Vec<Line<'static>>,
+) -> Rect {
+    use super::controls::Command::{Start, Stop};
+    let scope = std::rc::Rc::new(Scope::capture(app));
+    let Some(item) = scope
+        .buttons()
+        .into_iter()
+        .find(|item| matches!(item.command, Start | Stop))
+    else {
+        return area;
+    };
+    let [row, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    let title = format!(" {} serving [{}] ", item.label, item.key);
+    let [action, hint] =
+        Layout::horizontal([Constraint::Length(title.width() as u16), Constraint::Min(0)])
+            .areas(row);
+    button(
+        frame,
+        &mut app.navigation.hits,
+        action,
+        &title,
+        if item.disabled.is_some() {
+            theme.muted()
+        } else {
+            theme.primary()
+        },
+        item.disabled
+            .is_none()
+            .then(|| Target::Command(Bound::new(item.command, &scope))),
+    );
+    let note = match (item.disabled, item.command, &app.selected) {
+        (Some(reason), _, _) => Some(reason.to_owned()),
+        (None, Start, Some(owner)) if app.permissions.attached => Some(format!(
+            "registration {} · {}",
+            owner.registration, owner.alias
+        )),
+        _ => None,
+    };
+    if let Some(note) = note {
+        let note = text(note).style(theme.muted());
+        if note.width() <= usize::from(hint.width) {
+            frame.render_widget(Paragraph::new(note), hint);
+        } else {
+            rows.insert(0, note); // Let the pane wrap it instead of clipping the reason or owner.
+        }
+    }
+    body
+}
+
 fn render_workspace(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: Theme) {
     if app.navigation.view == View::Running {
         app.performance
@@ -4386,7 +4441,7 @@ fn render_workspace(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: The
         (area, Rect::default(), None)
     };
     let Content {
-        rows,
+        mut rows,
         mut details,
         owners,
     } = content(app, theme, detail);
@@ -4396,6 +4451,11 @@ fn render_workspace(frame: &mut Frame<'_>, area: Rect, app: &mut App, theme: The
     if !main.is_empty() {
         let title = app.navigation.view.name();
         let inner = pane_body(frame, main, &mut app.navigation, theme, Pane::Main, title);
+        let inner = if view == View::Serve {
+            serve_control(frame, inner, app, theme, &mut rows)
+        } else {
+            inner
+        };
         let reveal = if app
             .navigation
             .workspace
@@ -4559,6 +4619,136 @@ pub(super) mod tests {
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
+    /// Locate the painted button, not a guessed terminal coordinate.
+    fn click_serve(app: &mut App, size: (u16, u16), title: &str) -> Option<Bound> {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let (width, height) = size;
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| render(frame, app)).unwrap();
+        let (column, row) = (0..height)
+            .find_map(|y| {
+                let line: String = (0..width)
+                    .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                    .collect();
+                line.find(title)
+                    .map(|start| (line[..start].width() as u16, y))
+            })
+            .expect(title);
+        let event = |kind| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(
+            app.navigation
+                .mouse(event(MouseEventKind::Down(MouseButton::Left)))
+                .is_none()
+        );
+        match app
+            .navigation
+            .mouse(event(MouseEventKind::Up(MouseButton::Left)))
+        {
+            Some(Action::Bound(bound)) => Some(bound),
+            Some(Action::Redraw) | None => None, // Disabled; at most focus the pane.
+            other => panic!("unexpected Serve click: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn serve_button_embedded_disables_start_and_confirms_exact_join() {
+        let service = zerogravity::Service::embedded_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let mut app = embedded_app(&host);
+        app.navigation.open(View::Serve);
+        app.snapshot.native_mut().unwrap().serving = ServeSummary::Idle;
+        assert!(click_serve(&mut app, (20, 7), "Start serving [s]").is_none());
+        let binding = zerogravity::control::ServeBinding {
+            address: "127.0.0.1:8090".parse().unwrap(),
+            generation: 41,
+        };
+        app.snapshot.native_mut().unwrap().serving = ServeSummary::Finished { binding };
+        let stop = click_serve(&mut app, (20, 7), "Stop serving [t]").unwrap();
+        assert!(stop.valid(&app));
+        assert_eq!(
+            stop.command.action(),
+            app.navigation.key(key(KeyCode::Char('t')))
+        );
+        app.handle(&host, stop.command.action());
+        assert_eq!(
+            app.navigation.key(key(KeyCode::Char('y'))),
+            Action::Confirmed(Confirmation::Request(Request::Stop(41)))
+        );
+        app.snapshot.native_mut().unwrap().serving = ServeSummary::Finished {
+            binding: zerogravity::control::ServeBinding {
+                generation: 42,
+                ..binding
+            },
+        };
+        assert!(!stop.valid(&app)); // Same address, different listener.
+        assert!(app.job.is_none());
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[test]
+    fn serve_button_attached_respects_grant_and_original_registration() {
+        use super::super::host::{Snapshot, tests::portable};
+        let service = zerogravity::Service::embedded_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let mut app = attached_app();
+        app.navigation.open(View::Serve);
+        let mut idle = portable();
+        let serving = idle.serving.as_mut().unwrap();
+        serving.state = "idle".into();
+        serving.reference = None;
+        app.snapshot = Snapshot::attached(idle).unwrap();
+        app.reconcile_owner();
+        let start = click_serve(&mut app, (100, 24), "Start serving [s]").unwrap();
+        assert!(start.valid(&app));
+        let owner = app.selected.take().unwrap();
+        assert!(!start.valid(&app));
+        app.selected = Some(owner.clone());
+        app.permissions.start = false;
+        assert!(click_serve(&mut app, (100, 24), "Start serving [s]").is_none());
+        assert!(!start.valid(&app));
+        app.permissions.start = true;
+        assert_eq!(
+            start.command.action(),
+            app.navigation.key(key(KeyCode::Char('s')))
+        );
+        app.handle(&host, start.command.action());
+        assert_eq!(app.listener_owner.as_ref(), Some(&owner));
+        assert!(
+            matches!(&app.navigation.modal, Modal::Form { form, .. } if form.kind == FormKind::Listen)
+        );
+        app.navigation.key(key(KeyCode::Esc));
+        app.snapshot = Snapshot::attached(portable()).unwrap();
+        assert!(!start.valid(&app));
+        let stop = click_serve(&mut app, (100, 24), "Stop serving [t]").unwrap();
+        app.connected = false;
+        assert!(!stop.valid(&app));
+        assert!(click_serve(&mut app, (100, 24), "Stop serving [t]").is_none());
+        app.connected = true;
+        assert!(stop.valid(&app));
+        let reference = app
+            .snapshot
+            .remote()
+            .unwrap()
+            .serving
+            .as_ref()
+            .unwrap()
+            .reference
+            .unwrap();
+        app.handle(&host, stop.command.action());
+        assert_eq!(
+            app.navigation.key(key(KeyCode::Char('y'))),
+            Action::Confirmed(Confirmation::Request(Request::StopListener(reference)))
+        );
+        assert!(app.job.is_none());
+        service.shutdown_blocking().unwrap();
+    }
+
     #[test]
     fn navigation_preserves_scroll_and_palette_owns_typing() {
         let mut nav = Navigation::default();
