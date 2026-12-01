@@ -59,6 +59,10 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
   `name: Qwen/Qwen3.5-0.8B`, context 512 and output 16. List/retrieve agreed;
   Pi Web's actual Test and text-session calls both streamed 16 tokens (HTTP 200),
   tools refused (400), and stopping the isolated listener joined the workers.
+- Replayed that listing with a second fixture registration through Pi Web 0.19’s
+  installed Discover handler: distinct names, exact IDs, text input and limits
+  survived. Its provider editor only adds new IDs; editing or re-adding a stale
+  Pi entry is separate from model loading or changing the listener.
 
 ## Uncommitted
 

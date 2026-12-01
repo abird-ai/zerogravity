@@ -46,10 +46,13 @@ print(response.output_text)
 
 Use the inference URL printed by **Serve** (including `/v1`), not the Web
 control URL. In Pi Web’s provider editor select **OpenAI Responses**, discover
-models, and save the refreshed entry. A manually saved model does not update
-just because the listener changed. `GET /v1/models` returns the IDs this listener
-actually routes. An exact cache digest can be the ID; its `name`, when available,
-is a display label. Keep sending the `id`. To choose an explicit API ID, start
+models, select the entries you want to add, and save. Pi Web 0.19 marks an
+already configured ID as selected and does **not** refresh its saved fields.
+For a stale digest entry, either edit its display name, text input, reasoning
+and limits in Pi, or remove just that Pi model entry and add it again through
+discovery. This does not unload the model from ZeroGravity. `GET /v1/models`
+returns the IDs the listener actually routes. An exact cache digest can be
+the ID; its `name`, when available, is a display label. Keep sending the `id`. To choose an explicit API ID, start
 with `zerogravity serve --model qwen=qwen3.5-0.8b` on a compatible host with
 the model cached.
 
