@@ -84,6 +84,9 @@ impl TextService for crate::Runtime {
     fn model_ids(&self) -> Result<Vec<String>> {
         self.engine.model_ids()
     }
+    fn model_directory(&self) -> Result<Vec<super::service::ServingModel>> {
+        self.engine.model_directory()
+    }
     fn max_output(&self) -> Result<usize> {
         self.engine.max_output()
     }

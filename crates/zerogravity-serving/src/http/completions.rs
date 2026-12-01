@@ -127,6 +127,8 @@ fn controls(map: &Map<String, Value>, chat: bool) -> Result<()> {
         neutral(map, name, |_| false)?;
     }
     if chat {
+        super::validate_prompt_cache_key(map)?;
+        neutral(map, "reasoning_effort", |v| v.as_str() == Some("none"))?;
         neutral(map, "logprobs", |v| v.as_bool() == Some(false))?;
         neutral(map, "top_logprobs", |v| v.as_u64() == Some(0))?;
         neutral(map, "tools", empty_array)?;
@@ -152,11 +154,9 @@ fn controls(map: &Map<String, Value>, chat: bool) -> Result<()> {
             "audio",
             "functions",
             "function_call",
-            "reasoning_effort",
             "prediction",
             "web_search_options",
             "verbosity",
-            "prompt_cache_key",
             "prompt_cache_retention",
             "prompt_cache_options",
             "safety_identifier",

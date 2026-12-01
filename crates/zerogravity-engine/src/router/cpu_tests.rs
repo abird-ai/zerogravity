@@ -64,6 +64,7 @@ impl TextTokenizer for MockTokenizer {
 }
 struct MockModel {
     source: SourceIdentity,
+    artifact: Option<crate::diagnostics::ArtifactDescription>,
     next: AtomicUsize,
     log: Mutex<Vec<(usize, &'static str, usize)>>,
     gate: Option<Arc<Gate>>,
@@ -75,6 +76,7 @@ impl MockModel {
     fn new(host: &HostPool, gate: Option<Arc<Gate>>) -> Arc<Self> {
         Arc::new(Self {
             source: SourceIdentity::for_new_allocation().unwrap(),
+            artifact: None,
             next: AtomicUsize::new(0),
             log: Mutex::new(Vec::new()),
             gate,
@@ -136,6 +138,12 @@ impl TextSession for MockSession {
     }
 }
 impl PreparedModel for MockModel {
+    fn describe(&self) -> crate::Result<crate::diagnostics::ModelDetails> {
+        Ok(crate::diagnostics::ModelDetails {
+            artifact: self.artifact.clone(),
+            ..Default::default()
+        })
+    }
     fn source(&self) -> SourceIdentity {
         self.source
     }
@@ -194,6 +202,60 @@ fn router(host: &HostPool, model: &Arc<MockModel>) -> Router {
     )
     .unwrap()
 }
+#[test]
+fn serving_directory_names_only_the_exact_snapshot_and_preserves_scoped_aliases() {
+    let host = HostPool::isolated(256).unwrap();
+    let digest = "a".repeat(64);
+    let unrelated = "b".repeat(64);
+    let mut model = MockModel::new(&host, None);
+    Arc::get_mut(&mut model).unwrap().artifact = Some(crate::diagnostics::ArtifactDescription {
+        family: "example".into(),
+        format: zerogravity_artifacts::artifact::ArtifactFormat::Gguf,
+        cache_snapshot: Some(digest.clone()),
+        revision: Some(crate::diagnostics::SourceRevision {
+            repository: "OtherPublisher/AnotherModel".into(),
+            revision: "pin".into(),
+        }),
+    });
+    let model: Arc<dyn LogitModel> = model;
+    let router = Router::new(
+        BTreeMap::from([
+            (digest.clone(), model.clone()),
+            (unrelated.clone(), model.clone()),
+            ("work".into(), model),
+        ]),
+        1,
+        2,
+        48,
+        16,
+        host,
+        Some(16),
+    )
+    .unwrap();
+    let listed = router.serving_models(None);
+    assert!(
+        listed
+            .iter()
+            .map(|m| m.id.as_str())
+            .eq([digest.as_str(), unrelated.as_str(), "work"])
+    );
+    assert_eq!(
+        listed[0].name.as_deref(),
+        Some("OtherPublisher/AnotherModel")
+    );
+    assert!(listed[1].name.is_none() && listed[2].name.is_none());
+    assert_eq!(
+        listed[0].text,
+        Some(ServingTextLimits {
+            context: 48,
+            output: 16
+        })
+    );
+    let id = router.catalog_snapshot().unwrap()[0].registration_id;
+    assert_eq!(router.serving_models(Some((&digest, id))), listed[..1]);
+    assert!(router.serving_models(Some((&digest, id + 1))).is_empty());
+}
+
 fn request(input: &str) -> Request {
     Request {
         model: "model".into(),
@@ -1847,6 +1909,7 @@ fn speech_uses_original_mixed_worker_fifo_and_retirement() {
     )
     .unwrap();
     assert_eq!(router.serving_model_ids().collect::<Vec<_>>(), ["model"]);
+    assert_eq!(router.serving_models(None).len(), 1);
     let speech_snapshot = router
         .catalog_snapshot()
         .unwrap()

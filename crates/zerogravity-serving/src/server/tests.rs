@@ -137,6 +137,7 @@ struct Script {
     fail_after_delta: bool,
     finish_reason: &'static str,
     cached_prompt_tokens: usize,
+    max_output: usize,
 }
 impl Script {
     fn new(host: ServingHost) -> Arc<Self> {
@@ -149,6 +150,7 @@ impl Script {
             fail_after_delta: false,
             finish_reason: "stop",
             cached_prompt_tokens: 0,
+            max_output: 4,
         })
     }
 }
@@ -198,8 +200,20 @@ impl TextService for Script {
     fn model_ids(&self) -> std::result::Result<Vec<String>, ServiceError> {
         Ok(vec!["fixture".into()])
     }
+    fn model_directory(
+        &self,
+    ) -> std::result::Result<Vec<crate::service::ServingModel>, ServiceError> {
+        Ok(vec![crate::service::ServingModel {
+            id: "fixture".into(),
+            name: Some("Example/ArbitraryText".into()),
+            text: Some(crate::service::ServingTextLimits {
+                context: 64,
+                output: self.max_output()?,
+            }),
+        }])
+    }
     fn max_output(&self) -> std::result::Result<usize, ServiceError> {
-        Ok(4)
+        Ok(self.max_output)
     }
     fn admission(&self) -> std::result::Result<serde_json::Value, ServiceError> {
         Ok(serde_json::json!({"kind":"scripted_transport_only"}))
@@ -1083,10 +1097,10 @@ fn correlation(head: &str) -> &str {
 }
 fn request_response_events(
     address: std::net::SocketAddr,
-    store: bool,
+    request: &serde_json::Value,
 ) -> (String, Vec<serde_json::Value>) {
     let mut client = response_client(address);
-    let request = format!(r#"{{"model":"fixture","input":"hello","stream":true,"store":{store}}}"#);
+    let request = request.to_string();
     write!(client.get_mut(), "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{request}", request.len()).unwrap();
     let (head, body) = read_response(&mut client);
     assert!(
@@ -1129,6 +1143,10 @@ fn models_retrieve_and_stateless_responses_share_original_semantic_admission() {
     let (head, list) = read_response(&mut client);
     let first_id = correlation(&head).to_owned();
     let list: serde_json::Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(
+        list["data"][0],
+        json!({"object":"model","created":0,"owned_by":"zerogravity","id":"fixture", "name":"Example/ArbitraryText", "input_modalities":["text"],"input":["text"],"reasoning":false,"context_length":64,"max_output_tokens":4})
+    );
     client
         .get_mut()
         .write_all(b"GET /v1/models/fixture HTTP/1.1\r\nHost: localhost\r\n\r\n")
@@ -1145,7 +1163,8 @@ fn models_retrieve_and_stateless_responses_share_original_semantic_admission() {
             {"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi","annotations":[],"logprobs":[]}],"status":"completed","id":"msg_explicit"},
             {"role":"user","content":"again"}
         ],"store":false,"max_output_tokens":2,"temperature":0,"top_p":1,
-        "text":{"format":{"type":"text"}},"tools":[],"tool_choice":"none","metadata":{"label":"test"}
+        "text":{"format":{"type":"text"}},"tools":[],"tool_choice":"none","metadata":{"label":"test"},
+        "reasoning":{"effort":"none"},"prompt_cache_key":"private-pi-session"
     });
     let (head, response) = responses_request(&mut client, &request, true);
     assert!(head.starts_with("HTTP/1.1 200"), "{response}");
@@ -1159,6 +1178,7 @@ fn models_retrieve_and_stateless_responses_share_original_semantic_admission() {
     assert_eq!(response["store"], false);
     assert_eq!(response["instructions"], "Brief.");
     assert_eq!(response["metadata"], request["metadata"]);
+    assert!(!response.to_string().contains("private-pi-session"));
     assert_eq!(
         response["output"][0]["content"][0]["text"],
         "transport fixture"
@@ -1204,6 +1224,42 @@ fn models_retrieve_and_stateless_responses_share_original_semantic_admission() {
 }
 
 #[test]
+fn pi_responses_text_probe_and_session_hint_preserve_limits_and_do_not_store() {
+    use serde_json::json;
+    let _lock = test_support::lock();
+    let mut service = Script::new(test_support::host());
+    Arc::get_mut(&mut service).unwrap().max_output = 16;
+    let server = ServerBuilder::from_service(service.clone())
+        .bind("127.0.0.1:0".parse().unwrap())
+        .build()
+        .unwrap()
+        .start()
+        .unwrap();
+    let address = server.local_addr();
+    let mut request = json!({"model":"fixture","input":[{"role":"user","content":[{"type":"input_text","text":"Hello"}]}],"stream":true,"store":false,"max_output_tokens":16,"reasoning":{"effort":"none"}});
+    for session in [false, true] {
+        if session {
+            request["prompt_cache_key"] = "private-pi-session".into();
+        }
+        let (_, events) = request_response_events(address, &request);
+        let terminal = events.last().unwrap();
+        assert_eq!(terminal["type"], "response.completed");
+        assert_eq!(terminal["response"]["store"], false);
+        assert!(
+            !events
+                .iter()
+                .any(|e| e.to_string().contains("private-pi-session"))
+        );
+    }
+    request["max_output_tokens"] = 16384.into();
+    let (head, error) = responses_request(&mut response_client(address), &request, false);
+    assert!(head.starts_with("HTTP/1.1 400"));
+    assert_eq!(error["error"]["param"], "max_output_tokens");
+    assert_eq!(service.requests.lock().unwrap().len(), 2);
+    server.shutdown().unwrap();
+}
+
+#[test]
 fn responses_stream_projects_named_monotonic_events_and_truthful_terminal_states() {
     let _lock = test_support::lock();
     let host = test_support::host();
@@ -1226,7 +1282,10 @@ fn responses_stream_projects_named_monotonic_events_and_truthful_terminal_states
             .unwrap()
             .start()
             .unwrap();
-        let (head, events) = request_response_events(server.local_addr(), true);
+        let (head, events) = request_response_events(
+            server.local_addr(),
+            &serde_json::json!({"model":"fixture","input":"hello","stream":true,"store":true}),
+        );
         let id = correlation(&head).replacen("req_", "resp_", 1);
         let kinds = events
             .iter()
@@ -1317,6 +1376,12 @@ fn responses_refuses_unsupported_state_controls_and_content_before_enqueue() {
         ("background_options", json!({"completion_window":"8h"})),
         ("temperature", json!(0.7)),
         ("reasoning", json!({"effort":"high"})),
+        ("reasoning", json!({"effort":"none","summary":"auto"})),
+        ("include", json!(["reasoning.encrypted_content"])),
+        ("prompt_cache_key", json!({"unexpected":true})),
+        ("prompt_cache_key", json!("é".repeat(65))),
+        ("prompt_cache_retention", json!("24h")),
+        ("prompt_cache_options", json!({"ttl":"30m"})),
         ("tools", json!([{"type":"web_search"}])),
         ("text", json!({"format":{"type":"json_schema"}})),
         ("max_output_tokens", json!(5)),
@@ -2016,6 +2081,8 @@ fn chat_content_and_controls_share_typed_request_and_truthful_usage() {
     );
     let mut streaming = request.clone();
     streaming["stream"] = json!(true);
+    streaming["prompt_cache_key"] = json!("é".repeat(64));
+    streaming["reasoning_effort"] = json!("none");
     streaming["stream_options"] = json!({"include_usage":true,"include_obfuscation":false});
     let raw = call(chat, &streaming);
     assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
@@ -2080,6 +2147,9 @@ fn chat_content_and_controls_share_typed_request_and_truthful_usage() {
     // Active capabilities may not disappear during protocol normalization.
     for (name, value) in [
         ("prompt", json!("ignored prompt")),
+        ("prompt_cache_key", json!(false)),
+        ("prompt_cache_retention", json!("24h")),
+        ("reasoning_effort", json!("medium")),
         (
             "tools",
             json!([{"type":"function","function":{"name":"lookup"}}]),

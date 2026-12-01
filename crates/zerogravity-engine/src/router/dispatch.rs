@@ -6,8 +6,8 @@ use super::pending::{
     self, CancelToken, PendingQueue, QueueSnapshot, ServingCharge, ServingHost as HostPool,
     WorkerQueue,
 };
-pub use super::registry::ModelRead;
 pub(crate) use super::registry::RegisteredOwner;
+pub use super::registry::{ModelRead, ServingModel, ServingTextLimits};
 use super::{host::HostLogits, registry, statistics::WorkStats, waves, worker};
 use crate::embedding::{EmbeddingJob, EmbeddingReceipt, EmbeddingRequest, MAX_DIMENSIONS};
 pub use crate::model_instance::TextTokenizer;
@@ -1088,6 +1088,11 @@ impl Router {
     /// Text aliases plus explicitly qualified public finite-task aliases.
     pub fn serving_model_ids(&self) -> impl Iterator<Item = String> {
         self.models.aliases(true).into_iter()
+    }
+
+    /// Observe ready public routes. A registration-scoped listener must supply both its alias and original owner ID.
+    pub fn serving_models(&self, only: Option<(&str, u64)>) -> Vec<ServingModel> {
+        self.models.serving_models(self.config, only)
     }
 
     pub(crate) fn host_addition(

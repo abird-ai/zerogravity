@@ -355,8 +355,20 @@ pub(super) fn request_id() -> Result<String, ServiceError> {
     ))
 }
 
-fn model_object(id: &str) -> serde_json::Value {
-    json!({"id":id,"object":"model","created":0,"owned_by":"zerogravity"})
+fn model_object(model: crate::service::ServingModel) -> serde_json::Value {
+    let mut value = json!({"id":model.id,"object":"model","created":0,"owned_by":"zerogravity"});
+    if let Some(name) = model.name {
+        value["name"] = name.into();
+    }
+    if let Some(text) = model.text {
+        value["context_length"] = text.context.into();
+        value["max_output_tokens"] = text.output.into();
+        // Properties of these served generation routes, not of the model family.
+        value["input_modalities"] = json!(["text"]);
+        value["input"] = json!(["text"]);
+        value["reasoning"] = false.into();
+    }
+    value
 }
 
 struct Host {
@@ -510,9 +522,9 @@ impl Connection {
                 if path == "/v1/models" {
                     let data: Vec<_> = host
                         .service
-                        .model_ids()?
-                        .iter()
-                        .map(|id| model_object(id))
+                        .model_directory()?
+                        .into_iter()
+                        .map(model_object)
                         .collect();
                     return Ok(body::json_response(
                         200,
@@ -525,15 +537,16 @@ impl Connection {
                     // segments; no cache lookup or acquisition.
                     zerogravity_engine::router::validate_alias(alias)
                         .map_err(|error| error.with_parameter("model"))?;
-                    if !host.service.model_ids()?.iter().any(|id| id == alias) {
-                        return Err(ServiceError::new(
-                            404,
-                            "model_not_found",
-                            "model is not registered",
-                        )
-                        .with_parameter("model"));
-                    }
-                    return Ok(body::json_response(200, &model_object(alias), None));
+                    let model = host
+                        .service
+                        .model_directory()?
+                        .into_iter()
+                        .find(|m| m.id == alias)
+                        .ok_or_else(|| {
+                            ServiceError::new(404, "model_not_found", "model is not registered")
+                                .with_parameter("model")
+                        })?;
+                    return Ok(body::json_response(200, &model_object(model), None));
                 }
             }
             if parts.uri.path() == "/v1/conversations"

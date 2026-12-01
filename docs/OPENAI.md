@@ -42,6 +42,24 @@ response = client.responses.create(
 print(response.output_text)
 ```
 
+### Discover the listener in Pi
+
+Use the inference URL printed by **Serve** (including `/v1`), not the Web
+control URL. In Pi Web’s provider editor select **OpenAI Responses**, discover
+models, and save the refreshed entry. A manually saved model does not update
+just because the listener changed. `GET /v1/models` returns the IDs this listener
+actually routes. An exact cache digest can be the ID; its `name`, when available,
+is a display label. Keep sending the `id`. To choose an explicit API ID, start
+with `zerogravity serve --model qwen=qwen3.5-0.8b` on a compatible host with
+the model cached.
+
+Text routes report their context and output limits. Configure Pi for text input,
+reasoning off and no tools; do not use cloud-model defaults such as a 16K output
+budget. Pi Web **Test** requests 16 output tokens, so the configured listener
+must allow at least 16. On an older binary that rejects `prompt_cache_key`,
+`compat.promptCacheKeyMode: "disabled"` omits the hint. Explicit reasoning,
+function tools, and image input are not implemented by this text route.
+
 ## Supported surface
 
 The scope below is the qualified subset as of the November 27, 2026
@@ -74,7 +92,10 @@ instructions, metadata, conversation and previous-response references.
 Unsupported active sampling, structured output, tools, hosted tools,
 reasoning controls, arbitrary media, logprobs and other unsupported
 parameters refuse rather than being silently ignored. Neutral accepted
-controls do not grant additional capabilities. Input counts and terminal
+controls do not grant additional capabilities. A bounded `prompt_cache_key`
+is an optional routing hint, not authority to store or share prompt state;
+Responses accepts `reasoning: {"effort":"none"}` as no request for reasoning.
+Input counts and terminal
 usage reflect the actual selected model; length-limited generation is
 reported as incomplete or `finish_reason: "length"`, not a complete answer.
 

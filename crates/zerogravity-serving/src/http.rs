@@ -43,6 +43,23 @@ mod shutdown_tests;
 pub(crate) const MAX_BODY: usize = 1024 * 1024;
 pub(crate) const MAX_CONNECTIONS: usize = 64;
 
+/// Advisory only. Never retain/echo this value or use it to select prefix-sharing scope.
+fn validate_prompt_cache_key(map: &Map<String, Value>) -> Result<(), ServiceError> {
+    if let Some(value) = map.get("prompt_cache_key").filter(|v| !v.is_null())
+        && !value
+            .as_str()
+            .is_some_and(|s| s.chars().take(65).count() <= 64)
+    {
+        return Err(ServiceError::new(
+            400,
+            "invalid_request",
+            "prompt_cache_key must be a string of at most 64 characters",
+        )
+        .with_parameter("prompt_cache_key"));
+    }
+    Ok(())
+}
+
 // JSON Value alone silently overwrites duplicate object keys. Reject
 // them recursively before applying route, sampling and role policies.
 struct StrictValue(Value);

@@ -2,7 +2,8 @@
 use serde_json::Value;
 pub use zerogravity_engine::embedding::{EmbeddingReceipt, EmbeddingRequest};
 pub use zerogravity_engine::router::{
-    Request, RequestEvents, SemanticRequest, ServiceError, TextInput, pending::ServingCharge,
+    Request, RequestEvents, SemanticRequest, ServiceError, ServingModel, ServingTextLimits,
+    TextInput, pending::ServingCharge,
 };
 pub use zerogravity_engine::transcription::{
     TranscriptionLimits, TranscriptionReceipt, TranscriptionRequest,
@@ -145,6 +146,18 @@ pub trait TextService: Send + Sync + 'static {
     }
     fn charge_ingress(&self, session: &str, bytes: u64) -> Result<ServingCharge>;
     fn model_ids(&self) -> Result<Vec<String>>;
+    /// Legacy transports with IDs alone make no claims about the backing source or capacities.
+    fn model_directory(&self) -> Result<Vec<ServingModel>> {
+        Ok(self
+            .model_ids()?
+            .into_iter()
+            .map(|id| ServingModel {
+                id,
+                name: None,
+                text: None,
+            })
+            .collect())
+    }
     fn max_output(&self) -> Result<usize>;
     fn admission(&self) -> Result<Value>;
     /// Capability check for legacy embedding adapters.
@@ -255,6 +268,9 @@ impl TextService for Runtime {
     fn model_ids(&self) -> Result<Vec<String>> {
         self.with_text_router(TextService::model_ids)
     }
+    fn model_directory(&self) -> Result<Vec<ServingModel>> {
+        self.with_text_router(TextService::model_directory)
+    }
     fn max_output(&self) -> Result<usize> {
         self.with_text_router(TextService::max_output)
     }
@@ -360,6 +376,9 @@ impl TextService for Router {
     }
     fn model_ids(&self) -> Result<Vec<String>> {
         Ok(Router::serving_model_ids(self).collect())
+    }
+    fn model_directory(&self) -> Result<Vec<ServingModel>> {
+        Ok(self.serving_models(None))
     }
     fn max_output(&self) -> Result<usize> {
         Ok(Router::max_output(self))

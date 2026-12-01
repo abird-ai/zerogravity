@@ -44,6 +44,18 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
 [36 serving gates](../../research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md),
 [Qwen parity and decoding](../../research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md).
 
+### fix(serve): expose model metadata and accept neutral Pi hints
+
+- The ready listener lists only routable IDs. For an exact cached registration it
+  can also return a public artifact name, text input and effective token limits.
+  Discovery grants no extra model, tool, reasoning, cache or execution authority.
+- Actual installed Pi Web ModelRuntime against isolated cached Qwen CPU: the old
+  Test request failed on `reasoning: {effort: "none"}`; a session failed on
+  `prompt_cache_key`. With discovered limits, both requests streamed 16 tokens
+  and returned HTTP 200. Declaring a function tool was still refused before
+  inference. Old-binary workaround (text only, no reasoning, no cache key,
+  correct 16-token output limit) also passed. No Pi config or host restart.
+
 ## Uncommitted
 
 ### Elastic context / direct paged execution — 28 Nov

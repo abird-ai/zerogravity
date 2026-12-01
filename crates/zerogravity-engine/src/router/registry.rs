@@ -7,7 +7,7 @@ use super::{
 };
 use crate::model_instance::{
     EmbeddingEncoder, ModelInstance, PreparedModel,
-    execution::{Executor, ModelHandle, ModelRetirement},
+    execution::{Executor, ModelHandle, ModelRetirement, WorkerConfig},
 };
 use crate::state_cache::{PrefixCacheEviction, PrefixSharingScope};
 use crate::transcription::{SpeechRecognizer, SpeechTask};
@@ -23,6 +23,48 @@ use std::{
     },
 };
 use zerogravity_core::identity::SourceIdentity;
+
+/// Public serving projection. The alias, not the optional display name, is routable.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ServingModel {
+    pub id: String,
+    pub name: Option<String>,
+    pub text: Option<ServingTextLimits>,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct ServingTextLimits {
+    pub context: usize,
+    pub output: usize,
+}
+
+fn cache_display_name(
+    alias: &str,
+    artifact: crate::diagnostics::ArtifactDescription,
+) -> Option<String> {
+    if !zerogravity_core::run_policy::SourceSelector::is_snapshot_digest(alias)
+        || artifact.cache_snapshot.as_deref() != Some(alias)
+    {
+        return None;
+    }
+    // Display a bounded public identifier, never arbitrary diagnostics, paths or URLs.
+    let label = |s: &str| {
+        !s.is_empty()
+            && s != "."
+            && s != ".."
+            && s.len() <= 96
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    if let Some(revision) = artifact.revision
+        && revision
+            .repository
+            .split_once('/')
+            .is_some_and(|(org, repo)| label(org) && label(repo))
+    {
+        return Some(revision.repository);
+    }
+    label(&artifact.family).then(|| format!("{} ({})", artifact.family, &alias[..12]))
+}
 
 /// A single owner may be visible, draining, or retired. Retired entries may
 /// be reclaimed by the next atomic registration; no separate live catalog.
@@ -132,6 +174,15 @@ impl<A: Executor> Route<A> {
         } else {
             None
         }
+    }
+    fn visible_model(&self, public: bool) -> Option<RouteModel<A::Model>> {
+        self.model().filter(|model| {
+            matches!(model, RouteModel::Text(_))
+                || (public
+                    && (self.public_embeddings
+                        || self.public_transcription
+                        || self.public_translation))
+        })
     }
     fn matches(&self, model: &Arc<dyn PreparedModel>) -> bool {
         matches!(self.model(), Some(RouteModel::Text(current)) if Arc::ptr_eq(&current.erased(), model))
@@ -553,6 +604,7 @@ pub(crate) trait Models: Send + Sync {
     fn ready_counts(&self) -> (usize, usize);
     fn catalog_snapshot(&self, registrations: Option<&[u64]>) -> Result<Vec<ModelSnapshot>>;
     fn aliases(&self, public: bool) -> Vec<String>;
+    fn serving_models(&self, config: WorkerConfig, only: Option<(&str, u64)>) -> Vec<ServingModel>;
     fn begin_unload(&self, model: &ModelInstance) -> Result<Option<SelectiveRetirement>>;
     fn admission(
         &self,
@@ -794,19 +846,45 @@ impl<A: Executor> Models for Registry<A> {
     fn aliases(&self, public: bool) -> Vec<String> {
         self.routes()
             .iter()
+            .filter_map(|(alias, route)| route.visible_model(public).map(|_| alias.clone()))
+            .collect()
+    }
+    fn serving_models(&self, config: WorkerConfig, only: Option<(&str, u64)>) -> Vec<ServingModel> {
+        self.routes()
+            .iter()
             .filter_map(|(alias, route)| {
-                let state = route.state();
-                if state.lifecycle == ModelLifecycle::Ready
-                    && (matches!(state.model.as_ref(), Some(RouteModel::Text(_)))
-                        || (public
-                            && (route.public_embeddings
-                                || route.public_transcription
-                                || route.public_translation)))
-                {
-                    Some(alias.clone())
+                if only.is_some_and(|(id, reg)| alias != id || route.registration.id != reg) {
+                    return None;
+                }
+                let model = route.visible_model(true)?;
+                let text = if let RouteModel::Text(model) = &model {
+                    let context = model.model().max_context().min(config.context);
+                    Some(ServingTextLimits {
+                        context,
+                        output: context.min(config.output),
+                    })
                 } else {
                     None
-                }
+                };
+                let name =
+                    if zerogravity_core::run_policy::SourceSelector::is_snapshot_digest(alias) {
+                        let details = match model {
+                            RouteModel::Text(model) => model.model().describe(),
+                            RouteModel::Encoder(model) => model.describe(),
+                            RouteModel::Speech(model) => model.describe(),
+                        };
+                        details
+                            .ok()
+                            .and_then(|d| d.artifact)
+                            .and_then(|a| cache_display_name(alias, a))
+                    } else {
+                        None
+                    };
+                Some(ServingModel {
+                    id: alias.clone(),
+                    name,
+                    text,
+                })
             })
             .collect()
     }
@@ -837,4 +915,49 @@ impl<A: Executor> Models for Registry<A> {
 
 pub(crate) fn instance(models: &dyn Models, alias: &str) -> Option<ModelInstance> {
     models.model(alias).map(ModelInstance::new)
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::cache_display_name;
+    use crate::diagnostics::{ArtifactDescription, SourceRevision};
+    use zerogravity_artifacts::artifact::ArtifactFormat;
+
+    #[test]
+    fn cache_display_name_requires_a_full_digest_and_public_labels() {
+        let name = |id: &str, repository: &str, family: &str| {
+            cache_display_name(
+                id,
+                ArtifactDescription {
+                    cache_snapshot: Some(id.into()),
+                    format: ArtifactFormat::Gguf,
+                    family: family.into(),
+                    revision: Some(SourceRevision {
+                        repository: repository.into(),
+                        revision: "pin".into(),
+                    }),
+                },
+            )
+        };
+        for invalid in ["abc", &"A".repeat(64), &"é".repeat(32)] {
+            assert_eq!(name(invalid, "Publisher/Model", "family"), None);
+            assert_eq!(name(invalid, "/tmp/path", "family"), None);
+        }
+        let digest = "a".repeat(64);
+        for private in [
+            "/private/model",
+            "../model",
+            "owner/../model",
+            "https://host/model",
+            "owner/model?token=x",
+            "dir\\model",
+            "owner/line\nbreak",
+        ] {
+            assert_eq!(
+                name(&digest, private, "family"),
+                Some("family (aaaaaaaaaaaa)".into())
+            );
+            assert_eq!(name(&digest, private, "/private/family"), None);
+        }
+    }
 }

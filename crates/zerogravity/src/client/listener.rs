@@ -224,6 +224,22 @@ impl TextService for ExactModel {
         self.check(&self.model.alias)?;
         Ok(vec![self.model.alias.clone()])
     }
+    fn model_directory(
+        &self,
+    ) -> std::result::Result<Vec<crate::serving::service::ServingModel>, ServiceError> {
+        self.runtime.engine.with_text_router(|router| {
+            let entries =
+                router.serving_models(Some((&self.model.alias, self.model.registration_id)));
+            if entries.is_empty() {
+                return Err(ServiceError::new(
+                    409,
+                    "stale_registration",
+                    "exposed model registration is no longer ready",
+                ));
+            }
+            Ok(entries)
+        })
+    }
     fn max_output(&self) -> std::result::Result<usize, ServiceError> {
         self.runtime.engine.max_output()
     }

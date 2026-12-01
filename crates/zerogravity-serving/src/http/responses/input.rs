@@ -373,7 +373,11 @@ impl<'a> Prompt<'a> {
 
 /// Validate prompt-affecting controls identically for count and generation.
 fn prompt_controls(map: &Map<String, Value>) -> Result<(&'static str, bool)> {
-    neutral(map, "reasoning", |_| false)?;
+    neutral(map, "reasoning", |v| {
+        v.as_object().is_some_and(|o| {
+            o.len() == 1 && o.get("effort").and_then(Value::as_str) == Some("none")
+        })
+    })?;
     neutral(map, "tools", empty_array)?;
     neutral(map, "truncation", |v| v.as_str() == Some("disabled"))?;
     let tool_choice = match optional(map, "tool_choice").map(Value::as_str) {
@@ -472,11 +476,12 @@ pub(in crate::http) fn parse(
             | "metadata"
             | "service_tier"
             | "top_logprobs"
-            | "stream_options" => (),
+            | "stream_options"
+            | "prompt_cache_key" => (),
             // Named refusal for known request capabilities, even when a
             // client sends a neutral-looking value we cannot honor.
             "prompt" => return Err(unsupported("prompt")),
-            "prompt_cache_key" => return Err(unsupported("prompt_cache_key")),
+            "prompt_cache_options" => return Err(unsupported("prompt_cache_options")),
             "prompt_cache_retention" => return Err(unsupported("prompt_cache_retention")),
             "safety_identifier" => return Err(unsupported("safety_identifier")),
             "user" => return Err(unsupported("user")),
@@ -492,6 +497,7 @@ pub(in crate::http) fn parse(
         }
     }
     let prompt = Prompt::parse(map)?;
+    super::super::validate_prompt_cache_key(map)?;
     let stream = boolean(map, "stream", false)?;
     // Foreground storage is opt-in. Background always needs a temporary
     // polling record, but store=false never permits durable continuation.
