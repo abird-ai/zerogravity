@@ -41,7 +41,7 @@ fn is_weight(path: &str) -> bool {
 fn folder(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
-fn sibling(path: &str, leaf: &str) -> String {
+pub(super) fn sibling(path: &str, leaf: &str) -> String {
     let folder = folder(path);
     if folder.is_empty() {
         leaf.to_string()
@@ -52,11 +52,15 @@ fn sibling(path: &str, leaf: &str) -> String {
 fn split_gguf(path: &str) -> Result<Option<(String, usize)>> {
     Ok(split_gguf_parts(path)?.map(|(prefix, _, total)| (prefix, total)))
 }
+/// The trailer belongs to the filename; a directory may contain arbitrary `-of-` text.
+pub(super) fn gguf_split_tail(path: &str) -> Option<(&str, &str)> {
+    path.rsplit('/')
+        .next()?
+        .strip_suffix(".gguf")?
+        .rsplit_once("-of-")
+}
 pub(super) fn split_gguf_parts(path: &str) -> Result<Option<(String, usize, usize)>> {
-    let Some(stem) = path.strip_suffix(".gguf") else {
-        return Ok(None);
-    };
-    let Some((part, total)) = stem.rsplit_once("-of-") else {
+    let Some((part, total)) = gguf_split_tail(path) else {
         return Ok(None);
     };
     let (prefix, ordinal) = part.rsplit_once('-').ok_or_else(malformed)?;
@@ -74,7 +78,7 @@ pub(super) fn split_gguf_parts(path: &str) -> Result<Option<(String, usize, usiz
     if total == 0 || ordinal == 0 || ordinal > total {
         return Err(malformed());
     }
-    Ok(Some((prefix.to_owned(), ordinal, total)))
+    Ok(Some((sibling(path, prefix), ordinal, total)))
 }
 fn require(
     entries: &BTreeMap<String, bool>,

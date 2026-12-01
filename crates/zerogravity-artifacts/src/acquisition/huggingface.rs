@@ -2,6 +2,7 @@
 //! the same immutable commit. Configuration never authorizes another repo.
 
 use super::http::{HttpAccept, HttpRequest, HttpTransport, check_cancel};
+use super::selection::split_gguf_parts;
 use super::{
     ByteLength, ExternalSidecars, Provider, PullLimits, PullRequest, ResolvedFile,
     ResolvedPullPlan, Selection,
@@ -268,8 +269,8 @@ pub(super) fn resolve_choice(
                     indexes.insert(candidate.clone());
                 }
             }
-            if let Some((prefix, _, total)) = split_gguf(path) {
-                if total == 0 || total as usize > limits.cache.max_files {
+            if let Some((prefix, _, total)) = split_gguf_parts(path)? {
+                if total > limits.cache.max_files {
                     return Err(Error::Limit("GGUF split count".into()));
                 }
                 for part in 1..=total {
@@ -366,25 +367,18 @@ pub(super) fn resolve_choice(
                     "HF safetensors shard requires a complete pinned index".into(),
                 ));
             }
-            if path.ends_with(".gguf") && path.contains("-of-") {
-                let Some((prefix, _, total)) = split_gguf(path) else {
-                    return Err(Error::Malformed("invalid HF GGUF split name".into()));
-                };
-                if split_counts
-                    .insert(prefix, total)
-                    .is_some_and(|prior| prior != total)
-                {
-                    return Err(Error::Malformed("inconsistent HF GGUF split count".into()));
-                }
+            let split = split_gguf_parts(path)?;
+            if let Some((prefix, _, total)) = &split
+                && split_counts
+                    .insert(prefix.clone(), *total)
+                    .is_some_and(|prior| prior != *total)
+            {
+                return Err(Error::Malformed("inconsistent HF GGUF split count".into()));
             }
             if path.ends_with(".safetensors.index.json")
                 || is_weight(path) && !index_shards.contains(path)
             {
-                families.insert(
-                    split_gguf(path)
-                        .map(|(prefix, _, _)| prefix)
-                        .unwrap_or_else(|| path.clone()),
-                );
+                families.insert(split.map_or_else(|| path.clone(), |(prefix, _, _)| prefix));
             }
         }
         if families.len() > 1 {
@@ -765,24 +759,6 @@ fn require(
 fn is_weight(path: &str) -> bool {
     path.ends_with(".gguf") || path.ends_with(".safetensors") || path.ends_with(".bin")
 }
-fn split_gguf(path: &str) -> Option<(String, u32, u32)> {
-    let (part, total) = path.strip_suffix(".gguf")?.rsplit_once("-of-")?;
-    let (prefix, index) = part.rsplit_once('-')?;
-    if index.len() != 5
-        || total.len() != 5
-        || !index
-            .bytes()
-            .chain(total.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let (index, total) = (index.parse().ok()?, total.parse().ok()?);
-    if index == 0 || index > total {
-        return None;
-    }
-    Some((prefix.to_string(), index, total))
-}
 /// Pure byte-exact initial HF selection, shared by pinned online trees and
 /// verified offline snapshots. This selects paths; model/shard closure remains
 /// the resolver/executor's separate responsibility. Wildcards never cross '/'.
@@ -842,7 +818,11 @@ pub fn select_paths(
             let families: BTreeSet<_> = matches
                 .iter()
                 .map(|p| {
-                    split_gguf(p)
+                    // Only a valid split unifies wildcard matches. The resolver
+                    // strictly validates each selected name during closure.
+                    split_gguf_parts(p)
+                        .ok()
+                        .flatten()
                         .map(|(prefix, _, _)| prefix)
                         .unwrap_or_else(|| p.clone())
                 })

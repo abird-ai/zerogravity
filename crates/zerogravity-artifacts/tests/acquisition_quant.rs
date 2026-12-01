@@ -234,27 +234,36 @@ fn terminal_tag_start_dash_dot_and_unicode_prefix_match_only_tag_case() {
 }
 #[test]
 fn unrelated_directory_tag_or_split_text_never_changes_basename_quant_choice() {
+    let weight = "sets-of-models/model-Q4_K_M.gguf";
+    let config = "sets-of-models/config.json";
+    let tokenizer = "sets-of-models/tokenizer.json";
     for provider in [Provider::HuggingFace, Provider::GitHub] {
         let plan = resolve(
             provider,
             "Q4_K_M",
             &[
-                "model-Q4_K_M.gguf",
+                weight,
                 "archive-Q4_K_M-of-folder/other.gguf",
                 "archive-Q4_K_M-0001-of-00002/other.gguf",
-                "config.json",
-                "tokenizer.json",
+                config,
+                tokenizer,
             ],
         )
         .unwrap();
         assert_eq!(
-            plan.files()
-                .iter()
-                .filter(|f| f.role() == FileRole::Weights)
-                .map(|f| f.path())
-                .collect::<Vec<_>>(),
-            ["model-Q4_K_M.gguf"]
+            plan.files().iter().map(|f| f.path()).collect::<Vec<_>>(),
+            [config, weight, tokenizer]
         );
+        // A terminal tag can pass initial choice while its own basename
+        // still has a malformed split trailer. Closure must reject it.
+        assert!(matches!(
+            resolve(
+                provider,
+                "Q4_K_M",
+                &["sets-of-models/a-of-b-Q4_K_M.gguf", config, tokenizer]
+            ),
+            Err(Error::Malformed(_))
+        ));
         // The same malformed pattern in an actual matching basename refuses,
         // even when another complete family could otherwise be selected.
         assert!(
@@ -262,10 +271,10 @@ fn unrelated_directory_tag_or_split_text_never_changes_basename_quant_choice() {
                 provider,
                 "Q4_K_M",
                 &[
-                    "model-Q4_K_M.gguf",
-                    "archive/noise-Q4_K_M-0001-of-00002.gguf",
-                    "config.json",
-                    "tokenizer.json",
+                    weight,
+                    "sets-of-models/noise-Q4_K_M-0001-of-00002.gguf",
+                    config,
+                    tokenizer,
                 ]
             )
             .is_err()
@@ -275,18 +284,24 @@ fn unrelated_directory_tag_or_split_text_never_changes_basename_quant_choice() {
 #[test]
 fn complete_split_uses_one_pin_and_has_identical_original_explicit_plan() {
     let paths = [
-        "q/model-Q4_K_M-00001-of-00002.gguf",
-        "q/model-Q4_K_M-00002-of-00002.gguf",
-        "q/model-Q8_0.gguf",
-        "q/config.json",
-        "q/tokenizer.json",
+        "sets-of-models/model-Q4_K_M-00001-of-00002.gguf",
+        "sets-of-models/model-Q4_K_M-00002-of-00002.gguf",
+        "sets-of-models/model-Q8_0.gguf",
+        "sets-of-models/config.json",
+        "sets-of-models/tokenizer.json",
+        "other/model-Q4_K_M-00001-of-00002.gguf",
+        "other/model-Q4_K_M-00002-of-00002.gguf",
     ];
     let memory = admission(128 * 1024 * 1024);
     for provider in [Provider::HuggingFace, Provider::GitHub] {
+        // Identical split basenames in different directories are distinct families.
+        assert!(
+            matches!(resolve(provider, "Q4_K_M", &paths), Err(Error::Unsupported(reason)) if reason.contains("ambiguous GGUF quant families"))
+        );
         let script = Script::new(rows(provider, &paths));
         let result = quant::resolve(
             &script,
-            &request(provider, "Q4_K_M", Some("q")),
+            &request(provider, "Q4_K_M", Some("sets-of-models")),
             &PullLimits::default(),
             &memory,
             &AtomicBool::new(false),
@@ -599,7 +614,12 @@ fn ordinary_publication_retains_original_content_provenance_and_offline_binding(
     let fixture = Fixture::new();
     let store = fixture.open();
     let memory = admission(128 * 1024 * 1024);
-    let paths = ["a-Q4_K_M.gguf", "config.json", "tokenizer.json"];
+    // Also exercise the executor's final split-closure check and offline reuse.
+    let paths = [
+        "my-sets-of-models/a-Q4_K_M.gguf",
+        "my-sets-of-models/config.json",
+        "my-sets-of-models/tokenizer.json",
+    ];
     let mut r = rows(Provider::HuggingFace, &paths);
     let mut tree: serde_json::Value = serde_json::from_slice(&r[1].body).unwrap();
     for entry in tree.as_array_mut().unwrap() {

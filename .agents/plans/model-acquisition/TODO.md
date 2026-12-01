@@ -372,6 +372,13 @@ Git history; current source and this TODO supersede their archived checklists.
   pinned intent to revalidate. No live remote downloads.
 - [x] UX-9C optimized cached integration passed 1/0/0 (48.13s, five filtered); full isolated gate 2,489/0/109 (318 Rust suites), release Web/TUI/installer/scripts passed. UX-9C accepted.
 
+### fix(acquisition): parse GGUF splits by filename
+
+- [x] Parse the split trailer on the basename while retaining the full relative
+  family prefix. `sets-of-models/model-Q4_K_M.gguf` is a single file; malformed
+  split filenames still refuse. HF/GitHub scoped closure, distinct directory
+  families, publication and offline reuse passed the native quant fixture.
+
 ## Uncommitted
 
 - [x] Provider-first native discovery: named HF/GitHub/local instances in

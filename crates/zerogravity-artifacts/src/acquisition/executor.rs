@@ -576,10 +576,7 @@ fn acquired(file: &ResolvedFile, entry: &ManifestEntry) -> AcquiredFile {
 fn validate_split_closure(plan: &ResolvedPullPlan) -> Result<()> {
     let paths: BTreeSet<_> = plan.files().iter().map(ResolvedFile::path).collect();
     for file in plan.files() {
-        let Some(stem) = file.path().strip_suffix(".gguf") else {
-            continue;
-        };
-        let Some((prefix, count)) = stem.rsplit_once("-of-") else {
+        let Some((prefix, count)) = super::selection::gguf_split_tail(file.path()) else {
             continue;
         };
         let Some((base, ordinal)) = prefix.rsplit_once('-') else {
@@ -603,6 +600,7 @@ fn validate_split_closure(plan: &ResolvedPullPlan) -> Result<()> {
         if count == 0 || count > plan.limits().cache.max_files || ordinal == 0 || ordinal > count {
             return Err(Error::Limit("split GGUF bounds".into()));
         }
+        let base = super::selection::sibling(file.path(), base);
         for index in 1..=count {
             if !paths.contains(format!("{base}-{index:05}-of-{count:05}.gguf").as_str()) {
                 return Err(Error::Malformed("selected split GGUF is incomplete".into()));
