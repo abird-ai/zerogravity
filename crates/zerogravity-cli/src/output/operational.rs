@@ -63,7 +63,9 @@ impl Sink for ProcessSink {
         if let Err(error) = state.writer.flush() {
             let message = bounded_message(&error.to_string());
             state.failure = Some(message.clone());
-            eprintln!("WARNING: operational log final flush failed: {message}");
+            if self.mode != Mode::Interactive {
+                eprintln!("WARNING: operational log final flush failed: {message}");
+            }
             return Err(error);
         }
         Ok(())

@@ -187,6 +187,33 @@ mod tests {
     use crate::control_host::logs::CAPACITY;
     use zerogravity::control::{ControlEvent, ControlEventKind};
     #[test]
+    fn model_startup_report_is_searchable_in_the_existing_service_log() {
+        use zerogravity::smart_config::{SmartConfigMode, SmartConfigReport, SmartConfigSource};
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let client = service.client();
+        let mut report = SmartConfigReport::new("model-a", "cuda", SmartConfigMode::Enabled, None);
+        report.push(
+            "state_policy",
+            "contiguous",
+            SmartConfigSource::Auto,
+            "device fit",
+        );
+        report.emit(&client.operational());
+        let mut logs = Logs::new(Actions::new(&client));
+        logs.set_component(Some(Component::Models));
+        logs.query = "device fit".into();
+        let entries = logs.entries();
+        assert_eq!(entries.len(), 1);
+        assert!(
+            logs.detail(entries[0].sequence)
+                .unwrap()
+                .join("\n")
+                .contains("smart-config")
+        );
+        service.shutdown_blocking().unwrap();
+    }
+
+    #[test]
     fn logs_follow_filter_and_retain_only_bounded_operational_rows() {
         let mut logs = Logs::default();
         logs.actions.with_logs_mut(|ring| {

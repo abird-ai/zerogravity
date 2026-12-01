@@ -186,7 +186,8 @@ impl SmartConfigReport {
 
     /// One compact startup record. The normal model/resource admission remains
     /// authoritative if the observed environment changes after this decision.
-    pub fn emit(&self) {
+    pub fn emit(&self, log: &crate::operational::Log) {
+        use crate::operational::{Component, Entry, Level};
         let choices = self
             .choices
             .iter()
@@ -201,7 +202,7 @@ impl SmartConfigReport {
             })
             .collect::<Vec<_>>()
             .join("; ");
-        eprintln!(
+        let message = format!(
             "smart-config model={} backend={} mode={} observed_unix_ms={} {}",
             self.model,
             self.backend,
@@ -211,6 +212,9 @@ impl SmartConfigReport {
                 .unwrap_or_else(|| "none".into()),
             choices
         );
+        let mut entry = Entry::new(Level::Info, Component::Models, self.model.clone(), message);
+        entry.stage = Some("smart-config".into());
+        log.append(entry);
     }
 }
 
@@ -222,6 +226,87 @@ mod tests {
     struct Overrides {
         state: Option<u8>,
         batch: Option<u8>,
+    }
+
+    #[test]
+    fn startup_report_does_not_write_process_streams() {
+        // Bypass libtest's print capture: the child exercises the same
+        // emitter a foreground terminal session calls from its loader.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "smart_config::tests::startup_report_uses_only_its_runtime_history_and_sink",
+                "--nocapture",
+            ])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        assert!(!stdout.contains("device fit"), "{stdout}");
+        assert!(!stderr.contains("device fit"), "{stderr}");
+    }
+
+    #[test]
+    fn startup_report_uses_only_its_runtime_history_and_sink() {
+        use crate::operational::{Component, Level, Log, Record, Sink};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct Observer(Mutex<Vec<String>>);
+        impl Sink for Observer {
+            fn record(&self, record: &Record<'_>) -> std::io::Result<()> {
+                self.0.lock().unwrap().push(record.message.to_owned());
+                Ok(())
+            }
+        }
+        let observer = Arc::new(Observer::default());
+        let log = Log::with_sink(observer.clone());
+        let runtime = crate::Runtime::builder()
+            .operational(log.clone())
+            .build()
+            .unwrap();
+        let other = crate::Runtime::builder().build().unwrap();
+        let mut report =
+            SmartConfigReport::new("model-a", "cuda", SmartConfigMode::Enabled, Some(123));
+        report.push(
+            "state_policy",
+            "contiguous",
+            SmartConfigSource::Auto,
+            "device fit",
+        );
+        report.push(
+            "cohort_width",
+            "0",
+            SmartConfigSource::User,
+            "explicit selection",
+        );
+        report.emit(runtime.clone().operational());
+        let history = log.snapshot();
+        let row = history.entries().back().unwrap();
+        assert_eq!(history.entries().len(), 1);
+        assert_eq!(row.level, Level::Info);
+        assert_eq!(row.component, Component::Models);
+        assert_eq!(row.stage.as_deref(), Some("smart-config"));
+        assert_eq!(row.correlation, "model-a");
+        assert!(row.message.contains("backend=cuda"));
+        assert!(row.message.contains("device fit"));
+        assert!(row.message.contains("explicit selection"));
+        assert_eq!(&*observer.0.lock().unwrap(), &[row.message.clone()]);
+        assert!(other.operational().snapshot().entries().is_empty());
+        runtime
+            .control()
+            .emit(crate::control::ControlEventKind::ModelLoadFinished { success: true });
+        assert_eq!(log.snapshot().entries().len(), 2);
+        let service = crate::Service::builder()
+            .runtime_builder(crate::Runtime::builder().operational(log.clone()))
+            .build_blocking()
+            .unwrap();
+        assert_eq!(service.client().operational().revision(), log.revision());
+        report.emit(&service.client().operational());
+        assert_eq!(log.snapshot().entries().len(), 3);
+        service.shutdown_blocking().unwrap();
     }
 
     #[test]

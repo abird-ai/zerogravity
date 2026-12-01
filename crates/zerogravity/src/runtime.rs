@@ -12,20 +12,28 @@ use crate::{
 pub struct Runtime {
     pub(crate) engine: zerogravity_engine::Runtime,
     control: std::sync::Arc<std::sync::OnceLock<crate::control::ControlState>>,
+    operational: crate::operational::Log,
 }
 #[derive(Default)]
 pub struct RuntimeBuilder {
     engine: zerogravity_engine::RuntimeBuilder,
+    operational: crate::operational::Log,
 }
 impl RuntimeBuilder {
     pub fn limits(mut self, limits: zerogravity_engine::scheduler::SchedulerLimits) -> Self {
         self.engine = self.engine.limits(limits);
         self
     }
+    /// Explicit diagnostics for this runtime and all of its facade clones.
+    pub fn operational(mut self, log: crate::operational::Log) -> Self {
+        self.operational = log;
+        self
+    }
     pub fn build(self) -> Result<Runtime> {
         Ok(Runtime {
             engine: self.engine.build()?,
             control: Default::default(),
+            operational: self.operational,
         })
     }
 }
@@ -33,12 +41,18 @@ impl Runtime {
     /// Every facade clone observes the same control state. Initialization is
     /// cold: no listener, worker, source, cache or device is opened.
     pub fn control(&self) -> crate::control::ControlPlane<'_> {
-        crate::control::ControlPlane::new(self, self.control.get_or_init(Default::default))
+        crate::control::ControlPlane::new(
+            self,
+            self.control.get_or_init(|| {
+                let state = crate::control::ControlState::default();
+                state.set_operational(self.operational.clone());
+                state
+            }),
+        )
     }
-    pub(crate) fn set_operational(&self, operational: crate::operational::Log) {
-        self.control
-            .get_or_init(Default::default)
-            .set_operational(operational);
+    /// Bounded local history and explicitly configured diagnostic sinks.
+    pub fn operational(&self) -> &crate::operational::Log {
+        &self.operational
     }
     pub fn builder() -> RuntimeBuilder {
         RuntimeBuilder::default()
@@ -141,7 +155,14 @@ impl Runtime {
         policy: crate::pipelines::LanguageLoadPolicy,
         cache_root: Option<&std::path::Path>,
     ) -> std::result::Result<crate::pipelines::PreparedLanguagePipeline, text::ServiceError> {
-        crate::pipelines::load_language(&self.engine, config, name, policy, cache_root)
+        crate::pipelines::load_language(
+            &self.engine,
+            config,
+            name,
+            policy,
+            cache_root,
+            self.operational(),
+        )
     }
 
     /// Execute through the original scheduler, with a finite per-stage limit.

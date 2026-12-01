@@ -203,6 +203,7 @@ fn resolve_cuda_smart_config(
     mut profile: QwenServingProfile,
     plan: std::sync::Arc<crate::accelerator::program::ForwardPlan>,
     backend: SourceBackend,
+    operational: &crate::operational::Log,
 ) -> Result<(SourceBackend, QwenServingProfile), ServiceError> {
     use crate::{
         gpu::{CudaForwardWeightStorage, ResidentModel},
@@ -254,7 +255,7 @@ fn resolve_cuda_smart_config(
             native.source,
             native.reason,
         );
-        report.emit();
+        report.emit(operational);
         return Ok((
             SourceBackend::Cuda {
                 provider_bytes,
@@ -422,7 +423,7 @@ fn resolve_cuda_smart_config(
         native.source,
         native.reason,
     );
-    report.emit();
+    report.emit(operational);
 
     Ok((
         SourceBackend::Cuda {
@@ -448,6 +449,7 @@ pub(crate) fn load_router(
     snapshot: String,
     profile: QwenServingProfile,
     backend: SourceBackend,
+    _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
@@ -480,8 +482,13 @@ pub(crate) fn load_router(
         backend.contract(),
     )?;
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-    let (backend, profile) =
-        resolve_cuda_smart_config(&aliases[0], profile, source.plan.plan().clone(), backend)?;
+    let (backend, profile) = resolve_cuda_smart_config(
+        &aliases[0],
+        profile,
+        source.plan.plan().clone(),
+        backend,
+        _operational,
+    )?;
     #[cfg(not(all(feature = "model-qwen35", feature = "cuda")))]
     let profile = profile;
     // The same source-owned preparation boundary as borrowed GGUF models.
@@ -2384,6 +2391,7 @@ mod cuda_paged_tests {
                     },
                 ),
             },
+            &crate::operational::Log::default(),
         )
         .unwrap();
         let prompt = " a".repeat(65);
@@ -2514,6 +2522,7 @@ mod cuda_paged_tests {
                     },
                 ),
             },
+            &crate::operational::Log::default(),
         )
         .unwrap();
         let tokenizer = router.model("source").unwrap().prepared().tokenizer();

@@ -515,8 +515,10 @@ segments. New sessions prune recognized older closed sessions beyond
 for live readers and synchronized at rotation and joined shutdown.
 Records include UTC timestamps, process-local sequence, elapsed time,
 component, action/source correlation, real progress and typed failure
-details where available. The 128-entry UI ring is a bounded recent view,
-not a history browser. Inspect older retained JSONL segments directly.
+details where available. Model startup decisions (such as CUDA smart-config)
+are INFO records in the Models component, with their selection rationale.
+For embedded TUI sessions, find them in Logs rather than the model workspace.
+The 128-entry UI ring is a bounded recent view, not a history browser. Inspect older retained JSONL segments directly.
 A transient event-stream gap is reported rather than concealed. No log
 can reconstruct errors from older sessions that never persisted them.
 

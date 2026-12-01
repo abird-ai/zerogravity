@@ -553,8 +553,7 @@ fn run<A: Executor>(
             if closing {
                 if let Err(error) = models.retire_all() {
                     stats.failed.fetch_add(1, Ordering::Relaxed);
-                    stats.retirement_failed.store(true, Ordering::Release);
-                    eprintln!("source retirement failed: {error}");
+                    stats.retirement_error.get_or_init(|| error.to_string());
                 }
                 return;
             }

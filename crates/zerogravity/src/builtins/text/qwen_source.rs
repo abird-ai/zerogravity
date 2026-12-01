@@ -294,6 +294,7 @@ mod tests {
                         },
                     ),
                 },
+                &crate::operational::Log::default(),
             )
         };
         for (profile, page_tokens, max_append_tokens) in [

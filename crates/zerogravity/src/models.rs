@@ -446,7 +446,11 @@ impl<'a> ModelCatalog<'a> {
         }
         if status.phase == crate::diagnostics::RuntimePhase::Empty {
             return self.runtime.engine.configure_text(|| {
-                crate::builtins::load_text(request, self.runtime.engine.limits())
+                crate::builtins::load_text(
+                    request,
+                    self.runtime.engine.limits(),
+                    self.runtime.operational(),
+                )
             });
         }
         match request {
@@ -560,6 +564,7 @@ impl<'a> ModelCatalog<'a> {
                 policy,
                 cache_root,
                 self.runtime.engine.limits(),
+                self.runtime.operational(),
             )
         })
     }

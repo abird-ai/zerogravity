@@ -1815,8 +1815,11 @@ impl Router {
         }
         if failed {
             Err(std::io::Error::other("CPU serving worker panicked"))
-        } else if self.stats.retirement_failed.load(Ordering::Acquire)
-            || self.models.retirement_pending()
+        } else if let Some(error) = self.stats.retirement_error.get() {
+            Err(std::io::Error::other(format!(
+                "source retirement failed: {error}"
+            )))
+        } else if self.models.retirement_pending()
             || (matches!(self.config.policy, WorkPolicy::Waves(_))
                 && self.stats.failed.load(Ordering::Acquire) != before)
         {

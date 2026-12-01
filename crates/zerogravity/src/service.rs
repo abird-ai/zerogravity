@@ -69,7 +69,7 @@ pub struct ServiceBuilder {
     authoring: crate::authoring::AuthoringLimits,
     recipes: Option<(PathBuf, crate::authoring::RecipeStoreLimits)>,
     max_collected_runs: usize,
-    operational: crate::operational::Log,
+    operational: Option<crate::operational::Log>,
 }
 impl Default for ServiceBuilder {
     fn default() -> Self {
@@ -83,7 +83,7 @@ impl Default for ServiceBuilder {
             authoring: crate::authoring::AuthoringLimits::default(),
             recipes: None,
             max_collected_runs: 256,
-            operational: crate::operational::Log::default(),
+            operational: None,
         }
     }
 }
@@ -93,7 +93,7 @@ impl ServiceBuilder {
         self
     }
     pub fn operational(mut self, log: crate::operational::Log) -> Self {
-        self.operational = log;
+        self.operational = Some(log);
         self
     }
     pub fn operation_retention(mut self, retention: OperationRetention) -> Self {
@@ -126,8 +126,12 @@ impl ServiceBuilder {
             .recipes
             .map(|(path, limits)| crate::authoring::RecipeStore::open(path, limits))
             .transpose()?;
-        let runtime = self.runtime.build()?;
-        runtime.set_operational(self.operational.clone());
+        let builder = match self.operational {
+            Some(log) => self.runtime.operational(log),
+            None => self.runtime,
+        };
+        let runtime = builder.build()?;
+        let operational = runtime.operational().clone();
         let (sender, receiver) = mpsc::channel();
         let id = new_service_id()?;
         let authoring = crate::authoring::Registry::new(id, self.authoring)?;
@@ -147,7 +151,7 @@ impl ServiceBuilder {
             authoring,
             tasks: tasks::PreparedTasks::new(self.authoring),
             recipes,
-            operational: self.operational,
+            operational,
         });
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()

@@ -1,9 +1,12 @@
 //! Scheduler observations; never source, completion or publication authority.
 use crate::model_instance::execution::Completion;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, AtomicUsize, Ordering},
+};
 #[derive(Default)]
 pub struct WorkStats {
-    pub(crate) retirement_failed: AtomicBool,
+    pub(crate) retirement_error: OnceLock<String>,
     pub(crate) attempted: AtomicU64,
     pub(crate) completed: AtomicU64,
     pub(crate) gpu_forwards: AtomicU64,

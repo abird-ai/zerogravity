@@ -41,9 +41,16 @@ pub(crate) fn load_language(
     name: &str,
     policy: LanguageLoadPolicy,
     cache_root: Option<&std::path::Path>,
+    operational: &crate::operational::Log,
 ) -> std::result::Result<PreparedLanguagePipeline, crate::runtime::text::ServiceError> {
     runtime.configure_language_pipeline(config, name, |models| {
-        crate::builtins::load_declared_text(models, policy, cache_root, runtime.limits())
+        crate::builtins::load_declared_text(
+            models,
+            policy,
+            cache_root,
+            runtime.limits(),
+            operational,
+        )
     })
 }
 

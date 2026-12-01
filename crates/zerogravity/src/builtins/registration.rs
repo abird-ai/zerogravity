@@ -8,6 +8,7 @@ use zerogravity_engine::{
 pub(crate) fn load_text(
     request: ModelLoadRequest,
     limits: SchedulerLimits,
+    _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     match request {
         #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
@@ -32,6 +33,7 @@ pub(crate) fn load_text(
             device_bytes,
             crate::models::SmartConfig::default(),
             limits,
+            _operational,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
         ModelLoadRequest::QwenCudaWithStatePolicy {
@@ -54,6 +56,7 @@ pub(crate) fn load_text(
                 cohort_width: None,
             }),
             limits,
+            _operational,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
         ModelLoadRequest::QwenCudaWithSmartConfig {
@@ -73,6 +76,7 @@ pub(crate) fn load_text(
             device_bytes,
             smart_config,
             limits,
+            _operational,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         ModelLoadRequest::QwenHipNative {
@@ -91,6 +95,7 @@ pub(crate) fn load_text(
                 crate::accelerator::program::NumericalContract::HipRocBlasBf16MixedV2,
             ),
             limits,
+            _operational,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         ModelLoadRequest::QwenHipWithBudget {
@@ -109,6 +114,7 @@ pub(crate) fn load_text(
                 crate::accelerator::program::NumericalContract::TorchCpuAvx2Bf16MixedV1,
             ),
             limits,
+            _operational,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         ModelLoadRequest::QwenHip {
@@ -126,6 +132,7 @@ pub(crate) fn load_text(
                 crate::accelerator::program::NumericalContract::TorchCpuAvx2Bf16MixedV1,
             ),
             limits,
+            _operational,
         ),
         #[cfg(feature = "serve")]
         ModelLoadRequest::ServingText { declared, profile } => {
@@ -192,6 +199,7 @@ fn load_qwen_cuda(
     device_bytes: u64,
     smart_config: crate::models::SmartConfig<crate::models::QwenCudaSmartOverrides>,
     limits: SchedulerLimits,
+    _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     load_qwen_source(
         aliases,
@@ -204,6 +212,7 @@ fn load_qwen_cuda(
             smart_config,
         },
         limits,
+        _operational,
     )
 }
 
@@ -221,6 +230,7 @@ fn load_qwen_source(
     profile: crate::models::QwenServingProfile,
     backend: super::text::qwen_source::SourceBackend,
     limits: SchedulerLimits,
+    _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     profile.validate_base()?;
     #[cfg(feature = "hip")]
@@ -228,7 +238,7 @@ fn load_qwen_source(
         profile.validate_cohort_width(profile.cohort_width)?;
     }
     validate_limits(1, profile.active, profile.max_pending, limits)?;
-    super::text::qwen_source::load_router(aliases, cache, snapshot, profile, backend)
+    super::text::qwen_source::load_router(aliases, cache, snapshot, profile, backend, _operational)
 }
 
 fn validate_limits(
@@ -282,7 +292,7 @@ mod tests {
     }
 
     fn expect_pre_source_error(request: ModelLoadRequest) -> ServiceError {
-        match load_text(request, limits()) {
+        match load_text(request, limits(), &crate::operational::Log::default()) {
             Ok(_) => panic!("invalid digest reached source IO"),
             Err(error) => error,
         }
@@ -405,9 +415,13 @@ fn unapproved_snapshot_refuses_before_cache_or_physical_preparation() {
         },
     ];
     for request in requests {
-        let error = load_text(request, SchedulerLimits::default())
-            .err()
-            .unwrap();
+        let error = load_text(
+            request,
+            SchedulerLimits::default(),
+            &crate::operational::Log::default(),
+        )
+        .err()
+        .unwrap();
         assert_eq!((error.status, error.code), (400, "unsupported"));
         assert!(error.message.contains("exact approved snapshot"));
     }
@@ -420,6 +434,7 @@ pub(crate) fn load_declared_text(
     policy: crate::models::TextLoadPolicy,
     cache_root: Option<&std::path::Path>,
     limits: SchedulerLimits,
+    _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
     use crate::models::TextLoadPolicy;
     zerogravity_engine::router::validate_aliases(models.iter().map(|m| m.id.as_str()))?;
@@ -477,6 +492,7 @@ pub(crate) fn load_declared_text(
             load_text(
                 ModelLoadRequest::qwen_hip_native(aliases, cache, snapshot, profile, budget),
                 limits,
+                _operational,
             )
         }
         #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]
@@ -492,6 +508,7 @@ pub(crate) fn load_declared_text(
             load_text(
                 ModelLoadRequest::qwen_cuda(aliases, cache, snapshot, profile),
                 limits,
+                _operational,
             )
         }
     }
