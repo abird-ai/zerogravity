@@ -94,8 +94,15 @@ Ordinary inventory/status updates do not discard the editor.
 
 Relevant cache/model/source/settings owner changes and observation gaps refresh
 the cold shelf; token activity does not scan it or clear a pending browse.
-Full profiles, partial inventories, listener/acquisition controls and device
-placement remain unavailable. The host remains the policy authority.
+The host remains the policy authority for its profiles, partials, listeners and
+acquisitions. Device placement is not granted by inventory access.
+
+In **Models → Acquire on host**, choose exact files, an approved catalog target,
+or **GGUF filename tag** if advertised by the host. Supply the tag explicitly
+(e.g. `Q4_K_M`); an optional subfolder narrows the match. Online preview shows
+the pinned revision and selected files, including companions when reported.
+Review and confirm before transferring anything. Editing the tag invalidates
+the old preview and confirmation; no action loads or runs the model.
 
 Closing the browser leaves its process-owned action running. Closing the Web
 process releases observers and its foreground run receipt; accepted management

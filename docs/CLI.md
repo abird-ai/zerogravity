@@ -328,10 +328,16 @@ the status for the host’s outcome: a pause request is not an acknowledged paus
 Detaching leaves the original transfer alone. Refresh never repeats a command.
 
 To acquire files **on the host**, press **d** in Downloads, or on an eligible
-catalog target or pinned file in Discover. Edit the YAML selection; it accepts
-no local paths or cache settings. **Ctrl-O** previews offline. **Ctrl-P**
-explicitly requests online metadata; neither preview downloads payloads. Press
-**Ctrl-S** to review an exact catalog target or file selection pinned to a full
+catalog target or pinned file in Discover. The YAML draft accepts no local paths
+or cache settings. On a host with GGUF selection, **F2** switches between exact
+files and a **GGUF filename tag**. It keeps the repository, revision and subfolder
+but clears the selector. Enter a tag such as `Q4_K_M`; the host selects one
+matching file or complete split family, not a guessed alternative. Narrow the
+subfolder if several families match. A filename tag is not a compatibility check.
+
+**Ctrl-O** previews offline. **Ctrl-P** explicitly requests online metadata and
+shows the resolved files when host policy permits. Neither downloads payloads.
+**Ctrl-S** reviews an exact catalog target or a repository selection at a full
 40-hex commit. A matching online preview can supply the pin; editing the draft
 discards it. Only lowercase **y** at confirmation starts the pull. The host
 grants preview, online metadata and pull separately. In Downloads, **D** shows

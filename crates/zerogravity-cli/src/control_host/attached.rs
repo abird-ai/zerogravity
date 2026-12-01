@@ -15,9 +15,10 @@ use zerogravity::{
     client::{
         ControlClient, ControlError, ModelReference, OperationId,
         adapter::{
-            Command, CommandResult, ControlRunEvent, DownloadRef, DownloadView, ManagementCommand,
-            ManagementOutcome, ProfilePage, Query, QueryResult, RunRequest, RunTarget,
-            SettingsChange, SourceBrowseRequest, SourceEntry, SourceKind, TaskOperationState,
+            AcquisitionRequest, Command, CommandResult, ControlRunEvent, DownloadRef, DownloadView,
+            ManagementCommand, ManagementOutcome, ProfilePage, Query, QueryResult, RunRequest,
+            RunTarget, SettingsChange, SourceBrowseRequest, SourceEntry, SourceKind,
+            TaskOperationState,
         },
     },
     runtime::text::ServiceError,
@@ -49,24 +50,14 @@ fn acquisition_matches(
     offline: bool,
 ) -> bool {
     use zerogravity::client::adapter::{
-        AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, MAX_ACQUISITION_FILES,
-        MAX_MANAGEMENT_TEXT_BYTES,
+        AcquisitionPreview, AcquisitionProvider, MAX_ACQUISITION_FILES,
     };
     let hex = |value: &str, digits: usize| {
         value.len() == digits && value.bytes().all(|byte| byte.is_ascii_hexdigit())
     };
-    let path = |value: &str| {
-        !value.is_empty()
-            && value.len() <= MAX_MANAGEMENT_TEXT_BYTES
-            && !value.chars().any(char::is_control)
-            && !value.contains(['\\', ':'])
-            && value
-                .split('/')
-                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
-    };
     match (request, outcome) {
         (
-            AcquisitionRequest::Files { .. },
+            AcquisitionRequest::Files { .. } | AcquisitionRequest::Quant { .. },
             ManagementOutcome::PullPreview(AcquisitionPreview::UnresolvedOffline),
         ) => offline,
         (
@@ -77,6 +68,9 @@ fn acquisition_matches(
         ) => hex(revision, 40) && hex(snapshot, 64),
         (
             AcquisitionRequest::Files {
+                revision: selected, ..
+            }
+            | AcquisitionRequest::Quant {
                 revision: selected, ..
             },
             ManagementOutcome::PullPreview(AcquisitionPreview::Resolved {
@@ -93,7 +87,10 @@ fn acquisition_matches(
                 && (1..=MAX_ACQUISITION_FILES).contains(file_count)
                 && total_bytes.is_none_or(|bytes| bytes <= *maximum_bytes)
                 && files.as_ref().is_none_or(|files| {
-                    files.len() == *file_count && files.iter().all(|file| path(file))
+                    files.len() == *file_count
+                        && files.iter().all(|file| {
+                            zerogravity::artifacts::validate_relative_path(file).is_ok()
+                        })
                 })
         }
         (request, ManagementOutcome::Acquired(view)) => {
@@ -103,6 +100,12 @@ fn acquisition_matches(
                 && (1..=MAX_ACQUISITION_FILES).contains(&view.files)
                 && match request {
                     AcquisitionRequest::Files {
+                        provider,
+                        repository,
+                        revision,
+                        ..
+                    }
+                    | AcquisitionRequest::Quant {
                         provider,
                         repository,
                         revision,
@@ -310,6 +313,23 @@ impl Attached {
                 .remote_capabilities()
                 .is_some_and(|caps| caps.management_commands.iter().any(|kind| kind == command))
     }
+    pub fn acquisition_quant_available(&self) -> bool {
+        self.client.grants().observe
+            && self
+                .client
+                .remote_capabilities()
+                .is_some_and(|caps| caps.acquisition_quant)
+    }
+    pub fn acquisition_request_available(
+        &self,
+        request: &AcquisitionRequest,
+        pull: bool,
+        online: bool,
+    ) -> bool {
+        self.acquisition_available(pull, online)
+            && (!matches!(request, AcquisitionRequest::Quant { .. })
+                || self.acquisition_quant_available())
+    }
     async fn acquisition(
         &self,
         request: Request,
@@ -317,14 +337,14 @@ impl Attached {
     ) -> ActionResult<Completed> {
         let (command, pull) = match request {
             Request::PreviewAcquisition { request, offline }
-                if self.acquisition_available(false, !offline) =>
+                if self.acquisition_request_available(&request, false, !offline) =>
             {
                 (ManagementCommand::PreviewPull { request, offline }, false)
             }
             Request::Acquire {
                 request,
                 consent: true,
-            } if self.acquisition_available(true, false) => (
+            } if self.acquisition_request_available(&request, true, false) => (
                 ManagementCommand::Pull {
                     request,
                     consent: true,

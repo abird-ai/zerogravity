@@ -45,6 +45,15 @@ pub enum AcquisitionProvider {
     HuggingFace,
     Github,
 }
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+impl From<AcquisitionProvider> for acquisition::Provider {
+    fn from(provider: AcquisitionProvider) -> Self {
+        match provider {
+            AcquisitionProvider::HuggingFace => Self::HuggingFace,
+            AcquisitionProvider::Github => Self::GitHub,
+        }
+    }
+}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -57,6 +66,14 @@ pub enum AcquisitionRequest {
         repository: String,
         revision: String,
         paths: Vec<String>,
+        subfolder: Option<String>,
+    },
+    /// Explicit GGUF filename tag, not a claim about tensor contents or loadability.
+    Quant {
+        provider: AcquisitionProvider,
+        repository: String,
+        revision: String,
+        tag: String,
         subfolder: Option<String>,
     },
 }
@@ -97,6 +114,25 @@ impl AdapterClient {
         self.acquisition = Some(context);
         self
     }
+    fn check_acquisition_source(
+        &self,
+        repository: &str,
+        revision: &str,
+        subfolder: Option<&str>,
+        pinned: bool,
+    ) -> Result<()> {
+        self.management_text(repository, false)?;
+        self.management_text(revision, false)?;
+        if pinned && (revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(
+                self.invalid_management("pull requires an immutable 40-digit commit revision")
+            );
+        }
+        if let Some(folder) = subfolder {
+            self.management_text(folder, false)?;
+        }
+        Ok(())
+    }
     fn acquisition_request(
         &self,
         request: AcquisitionRequest,
@@ -133,15 +169,12 @@ impl AdapterClient {
                 paths,
                 subfolder,
             } => {
-                self.management_text(&repository, false)?;
-                self.management_text(&revision, false)?;
-                if pinned
-                    && (revision.len() != 40 || !revision.bytes().all(|b| b.is_ascii_hexdigit()))
-                {
-                    return Err(self.invalid_management(
-                        "pull requires an immutable 40-digit commit revision",
-                    ));
-                }
+                self.check_acquisition_source(
+                    &repository,
+                    &revision,
+                    subfolder.as_deref(),
+                    pinned,
+                )?;
                 if paths.is_empty() || paths.len() > MAX_ACQUISITION_FILES {
                     return Err(self
                         .invalid_management("acquisition file selection exceeds its count limit"));
@@ -149,18 +182,35 @@ impl AdapterClient {
                 for path in &paths {
                     self.management_text(path, false)?;
                 }
-                if let Some(folder) = &subfolder {
-                    self.management_text(folder, false)?;
-                }
                 PullRequest::from(acquisition::PullRequest {
-                    provider: match provider {
-                        AcquisitionProvider::HuggingFace => acquisition::Provider::HuggingFace,
-                        AcquisitionProvider::Github => acquisition::Provider::GitHub,
-                    },
+                    provider: provider.into(),
                     repository,
                     revision,
                     selection: acquisition::Selection::Files { paths, subfolder },
                 })
+            }
+            AcquisitionRequest::Quant {
+                provider,
+                repository,
+                revision,
+                tag,
+                subfolder,
+            } => {
+                self.check_acquisition_source(
+                    &repository,
+                    &revision,
+                    subfolder.as_deref(),
+                    pinned,
+                )?;
+                let quant = acquisition::CandidateRequest::new(
+                    provider.into(),
+                    &repository,
+                    &revision,
+                    subfolder.as_deref(),
+                )
+                .and_then(|source| acquisition::GgufQuantRequest::new(source, &tag))
+                .map_err(|error| self.error(error.into(), None))?;
+                PullRequest::new(crate::loading::pull::Selection::Quant(quant))
             }
         };
         let mut limits = context.limits;
@@ -285,6 +335,26 @@ mod tests {
     }
 
     #[test]
+    fn portable_quant_tag_checks_filename_syntax_only() {
+        for tag in ["q4_K_M", "Future_9", &"A".repeat(32)] {
+            assert!(valid_quant_tag(tag));
+        }
+        for tag in [
+            "",
+            "9Q",
+            "_Q",
+            " Q4",
+            "Q*",
+            "Q-4",
+            "Q/4",
+            "Ｑ4",
+            &"A".repeat(33),
+        ] {
+            assert!(!valid_quant_tag(tag));
+        }
+    }
+
+    #[test]
     fn acquisition_commands_require_independent_grants_before_admission() {
         let service = crate::Service::embedded_blocking().unwrap();
         let client = service.client();
@@ -338,6 +408,17 @@ mod tests {
         let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap() else {
             panic!("capabilities")
         };
+        assert!(!caps.acquisition_quant);
+        #[cfg(all(feature = "native", target_os = "linux"))]
+        {
+            let mut legacy = crate::wire::encode(&caps).unwrap();
+            legacy.as_object_mut().unwrap().remove("acquisition_quant");
+            assert!(
+                !crate::wire::decode_response::<Capabilities>(legacy)
+                    .unwrap()
+                    .acquisition_quant
+            );
+        }
         assert!(
             !caps
                 .management_commands
@@ -359,8 +440,23 @@ mod tests {
             else {
                 panic!("capabilities")
             };
+            assert!(caps.acquisition_quant);
             for command in ["preview_pull", "pull", "load_acquired"] {
                 assert!(caps.management_commands.iter().any(|kind| kind == command));
+            }
+            for (preview_acquisition, acquire) in [(false, false), (true, false), (false, true)] {
+                let adapter = client
+                    .restricted(Grants {
+                        preview_acquisition,
+                        acquire,
+                        ..Grants::default()
+                    })
+                    .with_acquisition(AcquisitionContext::new(CacheOptions::new(None, 1024)));
+                let QueryResult::Capabilities(caps) = adapter.query(Query::Capabilities).unwrap()
+                else {
+                    panic!("capabilities")
+                };
+                assert_eq!(caps.acquisition_quant, preview_acquisition || acquire);
             }
         }
         assert!(
@@ -384,7 +480,14 @@ mod tests {
             paths: vec!["LICENSE".into()],
             subfolder: Some("assets".into()),
         };
-        for request in [catalog(), files] {
+        let quant = AcquisitionRequest::Quant {
+            provider: AcquisitionProvider::Github,
+            repository: "owner/repository".into(),
+            revision: "b".repeat(40),
+            tag: "q4_K_M".into(),
+            subfolder: None,
+        };
+        for request in [catalog(), files, quant] {
             for command in [
                 ManagementCommand::PreviewPull {
                     request: request.clone(),

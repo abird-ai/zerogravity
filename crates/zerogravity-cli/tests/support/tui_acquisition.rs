@@ -8,6 +8,9 @@ use zerogravity::{
     service::{OperationKind, OperationSnapshot, OperationState, RetainedValue},
 };
 
+#[path = "tui_quant.rs"]
+mod quant;
+
 const REPOSITORY: &str = "fixture/tui-acquisition";
 const PREVIEW: &str = "fixture/preview-only";
 

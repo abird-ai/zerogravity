@@ -1436,6 +1436,9 @@ pub(crate) mod acquisition_grammar {
         request: AcquisitionRequest,
         pinned: bool,
     ) -> zerogravity::Result<AcquisitionRequest> {
+        let source = |repo: &str, rev: &str, folder: Option<&str>| {
+            repository(repo) && revision(rev, pinned) && folder.is_none_or(path)
+        };
         let valid = match &request {
             AcquisitionRequest::Catalog { target } => catalog_target(target),
             AcquisitionRequest::Files {
@@ -1445,12 +1448,24 @@ pub(crate) mod acquisition_grammar {
                 subfolder,
                 ..
             } => {
-                repository(selected_repository)
-                    && revision(selected_revision, pinned)
+                source(selected_repository, selected_revision, subfolder.as_deref())
                     && !paths.is_empty()
                     && paths.len() <= MAX_ACQUISITION_FILES
                     && paths.iter().all(|value| path(value))
-                    && subfolder.as_deref().is_none_or(path)
+            }
+            AcquisitionRequest::Quant {
+                repository,
+                revision,
+                tag,
+                subfolder,
+                ..
+            } => {
+                if !zerogravity::client::adapter::valid_quant_tag(tag) {
+                    return Err(zerogravity::Error::InvalidInput(
+                        "GGUF filename tag must start with a letter and use at most 32 ASCII letters, digits or underscores".into(),
+                    ));
+                }
+                source(repository, revision, subfolder.as_deref())
             }
         };
         if !valid {

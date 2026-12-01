@@ -228,6 +228,118 @@ async fn typed_control_preserves_native_values_outcomes_and_pinned_grants_across
     bounded(service.shutdown()).await.unwrap();
 }
 
+#[tokio::test]
+async fn attached_legacy_quant_is_refused_before_dispatch_but_files_still_reach_host() {
+    use zerogravity::client::adapter::{AcquisitionProvider, AcquisitionRequest};
+    let service = Service::embedded().await.unwrap();
+    let fixture = Fixture::new();
+    let endpoint = fixture.endpoint();
+    let adapter = service.client().restricted(Grants {
+        observe: true,
+        preview_acquisition: true,
+        acquire: true,
+        ..Default::default()
+    });
+    #[cfg(feature = "acquisition")]
+    let adapter = adapter.with_acquisition(zerogravity::client::adapter::AcquisitionContext::new(
+        zerogravity::cache::CacheOptions::new(Some(fixture.root.join("cache")), 64 * 1024 * 1024),
+    ));
+    let host = start(Server::from_adapter(adapter.clone()), &endpoint).await;
+    let mut discovery = native_support::info(&endpoint).await;
+    bounded(host.shutdown()).await.unwrap();
+    discovery["capabilities"]
+        .as_object_mut()
+        .unwrap()
+        .remove("acquisition_quant");
+    discovery["capabilities"]["management_commands"] = json!(["preview_pull", "pull"]);
+    let peer = native_support::discovery_peer(&endpoint, discovery);
+    let attached = bounded(ControlClient::connect(&endpoint)).await.unwrap();
+    let listener = bounded(peer).await.unwrap();
+    assert!(!attached.remote_capabilities().unwrap().acquisition_quant);
+    let quant = AcquisitionRequest::Quant {
+        provider: AcquisitionProvider::Github,
+        repository: "owner/repo".into(),
+        revision: "a".repeat(40),
+        tag: "Q4_K_M".into(),
+        subfolder: None,
+    };
+    let preview = |request, offline| Command::Management {
+        command: ManagementCommand::PreviewPull { request, offline },
+    };
+    let pull = |consent| Command::Management {
+        command: ManagementCommand::Pull {
+            request: quant.clone(),
+            consent,
+        },
+    };
+    let refusals = async {
+        for (command, code) in [
+            (preview(quant.clone(), false), "permission_denied"),
+            (
+                preview(quant.clone(), true),
+                "acquisition_quant_unsupported",
+            ),
+            (pull(false), "invalid_management_request"),
+            (pull(true), "acquisition_quant_unsupported"),
+        ] {
+            assert!(
+                matches!(attached.command(command).await, Err(ControlError::Native(error)) if error.code.as_ref() == code && error.operation.is_none())
+            );
+        }
+        #[cfg(feature = "mcp")]
+        {
+            let (remote, bridge) =
+                connect_mcp(zerogravity::mcp::Server::from_control(attached.clone())).await;
+            let arguments = serde_json::to_value(pull(true)).unwrap();
+            let result = bounded(
+                remote.call_tool(
+                    rmcp::model::CallToolRequestParams::new("command")
+                        .with_arguments(arguments.as_object().unwrap().clone()),
+                ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.is_error, Some(true));
+            assert_eq!(
+                result.structured_content.unwrap()["error"]["code"],
+                "acquisition_quant_unsupported"
+            );
+            bounded(remote.cancel()).await.unwrap();
+            bounded(bridge.waiting()).await.unwrap();
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("unexpected native exchange for unsupported quant"),
+        () = bounded(refusals) => {}
+    }
+    drop(listener);
+    std::fs::remove_file(endpoint.path()).unwrap();
+    // Same authenticated Service and grants; the connected client still has the legacy snapshot.
+    let host = start(Server::from_adapter(adapter), &endpoint).await;
+    let files = AcquisitionRequest::Files {
+        provider: AcquisitionProvider::Github,
+        repository: "owner/repo".into(),
+        revision: "main".into(),
+        paths: vec!["LICENSE".into()],
+        subfolder: None,
+    };
+    let result = bounded(attached.command(preview(files, true))).await;
+    #[cfg(feature = "acquisition")]
+    assert!(matches!(
+        terminal(&attached, accepted(result.unwrap())).await.state,
+        TaskOperationState::ManagementSucceeded(ManagementOutcome::PullPreview(
+            zerogravity::client::adapter::AcquisitionPreview::UnresolvedOffline
+        ))
+    ));
+    #[cfg(not(feature = "acquisition"))]
+    assert!(
+        matches!(result, Err(ControlError::Native(error)) if error.code.as_ref() == "acquisition_not_compiled")
+    );
+    bounded(host.shutdown()).await.unwrap();
+    bounded(service.shutdown()).await.unwrap();
+}
+
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn attached_stdio_tools_resources_subscriptions_and_accepted_work_keep_original_owner() {

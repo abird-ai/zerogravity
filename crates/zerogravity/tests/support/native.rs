@@ -244,12 +244,13 @@ pub async fn request_capacity(endpoint: &Endpoint, service_id: u64, grants: Gran
     .await;
 }
 
-pub async fn incompatible_version(fixture: &Fixture, mut discovery: Value) {
-    let endpoint = Endpoint::new(fixture.root.join("future.sock")).unwrap();
+pub fn discovery_peer(
+    endpoint: &Endpoint,
+    discovery: Value,
+) -> tokio::task::JoinHandle<tokio::net::UnixListener> {
     let listener = tokio::net::UnixListener::bind(endpoint.path()).unwrap();
     std::fs::set_permissions(endpoint.path(), std::fs::Permissions::from_mode(0o600)).unwrap();
-    discovery["version"] = 2.into();
-    let serving = tokio::spawn(async move {
+    tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut head = Vec::new();
         while !head.ends_with(b"\r\n\r\n") {
@@ -263,9 +264,16 @@ pub async fn incompatible_version(fixture: &Fixture, mut discovery: Value) {
             body.len()
         ).as_bytes()).await.unwrap();
         stream.write_all(&body).await.unwrap();
-    });
+        listener
+    })
+}
+
+pub async fn incompatible_version(fixture: &Fixture, mut discovery: Value) {
+    let endpoint = Endpoint::new(fixture.root.join("future.sock")).unwrap();
+    discovery["version"] = 2.into();
+    let serving = discovery_peer(&endpoint, discovery);
     assert!(bounded(Connection::connect(&endpoint)).await.is_err());
-    bounded(serving).await.unwrap();
+    drop(bounded(serving).await.unwrap());
 }
 
 pub async fn lose_receipt(endpoint: &Endpoint, body: Value) {

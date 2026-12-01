@@ -14,6 +14,9 @@ pub mod ssd_extent;
 pub mod verified_shards;
 pub use source_weights::SourceWeights;
 
+mod names;
+pub use names::{valid_quant_tag, validate_relative_path};
+
 #[cfg(all(feature = "cache", target_os = "linux"))]
 pub mod cache;
 

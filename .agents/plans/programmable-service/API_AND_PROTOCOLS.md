@@ -1631,10 +1631,10 @@ Attached acquisition uses separate `preview_acquisition { request, offline }`
 and `acquire { request, consent }` actions, leaving embedded pull and download
 controls unchanged. Both require observe and the actual advertised command;
 preview/acquire grants remain independent, and online preview additionally needs
-online_sources. The complete native request selects bounded explicit HF/GitHub
-files (optional subfolder) or an exact catalog target. Browser input cannot choose
-a transport, credentials, cache root, limits, quant/filter/release selection or load.
-File acquisition requires an immutable 40-hex revision and explicit true consent.
+online_sources. Select exact HF/GitHub files, a GGUF filename tag when the host
+advertises `acquisition_quant`, or an exact catalog target. Browser input cannot
+choose a transport, credentials, cache root, limits, filter/release selection or load.
+Repository acquisition requires an immutable 40-hex revision and explicit true consent.
 
 The shared action result carries `acquisition: { operation_id, kind, value }`,
 with exact Service/sequence decimal strings, the original safe preview/acquired
@@ -1643,7 +1643,7 @@ identity against the admitted request. Missing private paths or totals remain
 unavailable. An acquired selector identifies the original host cache context;
 it grants no automatic loading or observer-local cache authority.
 
-UI file/catalog selections only populate a draft. A resolved preview may supply a
+UI selections only populate a draft. A resolved preview may supply a
 pin only while its exact request, completed receipt and current draft still match.
 Confirmation snapshots the complete request; edits and disconnection invalidate it.
 Preview is not a permit: independently complete immutable requests and explicit
@@ -2055,13 +2055,16 @@ its original retained-source authority and needs no fresh acquisition context.
 Catalog execution still requires its compiled model recipe. Unsupported execution refuses before operation admission,
 after original grants. `ManagementCommand::PreviewPull` and `Pull` project the
 original native acquisition operations. The bounded
-`AcquisitionRequest` selects explicit Hugging Face/GitHub files or an exact
-compiled catalog recipe; other native selection modes remain outside this wire
-subset. Preview permits a floating revision and returns the original resolved
-commit and selected closure. It never grants transfer authority. Offline file
-previews remain explicitly unresolved; exact catalog metadata remains inspectable.
+`AcquisitionRequest` selects explicit Hugging Face/GitHub files, a GGUF filename
+tag (`kind: quant`, `provider`, `repository`, `revision`, `tag`, optional `subfolder`),
+or an exact compiled catalog recipe. Host capability `acquisition_quant` defaults
+to false on older peers; never downgrade a tag to an inferred file. The original
+native selector requires one unambiguous complete matching family. Preview permits
+a floating revision and returns the original resolved commit and selected closure.
+It never grants transfer authority. Offline repository previews remain explicitly
+unresolved; exact catalog metadata remains inspectable.
 
-`Pull` requires explicit `consent: true`; file requests require an immutable
+`Pull` requires explicit `consent: true`; file and quant requests require an immutable
 40-hex commit. The caller submits the complete pinned selection independently of
 any preview. Original provider resolution verifies that pin, checks payload holds,
 and performs normal bounded transfer, digest verification and cache publication.

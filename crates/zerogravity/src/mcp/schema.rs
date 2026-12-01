@@ -70,30 +70,35 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
                 _ => grants.author,
             }
     });
-    if let Some(definition) = schema
-        .get_mut("$defs")
-        .and_then(|defs| defs.get_mut("ManagementCommand"))
-    {
+    let management_allowed = |kind: &str| {
+        ManagementCommand::kind_allowed(kind, grants)
+            && (!matches!(kind, "start_listener" | "stop_listener")
+                || remote.is_some()
+                || cfg!(feature = "serve"))
+            && (!matches!(
+                kind,
+                "inspect_repository" | "preview_pull" | "pull" | "load_acquired"
+            ) || remote.is_some()
+                || cfg!(all(feature = "acquisition", target_os = "linux")))
+            && remote.is_none_or(|caps| {
+                caps.management_commands
+                    .iter()
+                    .any(|command| command == kind)
+            })
+    };
+    scope_definition(&mut schema, "ManagementCommand", management_allowed);
+    let quant = remote.is_some_and(|caps| caps.acquisition_quant)
+        && ["preview_pull", "pull"].into_iter().any(management_allowed);
+    scope_definition(&mut schema, "AcquisitionRequest", |kind| {
+        kind != "quant" || quant
+    });
+    schema
+}
+fn scope_definition(schema: &mut JsonObject, name: &str, allowed: impl Fn(&str) -> bool) {
+    if let Some(definition) = schema.get_mut("$defs").and_then(|defs| defs.get_mut(name)) {
         for keyword in ["oneOf", "anyOf"] {
             if let Some(variants) = definition.get_mut(keyword).and_then(Value::as_array_mut) {
-                variants.retain(|variant| {
-                    kind(variant).is_some_and(|kind| {
-                        ManagementCommand::kind_allowed(kind, grants)
-                            && (!matches!(kind, "start_listener" | "stop_listener")
-                                || remote.is_some()
-                                || cfg!(feature = "serve"))
-                            && (!matches!(
-                                kind,
-                                "inspect_repository" | "preview_pull" | "pull" | "load_acquired"
-                            ) || remote.is_some()
-                                || cfg!(all(feature = "acquisition", target_os = "linux")))
-                            && remote.is_none_or(|caps| {
-                                caps.management_commands
-                                    .iter()
-                                    .any(|command| command == kind)
-                            })
-                    })
-                });
+                variants.retain(|variant| kind(variant).is_some_and(&allowed));
                 if variants.is_empty() {
                     *definition = Value::Bool(false);
                 }
@@ -101,7 +106,6 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
             }
         }
     }
-    schema
 }
 fn has_management_for(grants: Grants, remote: Option<&Capabilities>) -> bool {
     remote.map_or_else(
@@ -436,8 +440,8 @@ mod tests {
     }
     #[test]
     fn acquisition_schema_intersects_native_support_and_portable_peer_commands() {
-        let kinds = |schema: &JsonObject| {
-            let definition = &schema["$defs"]["ManagementCommand"];
+        let definition_kinds = |schema: &JsonObject, name: &str| {
+            let definition = &schema["$defs"][name];
             definition
                 .get("oneOf")
                 .or_else(|| definition.get("anyOf"))
@@ -463,6 +467,8 @@ mod tests {
         else {
             panic!("capabilities")
         };
+        let kinds = |schema: &JsonObject| definition_kinds(schema, "ManagementCommand");
+        let requests = |schema: &JsonObject| definition_kinds(schema, "AcquisitionRequest");
         let direct = command_for(grants, None);
         for command in ["preview_pull", "pull"] {
             assert_eq!(
@@ -476,6 +482,34 @@ mod tests {
                 .any(|kind| matches!(kind.as_str(), "preview_pull" | "pull"))
         );
         remote.management_commands = vec!["preview_pull".into(), "pull".into()];
+        let mut legacy = serde_json::to_value(&remote).unwrap();
+        legacy.as_object_mut().unwrap().remove("acquisition_quant");
+        let legacy: Capabilities = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.acquisition_quant);
+        assert_eq!(
+            requests(&command_for(grants, Some(&legacy))),
+            ["catalog", "files"]
+        );
+        remote.acquisition_quant = true;
+        for grants in [
+            Grants {
+                acquire: false,
+                ..grants
+            },
+            Grants {
+                preview_acquisition: false,
+                ..grants
+            },
+        ] {
+            assert_eq!(
+                requests(&command_for(grants, Some(&remote))),
+                ["catalog", "files", "quant"]
+            );
+        }
+        assert_eq!(
+            requests(&command_for(Grants::default(), Some(&remote))),
+            ["catalog", "files"]
+        );
         assert_eq!(
             kinds(&command_for(grants, Some(&remote))),
             ["preview_pull", "pull"]

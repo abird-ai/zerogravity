@@ -10,8 +10,6 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const MAX_PATH: usize = 4096;
-const MAX_COMPONENTS: usize = 64;
 const MAX_INVENTORY_PATH_BYTES: usize = 8 * 1024 * 1024;
 
 /// Reserved top-level names for the human-only naming layer: durable human
@@ -78,31 +76,7 @@ pub(crate) fn require_mount_at(parent: &File, name: &CStr, expected: u64) -> Res
     Ok(())
 }
 
-/// Logical paths are case-sensitive UTF8 bytes on Linux. No Unicode/case
-/// normalization is performed; other platform filename policies are unqualified.
-pub fn validate_relative_path(path: &str) -> Result<()> {
-    if path.is_empty()
-        || path.len() > MAX_PATH
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return Err(Error::Malformed("invalid cache relative path".into()));
-    }
-    let mut count = 0;
-    for component in path.split('/') {
-        count += 1;
-        if component.is_empty()
-            || component == "."
-            || component == ".."
-            || component.len() > 255
-            || count > MAX_COMPONENTS
-        {
-            return Err(Error::Malformed("invalid cache path component".into()));
-        }
-    }
-    Ok(())
-}
+pub use crate::validate_relative_path;
 
 pub fn validate_digest(digest: &str) -> Result<()> {
     if !zerogravity_core::run_policy::SourceSelector::is_snapshot_digest(digest) {

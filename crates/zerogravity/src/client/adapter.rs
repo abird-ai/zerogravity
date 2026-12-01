@@ -60,6 +60,7 @@ pub use acquisition::{
     AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, AcquisitionView,
     MAX_ACQUISITION_FILES,
 };
+pub use zerogravity_artifacts::valid_quant_tag;
 mod inference;
 pub use inference::{
     ControlRunEvent, MAX_RUN_INPUT_BYTES, MAX_RUN_RESULT_BYTES, MAX_RUN_TOKENS, RunOutput, RunRef,
@@ -174,6 +175,9 @@ pub struct Capabilities {
     /// Explicit provider metadata browsing; never an acquisition permit.
     #[serde(default)]
     pub source_browse_online: bool,
+    /// A configured acquisition host accepts a GGUF filename tag on preview or pull.
+    #[serde(default)]
+    pub acquisition_quant: bool,
     pub bounded_run: bool,
     pub run_max_input_bytes: usize,
     pub run_max_result_bytes: usize,
@@ -801,6 +805,10 @@ impl AdapterClient {
             } else {
                 Vec::new()
             };
+            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            let acquisition_configured = self.acquisition.is_some();
+            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            let acquisition_configured = false;
             return Ok(QueryResult::Capabilities(Capabilities {
                 version: 1,
                 service_id: self.client.shared.id,
@@ -884,6 +892,8 @@ impl AdapterClient {
                 source_browse_online: self.source_inventory_available()
                     && self.grants.online_sources
                     && cfg!(all(feature = "acquisition", target_os = "linux")),
+                acquisition_quant: acquisition_configured
+                    && (self.grants.preview_acquisition || self.grants.acquire),
                 bounded_run: self.grants.run,
                 run_max_input_bytes: MAX_RUN_INPUT_BYTES,
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
@@ -926,17 +936,7 @@ impl AdapterClient {
                 ]
                 .into_iter()
                 .filter(|kind| ManagementCommand::kind_allowed(kind, self.grants))
-                .filter(|kind| {
-                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
-                    {
-                        !matches!(*kind, "preview_pull" | "pull") || self.acquisition.is_some()
-                    }
-                    #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
-                    {
-                        let _ = kind;
-                        true
-                    }
-                })
+                .filter(|kind| !matches!(*kind, "preview_pull" | "pull") || acquisition_configured)
                 .filter(|kind| {
                     !matches!(
                         *kind,

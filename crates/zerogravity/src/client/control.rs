@@ -181,7 +181,11 @@ impl ControlClient {
         match &self.backend {
             Backend::Direct(adapter) => adapter.command(command).map_err(Into::into),
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Backend::Attached { connection, .. } => {
+            Backend::Attached {
+                connection,
+                capabilities,
+            } => {
+                check_quant_support(capabilities, &command)?;
                 connection.command_typed(command).await.map_err(Into::into)
             }
         }
@@ -224,6 +228,53 @@ impl ControlClient {
             _ => Err(unexpected()),
         }
     }
+}
+/// Only the new selection needs an affirmative peer capability. In particular,
+/// legacy Files/Catalog commands still reach their original host unchanged.
+#[cfg(all(feature = "native", target_os = "linux"))]
+fn check_quant_support(caps: &Capabilities, command: &Command) -> Result<()> {
+    use super::adapter::{
+        AcquisitionRequest::Quant,
+        ManagementCommand::{PreviewPull, Pull},
+    };
+    use crate::runtime::text::ServiceError;
+    let Command::Management { command } = command else {
+        return Ok(());
+    };
+    if caps.acquisition_quant
+        || !matches!(
+            command,
+            PreviewPull {
+                request: Quant { .. },
+                ..
+            } | Pull {
+                request: Quant { .. },
+                ..
+            }
+        )
+    {
+        return Ok(());
+    }
+    let error = if !command.is_allowed(caps.grants) {
+        ServiceError::new(
+            403,
+            "permission_denied",
+            "the restricted Client does not grant this action",
+        )
+    } else if matches!(command, Pull { consent: false, .. }) {
+        ServiceError::new(
+            400,
+            "invalid_management_request",
+            "acquisition requires explicit consent",
+        )
+    } else {
+        ServiceError::new(
+            400,
+            "acquisition_quant_unsupported",
+            "Attached host did not advertise acquisition_quant",
+        )
+    };
+    Err(caps.grants.error(error.into(), None).into())
 }
 fn unexpected() -> ControlError {
     ControlError::Native(ErrorInfo {

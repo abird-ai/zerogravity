@@ -15,7 +15,7 @@ use zerogravity::{
 #[cfg(all(feature = "native", target_os = "linux"))]
 use zerogravity::{
     Error,
-    client::adapter::{DownloadRef, DownloadView},
+    client::adapter::{AcquisitionRequest, DownloadRef, DownloadView},
     control::DownloadCommand,
     diagnostics::RuntimePhase,
 };
@@ -71,6 +71,7 @@ impl Host {
                     attached: true,
                     download_observation: control.download_observation_available(),
                     control_download: control.download_control_available(),
+                    acquisition_quant: control.acquisition_quant_available(),
                     preview_acquisition: control.acquisition_available(false, false),
                     online_acquisition_preview: control.acquisition_available(false, true),
                     acquire: control.acquisition_available(true, false),
@@ -119,15 +120,18 @@ impl Host {
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::AttachedProfile(_) => permissions.profiles,
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Request::PreviewAcquisition { offline, .. } => {
-                if *offline {
-                    permissions.preview_acquisition
-                } else {
-                    permissions.online_acquisition_preview
-                }
+            Request::PreviewAcquisition { request, offline } => {
+                permissions.supports_selector(request)
+                    && if *offline {
+                        permissions.preview_acquisition
+                    } else {
+                        permissions.online_acquisition_preview
+                    }
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
-            Request::Acquire { consent, .. } => *consent && permissions.acquire,
+            Request::Acquire { request, consent } => {
+                *consent && permissions.acquire && permissions.supports_selector(request)
+            }
             Request::Inspect(_) => permissions.cache[0],
             Request::Verify(_) => permissions.cache[1],
             Request::Alias { .. } => permissions.cache[2],
@@ -153,6 +157,8 @@ pub(super) struct Permissions {
     pub attached: bool,
     pub download_observation: bool,
     pub control_download: bool,
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub acquisition_quant: bool,
     pub preview_acquisition: bool,
     pub online_acquisition_preview: bool,
     pub acquire: bool,
@@ -169,6 +175,10 @@ pub(super) struct Permissions {
     pub cache: [bool; 4],
 }
 impl Permissions {
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn supports_selector(&self, request: &AcquisitionRequest) -> bool {
+        self.acquisition_quant || !matches!(request, AcquisitionRequest::Quant { .. })
+    }
     pub fn stage_acquisition(&self) -> bool {
         self.preview_acquisition || self.acquire
     }
@@ -179,6 +189,8 @@ impl Default for Permissions {
             attached: false,
             download_observation: cfg!(all(feature = "acquisition", target_os = "linux")),
             control_download: cfg!(all(feature = "acquisition", target_os = "linux")),
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            acquisition_quant: false,
             preview_acquisition: false,
             online_acquisition_preview: false,
             acquire: false,

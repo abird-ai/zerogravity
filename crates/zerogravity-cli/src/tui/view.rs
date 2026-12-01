@@ -438,6 +438,8 @@ pub(super) enum Action {
         offline: bool,
     },
     #[cfg(all(feature = "native", target_os = "linux"))]
+    SwitchAcquisition,
+    #[cfg(all(feature = "native", target_os = "linux"))]
     ReviewAcquisition(Form),
     SetExecution {
         digest: String,
@@ -605,6 +607,20 @@ impl Navigation {
         self.focus(Pane::Detail);
         self.workspace
             .set_follow_output(self.view.index(), !self.following_output());
+    }
+    #[cfg(all(feature = "native", target_os = "linux"))]
+    pub fn switch_acquisition(&mut self, quant_available: bool) -> Result<(), String> {
+        let Modal::Form { form, editor } = &mut self.modal else {
+            return Err("No editable acquisition draft".into());
+        };
+        if !form.kind.acquisition() {
+            return Err("No editable acquisition draft".into());
+        }
+        let (yaml, caret) = super::acquisition::switched_yaml(&form.value, quant_available)?;
+        form.editing(); // Revokes the old preview pin, even after switching back.
+        *editor = Editor::new(&yaml, caret);
+        form.value = yaml;
+        Ok(())
     }
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub fn acquisition_binding(&self) -> Option<super::acquisition::Binding> {
@@ -1314,6 +1330,14 @@ impl Navigation {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let extend = key.modifiers.contains(KeyModifiers::SHIFT);
                 let raw = form.yaml_editor();
+                #[cfg(all(feature = "native", target_os = "linux"))]
+                if form.kind.acquisition()
+                    && key.code == F(2)
+                    && key.modifiers.is_empty()
+                    && key.kind == crossterm::event::KeyEventKind::Press
+                {
+                    return Action::SwitchAcquisition;
+                }
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 if form.kind.acquisition() && ctrl && matches!(key.code, Char('o' | 'p')) {
                     let offline = key.code == Char('o');
@@ -3314,8 +3338,8 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 ),
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::Acquisition { .. } => format!(
-                    "{hint}\n{}",
-                    app.notice.as_deref().unwrap_or("Editing does nothing. Files need an immutable commit or matching online preview. No local roots or host configuration.")
+                    "{} · {hint}\n{}", if app.permissions.acquisition_quant { "F2 Files ↔ GGUF quant (clears selector)" } else { "GGUF quant unavailable on this host" },
+                    app.notice.as_deref().unwrap_or("Editing sends nothing. File and quant pulls need an immutable commit or matching online preview.")
                 ),
                 #[cfg(all(feature = "native", target_os = "linux"))]
                 FormKind::AttachedProfileRun { run, .. } => format!(
@@ -4631,6 +4655,7 @@ pub(super) mod tests {
                 repository: false,
                 cache: [false; 4],
                 profiles: false,
+                acquisition_quant: false,
                 preview_acquisition: false,
                 online_acquisition_preview: false,
                 acquire: false,

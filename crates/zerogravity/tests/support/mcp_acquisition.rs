@@ -19,7 +19,12 @@ use zerogravity::{
 };
 
 const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-// Both scenarios use the same bounded process-wide artifact-transfer-staging pool.
+const QUANT_FILES: [&str; 3] = [
+    "pack/config.json",
+    "pack/model-Q4_K_M.gguf",
+    "pack/tokenizer.json",
+];
+// Scenarios share the bounded process-wide artifact-transfer-staging pool.
 static TRANSFER_SCOPE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Fixture {
@@ -92,7 +97,28 @@ impl HttpTransport for Transport {
             ))
         {
             self.metadata.fetch_add(1, Ordering::Relaxed);
-            serde_json::to_vec(&json!([{"type":"file", "path":"LICENSE", "size":3}])).unwrap()
+            let tree = if request.url.contains("/fixture/quant/") {
+                json!(
+                    QUANT_FILES
+                        .into_iter()
+                        .chain(["other-Q4_K_M.gguf", "pack/model-Q8_0.gguf"])
+                        .map(|path| json!({"type":"file", "path":path, "size":3}))
+                        .collect::<Vec<_>>()
+                )
+            } else {
+                json!([{"type":"file", "path":"LICENSE", "size":3}])
+            };
+            serde_json::to_vec(&tree).unwrap()
+        } else if let Some(path) = request.url.strip_prefix(&format!(
+            "https://huggingface.co/fixture/quant/resolve/{PIN}/"
+        )) {
+            self.payload.fetch_add(1, Ordering::Release);
+            match path {
+                "pack/config.json" => b"cfg".to_vec(),
+                "pack/model-Q4_K_M.gguf" => b"mdl".to_vec(),
+                "pack/tokenizer.json" => b"tok".to_vec(),
+                _ => panic!("unexpected quant payload: {path}"),
+            }
         } else if request.url.starts_with("https://huggingface.co/fixture/")
             && request.url.ends_with(&format!("/resolve/{PIN}/LICENSE"))
         {
@@ -392,6 +418,92 @@ async fn sdk_mcp_acquisition_preview_explicit_pull_reconnect_and_original_receip
     host.waiting().await.unwrap();
     service.shutdown().await.unwrap();
     assert!(client.inspect().unwrap().runtime.status.closed);
+}
+
+#[tokio::test]
+async fn sdk_mcp_quant_previews_and_acquires_the_pinned_scoped_family() {
+    let _transfer_scope = TRANSFER_SCOPE.lock().await;
+    let fixture = Fixture::new();
+    let service = Service::embedded().await.unwrap();
+    let adapter = service
+        .client()
+        .restricted(grants())
+        .with_acquisition(fixture.context());
+    let (remote, host) = connect(Server::from_adapter(adapter)).await;
+    let quant = |repo: &str, revision: &str, tag: &str| {
+        json!({
+            "kind":"quant", "provider":"hugging_face", "repository":repo,
+            "revision":revision, "tag":tag, "subfolder":"pack"
+        })
+    };
+    let selected = quant("fixture/quant", "main", "q4_k_m");
+    refused(
+        &remote,
+        json!({"kind":"pull", "request":selected, "consent":true}),
+    )
+    .await;
+    let invalid = quant("fixture/quant", PIN, "Q*");
+    refused(
+        &remote,
+        json!({"kind":"preview_pull", "request":invalid, "offline":false}),
+    )
+    .await;
+    let held = quant("deepseek-ai/DeepSeek-V4.1-Flash", PIN, "Q4_K_M");
+    for (kind, flag) in [("preview_pull", false), ("pull", true)] {
+        let accepted = acquisition(&remote, kind, held.clone(), flag).await;
+        let TaskOperationState::Failed(error) = terminal(&remote, accepted["value"].clone()).await
+        else {
+            panic!("held repository")
+        };
+        assert!(
+            error
+                .private_detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("payload hold"))
+        );
+    }
+    assert_eq!(fixture.transport.metadata.load(Ordering::Relaxed), 0);
+    let preview = acquisition(&remote, "preview_pull", selected, false).await;
+    let TaskOperationState::ManagementSucceeded(ManagementOutcome::PullPreview(
+        AcquisitionPreview::Resolved {
+            revision,
+            files: Some(files),
+            file_count,
+            total_bytes,
+            ..
+        },
+    )) = terminal(&remote, preview["value"].clone()).await
+    else {
+        panic!("quant preview")
+    };
+    assert_eq!(revision, PIN);
+    assert_eq!(files, QUANT_FILES);
+    assert_eq!((file_count, total_bytes), (3, Some(9)));
+    assert_eq!(fixture.transport.metadata.load(Ordering::Relaxed), 2);
+    assert_eq!(fixture.transport.payload.load(Ordering::Relaxed), 0);
+    assert_eq!(fixture.snapshots(), 0);
+
+    let pull = acquisition(
+        &remote,
+        "pull",
+        quant("fixture/quant", &revision, "q4_k_m"),
+        true,
+    )
+    .await;
+    let TaskOperationState::ManagementSucceeded(ManagementOutcome::Acquired(receipt)) =
+        terminal(&remote, pull["value"].clone()).await
+    else {
+        panic!("quant acquire")
+    };
+    assert_eq!(receipt.repository.as_deref(), Some("fixture/quant"));
+    assert_eq!(receipt.revision, PIN);
+    assert_eq!((receipt.files, receipt.total_bytes), (3, 9));
+    assert_eq!(fixture.transport.metadata.load(Ordering::Relaxed), 4);
+    assert_eq!(fixture.transport.payload.load(Ordering::Relaxed), 3);
+    assert_eq!(fixture.snapshots(), 1);
+    remote.cancel().await.unwrap();
+    host.waiting().await.unwrap();
+    service.shutdown().await.unwrap();
 }
 
 #[tokio::test]

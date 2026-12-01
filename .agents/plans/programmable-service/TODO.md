@@ -2206,7 +2206,7 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   Isolated `scripts/check.sh` passed (3,170 passed, 0 failed, 128 ignored),
   including the release Web control fixture and offline installer.
 
-### feat(tui): simplify model discovery
+### 90fc414a — feat(tui): simplify model discovery
 
 - [x] Switch Models shelves with Left/Right; Tab/Shift-Tab still move pane
   focus. Use one field for local filtering or an explicitly submitted source
@@ -2226,6 +2226,26 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   0 failed, 128 ignored across 385 Rust suites, plus Web and offline installer.
   An earlier Web listener `endpoint_busy` did not reproduce in three isolated
   repeats or the complete rerun with four test threads.
+
+### feat(acquisition): select GGUF variants by tag
+
+- [x] Extend the original native preview/pull request with an explicit GGUF
+  filename tag and optional subfolder. Resolve the same pinned family and
+  companions as the native CLI, under the host's limits, holds and cache policy.
+  Missing or ambiguous tags refuse; filename selection grants no execution.
+- [x] Attached TUI F2 and the Web selection menu stage the tag without I/O.
+  Only a matching online preview pins a floating revision. Changing the draft
+  invalidates prior consent. MCP advertises quant only for capable hosts;
+  absent `acquisition_quant` preserves older hosts' Files/Catalog scope.
+- [x] A backend-free TUI selected two shards, config and tokenizer, excluding
+  a different tag and an out-of-folder match. Only explicit confirmation
+  published fixture bytes; neither preview nor pull loaded a model. Actual
+  Firefox checked the pinned quant preview, changed-tag consent invalidation
+  and ordinary file acquisition. The MCP test exercised the same native owner.
+- [x] Legacy-peer SDK/MCP quant calls sent no command; exact Files still reached
+  the host. A disclosed colon-containing filename preserved the original preview.
+  Isolated `scripts/check.sh`: 3,193 passed, 0 failed, 128 ignored across 385
+  Rust suites, plus release TUI/Web and offline installer. No model downloads.
 
 ## Uncommitted
 
@@ -2402,8 +2422,10 @@ CLI-private SDK. M1/M2 remain independent over the native foundation.
   selections and compiled exact catalog recipes; preserve consent, payload holds,
   pinned source/cache identity and native retained operations. No download follows
   from model load or discovery. Acceptance is recorded in the acquisition section.
-- [ ] Project other native acquisition selections when needed; quant/filter/release
-  selections remain native-only. Live policy and missing memory/tier capabilities
+- [x] Project explicit GGUF filename-tag acquisition through SDK/MCP and attached
+  TUI/Web. Preserve native resolution, pin, bounded closure and explicit consent.
+- [ ] Project filter/release selections when an actual consumer needs them;
+  these remain native-only. Live policy and missing memory/tier capabilities
   retain their actual consumers.
 - [x] M1: add authorized MCP resource discovery/read over existing native queries,
   exact Service/reference identities, original grants/redaction and bounded retained

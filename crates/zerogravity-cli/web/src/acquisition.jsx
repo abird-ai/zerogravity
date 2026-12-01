@@ -27,6 +27,7 @@ export function AttachedAcquisition(props) {
   const [repository,setRepository] = createSignal("");
   const [revision,setRevision] = createSignal("main");
   const [paths,setPaths] = createSignal("");
+  const [tag,setTag] = createSignal("");
   const [subfolder,setSubfolder] = createSignal("");
   const [target,setTarget] = createSignal("");
   const [offline,setOffline] = createSignal(true);
@@ -36,9 +37,11 @@ export function AttachedAcquisition(props) {
   const recipe = () => catalog().find(row => row.slug === target().trim());
   const hostOffline = () => !!props.value.configuration.offline;
   const previewOffline = () => offline() || hostOffline();
-  const draft = createMemo(() => JSON.stringify({kind:kind(),provider:provider(),repository:repository(),revision:revision(),paths:paths(),subfolder:subfolder(),target:target(),offline:previewOffline()}));
-  createEffect(on(draft, () => { setPreview(null); setConfirmation(null); }, {defer:true}));
-  createEffect(() => { if (!props.work.connected()) { setPreview(null); setConfirmation(null); } });
+  const draft = createMemo(() => JSON.stringify({kind:kind(),provider:provider(),repository:repository(),revision:revision(),paths:paths(),tag:tag(),subfolder:subfolder(),target:target(),offline:previewOffline()}));
+  let generation=0;
+  const invalidate = () => { generation++; setPreview(null); setConfirmation(null); };
+  createEffect(on(draft, invalidate, {defer:true}));
+  createEffect(() => { if (!props.work.connected()) invalidate(); });
   createEffect(on(() => props.draft(), chosen => {
     if (!chosen) return;
     const request = chosen.request;
@@ -46,25 +49,29 @@ export function AttachedAcquisition(props) {
     if (request.kind === "catalog") setTarget(request.target);
     else {
       setProvider(request.provider); setRepository(request.repository); setRevision(request.revision);
-      setPaths(request.paths.join("\n")); setSubfolder(request.subfolder ?? "");
+      setPaths((request.paths ?? []).join("\n")); setTag(request.tag ?? ""); setSubfolder(request.subfolder ?? "");
     }
-    setPreview(null); setConfirmation(null);
+    invalidate();
     queueMicrotask(() => document.getElementById("acquisition-kind")?.focus());
   }));
   const request = () => kind() === "catalog" ? {kind:"catalog",target:target().trim()} : {
-    kind:"files",provider:provider(),repository:repository().trim(),revision:revision().trim(),
-    paths:paths().split(/\r?\n/).filter(path=>path!==""),
+    kind:kind(),provider:provider(),repository:repository().trim(),revision:revision().trim(),
+    ...(kind()==="quant" ? {tag:tag()} : {paths:paths().split(/\r?\n/).filter(path=>path!=="")}),
     subfolder:subfolder() || null,
   };
-  const held = () => kind() === "catalog" ? !!recipe()?.payload_hold :
-    props.heldRepositories().includes(provider()+":"+repository().trim()) ||
-    catalog().some(row => row.payload_hold && row.repository === repository().trim());
+  const held = () => {
+    if (kind()==="catalog") return !!recipe()?.payload_hold;
+    const repo=repository().trim().toLowerCase(), key=provider()+":"+repo;
+    return props.heldRepositories().some(value=>value.toLowerCase()===key) ||
+      (provider()==="hugging_face" && catalog().some(row=>row.payload_hold && row.repository?.toLowerCase()===repo));
+  };
   const valid = () => {
     const value=request();
     if (value.kind === "catalog") return !!value.target && textBytes(value.target)<=4096;
     return !!value.repository && !!value.revision && textBytes(value.repository)<=4096 &&
-      textBytes(value.revision)<=4096 && textBytes(paths())<=65536 && textBytes(subfolder())<=4096 &&
-      value.paths.length>0 && value.paths.length<=64;
+      textBytes(value.revision)<=4096 && textBytes(subfolder())<=4096 &&
+      (value.kind==="quant" ? props.value.capabilities.acquisition_quant && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(value.tag) :
+        textBytes(paths())<=65536 && value.paths.length>0 && value.paths.length<=64);
   };
   const observed = () => {
     const selected=preview(), result=props.work.result();
@@ -86,18 +93,18 @@ export function AttachedAcquisition(props) {
   const confirming = () => confirmation() && confirmation().draft===draft() &&
     (!confirmation().previewId || observed() && preview().id===confirmation().previewId);
   const beginPreview = async () => {
-    const original=request(), snapshot=draft(), explicitlyOffline=previewOffline();
+    const original=request(), snapshot=draft(), edit=generation, explicitlyOffline=previewOffline();
     setPreview(null); setConfirmation(null);
     const receipt=await props.work.dispatch({kind:"preview_acquisition",request:original,offline:explicitlyOffline});
-    if (receipt && draft()===snapshot) setPreview({id:receipt.id,draft:snapshot,request:original});
+    if (receipt && edit===generation && draft()===snapshot && props.work.connected()) setPreview({id:receipt.id,draft:snapshot,request:original});
   };
   return <section class="panel" aria-label="Attached acquisition">
     <div class="panel-title"><h2>Acquire on host</h2><span class="subtle">{hostOffline() ? "Host offline" : "Explicit consent"}</span></div>
-    <p class="field-hint">Choose exact repository files or an approved catalog recipe. Editing and selection only change this draft. The original host validates closure, payload holds, transfer limits and cache publication.</p>
+    <p class="field-hint">Choose exact files, a supported GGUF filename tag, or an approved catalog recipe. Editing and selection only change this draft. The original host validates closure, payload holds, transfer limits and cache publication.</p>
     <Show when={!props.value.capabilities.acquisition_preview}><p class="field-hint">Preview is not granted. A complete immutable intent can still be reviewed when acquisition is granted.</p></Show>
     <label class="field-label" for="acquisition-kind">Selection</label>
-    <select id="acquisition-kind" value={kind()} onChange={event=>setKind(event.currentTarget.value)}><option value="files">Exact repository files</option><option value="catalog">Catalog target</option></select>
-    <Show when={kind()==="files"} fallback={<>
+    <select id="acquisition-kind" value={kind()} onChange={event=>setKind(event.currentTarget.value)}><option value="files">Exact repository files</option><Show when={props.value.capabilities.acquisition_quant}><option value="quant">GGUF filename tag</option></Show><option value="catalog">Catalog target</option></select>
+    <Show when={kind()!=="catalog"} fallback={<>
       <label class="field-label" for="acquisition-target">Exact catalog target</label>
       <input id="acquisition-target" value={target()} onInput={event=>setTarget(event.currentTarget.value)} placeholder="Approved target slug"/>
       <Show when={recipe()}>{entry=><Facts items={[["Repository",entry().repository ?? "Not reported"],["Source status",entry().source_status],["Execution",entry().execution_status]]}/>}</Show>
@@ -109,11 +116,17 @@ export function AttachedAcquisition(props) {
       <input id="acquisition-repository" value={repository()} onInput={event=>setRepository(event.currentTarget.value)} placeholder="organization/repository"/>
       <label class="field-label" for="acquisition-revision">Revision</label>
       <input id="acquisition-revision" value={revision()} onInput={event=>setRevision(event.currentTarget.value)} placeholder="Full 40-hex commit, or revision to preview"/>
-      <label class="field-label" for="acquisition-paths">Exact relative files (one per line)</label>
-      <textarea id="acquisition-paths" rows="4" value={paths()} onInput={event=>setPaths(event.currentTarget.value)} placeholder={"config.json\nmodel.safetensors"}/>
+      <Show when={kind()==="quant"} fallback={<>
+        <label class="field-label" for="acquisition-paths">Exact relative files (one per line, up to 64)</label>
+        <textarea id="acquisition-paths" rows="4" value={paths()} onInput={event=>setPaths(event.currentTarget.value)} placeholder={"config.json\nmodel.safetensors"}/>
+      </>}>
+        <label class="field-label" for="acquisition-tag">GGUF filename tag</label>
+        <input id="acquisition-tag" value={tag()} onInput={event=>setTag(event.currentTarget.value)} placeholder="e.g. Q4_K_M" maxlength="32"/>
+        <p class="field-hint">Select one matching file or complete split family. Ambiguous or missing matches fail; filenames do not prove model format or compatibility.</p>
+      </Show>
       <label class="field-label" for="acquisition-subfolder">Subfolder (optional)</label>
       <input id="acquisition-subfolder" value={subfolder()} onInput={event=>setSubfolder(event.currentTarget.value)}/>
-      <p class="field-hint">Up to 64 explicit paths. Acquisition requires a full immutable commit. A successful online preview can resolve a floating revision.</p>
+      <p class="field-hint">Acquisition requires a full immutable commit. A successful online preview can resolve a floating revision.</p>
     </Show>
     <label class="row"><input id="acquisition-offline" type="checkbox" checked={previewOffline()} disabled={hostOffline()} onChange={event=>setOffline(event.currentTarget.checked)}/> Preview using offline metadata only</label>
     <Show when={!previewOffline() && !props.value.capabilities.acquisition_online}><p class="field-hint">Online preview is not granted.</p></Show>
@@ -122,7 +135,7 @@ export function AttachedAcquisition(props) {
       <button disabled={!canPreview()} onClick={beginPreview}>Preview acquisition</button>
       <button disabled={!canAcquire()} onClick={() => {
         const pinned=candidate();
-        const derived=observed()?.value.kind==="resolved" && kind()==="files";
+        const derived=observed()?.value.kind==="resolved" && kind()!=="catalog";
         if (pinned) setConfirmation({request:JSON.parse(JSON.stringify(pinned)),draft:draft(),previewId:derived?preview().id:null});
       }}>Review acquisition</button>
     </div>

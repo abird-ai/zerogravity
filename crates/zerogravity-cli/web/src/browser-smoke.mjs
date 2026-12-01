@@ -269,14 +269,18 @@ try {
     assert.equal(before.capabilities.acquisition_preview,true);
     assert.equal(before.capabilities.acquisition_online,true);
     assert.equal(before.capabilities.acquisition_pull,true);
+    assert.equal(before.capabilities.acquisition_quant,true);
+    const choose = kind => evaluate(`(()=>{const field=document.querySelector('#acquisition-kind');field.value=${JSON.stringify(kind)};field.dispatchEvent(new Event('change',{bubbles:true}));return field.value})()`);
+    assert.equal(await choose('quant'),'quant');
+    assert.equal(await evaluate("document.querySelector('#acquisition-tag').value"),"","no implicit quant selection");
+    await fill("#acquisition-tag","Q4_K_M");
     await fill("#acquisition-repository","fixture/browser");
-    await fill("#acquisition-paths","LICENSE");
     await fill("#acquisition-revision","main");
     await evaluate("document.querySelector('#acquisition-offline').click()");
     assert.equal(await reviewDisabled(),true,"floating draft offered acquisition");
     assert.deepEqual(await posts(),[],"draft edits submitted an effect");
     const pin="a".repeat(40);
-    const preview = async () => {
+    const preview = async (files=["LICENSE"]) => {
       await click("Preview acquisition");
       await waitFor(() => evaluate("document.querySelector('[aria-label=\"Acquisition preview\"]')?.textContent.includes(" + JSON.stringify(pin) + ")"),"returned immutable preview");
       const result=await latestResult();
@@ -284,13 +288,21 @@ try {
       assert.equal(result.acquisition.kind,"pull_preview");
       assert.equal(result.acquisition.value.kind,"resolved");
       assert.equal(result.acquisition.value.revision,pin);
-      assert.equal(result.acquisition.value.total_bytes,"3");
-      assert.deepEqual(result.acquisition.value.files,["LICENSE"]);
+      assert.equal(result.acquisition.value.total_bytes,String(3*files.length));
+      assert.deepEqual(result.acquisition.value.files,files);
       for (const field of ["service","sequence"]) assert.match(result.acquisition.operation_id[field],/^[1-9][0-9]*$/);
       return result;
     };
-    await preview();
+    await preview(["LICENSE","config.json","tokenizer.json","vendor:variant-Q4_K_M.gguf"]);
     assert.equal((await posts()).length,1);
+    await click("Review acquisition");
+    assert.deepEqual(JSON.parse(await evaluate("document.querySelector('[aria-label=\"Confirm attached acquisition\"] pre').textContent")),
+      {kind:"quant",provider:"hugging_face",repository:"fixture/browser",revision:pin,tag:"Q4_K_M",subfolder:null});
+    await fill("#acquisition-tag","Q8_0");
+    await waitFor(() => evaluate("!document.querySelector('[aria-label=\"Confirm attached acquisition\"]')"),"quant edit discards consent");
+    assert.equal(await reviewDisabled(),true,"changed quant reused a resolved pin");
+    assert.equal(await choose('files'),'files');
+    await fill("#acquisition-paths","LICENSE");
     await fill("#acquisition-revision","release");
     await waitFor(() => evaluate("!document.querySelector('[aria-label=\"Acquisition preview\"]')"),"edit invalidates preview");
     assert.equal(await reviewDisabled(),true);

@@ -6,7 +6,7 @@ pub use zerogravity_artifacts::cache;
 pub use zerogravity_artifacts::{
     SourceWeights,
     artifact::{Artifact, ArtifactInfo},
-    derived,
+    derived, validate_relative_path,
 };
 
 pub struct ArtifactService<'a> {

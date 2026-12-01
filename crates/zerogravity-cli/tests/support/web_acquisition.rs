@@ -102,6 +102,7 @@ fn attached_acquisition_refuses_ungranted_actions_without_local_effects() {
                 "acquisition_preview",
                 "acquisition_online",
                 "acquisition_pull",
+                "acquisition_quant",
                 "acquisition",
             ] {
                 assert_eq!(snapshot["capabilities"][name], false, "{name}");
@@ -110,6 +111,7 @@ fn attached_acquisition_refuses_ungranted_actions_without_local_effects() {
                 preview(selection("fixture/repo", "main"), true),
                 preview(selection("fixture/repo", "main"), false),
                 pull(selection("fixture/repo", PIN)),
+                preview(json!({"kind":"quant","provider":"github","repository":"fixture/repo","revision":"main","tag":"Q4_K_M"}), true),
             ] {
                 assert_eq!(browser.post(&request).status, 403);
             }
@@ -199,7 +201,18 @@ mod controlled {
                 } else if rest.ends_with(&format!(
                     "/tree/{PIN}?recursive=true&expand=false&limit=1000"
                 )) {
-                    serde_json::to_vec(&json!([{"type":"file","path":"LICENSE","size":3}])).unwrap()
+                    let mut files = vec![json!({"type":"file","path":"LICENSE","size":3})];
+                    if rest.starts_with("browser/") {
+                        for path in [
+                            "vendor:variant-Q4_K_M.gguf",
+                            "variant-Q8_0.gguf",
+                            "config.json",
+                            "tokenizer.json",
+                        ] {
+                            files.push(json!({"type":"file","path":path,"size":3}));
+                        }
+                    }
+                    serde_json::to_vec(&files).unwrap()
                 } else {
                     self.unexpected.fetch_add(1, Ordering::Relaxed);
                     return Err(zerogravity::Error::State(
@@ -406,7 +419,7 @@ mod controlled {
                 let browser = observer.browser();
                 let initial = browser.snapshot();
                 let service_id = initial["service_id"].clone();
-                for name in ["acquisition_preview","acquisition_online","acquisition_pull"] {
+                for name in ["acquisition_preview","acquisition_online","acquisition_pull","acquisition_quant"] {
                     assert_eq!(initial["capabilities"][name],true,"{name}");
                 }
                 for name in ["acquisition","load","invoke","settings","browse_sources"] {

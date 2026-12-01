@@ -594,10 +594,12 @@ pub(super) fn submit(
                         && control.configured_load_available()
                         && *execution == Execution::default()
                         && (prompt.is_none() || (grants.run && grants.private_details)) => {}
-                    Request::PreviewAcquisition { offline, .. }
-                        if control.acquisition_available(false, !offline) => {}
-                    Request::Acquire { consent: true, .. }
-                        if control.acquisition_available(true, false) => {}
+                    Request::PreviewAcquisition { request, offline }
+                        if control.acquisition_request_available(request, false, !offline) => {}
+                    Request::Acquire {
+                        request,
+                        consent: true,
+                    } if control.acquisition_request_available(request, true, false) => {}
                     Request::Browse { online, .. } if control.source_browse_available(*online) => {}
                     Request::Repository { .. } if control.repository_available() => {}
                     Request::ReadSources | Request::ReplaceSources { .. }

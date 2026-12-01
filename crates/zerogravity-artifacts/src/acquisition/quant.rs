@@ -15,11 +15,7 @@ pub struct GgufQuantRequest {
 }
 impl GgufQuantRequest {
     pub fn new(source: CandidateRequest, tag: &str) -> Result<Self> {
-        if tag.is_empty()
-            || tag.len() > 32
-            || !tag.as_bytes()[0].is_ascii_alphabetic()
-            || !tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
+        if !crate::valid_quant_tag(tag) {
             return Err(Error::Malformed("invalid GGUF quant filename tag".into()));
         }
         Ok(Self {

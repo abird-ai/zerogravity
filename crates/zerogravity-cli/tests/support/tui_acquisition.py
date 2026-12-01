@@ -1,4 +1,4 @@
-"""One floating YAML selection becomes the sole, explicitly consented host pull."""
+"""Attached Files and GGUF quant journeys: previews are not consent to pull."""
 import json
 import os
 from pathlib import Path
@@ -41,7 +41,60 @@ def review(terminal, expected, repository):
     terminal.until(f'revision: {expected["pin"]}'.encode())
 
 
+def quant(Terminal, step, expected):
+    repository = expected["repository"]
+
+    def paste(value):
+        return b"\x15\x1b[200~" + value.encode() + b"\x1b[201~"
+
+    with Terminal("--connect") as terminal:
+        terminal.started()
+        downloads(terminal)
+        stage(terminal)
+        terminal.until("F2 Files ↔ GGUF quant".encode())
+        # Switch a populated Files draft in-place. F2 is not a preview and
+        # cannot guess a quant tag from the discarded exact file selection.
+        seed = (f"kind: files\nprovider: hugging_face\nrepository: {repository}\n"
+                "revision: main\nsubfolder: q\npaths: [tiny-Q8_0.gguf]\n")
+        terminal.send(paste(seed), b"tiny-Q8_0.gguf")
+        terminal.send(b"\x1bOQ", b"kind: quant")
+        for field in ("provider: hugging_face", f"repository: {repository}", "revision: main", "subfolder: q", "tag:"):
+            terminal.until(field.encode())
+        switched = terminal.screen.text()
+        assert any(empty in switched for empty in ("tag: ''", 'tag: ""'))
+        assert "Q8_0" not in switched and "paths:" not in switched
+
+        terminal.send(b"Q5_1", b"Q5_1")  # F2 put the caret inside the empty tag
+        terminal.send(b"\x10", b"Acquisition preview failed")
+        step("quant_missing")
+        terminal.send(paste(expected["quant"]), b"tag: Q4_K_M")
+        terminal.send(b"\x10", f'Resolved revision: {expected["pin"]}'.encode())
+        review(terminal, expected, repository)
+        terminal.until(b"kind: quant")
+        terminal.until(b"tag: Q4_K_M")
+        terminal.until(b"subfolder: q")
+        terminal.send(b"\x1b[6~" * 4, b"Only lowercase y confirms.")
+        terminal.until(b"Files: 4")
+        for path in expected["files"]:
+            terminal.until(path.encode())
+        assert all(path not in terminal.screen.text() for path in expected["decoys"])
+        terminal.send(b"\rY" + b"\x1b[5~" * 4, b"Pull this exact request on original Service")
+        step("quant_before_consent")
+        terminal.send(b"y", b"Acquisition completed")
+        terminal.until(b"Status: Durable")
+        terminal.send(b"D", b"Selector: sha256:")
+        terminal.until(f'Revision: {expected["pin"]}'.encode())
+        terminal.until(b"Files: 4 (paths not reported)")
+        safe(terminal, expected)
+        terminal.send(b"\x1b", TITLE)
+        os.write(terminal.master, b"\x11")
+        terminal.finish()
+    step("quant_published", wait=False)
+
+
 def exercise(Terminal, step, expected):
+    if "quant" in expected:
+        return quant(Terminal, step, expected)
     # Preview, online metadata and pull grants are independent; none needs inventory.
     with Terminal("--connect", at=expected["offline_endpoint"]) as terminal:
         terminal.started()

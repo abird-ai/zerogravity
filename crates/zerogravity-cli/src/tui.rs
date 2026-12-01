@@ -1193,6 +1193,8 @@ impl App {
                 }
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
+            Action::SwitchAcquisition => self.switch_acquisition(),
+            #[cfg(all(feature = "native", target_os = "linux"))]
             Action::PreviewAcquisition { form, offline } => self.preview_acquisition(host, form, offline),
             #[cfg(all(feature = "native", target_os = "linux"))]
             Action::ReviewAcquisition(form) => self.review_acquisition(form),
