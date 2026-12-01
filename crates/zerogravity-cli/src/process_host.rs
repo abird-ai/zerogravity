@@ -370,6 +370,8 @@ mod host {
                 .client()
                 .restricted(options.grants)
                 .with_management(context);
+            #[cfg(feature = "serve")]
+            let adapter = adapter.with_inference_api_key(crate::serve::inference_api_key())?;
             #[cfg(feature = "acquisition")]
             let adapter = match acquisition {
                 Some(context) => adapter.with_acquisition(context),

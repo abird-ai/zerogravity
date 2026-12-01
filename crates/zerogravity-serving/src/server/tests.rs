@@ -87,6 +87,40 @@ fn cold_build_live_port_zero_explicit_auth_errors_and_metrics() {
 }
 
 #[test]
+fn wildcard_inference_listener_serves_http_with_independent_bearer_policy() {
+    let _lock = test_support::lock();
+    let host = test_support::host();
+    let baseline = host.serving_bytes();
+    for key in [None, Some("fixture-key".to_owned())] {
+        let authenticated = key.is_some();
+        let cold = ServerBuilder::from_service(test_support::idle(&host))
+            .bind("0.0.0.0:0".parse().unwrap())
+            .api_key(key)
+            .build()
+            .unwrap();
+        assert!(cold.exposure_warning().is_some());
+        let server = cold.start().unwrap();
+        let bound = server.local_addr();
+        assert!(bound.ip().is_unspecified() && bound.port() != 0);
+        let local = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), bound.port());
+        let unauthenticated = exchange(local, &get("/v1/models", ""));
+        assert!(unauthenticated.starts_with(if authenticated {
+            "HTTP/1.1 401"
+        } else {
+            "HTTP/1.1 200"
+        }));
+        let authenticated = exchange(
+            local,
+            &get("/v1/models", "Authorization: Bearer fixture-key\r\n"),
+        );
+        assert!(authenticated.starts_with("HTTP/1.1 200"));
+        server.shutdown().unwrap();
+        assert_eq!(host.serving_bytes(), baseline);
+        assert!(TcpStream::connect(local).is_err());
+    }
+}
+
+#[test]
 fn configured_connection_and_body_limits_are_real_and_drop_joins() {
     let _lock = test_support::lock();
     let host = test_support::host();

@@ -11,6 +11,19 @@ use crate::args::{TREE, Topic, node};
 pub(crate) use presentation::{document_color, launch_interaction};
 pub(crate) use presentation::{install_document, reporter};
 
+/// Wildcard addresses are bindings, not usable client destinations.
+#[cfg(any(feature = "serve", feature = "tui", feature = "web"))]
+pub(crate) fn inference_endpoint(address: std::net::SocketAddr) -> String {
+    if address.ip().is_unspecified() {
+        format!(
+            "bound to {address} · use a reachable host IP on port {}/v1",
+            address.port()
+        )
+    } else {
+        format!("http://{address}/v1")
+    }
+}
+
 pub(super) fn usage() {
     println!(
         "zerogravity v{VERSION} — AI execution fabric\n\nUSAGE:\n    zerogravity [global options] <command> [options]\n\nCOMMANDS:"

@@ -24,15 +24,40 @@ fn cold_builder_reports_configuration_and_unconfigured_runtime_refuses_start() {
 }
 
 #[test]
-fn external_bind_and_unimplemented_endpoints_refuse() {
+fn explicit_network_bind_is_valid_and_unimplemented_endpoints_refuse() {
     let runtime = Runtime::builder().build().unwrap();
     for address in ["0.0.0.0:8080", "[::]:8080", "192.0.2.1:8080"] {
-        assert!(matches!(
+        let address = address.parse().unwrap();
+        let server = Server::builder(runtime.clone())
+            .bind(address)
+            .build()
+            .unwrap();
+        assert_eq!(server.address(), address);
+        assert!(
+            server
+                .exposure_warning()
+                .unwrap()
+                .contains("without authentication")
+        );
+        let authenticated = Server::builder(runtime.clone())
+            .bind(address)
+            .api_key(Some("fixture-key".into()))
+            .build()
+            .unwrap();
+        assert!(
+            authenticated
+                .exposure_warning()
+                .unwrap()
+                .contains("unencrypted")
+        );
+        assert!(
             Server::builder(runtime.clone())
-                .bind(address.parse().unwrap())
-                .build(),
-            Err(Error::Unsupported(_))
-        ));
+                .bind(address)
+                .api_key(Some("fixture-key".into()))
+                .enable_error_details(true)
+                .build()
+                .is_err()
+        );
     }
     assert!(
         Server::builder(runtime)

@@ -97,7 +97,7 @@ export function ServeActions(props) {
   }>
     <label class="field-label" for="listen-address">Listen address</label>
     <input id="listen-address" value={address()} onInput={event => setAddress(event.currentTarget.value)} placeholder="127.0.0.1:8000 (or blank for profile)"/>
-    <p class="field-hint">Numeric loopback only. Port 0 selects a free port. Inference authentication comes from the host, never this browser.</p>
+    <p class="field-hint">Numeric IP:PORT. Wildcard binds expose plaintext HTTP on all interfaces. Port 0 selects a free port. Inference authentication comes from the host.</p>
     <div class="form-actions">
       <button class="primary" disabled={!props.work.ready() || props.value.runtime.status.loaded_owners === 0 || textBytes(address()) > 128} onClick={() => props.work.dispatch({kind:"start",address:address()})}>Start inference API</button>
       <Show when={props.value.runtime.status.loaded_owners === 0}><span class="subtle">Load a model first.</span></Show>
@@ -128,7 +128,7 @@ export function AttachedServeActions(props) {
       </select>
       <label class="field-label" for="listen-address">Listen address</label>
       <input id="listen-address" value={address()} onInput={event => setAddress(event.currentTarget.value)} placeholder="127.0.0.1:0"/>
-      <p class="field-hint">Numeric loopback only. Port 0 selects a free port. This native listener uses unauthenticated defaults; host configuration and authentication are not applied.</p>
+      <p class="field-hint">Numeric IP:PORT. Wildcard binds expose plaintext HTTP on all interfaces. Port 0 selects a free port. Inference authentication comes from the host, never this browser.</p>
       <div class="form-actions">
         <button class="primary" disabled={!props.work.ready() || !selected() || !address() || textBytes(address()) > 128} onClick={() => {
           const owner = selected();

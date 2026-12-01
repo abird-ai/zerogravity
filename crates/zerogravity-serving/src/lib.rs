@@ -1,5 +1,5 @@
 //! Embeddable bounded async HTTP/1.1 transport over an existing text scheduler.
-//! Cold builders; explicit loopback listeners; no process-global policy.
+//! Cold builders; explicit listener bindings; no process-global policy.
 pub use zerogravity_core::{Error, Result};
 pub mod admin;
 pub mod auth;

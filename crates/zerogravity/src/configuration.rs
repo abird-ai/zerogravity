@@ -101,8 +101,10 @@ pub fn validate_serve(request: &Request, settings: &ServeDoc) -> Result<()> {
     let address: std::net::SocketAddr = listen
         .parse()
         .map_err(|_| bad("serve.listen requires numeric IP:PORT"))?;
-    if !address.ip().is_loopback() {
-        return Err(Error::Unsupported("serve.listen must be loopback".into()));
+    if settings.enable_error_details.unwrap_or(false) && !address.ip().is_loopback() {
+        return Err(bad(
+            "serve.enable_error_details requires a loopback listener",
+        ));
     }
     validate_serving_capacity(settings)?;
     crate::runtime::text::validate_config(

@@ -57,7 +57,7 @@ def exercise(root, Terminal, alt, click):
         send(alt(b"3"), b"Start serving [s]")
         # Fixed fixture layout: first Serve body row, not the Actions button in the header.
         serve_button = click(30, 1)
-        send(serve_button, b"Numeric loopback IP:PORT")
+        send(serve_button, b"Numeric IP:PORT")
         terminal.send(b"127.0.0.1:0", b"127.0.0.1:0")
         assert observer.snapshot()["serving"]["state"] == "idle"
         record("SGR click Start serving [s]; 127.0.0.1:0 visible in address form; still idle")

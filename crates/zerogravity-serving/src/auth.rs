@@ -1,13 +1,35 @@
-//! Loopback-only plaintext transport with an explicit optional bearer token.
+//! Plaintext inference exposure; explicit binds and independent optional bearer auth.
 use crate::{Error, Result};
 use std::net::SocketAddr;
-pub fn require_loopback(address: SocketAddr) -> Result<()> {
+
+/// One cold policy for every HTTP inference entrypoint. Ordinary explicit
+/// network binds are allowed; sensitive diagnostic responses stay local.
+pub fn validate_listener(address: SocketAddr, key: Option<&str>, details: bool) -> Result<()> {
+    validate_key(key)?;
+    if details && key.is_none() {
+        return Err(Error::InvalidInput(
+            "Detailed HTTP errors require explicit bearer authentication; configure an API key."
+                .into(),
+        ));
+    }
+    if details && !address.ip().is_loopback() {
+        return Err(Error::InvalidInput("Detailed HTTP errors require a loopback listener; disable diagnostic responses for network exposure.".into()));
+    }
+    Ok(())
+}
+
+/// Presentation-neutral advisory; never prints or contains credentials.
+pub fn exposure_warning(address: SocketAddr, authenticated: bool) -> Option<&'static str> {
     if address.ip().is_loopback() {
-        Ok(())
+        None
+    } else if authenticated {
+        Some(
+            "Network inference listener uses plaintext HTTP; bearer credentials and requests are unencrypted. Use a trusted network or TLS reverse proxy.",
+        )
     } else {
-        Err(Error::Unsupported(
-            "HTTP is loopback-only; use a trusted TLS/auth reverse proxy".into(),
-        ))
+        Some(
+            "Network inference listener uses plaintext HTTP without authentication. Anyone who can reach it can submit requests. Use a trusted network or configure authentication and TLS.",
+        )
     }
 }
 

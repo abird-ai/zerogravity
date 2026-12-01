@@ -76,7 +76,6 @@ fn attached_listener_controls_follow_actual_host_support_and_fixed_grants() {
                 }
                 for action in [
                     json!({"kind":"start_listener","alias":"missing","registration_id":"01","address":"127.0.0.1:0"}),
-                    json!({"kind":"start_listener","alias":"missing","registration_id":"1","address":"0.0.0.0:8000"}),
                     json!({"kind":"start_listener","alias":"missing","registration_id":"1","address":"localhost:8000"}),
                     json!({"kind":"start_listener","alias":"missing","registration_id":"1","address":"127.0.0.1:0","api_key":"secret"}),
                     json!({"kind":"stop_listener","service_id":"01","generation":"1","address":"127.0.0.1:1","confirm":true}),
@@ -114,6 +113,7 @@ mod learned {
     const ALIAS: &str = "listener-model";
     const OTHER: &str = "private-listener-alias";
     const PROMPT: &str = "Continue: 1, 2, 3,";
+    const INFERENCE_KEY: &str = "fixture-inference-key";
 
     fn web(fixture: &Fixture) -> Process {
         let binary = std::env::var_os("ZG_LISTENER_WEB_BINARY")
@@ -132,7 +132,24 @@ mod learned {
     }
 
     fn inference(address: SocketAddr, path: &str, body: Option<Value>) -> Response {
-        let mut stream = TcpStream::connect(address).unwrap();
+        inference_with_key(address, path, body, Some(INFERENCE_KEY))
+    }
+
+    fn inference_with_key(
+        address: SocketAddr,
+        path: &str,
+        body: Option<Value>,
+        key: Option<&str>,
+    ) -> Response {
+        let destination = SocketAddr::new(
+            if address.ip().is_unspecified() {
+                "127.0.0.1".parse().unwrap()
+            } else {
+                address.ip()
+            },
+            address.port(),
+        );
+        let mut stream = TcpStream::connect(destination).unwrap();
         stream.set_read_timeout(Some(INFERENCE)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
         let bytes = body
@@ -141,7 +158,10 @@ mod learned {
             .transpose()
             .unwrap()
             .unwrap_or_default();
-        write!(stream, "{} {path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        let authorization = key
+            .map(|key| format!("Authorization: Bearer {key}\r\n"))
+            .unwrap_or_default();
+        write!(stream, "{} {path} HTTP/1.1\r\nHost: {destination}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             if body.is_some() { "POST" } else { "GET" }, bytes.len()).unwrap();
         stream.write_all(&bytes).unwrap();
         response(stream).unwrap()
@@ -205,7 +225,9 @@ mod learned {
                     .with_management(ManagementContext {
                         configuration: Some(target),
                         cache_root: None,
-                    }),
+                    })
+                    .with_inference_api_key(Some(INFERENCE_KEY.into()))
+                    .unwrap(),
             )
             .serve(Endpoint::new(fixture.endpoint.clone()).unwrap())
             .await
@@ -225,7 +247,8 @@ mod learned {
                 }
                 assert_eq!(initial["serving"]["state"], "idle");
                 assert!(!initial.to_string().contains(source_path.to_str().unwrap()));
-                let request = start(ALIAS, reference.registration_id);
+                let mut request = start(ALIAS, reference.registration_id);
+                request["address"] = json!("0.0.0.0:0");
                 let before = test_client
                     .operations()
                     .list(None, 64)
@@ -287,7 +310,16 @@ mod learned {
                 assert_eq!(first["state"], "listening");
                 assert_eq!(first["service_id"], service_id);
                 let address: SocketAddr = first["address"].as_str().unwrap().parse().unwrap();
-                assert!(address.ip().is_loopback() && address.port() != 0);
+                assert!(address.ip().is_unspecified() && address.port() != 0);
+                assert_eq!(
+                    inference_with_key(address, "/v1/models", None, None).status,
+                    401
+                );
+                assert_eq!(
+                    inference_with_key(address, "/v1/models", None, Some(&browser.key)).status,
+                    401
+                );
+                assert!(!first.to_string().contains(INFERENCE_KEY));
                 let listed = inference(address, "/v1/models", None);
                 assert_eq!(listed.status, 200);
                 assert_eq!(

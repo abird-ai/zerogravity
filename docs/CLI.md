@@ -576,8 +576,11 @@ loaded model route.
 The local API supports Models, Responses and conversation resources,
 Chat/legacy Completions, capability-gated embeddings and finite speech,
 and qualified text Realtime. Unsupported routes, models, parameters and
-backends refuse. It is loopback-only; optional `ZEROGRAVITY_API_KEY` protects
-inference. See the [OpenAI-compatible inference guide](OPENAI.md) for the
+backends refuse. Loopback is the default; explicit numeric IPv4/IPv6
+network binds are supported. Optional `ZEROGRAVITY_API_KEY` on the host
+protects inference, independently of control authentication. Network
+listeners log an exposure warning. Use a reachable host address, not a
+wildcard, in the client URL; prefer a trusted network or TLS/auth proxy. See the [OpenAI-compatible inference guide](OPENAI.md) for the
 actual endpoint matrix, model qualification boundaries and SDK example.
 Public serving compatibility and performance qualification are separate work.
 See [original-source GPU serving policy](OPENAI.md#original-source-gpu-serving-policy)

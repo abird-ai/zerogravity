@@ -166,12 +166,7 @@ pub(crate) fn safe_value(key: &str, value: &Yaml) -> bool {
                     })
                 })
         }),
-        "serve.listen" => {
-            text.len() <= 128
-                && text
-                    .parse::<std::net::SocketAddr>()
-                    .is_ok_and(|address| address.ip().is_loopback())
-        }
+        "serve.listen" => text.len() <= 128 && text.parse::<std::net::SocketAddr>().is_ok(),
         "ui.theme" => zerogravity::configuration::ThemeMode::parse(text).is_some(),
         "ui.mouse" | "ui.color" | "ui.progress" | "ui.interactive" => {
             matches!(text, "auto" | "always" | "never")

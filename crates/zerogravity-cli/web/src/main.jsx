@@ -1,7 +1,7 @@
 import { render } from "solid-js/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, Switch, Match } from "solid-js";
 import { takeKey, storeKey, validKey } from "./api.js";
-import { createControl } from "./control-state.js";
+import { createControl, listenerEndpoint } from "./control-state.js";
 import { createWork } from "./work-state.js";
 import { createInventory } from "./inventory-state.js";
 import { Models, Devices } from "./library.jsx";
@@ -42,7 +42,7 @@ function Serve(props) {
   return <section class="panel">
     <div class="panel-title"><h2>OpenAI-compatible API</h2><State text={serving().state} good={serving().state === "listening"}/></div>
     <Show when={serving().address} fallback={<p class="subtle">{serving().state === "unavailable" ? (props.value.attached ? "Inference serving is unavailable on the attached Service." : "Inference serving is not compiled into this binary.") : "No listening endpoint is reported."}</p>}>
-      <div class="endpoint">http://{serving().address}/v1</div>
+      <div class="endpoint">{listenerEndpoint(serving().address)}</div>
       <Facts items={[["Listener generation", serving().generation], ["Accepted requests", count(serving().accepted_requests)], ["Connections", count(serving().active_connections)]]}/>
     </Show>
     <Show when={props.work}>

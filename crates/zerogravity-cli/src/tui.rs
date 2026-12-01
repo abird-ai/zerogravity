@@ -1360,10 +1360,8 @@ impl App {
                     #[cfg(all(feature = "native", target_os = "linux"))]
                     if self.permissions.attached {
                         if let (Some(owner), Ok(address)) = (self.listener_owner.take(), value.parse::<std::net::SocketAddr>()) {
-                            if address.ip().is_loopback() {
-                                self.start(host, Request::StartListener { owner, address });
-                            } else { self.notice = Some("Attached listeners require numeric loopback IP:PORT".into()); }
-                        } else { self.notice = Some("Choose the exact model again and supply numeric loopback IP:PORT".into()); }
+                            self.start(host, Request::StartListener { owner, address });
+                        } else { self.notice = Some("Choose the exact model again and supply numeric IP:PORT".into()); }
                     } else { self.start(host, Request::Start(value)); }
                     #[cfg(not(all(feature = "native", target_os = "linux")))]
                     self.start(host, Request::Start(value));

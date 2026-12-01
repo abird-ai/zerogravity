@@ -1826,8 +1826,10 @@ fn serve(summary: ServeSummary) -> String {
             accepted_requests,
             active_connections,
         } => format!(
-            "http://{}/v1 · {} requests · {} connections",
-            binding.address, accepted_requests, active_connections
+            "{} · {} requests · {} connections",
+            crate::output::inference_endpoint(binding.address),
+            accepted_requests,
+            active_connections
         ),
         ServeSummary::Finished { binding } => {
             format!("Finished at {}; terminal join pending", binding.address)
@@ -2213,10 +2215,10 @@ fn attached_content(app: &App, theme: Theme) -> Content {
             }
             rows.push(Line::default());
             rows.push(text(
-                "Start uses the selected exact model and numeric loopback IP:PORT.",
+                "Start uses the selected exact model and numeric IP:PORT.",
             ));
             rows.push(
-                text("Host profile credentials and remote binding are unavailable here.")
+                text("Host-selected inference authentication applies; network binds use plaintext HTTP.")
                     .style(theme.muted()),
             );
         }
@@ -3215,9 +3217,9 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 FormKind::Listen => (
                     " Start inference API ",
                     if app.permissions.attached {
-                        "Enter a numeric loopback IP:PORT for the original listener."
+                        "Numeric IP:PORT; wildcard exposes HTTP on all interfaces."
                     } else {
-                        "Numeric loopback IP:PORT; blank uses selected document/default."
+                        "Numeric IP:PORT; blank uses profile/default; wildcard exposes HTTP."
                     },
                     "",
                 ),

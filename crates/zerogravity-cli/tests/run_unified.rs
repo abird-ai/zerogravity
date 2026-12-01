@@ -1060,7 +1060,13 @@ fn canonical_serve_refuses_incompatible_routes_before_cache_effects() {
     // acquisition policy without initializing a cache or touching the source.
     let cache = f.0.join("cache/abird/zerogravity/models");
     for args in [
-        vec!["serve", "not-cached", "--pull", "--listen", "0.0.0.0:8000"],
+        vec![
+            "serve",
+            "not-cached",
+            "--pull",
+            "--listen",
+            "localhost:8000",
+        ],
         vec![
             "serve",
             "served-fixture",

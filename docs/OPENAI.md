@@ -22,10 +22,14 @@ control UI share the original model and resource owners. Cold
 availability only; it does not establish a loaded model, listener or
 qualified execution.
 
-The inference listener is loopback-only. Set `ZEROGRAVITY_API_KEY` before
-starting it to require bearer authentication. Control Web authentication is
-separate. For untrusted remote access a separately secured proxy and
-deployment policy are needed; this is not a hosted multi-tenant service.
+The inference listener defaults to loopback. Explicit numeric binds such as
+`--listen 0.0.0.0:8000`, `--listen '[::]:8000'` or a specific interface are
+supported across the CLI, control UI and SDK. Use the host's reachable IP
+rather than a wildcard as a client destination. Set `ZEROGRAVITY_API_KEY`
+on the host before starting it to require bearer authentication. Control
+authentication is separate. Network listeners use plaintext HTTP; use a
+trusted network or a TLS/auth reverse proxy for untrusted access. Detailed
+error responses remain authenticated and loopback-only.
 
 ```python
 from openai import OpenAI

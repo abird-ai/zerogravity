@@ -339,6 +339,13 @@ pub fn run(args: &[String]) -> Result<(), ServiceError> {
     }
 }
 
+/// Process-owned inference credential, never a browser/native wire field.
+pub(crate) fn inference_api_key() -> Option<String> {
+    std::env::var("ZEROGRAVITY_API_KEY")
+        .ok()
+        .filter(|value| !value.is_empty())
+}
+
 pub(crate) struct Listener {
     address: SocketAddr,
     key: Option<String>,
@@ -354,25 +361,9 @@ impl Listener {
         let address: SocketAddr = listen.parse().map_err(|_| {
             ServiceError::new(400, "invalid_listen", "--listen requires numeric IP:PORT")
         })?;
-        if !address.ip().is_loopback() {
-            return Err(ServiceError::new(
-                403,
-                "remote_bind_unsupported",
-                "HTTP service is loopback-only; expose through a TLS/auth reverse proxy",
-            ));
-        }
-        let key = std::env::var("ZEROGRAVITY_API_KEY")
-            .ok()
-            .filter(|v| !v.is_empty());
-        zerogravity::serving::auth::validate_key(key.as_deref())
-            .map_err(ServiceError::inference)?;
-        if error_details && key.is_none() {
-            return Err(ServiceError::new(
-                400,
-                "invalid_config",
-                "--enable-error-details requires ZEROGRAVITY_API_KEY; use only for trusted local debugging",
-            ));
-        }
+        let key = inference_api_key();
+        zerogravity::serving::auth::validate_listener(address, key.as_deref(), error_details)
+            .map_err(|error| ServiceError::new(400, "invalid_config", error.to_string()))?;
         Ok(Self {
             address,
             key,
@@ -509,7 +500,11 @@ fn launch(
                         device.map_or_else(String::new, |device| format!(" · {device}"))
                     );
                 }
-                crate::output::emit!(Status, "API http://{}/v1", binding.address);
+                crate::output::emit!(
+                    Status,
+                    "API {}",
+                    crate::output::inference_endpoint(binding.address)
+                );
                 if let Some(scheduler) = &snapshot.runtime.scheduler {
                     crate::output::emit!(
                         Status,
@@ -809,14 +804,11 @@ mod tests {
             )
             .is_err()
         );
-        let err = run(&[
-            "--listen".into(),
-            "0.0.0.0:9911".into(),
-            "--model".into(),
-            "unqualified=missing.gguf".into(),
-        ])
-        .unwrap_err();
-        assert_eq!(err.code, "remote_bind_unsupported");
+        for listen in ["0.0.0.0:9911", "[::]:0", "192.0.2.1:8000"] {
+            let listener = Listener::new(listen, false, false).unwrap();
+            assert_eq!(listener.address.to_string(), listen);
+        }
+        assert!(Listener::new("localhost:9911", false, false).is_err());
         let unsupported = run(&["--batch-mode".into(), "fused".into()]).unwrap_err();
         assert_eq!(unsupported.code, "unsupported_batch_mode");
         // Refuse uncompiled GPU backend before initializing a device.

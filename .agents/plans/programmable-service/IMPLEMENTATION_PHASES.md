@@ -489,8 +489,9 @@ action ownership and reconnect add no store or runtime. The later one-shot
 foreground consumer below uses this observation; raw replacement stays unavailable.
 Attached Serve now exposes original listener inspection and exact start/stop with
 portable requests, actual remote support and fixed grants. Start explicitly selects
-a ready model alias/registration and numeric loopback address; its original native
-defaults are unauthenticated and do not inherit profile credentials. Stop pins the
+a ready model alias/registration and numeric IP:PORT (loopback by default).
+The trusted host supplies optional inference authentication, independent of
+control credentials; explicit network binds use plaintext HTTP. Stop pins the
 full Service/generation/address reference through confirmation. Original single-slot
 listener and operation owners retain cancellation, stale-ref refusal and joined
 cleanup across Web receipt loss, detach/reconnect and Service shutdown. No new

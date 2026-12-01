@@ -112,7 +112,7 @@ impl ControlPlane<'_> {
             };
             let transition = Transition(&self.state.serving);
             let events = std::sync::Arc::clone(&self.state.events);
-            let handle = builder
+            let server = builder
                 .bind(options.address)
                 .limits(options.limits)
                 .api_key(options.api_key)
@@ -125,8 +125,9 @@ impl ControlPlane<'_> {
                     });
                 })
                 .prefix_sharing_scope(options.prefix_sharing_scope)
-                .build()?
-                .start()?;
+                .build()?;
+            let warning = server.exposure_warning();
+            let handle = server.start()?;
             let binding = ServeBinding {
                 generation,
                 address: handle.local_addr(),
@@ -142,6 +143,15 @@ impl ControlPlane<'_> {
                 slot.server = Some((binding, handle));
             }
             drop(transition);
+            if let Some(warning) = warning {
+                use crate::operational::{Component, Entry, Level};
+                self.runtime.operational().append(Entry::new(
+                    Level::Warning,
+                    Component::Serve,
+                    format!("listener {} at {}", generation, binding.address),
+                    warning,
+                ));
+            }
             Ok(binding)
         })();
         self.emit(ControlEventKind::ServeStartFinished {

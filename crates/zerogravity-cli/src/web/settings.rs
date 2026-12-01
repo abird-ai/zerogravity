@@ -540,6 +540,7 @@ mod tests {
         for yaml in [
             "schema: zerogravity.pipeline.v2\nrun: {backend: cpu, device: ['cpu:0'], task: {context: 1024}}",
             "schema: zerogravity.pipeline.v2\nserve: {listen: '127.0.0.1:0'}\nui: {color: never}",
+            "schema: zerogravity.pipeline.v2\nserve: {listen: '0.0.0.0:80'}",
         ] {
             assert!(safe_document(&serde_yaml::from_str(yaml).unwrap(), ""));
         }
@@ -549,7 +550,7 @@ mod tests {
             "run: {device: [/dev/dri/renderD128]}",
             "run: {speculation: 'draft:/tmp/weights'}",
             "model: [{source: /tmp/weights}]",
-            "serve: {listen: '0.0.0.0:80'}",
+            "serve: {listen: 'localhost:80'}",
             "api_key: secret",
         ] {
             assert!(

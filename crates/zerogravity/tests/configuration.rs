@@ -27,7 +27,7 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
         set("ui.color", "green"),
         set("run.headroom", "100%"),
         set("run.task.max_tokens", "129"),
-        set("serve.listen", "0.0.0.0:8000"),
+        set("serve.listen", "localhost:8000"),
         set("serve.workers", "0"),
         set("serve.cohort_width", "3"),
         set("serve.cohort_width", "8"),
@@ -42,6 +42,12 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
         assert!(missing.change(invalid).is_err(), "{invalid:?}");
         assert!(!root.0.exists());
     }
+    for listen in ["0.0.0.0:8000", "[::]:0", "192.0.2.1:8000"] {
+        let yaml = format!("schema: zerogravity.pipeline.v2\nserve: {{listen: '{listen}'}}\n");
+        let doc = cfg::validate(&path, yaml.as_bytes()).unwrap();
+        assert_eq!(doc.serve.unwrap().listen.as_deref(), Some(listen));
+    }
+    assert!(cfg::validate(&path, b"schema: zerogravity.pipeline.v2\nserve: {listen: '0.0.0.0:0', enable_error_details: true}\n").is_err());
     let serving = b"schema: zerogravity.pipeline.v2\nserve:\n  active_per_worker: 8\n  cohort_width: 4\n  device_mib: 24576\n";
     let doc = cfg::validate(&path, serving).unwrap().serve.unwrap();
     assert_eq!(doc.cohort_width, Some(4));

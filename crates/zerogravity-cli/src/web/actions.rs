@@ -362,11 +362,7 @@ impl Input {
                     return None;
                 }
                 let address = address.trim();
-                if !address.is_empty()
-                    && !address
-                        .parse::<std::net::SocketAddr>()
-                        .is_ok_and(|address| address.ip().is_loopback())
-                {
+                if !address.is_empty() && address.parse::<std::net::SocketAddr>().is_err() {
                     return None;
                 }
                 Request::Start(address.to_owned())
@@ -382,9 +378,6 @@ impl Input {
                 address,
             } => {
                 let address = listener_address(&address)?;
-                if !address.ip().is_loopback() {
-                    return None;
-                }
                 Request::StartListener {
                     owner: owner(alias, registration_id)?,
                     address,
@@ -918,14 +911,13 @@ mod tests {
                 if reference.service_id == u64::MAX && reference.generation == 9_007_199_254_740_993
                     && reference.address.to_string() == "192.0.2.1:8000"
         ));
-        for address in [
-            "",
-            "localhost:8000",
-            "0.0.0.0:8000",
-            "192.0.2.1:8000",
-            "127.0.0.1:65536",
-            "127.0.0.1:0\n",
-        ] {
+        for address in ["0.0.0.0:8000", "192.0.2.1:8000", "[::]:0"] {
+            assert!(matches!(
+                decode(json!({"kind":"start_listener","alias":"model","registration_id":"1","address":address})),
+                Some(Intent::Start(Request::StartListener { address: bound, .. })) if bound.to_string() == address
+            ));
+        }
+        for address in ["", "localhost:8000", "127.0.0.1:65536", "127.0.0.1:0\n"] {
             assert!(decode(json!({"kind":"start_listener","alias":"model","registration_id":"1","address":address})).is_none());
         }
         for value in [

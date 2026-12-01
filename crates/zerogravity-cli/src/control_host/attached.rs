@@ -410,8 +410,7 @@ impl Attached {
     ) -> ActionResult<Completed> {
         let (command, selected) = match request {
             Request::StartListener { owner, address }
-                if self.listener_command_available("start_listener")
-                    && address.ip().is_loopback() =>
+                if self.listener_command_available("start_listener") =>
             {
                 let reference = self.model(&owner, true).await?;
                 (
@@ -419,7 +418,7 @@ impl Attached {
                         reference: reference.clone(),
                         address,
                     },
-                    Some(reference),
+                    Some((reference, address)),
                 )
             }
             Request::StopListener(reference)
@@ -444,14 +443,16 @@ impl Attached {
             .await?
         {
             Some(ManagementOutcome::Listener { reference, model })
-                if selected.is_some()
-                    && model == selected
-                    && reference.service_id == self.client.service_id()
-                    && reference.address.ip().is_loopback() =>
+                if selected.as_ref().is_some_and(|(expected, address)| {
+                    model.as_ref() == Some(expected)
+                        && reference.address.ip() == address.ip()
+                        && reference.address.port() != 0
+                        && (address.port() == 0 || reference.address.port() == address.port())
+                }) && reference.service_id == self.client.service_id() =>
             {
                 Ok(Completed::Message(format!(
-                    "Listening: http://{}/v1",
-                    reference.address
+                    "Listening: {}",
+                    crate::output::inference_endpoint(reference.address)
                 )))
             }
             Some(ManagementOutcome::Done) if selected.is_none() => Ok(Completed::Message(

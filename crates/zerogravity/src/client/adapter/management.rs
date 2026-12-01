@@ -340,6 +340,15 @@ impl AdapterClient {
         self.management = context;
         self
     }
+    /// Host-selected inference credential. Never serialized, accepted from
+    /// the control wire, or derived from control-plane authentication.
+    #[cfg(feature = "serve")]
+    pub fn with_inference_api_key(mut self, key: Option<String>) -> crate::Result<Self> {
+        crate::serving::auth::validate_key(key.as_deref())?;
+        self.inference_api_key = key.map(std::sync::Arc::from);
+        Ok(self)
+    }
+
     pub(super) fn invalid_management(&self, message: &'static str) -> ErrorInfo {
         self.error(
             ServiceError::new(400, "invalid_management_request", message).into(),
@@ -746,16 +755,17 @@ impl AdapterClient {
             }
             #[cfg(feature = "serve")]
             ManagementCommand::StartListener { reference, address } => {
-                if !address.ip().is_loopback() {
-                    return Err(
-                        self.invalid_management("adapter listeners require a loopback address")
-                    );
-                }
                 let model = self
                     .client
                     .model(reference)
                     .map_err(|e| self.error(e, None))?;
-                self.accept_task_operation(self.client.serve(&model).bind(address).start())
+                self.accept_task_operation(
+                    self.client
+                        .serve(&model)
+                        .bind(address)
+                        .api_key(self.inference_api_key.as_deref().map(str::to_owned))
+                        .start(),
+                )
             }
             #[cfg(feature = "serve")]
             ManagementCommand::StopListener { reference } => {
@@ -2286,7 +2296,7 @@ mod tests {
 
     #[cfg(feature = "serve")]
     #[test]
-    fn listener_boundary_rejects_remote_and_cross_service_references() {
+    fn listener_boundary_rejects_missing_and_cross_service_references() {
         let first = crate::Service::embedded_blocking().unwrap();
         let second = crate::Service::embedded_blocking().unwrap();
         let adapter = first.client().restricted(Grants {

@@ -293,7 +293,10 @@ mod tests {
         assert!(row.message.contains("backend=cuda"));
         assert!(row.message.contains("device fit"));
         assert!(row.message.contains("explicit selection"));
-        assert_eq!(&*observer.0.lock().unwrap(), &[row.message.clone()]);
+        assert_eq!(
+            &*observer.0.lock().unwrap(),
+            std::slice::from_ref(&row.message)
+        );
         assert!(other.operational().snapshot().entries().is_empty());
         runtime
             .control()

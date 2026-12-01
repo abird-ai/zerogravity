@@ -120,12 +120,8 @@ impl ServerBuilder {
     /// Cold validation only: no listener, model load or thread creation.
     pub fn build(self) -> Result<Server> {
         self.service.require_open()?;
-        auth::require_loopback(self.address)?;
         self.limits.validate()?;
-        auth::validate_key(self.api_key.as_deref())?;
-        if self.errors.details && self.api_key.is_none() {
-            return Err(Error::InvalidInput("Detailed HTTP errors require explicit bearer authentication; configure an API key.".into()));
-        }
+        auth::validate_listener(self.address, self.api_key.as_deref(), self.errors.details)?;
         Ok(Server { builder: self })
     }
 }
@@ -136,6 +132,10 @@ impl Server {
     /// Configured address only; port zero is resolved by `start`.
     pub fn address(&self) -> SocketAddr {
         self.builder.address
+    }
+    /// Optional exposure advisory for SDK-owned presentation.
+    pub fn exposure_warning(&self) -> Option<&'static str> {
+        auth::exposure_warning(self.builder.address, self.builder.api_key.is_some())
     }
     pub fn metrics(&self) -> ServerMetrics {
         ServerMetrics::default()

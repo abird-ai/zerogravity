@@ -1068,7 +1068,10 @@ fn execute(
                     return Ok("Cancelled before listener start".into());
                 }
                 let binding = cancellation.wait(client.start_serving(listener.options()))?;
-                Ok(format!("Listening: http://{}/v1", binding.address))
+                Ok(format!(
+                    "Listening: {}",
+                    crate::output::inference_endpoint(binding.address)
+                ))
             }
             #[cfg(not(feature = "serve"))]
             {

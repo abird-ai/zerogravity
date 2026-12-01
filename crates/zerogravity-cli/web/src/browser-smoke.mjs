@@ -368,7 +368,7 @@ try {
     assert.equal(await evaluate("Array.from(document.querySelectorAll('button')).find(node=>node.textContent.trim()==='Start inference API').disabled"),true,"listener owner was selected implicitly");
     assert.equal(await evaluate("document.querySelector('#listen-address').value"),"127.0.0.1:0");
     assert.equal(await evaluate("!!document.querySelector('input[type=password]')"),false);
-    assert.equal(await evaluate("document.body.innerText.includes('unauthenticated defaults')"),true);
+    assert.equal(await evaluate("document.body.innerText.includes('Inference authentication comes from the host')"),true);
     await evaluate("(()=>{const field=document.querySelector('#listener-owner');const option=Array.from(field.options).find(row=>row.textContent.startsWith('listener-model · #'));if(!option)throw Error('missing exact owner');field.value=option.value;field.dispatchEvent(new Event('change',{bubbles:true}));return true})()");
     await click("Start inference API");
     await waitFor(() => evaluate("!!document.querySelector('.endpoint') && document.querySelector('.panel-title .state').textContent==='listening'"),"attached listener started");
@@ -376,8 +376,11 @@ try {
     assert.equal(initial.state,"listening");
     for (const name of ["service_id","generation"]) assert.match(initial[name],/^[1-9][0-9]*$/);
     const inference = "http://" + initial.address + "/v1";
-    const response = await fetch(inference + "/models");
-    assert.equal(response.status,200,"native defaults unexpectedly inherited authentication");
+    assert.equal((await fetch(inference + "/models")).status,401);
+    assert.equal((await fetch(inference + "/models",{headers:{Authorization:"Bearer " + key}})).status,401);
+    const headers = {Authorization:"Bearer fixture-inference-key"};
+    const response = await fetch(inference + "/models",{headers});
+    assert.equal(response.status,200,"host-selected inference authentication failed");
     assert.deepEqual((await response.json()).data.map(model=>model.id),["listener-model"]);
     await bidi("browsingContext.reload",{context,wait:"complete"});
     await waitFor(() => evaluate("document.querySelector('.rail-bottom')?.textContent.includes('Attached Service') && document.body.innerText.includes('connected')"),"attached listener observer reload");
@@ -390,7 +393,7 @@ try {
     assert.ok(confirmation.includes(initial.generation) && confirmation.includes(initial.service_id) && confirmation.includes(initial.address));
     await click("Cancel");
     assert.deepEqual((await observation()).serving,initial,"cancelled confirmation stopped the listener");
-    assert.equal((await fetch(inference + "/models")).status,200);
+    assert.equal((await fetch(inference + "/models",{headers})).status,200);
     await click("Stop inference API");
     await click("Confirm");
     await waitFor(() => evaluate("!!document.querySelector('#listener-owner') && document.body.innerText.includes('Listener stopped; loaded models retained')"),"confirmed native listener stop");

@@ -92,7 +92,9 @@ fn help(key: &str) -> &'static str {
         "run.diagnostics.audit_logits_jsonl" | "run.diagnostics.audit_layers_jsonl" => {
             "Explicit diagnostic output path; supported direct diagnostic routes only."
         }
-        "serve.listen" => "Numeric loopback IP:PORT. Port zero requests an ephemeral port.",
+        "serve.listen" => {
+            "Numeric IP:PORT (loopback by default). Port zero requests an ephemeral port."
+        }
         "serve.workers" => "Worker count; unset for the selected backend default.",
         "serve.active_per_worker" => "Concurrent admitted rows per worker.",
         "serve.cohort_width" => {

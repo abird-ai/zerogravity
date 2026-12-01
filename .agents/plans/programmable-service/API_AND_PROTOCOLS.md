@@ -1605,13 +1605,13 @@ browser strings. The current snapshot does not identify exposed model scope,
 authentication, limits or metrics; the view never invents those facts.
 
 The browser's separate `start_listener` action requires a selected ready alias
-and registration plus a numeric loopback address (default 127.0.0.1:0). The action
+and registration plus a numeric IP:PORT (default 127.0.0.1:0). The action
 worker resolves the exact original ModelReference and submits native StartListener;
-it accepts only a Listener outcome matching that model and Service. Original
-serve defaults are unauthenticated host-loopback serving with default ingress and
-private error details disabled. The UI states that policy: host configuration,
-profile API keys and the Web control bearer are not forwarded to the inference listener.
-There is no browser-selected remote bind, credential or implicit model load.
+it accepts only a Listener outcome matching that model, Service and requested
+binding (port zero permits the kernel-selected port). Explicit network binds
+are supported. Inference credentials are supplied by the trusted host, never by
+browser input or the Web control bearer; default ingress and disabled private
+error details remain unchanged. There is no implicit model load.
 
 `stop_listener` requires confirm=true and the complete reference captured when
 confirmation opens. Preserve its address even for a listener created by another
@@ -2013,7 +2013,7 @@ native code still supplies original imported programs.
 `Query::Models`/`Model` expose bounded exact registrations; `Query::Listener`
 reports the original listener. `Command::Management` uses the same typed native
 `ManagementCommand` for existing-byte model load/unload, source read/browse/replace,
-settings read/update, loopback listener start/stop and cache inspect/verify/alias/
+settings read/update, inference listener start/stop and cache inspect/verify/alias/
 reclaim. Domain grants are independent, default denied and checked again by the
 native adapter, including operation lookup/cancellation. A trusted embedder supplies
 fixed configuration/cache roots with `AdapterClient::with_management`; requests do

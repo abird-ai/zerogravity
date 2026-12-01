@@ -109,6 +109,8 @@ pub struct AdapterClient {
     grants: Grants,
     command_scope: String,
     management: ManagementContext,
+    #[cfg(feature = "serve")]
+    inference_api_key: Option<std::sync::Arc<str>>,
     #[cfg(all(feature = "acquisition", target_os = "linux"))]
     acquisition: Option<AcquisitionContext>,
 }
@@ -756,6 +758,8 @@ impl AdapterClient {
             grants,
             command_scope,
             management: ManagementContext::default(),
+            #[cfg(feature = "serve")]
+            inference_api_key: None,
             #[cfg(all(feature = "acquisition", target_os = "linux"))]
             acquisition: None,
         }

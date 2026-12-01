@@ -939,7 +939,12 @@ A trusted TLS/auth reverse proxy remains a valid recommended production path.
 
 Native TLS may be added later if useful.
 
-Do not permit plaintext authenticated non-loopback exposure by accident.
+An explicit numeric non-loopback inference bind is operator intent; no second
+remote opt-in is needed. Emit a plaintext exposure advisory, including whether
+inference authentication is disabled. Host-selected credentials are independent
+of control grants and never wire inputs. Detailed error responses remain
+authenticated and loopback-only. Administrative MCP/native transport policy is
+unchanged.
 
 ---
 

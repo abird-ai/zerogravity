@@ -116,3 +116,9 @@ export function createControl(key, unauthorized) {
     refreshInventory: (kind = "resync") => invalidate(kind),
   };
 }
+
+// A wildcard is an actual bind, not a client connection destination.
+export function listenerEndpoint(address) {
+  const wildcard = /^(?:0\.0\.0\.0|\[::\]):(\d+)$/.exec(address);
+  return wildcard ? `Bound to ${address} · use a reachable host IP on port ${wildcard[1]}/v1` : `http://${address}/v1`;
+}
