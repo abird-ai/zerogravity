@@ -104,7 +104,9 @@ def exercise(Terminal, step, expected):
 
         if expected["metadata"]:
             terminal.send(b"sbLOck\r", b"bLOck")
-            terminal.send(b"o", b"model.safetensors")
+            terminal.until(b"Download original [d]")
+            terminal.until(b"Choose GGUF [g]")
+            terminal.send(click_text(terminal, "Inspect files [o]"), b"model.safetensors")
             terminal.until(b"Source observations ready")
             terminal.until(b"Unknown size")
             terminal.send(b"\x1b[B", b"model.safetensors")
@@ -117,6 +119,20 @@ def exercise(Terminal, step, expected):
             terminal.send(click_text(terminal, "‹ Repositories"), b"> " + repository)
             top(terminal, "bLOck")
             assert "model.safetensors" not in terminal.screen.text()
+
+            # The same row offers a separate download: inspect online, stage only
+            # the unique original at the returned pin. No acquire grant or consent.
+            terminal.send(click_text(terminal, "Download original [d]"), b"Stage host acquisition (YAML)")
+            terminal.until(b"kind: files")
+            terminal.until(b"revision: " + b"a" * 40)
+            terminal.until(b"- model.safetensors")
+            terminal.send(b"\x13", b"Acquisition is not granted")
+            terminal.send(b"\x1b", "Original · repository root".encode())
+            terminal.send(b"\x7f", b"> " + repository)
+            top(terminal, "bLOck")
+            terminal.send(click_text(terminal, "Choose GGUF [g]"), b"No selectable model at this revision")
+            terminal.send(b"\x7f", b"> " + repository)
+            top(terminal, "bLOck")
 
         terminal.send(b"\x7f", b"> host-hf")
         top(terminal, "HoSt-HF")

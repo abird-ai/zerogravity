@@ -664,12 +664,28 @@ fn transfer_hub(
     operation.execute_prepared(&prepared, &store, client, admission, &mut |_| {})
 }
 
-/// One shared fetch/publish path. Native Xet changes only cold resolution and
-/// offline eligibility; ordinary None retains its original branch/owners.
+/// Continue a pinned repository choice with the same cancellation as discovery.
+pub(super) fn fetch_discovered(args: &[String], cancel: Arc<AtomicBool>) -> Result<()> {
+    let options = parse(args)?;
+    let Action::Fetch(request) = &options.action else {
+        return Err(Error::Malformed("expected a pinned file selection".into()));
+    };
+    fetch(&options, HubSelection::Files(request), None, Some(cancel))
+}
+
 fn run_fetch(
     options: &Options,
     request: HubSelection<'_>,
     native: Option<&acquisition::xet::XetOptions>,
+) -> Result<()> {
+    fetch(options, request, native, None)
+}
+
+fn fetch(
+    options: &Options,
+    request: HubSelection<'_>,
+    native: Option<&acquisition::xet::XetOptions>,
+    cancel: Option<Arc<AtomicBool>>,
 ) -> Result<()> {
     let presentation = crate::output::reporter();
     if (options.offline || options.dry_run)
@@ -727,8 +743,14 @@ fn run_fetch(
         }
         let client = hub_client(request.provider(), options.timeout)?;
         let admission = admission(options.memory)?;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _signals = signals::CancellationSignals::register(cancel.clone())?;
+        let (cancel, _signals) = match cancel {
+            Some(cancel) => (cancel, None),
+            None => {
+                let cancel = Arc::new(AtomicBool::new(false));
+                let signals = signals::CancellationSignals::register(cancel.clone())?;
+                (cancel, Some(signals))
+            }
+        };
         let report_plan = |plan: &acquisition::ResolvedPullPlan| {
             crate::output::emit!(
                 Verbose,

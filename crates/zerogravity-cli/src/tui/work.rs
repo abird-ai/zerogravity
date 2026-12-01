@@ -31,6 +31,8 @@ pub(super) struct Job {
     pub title: &'static str,
     pub detail_key: Option<Key>,
     pub retry: Option<settings::Action>,
+    // Only this explicit repository action may turn its pinned listing into a picker.
+    pub repository_download: Option<(Key, super::library::DownloadFormat)>,
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub sources: Option<SourceJob>,
     #[cfg(all(feature = "native", target_os = "linux"))]
@@ -51,6 +53,7 @@ impl Job {
             title: request.title(),
             detail_key: request.detail_key(),
             retry,
+            repository_download: None,
             #[cfg(all(feature = "native", target_os = "linux"))]
             sources: None,
             #[cfg(all(feature = "native", target_os = "linux"))]

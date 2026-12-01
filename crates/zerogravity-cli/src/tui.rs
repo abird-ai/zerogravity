@@ -810,8 +810,36 @@ impl App {
                     // The original action completed; the user has since left its context.
                     return true;
                 }
-                self.show_discovery(*result);
-                "Source observations ready".into()
+                if let Some((key, format)) = job.repository_download.take() {
+                    if self.navigation.view() != View::Models
+                        || self.library.shelf != library::Shelf::Catalog
+                        || !self.navigation.idle()
+                        || self.library.rows(Kind::Models).selected.as_ref() != Some(&key)
+                    {
+                        return true;
+                    }
+                    self.library.present_discovery(*result, Some(format));
+                    self.navigation.shelf_changed(library::Shelf::Catalog);
+                    let rows = self.library.rows(Kind::Models);
+                    if format == library::DownloadFormat::Original
+                        && rows.visible().len() == 2
+                        && matches!(rows.selected.as_ref(), Some(Key::ModelFile { .. }))
+                    {
+                        // The initiating download action found exactly one pinned
+                        // entry. Stage/preview it; neither path is pull consent.
+                        self.active = self.actions.active();
+                        self.handle(host, Action::Library(LibraryAction::Pull));
+                        return true;
+                    }
+                    if rows.visible().len() == 1 {
+                        "No selectable model at this revision · Back to inspect files".into()
+                    } else {
+                        "Choose a model to review · nothing downloaded".into()
+                    }
+                } else {
+                    self.show_discovery(*result);
+                    "Source observations ready".into()
+                }
             }
             #[cfg(all(feature = "cache", target_os = "linux"))]
             Ok(Completed::Refused {
@@ -1029,6 +1057,7 @@ impl App {
                 }
             }
             Action::OpenModelRow if self.library.rows(Kind::Models).selected().is_some_and(|row| row.key == Key::DiscoverBack) => return self.handle(host, Action::DiscoverBack),
+            Action::OpenModelRow if matches!(self.library.rows(Kind::Models).selected.as_ref(), Some(Key::ModelFile { .. })) && self.navigation.view() == View::Models => return self.handle(host, Action::Library(LibraryAction::Pull)),
             Action::OpenModelRow | Action::OpenActions => self.navigation.menu(controls::Menu::new(self,false)),
             Action::OpenSessionMenu => self.navigation.menu(controls::Menu::new(self,true)),
             Action::RowActions(kind,key) => {
@@ -1125,6 +1154,8 @@ impl App {
                 self.refresh(host);
                 self.refresh_cold(host);
             }
+            Action::Library(action @ (LibraryAction::Pull | LibraryAction::ChooseGguf | LibraryAction::OriginalFiles)) if self.navigation.view() == View::Models && self.library.shelf == library::Shelf::Catalog && matches!(self.library.rows(Kind::Models).selected.as_ref(), Some(Key::Repository {..})) => self.repository_download(host, action),
+            Action::Library(LibraryAction::ChooseGguf | LibraryAction::OriginalFiles) => self.notice = Some("Select an observed Discover repository first".into()),
             #[cfg(all(feature = "native", target_os = "linux"))]
             Action::Library(LibraryAction::Pull) if self.permissions.attached => self.stage_acquisition(),
             #[cfg(all(feature = "native", target_os = "linux"))]
@@ -1697,6 +1728,12 @@ impl App {
                     self.confirm_intent(host, intent);
                     return;
                 }
+                if let Some(Key::ModelFile { locator, path }) =
+                    self.library.rows(kind).selected.clone()
+                {
+                    self.confirm_pull(host, &locator, &path);
+                    return;
+                }
                 if let Some(Key::RemoteFile {
                     locator,
                     path,
@@ -1800,6 +1837,76 @@ impl App {
         }
     }
 
+    fn repository_download(&mut self, host: &Host, action: LibraryAction) {
+        let Some(key) = self
+            .library
+            .rows(Kind::Models)
+            .selected()
+            .map(|row| row.key.clone())
+        else {
+            return;
+        };
+        let Some((locator, held)) = key.download_source() else {
+            self.notice = Some("No published repository for this target".into());
+            return;
+        };
+        if held {
+            self.notice = Some("Payload hold · metadata inspection only".into());
+            return;
+        }
+        if self.document.snapshot().offline {
+            self.notice = Some("Offline mode prohibits acquisition".into());
+            return;
+        }
+        if self.job.is_some() || self.active.is_some() {
+            self.notice = Some("An action is already in progress".into());
+            return;
+        }
+        if !self.library_ready(Kind::Models) || !self.connected {
+            self.notice = Some("Observe the current repository first".into());
+            return;
+        }
+        let format = if action == LibraryAction::ChooseGguf {
+            library::DownloadFormat::Gguf
+        } else {
+            library::DownloadFormat::Original
+        };
+        if self.permissions.attached {
+            if !self.permissions.stage_acquisition() {
+                self.unavailable();
+                return;
+            }
+            #[cfg(all(feature = "native", target_os = "linux"))]
+            if action == LibraryAction::Pull && key.offered_catalog().is_some() {
+                self.stage_acquisition();
+                return;
+            }
+            if !self.permissions.repository {
+                self.unavailable();
+                return;
+            }
+        } else {
+            if !cfg!(all(feature = "acquisition", target_os = "linux")) {
+                self.notice = Some("Acquisition not compiled".into());
+                return;
+            }
+            #[cfg(all(feature = "acquisition", feature = "model-qwen35", target_os = "linux"))]
+            if action == LibraryAction::Pull
+                && let Some(target) = key.offered_catalog()
+                && let Ok(intent) = crate::pull::native::Intent::parse(target, "")
+            {
+                self.confirm_intent(host, intent);
+                return;
+            }
+        }
+        // Explicit online action: use the host's own metadata-only resolver and
+        // immutable revision. Neither listing nor selecting a row is consent.
+        self.start(host, Request::Repository { locator });
+        if let Some(job) = self.job.as_mut() {
+            job.repository_download = Some((key, format));
+        }
+    }
+
     fn discovery_action(&mut self, host: &Host, action: LibraryAction) {
         let key = self
             .library
@@ -1839,7 +1946,11 @@ impl App {
                     self.start(
                         host,
                         Request::Repository {
-                            locator: format!("hf:{repository}"),
+                            locator: self
+                                .library
+                                .discovery_repository
+                                .clone()
+                                .unwrap_or_else(|| format!("hf:{repository}")),
                         },
                     );
                 }

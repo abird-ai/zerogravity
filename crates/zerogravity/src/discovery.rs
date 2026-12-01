@@ -230,6 +230,33 @@ pub struct Repository {
     pub payload_hold: bool,
     pub curated: Option<String>,
 }
+impl Repository {
+    /// Literal entry points for an original model, not its closure or a load permit.
+    /// Consider only canonical Safetensors models/indexes; never expand a glob,
+    /// choose a loose shard, or include scripts, adapters, GGUFs or sidecars here.
+    /// The caller must choose among multiple paths. The acquisition owner validates
+    /// the pinned index, shard membership, model companions, holds and budgets.
+    pub fn original_model_paths(&self) -> Vec<&str> {
+        if self.payload_hold {
+            return Vec::new();
+        }
+        self.files
+            .iter()
+            .filter_map(|f| {
+                let path = f.path.as_str();
+                let name = path.rsplit('/').next()?;
+                (matches!(
+                    (name, f.role.as_str()),
+                    ("model.safetensors", "weights") | ("model.safetensors.index.json", "index")
+                ) && path.trim() == path
+                    && !path.contains(['*', '?', '\\', ':'])
+                    && !path.chars().any(char::is_control)
+                    && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+                .then_some(path)
+            })
+            .collect()
+    }
+}
 const PAGE: usize = 30;
 
 fn check(source: &Source, cancel: &AtomicBool) -> Result<()> {
@@ -401,6 +428,39 @@ pub use remote::{browse, files};
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn original_model_candidates_are_literal_entry_points_not_a_bulk_selection() {
+        let mut repo = Repository {
+            locator: format!("hf:fixture/model@{}", "a".repeat(40)),
+            curated: None,
+            payload_hold: false,
+            files: [
+                ("model.safetensors.index.json", "index"),
+                ("model-00001-of-00002.safetensors", "weights"),
+                ("alt/model.safetensors", "weights"),
+                ("weights.gguf", "weights"),
+                ("tools/adapter.safetensors", "weights"),
+                ("run.py", "auxiliary"),
+                ("*/model.safetensors", "weights"),
+                ("../model.safetensors", "weights"),
+                ("bad/model.safetensors", "auxiliary"),
+            ]
+            .into_iter()
+            .map(|(path, role)| File {
+                path: path.into(),
+                role: role.into(),
+                bytes: None,
+            })
+            .collect(),
+        };
+        assert_eq!(
+            repo.original_model_paths(),
+            ["model.safetensors.index.json", "alt/model.safetensors"]
+        );
+        repo.payload_hold = true;
+        assert!(repo.original_model_paths().is_empty());
+    }
+
     #[test]
     fn local_browse_is_scoped_paged_and_cancellable() {
         use std::fs;

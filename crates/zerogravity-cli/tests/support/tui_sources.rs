@@ -76,6 +76,7 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 manage_sources: true,
                 private_details: true,
                 online_sources: cfg!(feature = "acquisition"),
+                preview_acquisition: cfg!(feature = "acquisition"), // no acquire grant
                 // Private local observations are not selectors, even with execution grants.
                 run: true,
                 manage_models: true,
@@ -133,12 +134,12 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
             driver.step("sources_local_draft", LIMIT);
             // The filtered history was restored and the local query is visible,
             // but Enter has not been pressed. Only the curated Browse and
-            // optional explicit pin/tree inspection may have reached the owner.
+            // explicit inspect/original/GGUF metadata actions may have reached the owner.
             let operations = || test_client.operations().list(None, 64).unwrap().entries;
             let admitted = operations();
             assert_eq!(
                 admitted.len(),
-                1 + usize::from(cfg!(feature = "acquisition"))
+                1 + 3 * usize::from(cfg!(feature = "acquisition"))
             );
             assert_eq!(
                 admitted
@@ -148,15 +149,15 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 1
             );
             #[cfg(feature = "acquisition")]
-            assert_eq!(metadata.count(), 2);
+            assert_eq!(metadata.count(), 6);
             driver.proceed();
             driver.step("sources_local_blocked", LIMIT);
             #[cfg(feature = "acquisition")]
             {
                 assert_eq!(
                     metadata.count(),
-                    2,
-                    "explicit repository inspection needs pin/tree only"
+                    6,
+                    "inspect and the two explicit download choices need pin/tree only"
                 );
                 metadata.released.store(false, Ordering::Release);
             }
@@ -173,13 +174,13 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 );
                 assert_eq!(
                     metadata.count(),
-                    2,
+                    6,
                     "draft contacted the repository transport"
                 );
                 assert_eq!(metadata.unexpected.load(Ordering::Acquire), 0);
                 driver.proceed();
                 driver.step("sources_late_submitted", LIMIT);
-                metadata.wait_entered(2);
+                metadata.wait_entered(4);
                 driver.proceed();
                 driver.step("sources_late_refreshed", LIMIT);
                 metadata.released.store(true, Ordering::Release);
@@ -218,6 +219,8 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
                 vec![
                     OperationKind::Browse,
                     OperationKind::Repository,
+                    OperationKind::Repository,
+                    OperationKind::Repository,
                     OperationKind::Browse,
                     OperationKind::Browse,
                     OperationKind::Browse,
@@ -247,7 +250,7 @@ fn attached_discover_preserves_fixed_host_observations_without_automatic_or_payl
             );
             #[cfg(feature = "acquisition")]
             {
-                assert_eq!(metadata.count(), 4);
+                assert_eq!(metadata.count(), 8);
                 assert_eq!(
                     metadata.unexpected.load(Ordering::Acquire),
                     0,

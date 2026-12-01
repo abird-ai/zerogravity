@@ -270,6 +270,23 @@ impl Scope {
         }
         self.view == View::Downloads
     }
+    fn repository_download(&self, needs_listing: bool) -> Option<&'static str> {
+        let key = self.selection.as_ref()?;
+        if key.download_source().is_none_or(|(_, held)| held) {
+            return Some("Unavailable or on payload hold");
+        }
+        if !self.permissions.attached {
+            return self.pull();
+        }
+        self.busy()
+            .or(self.offline.then_some("Offline mode"))
+            .or((!self.cold_ready || !self.connected).then_some("Refresh host observation"))
+            .or((!self.permissions.stage_acquisition())
+                .then_some("Acquisition unavailable on host"))
+            .or(((needs_listing || key.offered_catalog().is_none())
+                && !self.permissions.repository)
+                .then_some("Host repository inspection unavailable"))
+    }
     fn pull(&self) -> Option<&'static str> {
         self.busy()
             .or((!cfg!(all(feature = "acquisition", target_os = "linux")))
@@ -388,6 +405,52 @@ impl Scope {
                     Listener::Transitioning | Listener::Unavailable => {}
                 }
             }
+            View::Models
+                if self.shelf == Shelf::Catalog
+                    && matches!(self.selection, Some(Key::Repository { .. })) =>
+            {
+                let offered = self.permissions.attached
+                    && self
+                        .selection
+                        .as_ref()
+                        .and_then(Key::offered_catalog)
+                        .is_some();
+                add(
+                    C::Library(L::Pull),
+                    if offered {
+                        "Download original (host catalog)…"
+                    } else {
+                        "Download original…"
+                    },
+                    "d",
+                    self.repository_download(false),
+                );
+                if offered {
+                    add(
+                        C::Library(L::OriginalFiles),
+                        "Choose original from repository…",
+                        "O",
+                        self.repository_download(true),
+                    );
+                }
+                add(
+                    C::Library(L::ChooseGguf),
+                    "Choose GGUF download…",
+                    "g",
+                    self.repository_download(true),
+                );
+                add(
+                    C::Library(L::OpenSource),
+                    "Inspect files online",
+                    "o",
+                    if self.permissions.attached {
+                        self.busy()
+                    } else {
+                        self.pull()
+                    },
+                );
+                add(C::Details, "Details", "D", None);
+            }
             View::Models if self.permissions.attached && self.shelf == Shelf::Catalog => {
                 match &self.selection {
                     Some(Key::Source { .. }) => {
@@ -413,7 +476,11 @@ impl Scope {
                 if self.host_acquisition() {
                     add(
                         C::Library(L::Pull),
-                        "Stage host acquisition…",
+                        if matches!(self.selection, Some(Key::ModelFile { .. })) {
+                            "Review model download…"
+                        } else {
+                            "Stage host acquisition…"
+                        },
                         "d",
                         self.busy(),
                     );
@@ -461,6 +528,12 @@ impl Scope {
                     add(C::Library(L::OpenSource), "Browse files", "o", self.busy());
                     add(C::Details, "Details", "D", None);
                 }
+                Some(Key::ModelFile { .. }) => add(
+                    C::Library(L::Pull),
+                    "Review model download…",
+                    "d",
+                    self.pull(),
+                ),
                 Some(Key::RemoteFile { held: true, .. }) => add(C::Details, "Details", "D", None),
                 Some(Key::RemoteFile { held: false, .. }) => {
                     add(C::Library(L::Pull), "Pull selection…", "d", self.pull());
@@ -728,6 +801,11 @@ impl Scope {
                         (self.view == View::Profiles && self.permissions.profiles)
                             || (self.view == View::Models
                                 && matches!(self.shelf, Shelf::Cached | Shelf::Partial))
+                    }
+                    C::Library(L::Pull | L::ChooseGguf | L::OriginalFiles)
+                        if matches!(self.selection, Some(Key::Repository { .. })) =>
+                    {
+                        self.permissions.stage_acquisition()
                     }
                     C::Library(L::Pull) => self.host_acquisition(),
                     C::Download(_) => self.permissions.control_download,

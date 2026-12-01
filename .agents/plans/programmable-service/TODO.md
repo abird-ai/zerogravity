@@ -2247,6 +2247,22 @@ Next at that checkpoint: collected foreground `.start()` and drainable cancellat
   Isolated `scripts/check.sh`: 3,193 passed, 0 failed, 128 ignored across 385
   Rust suites, plus release TUI/Web and offline installer. No model downloads.
 
+### feat(discover): offer model downloads on repository rows
+
+- Select an HF result, then click **Download original**, **Choose GGUF** or
+  **Inspect files**. No provider call on highlight. Keep the inspected commit,
+  refuse held repositories and ambiguous automatic choices, and stage an exact
+  native selection; neither preview nor publication loads the model.
+- Real attached terminal exercised all three buttons with no acquire grant:
+  exact metadata operations only, no payload. Embedded hit targets become
+  invalid on selection change. Pin tests refuse a different catalog commit;
+  bare CLI pulls select only an approved recipe or a unique conventional
+  Safetensors entry. A GGUF choice is a filename, not runtime qualification.
+- Full isolated `scripts/check.sh` revalidation: 3,203 passed, 0 failed,
+  128 ignored across 385 Rust invocations; release TUI/Web and offline installer
+  passed. The earlier interrupted gate had no result; all four `run_unified`
+  cases passed on revalidation. See the serving plan for separate CUDA evidence.
+
 ## Uncommitted
 
 ### Documentation and prerequisite

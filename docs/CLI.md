@@ -133,8 +133,13 @@ the mode labels are clickable. Typing a provider query does not contact it:
 available summary, tags, activity and size information. Use **o** to open a
 source or inspect a repository's file listing. **Backspace** outside the field,
 **Enter** on the back row, or one click on **‹ Sources** / **‹ Repositories**
-returns to the previous list without repeating a provider request. Use **d**
-to stage acquisition separately. With `--offline` in the embedded TUI,
+returns to the previous list without repeating a provider request. On an HF
+repository row, click **Download original** (`d`) or **Choose GGUF** (`g`).
+**Inspect files** (`o`) opens the file list instead. If several models are
+available, select one and press **Enter** to review it. A preview does not
+start the transfer; confirm separately. If the repository contains only
+Safetensors, search for a GGUF distribution; ZeroGravity does not convert
+the original weights. With `--offline` in the embedded TUI,
 provider search uses the curated/configured references; no remote request
 is made. Normal online discovery uses the existing Hugging Face/GitHub
 credential policy and provider-specific pagination (`--page`; Hugging Face
@@ -142,16 +147,28 @@ also returns the opaque `--cursor`). Other acquisition adapters retain
 their explicit CLI routes; they do not yet have provider browsers.
 
 A direct repository URL is equivalent to its `hf:` or `gh:` locator.
-For example, after browsing a repository, pull a selected file:
+For the official Qwen 0.8B model, no shard or index filename is needed:
 
 ```sh
-zerogravity model pull https://huggingface.co/OWNER/REPO --file MODEL.gguf
-zerogravity model pull https://huggingface.co/Qwen/Qwen3.5-0.8B
+zerogravity model pull hf:Qwen/Qwen3.5-0.8B --dry-run
+zerogravity model pull hf:Qwen/Qwen3.5-0.8B
 ```
 
-The second command uses the approved exact original-model recipe when
-compiled. Arbitrary repositories require a file/quant selection; the
-existing resolver expands and validates the required file closure.
+An approved recipe uses the exact catalog revision. Otherwise, a bare HF
+repository pins the requested revision (`main` if omitted) and selects a
+unique conventional `model.safetensors` or `model.safetensors.index.json`.
+Ambiguous or absent originals require an explicit choice. For quantized
+weights, substitute a repository that **publishes** the desired GGUF tag:
+
+```sh
+zerogravity model pull hf:OWNER/GGUF-REPO --quant Q4_K_M --dry-run
+zerogravity model pull hf:OWNER/GGUF-REPO@COMMIT --quant Q4_K_M
+```
+
+Use the preview’s full commit for `COMMIT` to pull exactly what you reviewed.
+The native resolver checks shard families and companion files; it does not
+fetch an alternate quant or borrow sidecars from another repository. Use
+`--file PATH` for an explicit selection. A download does not imply loadability.
 Explicit direct object URLs keep the object acquisition route. The
 provider browser does not bypass payload holds, cache verification, or
 runtime admission.

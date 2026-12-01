@@ -276,8 +276,10 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
             "Repository is on an explicit model payload hold".into(),
         ));
     }
+    let options = &args[1..];
+    let default_model = options.is_empty() || options == ["--dry-run"];
     #[cfg(feature = "model-qwen35")]
-    if args.len() == 1
+    if default_model
         && provider == "huggingface"
         && let Some(target) = zerogravity::targets::MODEL_TARGETS
             .iter()
@@ -288,6 +290,22 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
             .as_deref()
             .is_none_or(|revision| revision == recipe.revision())
     {
+        if !options.is_empty() {
+            let zerogravity::acquisition::Selection::Files { paths, .. } =
+                recipe.request().selection
+            else {
+                unreachable!("catalog recipe has exact members")
+            };
+            println!(
+                "{}@{}\nSnapshot: {}\nSelected bytes: {}\n{}\nDRY RUN: pinned catalog recipe; no transfer.",
+                recipe.repository(),
+                recipe.revision(),
+                recipe.snapshot(),
+                recipe.bytes(),
+                paths.join("\n")
+            );
+            return Ok(());
+        }
         let intent = crate::pull::native::Intent::parse(target.slug, "")?;
         return crate::command_host::with_default_service(|client| {
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -309,7 +327,17 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
             Ok(())
         });
     }
-    if args.len() == 1 {
+    // An explicit pull without a selector chooses only an unambiguous original.
+    // Inspect once and carry its immutable commit into the ordinary transfer.
+    if default_model && provider == "huggingface" {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _signals = crate::signals::CancellationSignals::register(cancel.clone())?;
+        let observed = zerogravity::discovery::files(&normalized, false, &cancel)?;
+        let mut canonical = original_args(&locator, &observed)?;
+        canonical.extend_from_slice(options);
+        return crate::pull::fetch_discovered(&canonical, cancel);
+    }
+    if options.is_empty() {
         return Err(Error::Malformed("Select repository files or quantization: model browse REPOSITORY_URL, then model pull SOURCE --file PATH or --quant TAG".into()));
     }
     let mut canonical = vec![
@@ -321,10 +349,104 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
         locator.repository,
     ];
     if let Some(revision) = locator.revision {
+        if options.iter().any(|arg| arg == "--revision") {
+            return Err(Error::Malformed("specify the revision only once".into()));
+        }
         canonical.extend(["--revision".into(), revision]);
+    } else if provider == "huggingface" && !options.iter().any(|arg| arg == "--revision") {
+        canonical.extend(["--revision".into(), "main".into()]);
     }
-    canonical.extend_from_slice(&args[1..]);
+    canonical.extend_from_slice(options);
     crate::pull::run(&canonical)
+}
+
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+fn original_args(
+    locator: &zerogravity::cache::provenance::ProviderLocator,
+    repository: &zerogravity::discovery::Repository,
+) -> Result<Vec<String>> {
+    if repository.payload_hold {
+        return Err(Error::Unsupported(
+            "Repository is on an explicit model payload hold".into(),
+        ));
+    }
+    let paths = repository.original_model_paths();
+    let [path] = paths.as_slice() else {
+        return Err(Error::Unsupported("No unique original model in this repository. Use model browse to inspect variants, --file for an exact model, or --quant TAG in a GGUF repository.".into()));
+    };
+    let pin = repository
+        .locator
+        .strip_prefix("hf:")
+        .and_then(|s| s.rsplit_once('@'))
+        .filter(|(repo, pin)| *repo == locator.repository && immutable(pin))
+        .map(|(_, pin)| pin)
+        .filter(|pin| {
+            locator
+                .revision
+                .as_ref()
+                .is_none_or(|r| !immutable(r) || r.eq_ignore_ascii_case(pin))
+        })
+        .ok_or_else(|| {
+            Error::Malformed(
+                "inspection must pin the selected Hugging Face repository and revision".into(),
+            )
+        })?;
+    Ok(vec![
+        "hf".into(),
+        locator.repository.clone(),
+        "--revision".into(),
+        pin.into(),
+        "--file".into(),
+        (*path).into(),
+    ])
+}
+
+#[cfg(all(feature = "acquisition", target_os = "linux"))]
+fn immutable(revision: &str) -> bool {
+    revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[cfg(all(test, feature = "acquisition", target_os = "linux"))]
+mod pull_tests {
+    use super::*;
+    use zerogravity::{
+        cache::provenance::ProviderLocator,
+        discovery::{File, Repository},
+    };
+    #[test]
+    fn automatic_original_preserves_pin_and_refuses_ambiguity_or_hold() {
+        let pin = "a".repeat(40);
+        let file = |path: &str| File {
+            path: path.into(),
+            role: "index".into(),
+            bytes: None,
+        };
+        let mut repo = Repository {
+            locator: format!("hf:team/model@{pin}"),
+            files: vec![file("model.safetensors.index.json")],
+            payload_hold: false,
+            curated: None,
+        };
+        let locator = |value: &str| ProviderLocator::parse("huggingface", value).unwrap();
+        assert_eq!(
+            original_args(&locator("team/model@release"), &repo).unwrap(),
+            [
+                "hf",
+                "team/model",
+                "--revision",
+                &pin,
+                "--file",
+                "model.safetensors.index.json"
+            ]
+        );
+        assert!(original_args(&locator("team/other"), &repo).is_err());
+        assert!(original_args(&locator(&format!("team/model@{}", "b".repeat(40))), &repo).is_err());
+        repo.payload_hold = true;
+        assert!(original_args(&locator("team/model"), &repo).is_err());
+        repo.payload_hold = false;
+        repo.files.push(file("other/model.safetensors.index.json"));
+        assert!(original_args(&locator("team/model"), &repo).is_err());
+    }
 }
 
 #[cfg(not(all(feature = "acquisition", target_os = "linux")))]

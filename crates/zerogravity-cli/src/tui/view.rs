@@ -360,6 +360,8 @@ pub(super) enum LibraryAction {
     Load(bool),
     Run,
     Pull,
+    ChooseGguf,
+    OriginalFiles,
     Fit,
     Execution,
     OpenSource,
@@ -1640,6 +1642,12 @@ impl Navigation {
             }
             Char('d') if !self.rail() && matches!(self.view, View::Models | View::Downloads) => {
                 Action::Library(LibraryAction::Pull)
+            }
+            Char('O') if !self.rail() && self.view == View::Models => {
+                Action::Library(LibraryAction::OriginalFiles)
+            }
+            Char('g') if !self.rail() && self.view == View::Models => {
+                Action::Library(LibraryAction::ChooseGguf)
             }
             Char('p') if !self.rail() && self.view == View::Downloads => {
                 Action::Download(DownloadAction::Pause)
@@ -3206,7 +3214,11 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 ),
                 FormKind::Listen => (
                     " Start inference API ",
-                    "Numeric loopback IP:PORT; blank uses selected document/default.",
+                    if app.permissions.attached {
+                        "Enter a numeric loopback IP:PORT for the original listener."
+                    } else {
+                        "Numeric loopback IP:PORT; blank uses selected document/default."
+                    },
                     "",
                 ),
                 FormKind::SourceEdit { .. } => (
@@ -3835,8 +3847,12 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         && (kind == Kind::Profiles
             || (kind == Kind::Models
                 && matches!(app.library.shelf, Shelf::Cached | Shelf::Partial)));
+    let repo_actions = kind == Kind::Models
+        && app.library.shelf == Shelf::Catalog
+        && matches!(collection.selected.as_ref(), Some(Key::Repository { .. }));
+    let second_line = repo_actions && inner.width < 97 && inner.height >= 5;
     let [head, body] = Layout::vertical([
-        Constraint::Length(if paged && inner.height >= 5 {
+        Constraint::Length(if (paged || second_line) && inner.height >= 5 {
             2
         } else {
             u16::from(inner.height >= 4)
@@ -3903,10 +3919,65 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             );
         }
     }
-    if x < head.right() {
+    let mut status_x = x;
+    if repo_actions && !head.is_empty() {
+        let mut at = if second_line { head.x } else { x };
+        let y = head.y + u16::from(second_line);
+        let wide = head.right().saturating_sub(at) >= 59;
+        let scope = std::rc::Rc::new(Scope::capture(app));
+        let buttons = scope.buttons();
+        for (action, title) in [
+            (
+                LibraryAction::Pull,
+                if wide {
+                    " Download original [d] "
+                } else {
+                    " Original "
+                },
+            ),
+            (
+                LibraryAction::ChooseGguf,
+                if wide { " Choose GGUF [g] " } else { " GGUF " },
+            ),
+            (
+                LibraryAction::OpenSource,
+                if wide {
+                    " Inspect files [o] "
+                } else {
+                    " Files "
+                },
+            ),
+        ] {
+            let command = super::controls::Command::Library(action);
+            let width = title.len() as u16;
+            if width > head.right().saturating_sub(at) {
+                break;
+            }
+            let enabled = buttons
+                .iter()
+                .any(|b| b.command == command && b.disabled.is_none());
+            button(
+                frame,
+                &mut app.navigation.hits,
+                Rect::new(at, y, width, 1),
+                title,
+                if enabled {
+                    theme.accent()
+                } else {
+                    theme.muted()
+                },
+                enabled.then(|| Target::Command(Bound::new(command, &scope))),
+            );
+            at = at.saturating_add(width);
+        }
+        if !second_line {
+            status_x = at;
+        }
+    }
+    if status_x < head.right() {
         frame.render_widget(
             Paragraph::new(text(status)).style(theme.muted()),
-            Rect::new(x, head.y, head.right() - x, head.height),
+            Rect::new(status_x, head.y, head.right() - status_x, 1),
         );
     }
     let (list, detail, track) = app.navigation.workspace.inner(
@@ -5089,6 +5160,78 @@ pub(super) mod tests {
                 super::super::work::Document::test_default().target,
             ),
         }
+    }
+
+    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[test]
+    fn embedded_repository_clicks_bind_only_the_painted_observation() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        use zerogravity::discovery::{Entry, Page};
+        let service = zerogravity::Service::builder().build_blocking().unwrap();
+        let host = super::super::Host::Embedded(service.client());
+        let mut app = embedded_app(&host);
+        app.navigation.open(View::Models);
+        app.library.shelf = Shelf::Catalog;
+        app.show_discovery(crate::control_host::work::DiscoveryResult::Page {
+            source: "hf".into(),
+            query: String::new(),
+            page: 0,
+            cursor: None,
+            online: false,
+            result: Page {
+                entries: vec![Entry {
+                    name: "team/model".into(),
+                    locator: "hf:team/model@branch".into(),
+                    curated: None,
+                    payload_hold: false,
+                    bytes: None,
+                    search: None,
+                }],
+                more: false,
+                next_cursor: None,
+            },
+        });
+        let mut terminal = Terminal::new(TestBackend::new(96, 24)).unwrap();
+        terminal.draw(|frame| render(frame, &mut app)).unwrap();
+        let mut clicks = Vec::new();
+        for (title, action) in [
+            ("Download original [d]", LibraryAction::Pull),
+            ("Choose GGUF [g]", LibraryAction::ChooseGguf),
+            ("Inspect files [o]", LibraryAction::OpenSource),
+        ] {
+            let (column, row) = (0..24)
+                .find_map(|y| {
+                    let line = (0..96)
+                        .map(|x| terminal.backend().buffer()[(x, y)].symbol())
+                        .collect::<String>();
+                    line.find(title).map(|i| (line[..i].width() as u16, y))
+                })
+                .expect(title);
+            let mouse = |kind| MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            app.navigation
+                .mouse(mouse(MouseEventKind::Down(MouseButton::Left)));
+            let Some(Action::Bound(bound)) = app
+                .navigation
+                .mouse(mouse(MouseEventKind::Up(MouseButton::Left)))
+            else {
+                panic!("{title} has no hit target");
+            };
+            assert_eq!(
+                bound.command,
+                super::super::controls::Command::Library(action)
+            );
+            assert!(bound.valid(&app));
+            clicks.push(bound);
+        }
+        app.library.rows_mut(Kind::Models).move_selection(-1);
+        assert!(clicks.iter().all(|bound| !bound.valid(&app)));
+        assert!(app.job.is_none());
+        service.shutdown_blocking().unwrap();
     }
 
     #[test]

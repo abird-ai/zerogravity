@@ -2,17 +2,26 @@
 //! Selection is an exact observed identity, not a cache lease or admission.
 #[cfg(all(feature = "native", target_os = "linux"))]
 mod attached;
+mod download;
 use super::{
     format,
     settings::{self, Observed, Snapshot, Target},
 };
 use crate::control_host::execution::{self, Choice, Execution};
+pub(super) use download::DownloadFormat;
 use std::thread::{self, JoinHandle};
 use zerogravity::{Error, Result, Runtime, control::ControlPlane};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Key {
     Snapshot(String),
+    #[cfg_attr(
+        not(all(feature = "model-qwen35", feature = "acquisition", target_os = "linux")),
+        allow(
+            dead_code,
+            reason = "exact recipe rows require a compiled acquisition recipe"
+        )
+    )]
     Target(String),
     Source {
         name: String,
@@ -36,6 +45,18 @@ pub(super) enum Key {
         locator: String,
         path: String,
         held: bool,
+    },
+    // One literal model entry point from an explicitly inspected immutable tree.
+    #[cfg_attr(
+        not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")),
+        allow(
+            dead_code,
+            reason = "repository trees require native host observation or acquisition"
+        )
+    )]
+    ModelFile {
+        locator: String,
+        path: String,
     },
     Local(String),
     DiscoveryObservation(usize),
@@ -69,13 +90,16 @@ impl Key {
             Self::Repository {
                 target: Some(target),
                 held: false,
-                ..
-            } => acquisition_grammar::catalog_target(target),
+                locator,
+            } => !locator.contains('@') && acquisition_grammar::catalog_target(target),
             Self::RemoteFile {
                 locator,
                 path,
                 held: false,
-            } => acquisition_grammar::pinned_file(locator, path).is_some(),
+            }
+            | Self::ModelFile { locator, path } => {
+                acquisition_grammar::pinned_file(locator, path).is_some()
+            }
             _ => false,
         }
     }
@@ -387,15 +411,18 @@ impl Library {
             Key::Repository {
                 target: Some(target),
                 held: false,
-                ..
-            } if acquisition_grammar::catalog_target(target) => Some(AcquisitionRequest::Catalog {
-                target: target.clone(),
-            }),
+                locator,
+            } if !locator.contains('@') && acquisition_grammar::catalog_target(target) => {
+                Some(AcquisitionRequest::Catalog {
+                    target: target.clone(),
+                })
+            }
             Key::RemoteFile {
                 locator,
                 path,
                 held: false,
-            } => {
+            }
+            | Key::ModelFile { locator, path } => {
                 let (provider, repository, revision) =
                     acquisition_grammar::pinned_file(locator, path)?;
                 Some(AcquisitionRequest::Files {
@@ -432,7 +459,17 @@ impl Library {
     }
 
     pub fn show_discovery(&mut self, result: crate::control_host::work::DiscoveryResult) {
+        self.present_discovery(result, None);
+    }
+
+    pub fn present_discovery(
+        &mut self,
+        result: crate::control_host::work::DiscoveryResult,
+        download: Option<DownloadFormat>,
+    ) {
         use crate::control_host::work::DiscoveryResult;
+        #[cfg(not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")))]
+        let _ = download;
         #[cfg(all(feature = "native", target_os = "linux"))]
         let attached = self.remote.is_some();
         #[cfg(not(all(feature = "native", target_os = "linux")))]
@@ -470,14 +507,10 @@ impl Library {
                 rows.extend(result.entries.into_iter().enumerate().map(|(index, e)| {
                     let remote = e.locator.starts_with("hf:") || e.locator.starts_with("gh:");
                     let key = if remote {
-                        if !attached && let Some(target) = &e.curated {
-                            Key::Target(target.clone())
-                        } else {
-                            Key::Repository {
-                                locator: e.locator.clone(),
-                                target: if attached { e.curated.clone() } else { None },
-                                held: e.payload_hold,
-                            }
+                        Key::Repository {
+                            locator: e.locator.clone(),
+                            target: e.curated.clone(),
+                            held: e.payload_hold,
                         }
                     } else if attached {
                         Key::DiscoveryObservation(index)
@@ -522,8 +555,7 @@ impl Library {
                             "Catalog intent only · host validates recipe for an acquisition draft"
                                 .into()
                         } else if remote {
-                            "Repository metadata only · inspect pinned files to seed a file draft"
-                                .into()
+                            "d Download original · g Choose GGUF · o Inspect files".into()
                         } else {
                             "Read-only host observation · no supported acquisition seed".into()
                         });
@@ -568,51 +600,56 @@ impl Library {
                 } else {
                     "Sources"
                 })];
-                #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
-                if !attached
-                    && let Some(target) = &result.curated
-                    && !result.payload_hold
-                    && zerogravity::models::QwenPullRecipe::for_target(target).is_ok()
-                {
-                    rows.push(Row {
-                        key: Key::Target(target.clone()),
-                        title: "Approved original model".into(),
-                        annotation: Some("Exact recipe".into()),
-                        details: vec![target.clone()],
-                        technical: vec![],
-                    });
-                }
                 let summary = inspected_listing(&result.files);
                 if let Some(results) = self.result_list.as_mut() {
                     remember_listing(results, &result, &summary);
                 }
-                for file in result.files {
-                    let key = Key::RemoteFile {
-                        locator: result.locator.clone(),
-                        path: file.path.clone(),
-                        held: result.payload_hold,
-                    };
-                    #[cfg(all(feature = "native", target_os = "linux"))]
-                    let can_seed = attached && key.can_seed_acquisition();
-                    #[cfg(not(all(feature = "native", target_os = "linux")))]
-                    let can_seed = false;
-                    let mut details = vec![
-                        format!("Role: {}", file.role),
-                        result.locator.clone(),
-                        if result.payload_hold {
-                            "Payload hold — no acquisition".into()
-                        } else if can_seed {
-                            "Exact pinned file draft seed · explicit consent required; preview optional".into()
-                        } else if attached {
-                            "Read-only file metadata · not a supported acquisition seed".into()
-                        } else {
-                            "Select files; resolver revalidates closure".into()
-                        },
-                    ];
-                    if attached && let Some(target) = &result.curated {
-                        details.push(format!("Catalog target: {target}"));
+                if let Some(format) = download {
+                    download::append_choices(&mut rows, &result, format);
+                } else {
+                    #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
+                    if !attached
+                        && let Some(target) = &result.curated
+                        && !result.payload_hold
+                        && let Ok(recipe) = zerogravity::models::QwenPullRecipe::for_target(target)
+                        && result.locator
+                            == format!("hf:{}@{}", recipe.repository(), recipe.revision())
+                    {
+                        rows.push(Row {
+                            key: Key::Target(target.clone()),
+                            title: "Approved original model".into(),
+                            annotation: Some("Exact recipe".into()),
+                            details: vec![target.clone()],
+                            technical: vec![],
+                        });
                     }
-                    rows.push(Row {
+                    for file in result.files {
+                        let key = Key::RemoteFile {
+                            locator: result.locator.clone(),
+                            path: file.path.clone(),
+                            held: result.payload_hold,
+                        };
+                        #[cfg(all(feature = "native", target_os = "linux"))]
+                        let can_seed = attached && key.can_seed_acquisition();
+                        #[cfg(not(all(feature = "native", target_os = "linux")))]
+                        let can_seed = false;
+                        let mut details = vec![
+                            format!("Role: {}", file.role),
+                            result.locator.clone(),
+                            if result.payload_hold {
+                                "Payload hold — no acquisition".into()
+                            } else if can_seed {
+                                "Exact pinned file draft seed · explicit consent required; preview optional".into()
+                            } else if attached {
+                                "Read-only file metadata · not a supported acquisition seed".into()
+                            } else {
+                                "Select files; resolver revalidates closure".into()
+                            },
+                        ];
+                        if attached && let Some(target) = &result.curated {
+                            details.push(format!("Catalog target: {target}"));
+                        }
+                        rows.push(Row {
                         key,
                         title: file.path,
                         annotation: Some(file.bytes.map_or("Unknown size".into(), format::bytes)),
@@ -622,6 +659,7 @@ impl Library {
                             "Host file metadata · not payload verification or execution eligibility".into(),
                         ] } else { vec![] },
                     });
+                    }
                 }
                 // Keep the original first selectable file/recipe; also show
                 // the listing on Back when the provider returned no candidates.
