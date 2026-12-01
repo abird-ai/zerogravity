@@ -46,9 +46,7 @@ pub(crate) const MAX_CONNECTIONS: usize = 64;
 /// Advisory only. Never retain/echo this value or use it to select prefix-sharing scope.
 fn validate_prompt_cache_key(map: &Map<String, Value>) -> Result<(), ServiceError> {
     if let Some(value) = map.get("prompt_cache_key").filter(|v| !v.is_null())
-        && !value
-            .as_str()
-            .is_some_and(|s| s.chars().take(65).count() <= 64)
+        && value.as_str().is_none_or(|s| s.chars().nth(64).is_some())
     {
         return Err(ServiceError::new(
             400,

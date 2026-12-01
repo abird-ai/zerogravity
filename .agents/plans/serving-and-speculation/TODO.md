@@ -55,6 +55,10 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
   and returned HTTP 200. Declaring a function tool was still refused before
   inference. Old-binary workaround (text only, no reasoning, no cache key,
   correct 16-token output limit) also passed. No Pi config or host restart.
+- Physical L5 RTX 3060 CUDA: fresh-cache Qwen 0.8B served with default digest ID,
+  `name: Qwen/Qwen3.5-0.8B`, context 512 and output 16. List/retrieve agreed;
+  Pi Web's actual Test and text-session calls both streamed 16 tokens (HTTP 200),
+  tools refused (400), and stopping the isolated listener joined the workers.
 
 ## Uncommitted
 
