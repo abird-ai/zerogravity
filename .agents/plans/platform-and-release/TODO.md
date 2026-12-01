@@ -58,6 +58,15 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Committed
 
+### fix(cuda): explain unbound Cargo hosts on NixOS
+
+- [x] On L5 the unwrapped build selected cudarc's 13.4 fallback; the running
+  host lacked the SDK/driver library path. The default native dev shell built
+  against 12.9 and observed the RTX 3060 (SM86, ordinal 0). No driver change.
+- [x] Fresh hosts with empty config used Auto to load the cached original Qwen
+  0.8B and 2B on CUDA in 174s and 429s respectively. Each exact registration
+  generated one token, unloaded and retired. No model download or AMD launch.
+
 ### 8a9ba962 — GPU lifetime closeout and authenticated provenance
 
 - [x] Original Qwen loaded-model diagnostics report the authenticated

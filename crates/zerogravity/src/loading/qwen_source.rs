@@ -196,7 +196,7 @@ fn require_cuda(
                 Error::Unsupported(if observed {
                     "Original Qwen CUDA requires selected CUDA device 0; another ordinal is not qualified"
                 } else if present {
-                    "Selected NVIDIA GPU has no usable CUDA runtime/driver binding; check installed driver and packaged runtime libraries"
+                    "NVIDIA GPU detected but CUDA runtime/driver binding unavailable. Check the host's driver and runtime libraries; for Cargo on NixOS, build and run the model host inside `nix develop`"
                 } else {
                     "No NVIDIA GPU in the selected device policy"
                 }.into())

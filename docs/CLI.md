@@ -47,7 +47,16 @@ provides optional GPU benchmarking/compiler inputs. A bare
 unwrapped executable and does not inherit the Nix package launcher.
 When GPU runtime binding is unavailable on NixOS, use the packaged
 launcher (`nix run .#`) or the default development shell before changing
-drivers or model files.
+drivers or model files. The **model host**, not merely its attached frontend,
+needs that environment. To try a fresh host without stopping an existing one:
+
+```sh
+nix develop -c cargo run -- --offline tui --embedded
+```
+
+For an original Qwen Safetensors snapshot, PCI detection alone is not enough:
+Auto needs a usable CUDA or HIP runtime binding before model admission. This
+route does not fall back to CPU; use a supported GGUF for CPU execution.
 
 ## Start and run
 
