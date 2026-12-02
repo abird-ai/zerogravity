@@ -97,6 +97,18 @@ remain part of the implementation wherever needed.
 
 ## Production code and qualification support
 
+- **Simple, reusable Rust primitives.** Put model-neutral operations, resource
+  owners and execution mechanisms in their shared library; reuse them across
+  consumers rather than building parallel implementations. Prefer direct,
+  composable APIs, borrowed data and existing Rust types, with static dispatch
+  and zero-cost abstractions where they naturally fit. Avoid speculative
+  abstraction, indirection and unnecessary allocations.
+- **Performance without maintenance debt.** Choose a clean high-performance
+  design when it is straightforward. Otherwise favor clarity and correctness
+  first, then optimize measured hot paths with focused changes. Keep cold
+  configuration, discovery and diagnostics out of inference loops. Do not
+  add complexity or claim speedups without a concrete benefit.
+
 - Keep test assertions, expected outputs, fixture prompts, testcase schedules and
   reference-data catalogues in Rust test support. Unit tests use `#[cfg(test)]`
   modules; integration helpers and fixtures belong under `tests/support`.
@@ -173,8 +185,12 @@ remain part of the implementation wherever needed.
   `main`; preserve unique/unintegrated work without creating durable side
   branches or rewriting history.
 - Batch related implementations and parallel contributions before validation.
-  Bindings, readers, helpers and individual changes do not each require a test,
-  review, physical-regression or acceptance cycle.
+  Use a small set of meaningful behavior, numerical and lifetime regressions;
+  reuse shared fixtures and existing tests. Bindings, readers, helpers and
+  individual changes do not each require a new test, review, physical-regression
+  or acceptance cycle. Avoid granular check/evidence administration; the
+  phase selector is for execution limits and targeted recovery, not a new
+  approval workflow.
 - During implementation, use compilation or narrow diagnostics when needed to
   resolve a concrete blocker. Avoid routine validation after every change.
 - Validate the assembled batch with the required numerical/source/state,
