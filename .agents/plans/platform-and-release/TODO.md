@@ -25,6 +25,16 @@ independent of model and backend selection. Deliver in coherent batches:
   than creating desktop-specific execution stacks. Preserve handle-relative
   traversal, no-replace/exchange publication, private peer authorization and
   joined shutdown. Enable the common product profile when these routes work.
+  Implemented shared foreground cancellation and native desktop cold memory
+  observations; enabled serving in desktop release profiles. Linux existing
+  CLI/process/serving shutdown and host-memory regressions plus strict Clippy
+  passed; core compiles on all four desktop targets. Both optimized macOS
+  artifacts built and checksums passed. Windows x86-64 CPU-serving check
+  passed; full Windows distributions interrupted by turn deadline. Ad hoc
+  Windows debug link lacked the MinGW pthread archive in its search path.
+  Finish standard Windows builds and native serving/lifecycle validation;
+  cache publication and authenticated local transport remain open. Windows
+  job ancestry and finite macOS process limits fail closed as unknown.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;

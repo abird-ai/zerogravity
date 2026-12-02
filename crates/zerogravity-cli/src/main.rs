@@ -13,7 +13,12 @@ mod doctor;
 mod model_cli;
 mod output;
 mod process_host;
-#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+#[cfg(any(
+    feature = "serve",
+    feature = "tui",
+    feature = "web",
+    all(target_os = "linux", any(feature = "acquisition", feature = "native"))
+))]
 mod signals;
 use args::Command;
 #[cfg(test)]

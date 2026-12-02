@@ -5,8 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) struct Shutdown {
     pub(super) requested: Arc<AtomicBool>,
-    #[cfg(target_os = "linux")]
-    signals: [Option<signal_hook::SigId>; 2],
+    _signals: crate::signals::CancellationSignals,
     // Bootstrap flag is priced as soon as the configured host exists, then
     // stays admitted through HTTP shutdown and the final inference joins.
     _charge: Option<super::pending::ServingCharge>,
@@ -14,30 +13,13 @@ pub(super) struct Shutdown {
 
 impl Shutdown {
     pub(super) fn install() -> std::io::Result<Self> {
-        let mut shutdown = Self {
-            requested: Arc::new(AtomicBool::new(false)),
-            #[cfg(target_os = "linux")]
-            signals: [None, None],
+        let requested = Arc::new(AtomicBool::new(false));
+        let signals = crate::signals::CancellationSignals::register(requested.clone())?;
+        Ok(Self {
+            requested,
+            _signals: signals,
             _charge: None,
-        };
-        #[cfg(target_os = "linux")]
-        for (slot, signal) in shutdown
-            .signals
-            .iter_mut()
-            .zip([signal_hook::consts::SIGTERM, signal_hook::consts::SIGINT])
-        {
-            *slot = Some(signal_hook::flag::register(
-                signal,
-                Arc::clone(&shutdown.requested),
-            )?);
-        }
-        #[cfg(not(target_os = "linux"))]
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "serving signal handling requires Linux",
-        ));
-        #[cfg(target_os = "linux")]
-        Ok(shutdown)
+        })
     }
 
     pub(super) fn is_requested(&self) -> bool {
@@ -50,7 +32,7 @@ impl Shutdown {
     ) -> Result<(), super::ServiceError> {
         self._charge = Some(router.charge_ingress(
             "shutdown-signal",
-            std::mem::size_of::<(usize, usize, AtomicBool)>() as u64,
+            std::mem::size_of::<(crate::signals::CancellationSignals, AtomicBool)>() as u64,
         )?);
         Ok(())
     }
@@ -167,17 +149,6 @@ impl Shutdown {
         server
             .shutdown()
             .map_err(|error| std::io::Error::other(error.to_string()))
-    }
-}
-
-impl Drop for Shutdown {
-    fn drop(&mut self) {
-        // Remove our callbacks; signal-hook retains its OS dispatcher until
-        // this standalone command exits. No prior disposition is restored.
-        #[cfg(target_os = "linux")]
-        for id in self.signals.iter_mut().filter_map(Option::take) {
-            signal_hook::low_level::unregister(id);
-        }
     }
 }
 

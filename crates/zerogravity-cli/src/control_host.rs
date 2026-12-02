@@ -238,30 +238,16 @@ pub(crate) fn combine(primary: Result<()>, cleanup: Result<()>) -> Result<()> {
 
 pub(crate) struct Stop {
     flag: Arc<AtomicBool>,
-    #[cfg(unix)]
-    signals: Vec<signal_hook::SigId>,
+    _signals: crate::signals::CancellationSignals,
 }
 impl Stop {
     pub fn install() -> Result<Self> {
         let flag = Arc::new(AtomicBool::new(false));
-        #[cfg(unix)]
-        {
-            let mut stop = Self {
-                flag,
-                signals: Vec::new(),
-            };
-            for signal in [
-                signal_hook::consts::SIGINT,
-                signal_hook::consts::SIGTERM,
-                signal_hook::consts::SIGHUP,
-            ] {
-                stop.signals
-                    .push(signal_hook::flag::register(signal, stop.flag.clone())?);
-            }
-            Ok(stop)
-        }
-        #[cfg(not(unix))]
-        Ok(Self { flag })
+        let signals = crate::signals::CancellationSignals::register_terminal(flag.clone())?;
+        Ok(Self {
+            flag,
+            _signals: signals,
+        })
     }
     pub fn requested(&self) -> bool {
         self.flag.load(Ordering::Acquire)
@@ -269,13 +255,5 @@ impl Stop {
     #[cfg(all(feature = "native", target_os = "linux"))]
     pub(crate) fn flag(&self) -> Arc<AtomicBool> {
         self.flag.clone()
-    }
-}
-#[cfg(unix)]
-impl Drop for Stop {
-    fn drop(&mut self) {
-        for id in self.signals.drain(..) {
-            signal_hook::low_level::unregister(id);
-        }
     }
 }

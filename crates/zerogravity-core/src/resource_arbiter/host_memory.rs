@@ -46,20 +46,33 @@ pub struct HostMemoryObservation {
     pub provenance: String,
 }
 impl HostMemoryObservation {
-    /// Observe the OS-visible host and complete visible cgroup-v2 ancestry.
-    /// Unrecognized/inaccessible hierarchy means unknown effective availability.
+    /// Cold observation of OS-visible memory and supported process constraints.
+    /// Unrecognized/inaccessible constraints mean unknown effective availability.
     pub fn observe() -> Self {
         #[cfg(target_os = "linux")]
         {
             linux::observe()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         {
-            Self {
-                ceiling: None,
-                available: None,
-                provenance: "host memory observation unavailable on this OS".into(),
-            }
+            macos::observe()
+        }
+        #[cfg(windows)]
+        {
+            windows::observe()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+        {
+            Self::unknown("host memory observation unavailable on this OS")
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn unknown(provenance: &str) -> Self {
+        Self {
+            ceiling: None,
+            available: None,
+            provenance: provenance.into(),
         }
     }
 
@@ -148,3 +161,8 @@ impl ResourceArbiter {
 
 #[cfg(target_os = "linux")]
 mod linux;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;

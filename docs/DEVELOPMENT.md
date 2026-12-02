@@ -257,7 +257,12 @@ generation and HTTP chat completion with an existing authorized model also
 passed. Original Qwen Safetensors CPU execution is not a supported CLI
 route; Gemma 4 expansion remains last in the platform parity work.
 Windows ARM64 intentionally excludes HIP/ROCm; no vendor support is
-claimed there. Desktop cache/native/serving portability remains open.
+claimed there. Desktop release profiles now select standalone serving, reusing the same
+Service owner and joined retirement path. Cold memory observation and
+foreground cancellation have native Windows/macOS implementations. Both
+macOS release builds passed; Windows CPU-serving compilation passed on
+x86-64, with complete Windows builds and native execution still open.
+Desktop cache/acquisition and authenticated local attachment remain open.
 
 On an ordinary compatible GNU Linux build host:
 

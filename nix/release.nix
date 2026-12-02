@@ -51,7 +51,7 @@
       libc = "msvcrt";
     };
     target = "x86_64-pc-windows-gnu";
-    extraFeatures = ["cuda" "hip" "vulkan"];
+    extraFeatures = ["cuda" "hip" "vulkan" "serve"];
   };
 
   # LLVM/MinGW UCRT supports the Rust Windows ARM64 gnullvm target.
@@ -65,7 +65,7 @@
   windowsAarch64 = mkTarget {
     inherit pkgs;
     target = "aarch64-pc-windows-gnullvm";
-    extraFeatures = ["cuda" "vulkan"];
+    extraFeatures = ["cuda" "vulkan" "serve"];
     nativeBuildInputs = [
       llvmMingw
       (pkgs.writeShellScriptBin "windres" ''
@@ -105,7 +105,7 @@
   in
     mkTarget {
       inherit pkgs target;
-      extraFeatures = ["vulkan"];
+      extraFeatures = ["vulkan" "serve"];
       nativeBuildInputs = [
         pkgs.llvmPackages.clang-unwrapped
         pkgs.llvmPackages.lld
