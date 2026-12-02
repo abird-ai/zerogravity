@@ -21,14 +21,14 @@ pub use runs::ControlRunStream;
 #[derive(Clone, Debug)]
 pub enum ControlError {
     Native(ErrorInfo),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Transport(std::sync::Arc<crate::native::Error>),
 }
 impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Native(error) => error.fmt(f),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Transport(error) => error.fmt(f),
         }
     }
@@ -37,7 +37,7 @@ impl std::error::Error for ControlError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Native(error) => Some(error),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Transport(error) => Some(error.as_ref()),
         }
     }
@@ -47,7 +47,7 @@ impl From<ErrorInfo> for ControlError {
         Self::Native(error)
     }
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 impl From<crate::native::Error> for ControlError {
     fn from(error: crate::native::Error) -> Self {
         match error {
@@ -61,7 +61,7 @@ impl ControlError {
     pub(crate) fn into_info(self) -> ErrorInfo {
         match self {
             Self::Native(error) => error,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Transport(error) => {
                 let protocol = matches!(error.as_ref(), crate::native::Error::Protocol(_));
                 ErrorInfo {
@@ -95,7 +95,7 @@ pub struct ControlClient {
 #[derive(Clone)]
 enum Backend {
     Direct(std::sync::Arc<AdapterClient>),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Attached {
         connection: crate::native::Connection,
         capabilities: std::sync::Arc<Capabilities>,
@@ -120,7 +120,7 @@ impl From<AdapterClient> for ControlClient {
 impl ControlClient {
     /// Authenticate one endpoint, pin its original Service and immutable grants.
     /// Failure never constructs a Service or changes the selected endpoint.
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub async fn connect(
         endpoint: &crate::native::Endpoint,
     ) -> std::result::Result<Self, crate::native::Error> {
@@ -148,14 +148,14 @@ impl ControlClient {
     pub fn service_id(&self) -> u64 {
         match &self.backend {
             Backend::Direct(adapter) => adapter.service_id(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Backend::Attached { capabilities, .. } => capabilities.service_id,
         }
     }
     pub fn grants(&self) -> Grants {
         match &self.backend {
             Backend::Direct(adapter) => adapter.grants(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Backend::Attached { capabilities, .. } => capabilities.grants,
         }
     }
@@ -164,14 +164,14 @@ impl ControlClient {
     pub fn remote_capabilities(&self) -> Option<&Capabilities> {
         match &self.backend {
             Backend::Direct(_) => None,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Backend::Attached { capabilities, .. } => Some(capabilities),
         }
     }
     pub async fn query(&self, query: Query) -> Result<QueryResult> {
         match &self.backend {
             Backend::Direct(adapter) => adapter.query(query).map_err(Into::into),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Backend::Attached { connection, .. } => {
                 connection.query_typed(query).await.map_err(Into::into)
             }
@@ -180,7 +180,7 @@ impl ControlClient {
     pub async fn command(&self, command: Command) -> Result<CommandResult> {
         match &self.backend {
             Backend::Direct(adapter) => adapter.command(command).map_err(Into::into),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Backend::Attached {
                 connection,
                 capabilities,
@@ -231,7 +231,7 @@ impl ControlClient {
 }
 /// Only the new selection needs an affirmative peer capability. In particular,
 /// legacy Files/Catalog commands still reach their original host unchanged.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 fn check_quant_support(caps: &Capabilities, command: &Command) -> Result<()> {
     use super::adapter::{
         AcquisitionRequest::Quant,

@@ -46,7 +46,7 @@ fi
 # compiled GPU backend even when the vendor runtime is not installed.
 # Validate before materializing the distribution asset.
 python3 -B scripts/check-cli-startup.py "$binary" \
-  --arch "$arch" --workspace "$repo/Cargo.toml" --gpu-backends cuda,rocm,vulkan --cache-smoke
+  --arch "$arch" --workspace "$repo/Cargo.toml" --gpu-backends cuda,rocm,vulkan --cache-smoke --native-smoke
 mkdir -p "$output"
 asset="zerogravity-linux-$arch"
 install -m 0755 "$binary" "$output/$asset"

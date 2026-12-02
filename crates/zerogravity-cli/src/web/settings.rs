@@ -9,14 +9,14 @@ use crate::control_host::{
     },
     settings::{self, Action, Snapshot},
 };
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 use crate::control_host::{
     profile::{RunDefaults, lookup, run_defaults},
     work::Prompt,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 use serde_yaml::Value as Yaml;
 use zerogravity::{Error, Result};
 
@@ -109,7 +109,7 @@ pub(super) fn observe(shared: &Shared, target: Target) -> Result<Value> {
     )
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) struct AttachedObserved {
     token: String,
     target: String,
@@ -123,7 +123,7 @@ pub(super) struct AttachedObserved {
 
 // Unlike an edit token, this token names one native Settings observation,
 // even when the next read of the same target returns identical bytes.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 #[derive(serde::Serialize)]
 struct RunObservation {
     snapshot: String,
@@ -133,7 +133,7 @@ struct RunObservation {
 
 /// Resolve only the document the user reviewed, never @active, a fresh read,
 /// a browser override or settings from this process's own configuration.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn observed_run_prompt(
     shared: &Shared,
     control: &crate::control_host::attached::Attached,
@@ -165,7 +165,7 @@ pub(super) fn observed_run_prompt(
     Ok(Prompt::from_profile(text, file.observed, run.defaults))
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn profiles_attached(
     control: &crate::control_host::attached::Attached,
     after: Option<&str>,
@@ -176,7 +176,7 @@ pub(super) fn profiles_attached(
     )
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn observe_attached(
     shared: &Shared,
     control: &crate::control_host::attached::Attached,
@@ -346,7 +346,7 @@ pub(super) enum Input {
     },
 }
 impl Input {
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(super) fn attached_action(
         self,
         shared: &Shared,

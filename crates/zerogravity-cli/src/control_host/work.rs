@@ -60,7 +60,7 @@ impl Cancellation {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn attached() -> Self {
         Self(Arc::new(CancellationState {
@@ -81,7 +81,7 @@ impl Cancellation {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub(super) fn detached(&self) -> bool {
         self.0.detached.load(Ordering::Acquire)
@@ -89,7 +89,7 @@ impl Cancellation {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub(super) fn observer_stop(&self) -> &AtomicBool {
         &self.0.detached
@@ -145,7 +145,7 @@ impl Cancellation {
 pub(crate) struct Prompt {
     pub text: String,
     pub chat: bool,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(super) profile: Option<(zerogravity::client::OperationId, usize)>,
 }
 impl Prompt {
@@ -153,11 +153,11 @@ impl Prompt {
         Self {
             text,
             chat,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             profile: None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn from_profile(
         text: String,
         observed: zerogravity::client::OperationId,
@@ -169,7 +169,7 @@ impl Prompt {
             profile: Some((observed, defaults.max_tokens)),
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(super) fn token_limit(&self, available: usize) -> ActionResult<usize> {
         match self.profile {
             None => Ok(available),
@@ -186,7 +186,7 @@ impl Prompt {
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -200,7 +200,7 @@ pub(crate) struct SourceEdit {
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 impl From<SourceEdit> for zerogravity::discovery::Source {
     fn from(source: SourceEdit) -> Self {
@@ -216,7 +216,7 @@ impl From<SourceEdit> for zerogravity::discovery::Source {
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum AttachedProfile {
@@ -238,7 +238,7 @@ pub(crate) enum AttachedProfile {
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 impl AttachedProfile {
     fn title(&self) -> &'static str {
@@ -271,7 +271,7 @@ pub(crate) enum Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     StartListener {
         owner: Owner,
@@ -280,14 +280,14 @@ pub(crate) enum Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     StopListener(zerogravity::client::adapter::ListenerReference),
     Settings(settings::Action),
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     #[cfg_attr(
         not(feature = "web"),
@@ -304,19 +304,19 @@ pub(crate) enum Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     AttachedProfile(AttachedProfile),
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     ReadSources,
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     ReplaceSources {
         observed: zerogravity::client::OperationId,
@@ -355,7 +355,7 @@ pub(crate) enum Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     PreviewAcquisition {
         request: zerogravity::client::adapter::AcquisitionRequest,
@@ -364,7 +364,7 @@ pub(crate) enum Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     Acquire {
         request: zerogravity::client::adapter::AcquisitionRequest,
@@ -380,7 +380,7 @@ impl Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn preview_acquisition(
         request: zerogravity::client::adapter::AcquisitionRequest,
@@ -397,7 +397,7 @@ impl Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn acquire(
         request: zerogravity::client::adapter::AcquisitionRequest,
@@ -412,7 +412,7 @@ impl Request {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn replace_sources(
         observed: zerogravity::client::OperationId,
@@ -448,38 +448,38 @@ impl Request {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::StartListener { .. } => "Start listener",
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::StopListener(_) => "Stop listener",
             Self::Settings(action) => action.title(),
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::AttachedSettings { .. } => "Update host configuration",
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::AttachedProfile(action) => action.title(),
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::ReadSources => "Read sources",
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::ReplaceSources { .. } => "Update sources",
             Self::Inspect(_) => "Inspect snapshot",
@@ -494,13 +494,13 @@ impl Request {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::PreviewAcquisition { .. } => "Acquisition preview",
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Self::Acquire { .. } => "Acquire source",
             #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
@@ -565,7 +565,7 @@ pub(crate) enum DiscoveryResult {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     Sources {
         observed: zerogravity::client::OperationId,
@@ -584,7 +584,7 @@ pub(crate) enum DiscoveryResult {
         all(
             any(feature = "tui", feature = "web"),
             feature = "native",
-            target_os = "linux"
+            any(target_os = "linux", target_os = "macos")
         )
     ))]
     Repository {
@@ -593,14 +593,18 @@ pub(crate) enum DiscoveryResult {
 }
 
 pub(crate) enum Completed {
-    #[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        feature = "tui",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     Profile(Box<super::profile::Document>),
     SourcesUpdated,
     Message(String),
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     Acquisition {
         #[cfg_attr(
@@ -617,7 +621,7 @@ pub(crate) enum Completed {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     Cache {
         #[cfg_attr(
@@ -1025,7 +1029,7 @@ fn execute(
         #[cfg(all(
             any(feature = "tui", feature = "web"),
             feature = "native",
-            target_os = "linux"
+            any(target_os = "linux", target_os = "macos")
         ))]
         Request::AttachedSettings { .. }
         | Request::PreviewAcquisition { .. }
@@ -1297,7 +1301,7 @@ fn invoke(
         .runtime()
         .scheduler_snapshot()?
         .ok_or_else(|| Error::State("No ready text scheduler".into()))?;
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     if prompt.profile.is_some() {
         return Err(Error::Unsupported(
             "Named host prompt requires its original attachment".into(),
@@ -1372,7 +1376,7 @@ fn invoke(
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod acquisition_grammar {
     #[cfg(feature = "tui")]
@@ -1489,7 +1493,11 @@ pub(crate) mod acquisition_grammar {
 // Pure presentation grammar; metadata never selects a local/object source.
 #[cfg(any(
     feature = "web",
-    all(feature = "tui", feature = "native", target_os = "linux")
+    all(
+        feature = "tui",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    )
 ))]
 pub(crate) fn repository_locator(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 4096 || value.chars().any(char::is_control) {
@@ -1531,7 +1539,11 @@ pub(crate) fn repository_locator(value: &str) -> Option<String> {
 }
 #[cfg(any(
     feature = "web",
-    all(feature = "tui", feature = "native", target_os = "linux")
+    all(
+        feature = "tui",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    )
 ))]
 pub(crate) fn repository_identity(value: &str) -> Option<(&str, &str, Option<&str>)> {
     let (provider, value) = value.split_once(':')?;

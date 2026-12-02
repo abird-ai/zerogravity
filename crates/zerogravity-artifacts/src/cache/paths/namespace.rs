@@ -3,43 +3,24 @@
 //! directory entries by their actual spelling, never by a guessed case fold
 //! or vnode name (hardlinked objects have more than one name).
 use rustix::{
-    fd::{AsFd, BorrowedFd, OwnedFd},
+    fd::{AsFd, OwnedFd},
     io::{Errno, Result},
     path::Arg,
 };
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 
 use rustix::fs as native;
 pub(super) use rustix::fs::*;
-
-/// Called only after a successful lookup of a flat name. An aliased name
-/// is an invalid binding, not an absent entry that may be created.
-fn require_exact(parent: BorrowedFd<'_>, name: &CStr) -> Result<()> {
-    let bytes = name.to_bytes();
-    if matches!(bytes, b"." | b"..") {
-        return Ok(());
-    }
-    if bytes.is_empty() || bytes.contains(&b'/') {
-        return Err(Errno::INVAL);
-    }
-    // Independent directory stream; does not move a caller's inventory cursor.
-    // A cold metadata check, not part of payload copying or inference.
-    for (index, entry) in native::Dir::read_from(parent)?.enumerate() {
-        if index >= super::store::MAX_NODES {
-            return Err(Errno::OVERFLOW);
-        }
-        if entry?.file_name() == name {
-            return Ok(());
-        }
-    }
-    Err(Errno::INVAL)
-}
 
 pub(super) fn statat<P: Arg, F: AsFd>(parent: F, name: P, flags: AtFlags) -> Result<Stat> {
     name.into_with_c_str(|name| {
         let parent = parent.as_fd();
         let stat = native::statat(parent, name, flags)?;
-        require_exact(parent, name)?;
+        zerogravity_core::darwin_filesystem::require_exact_name(
+            parent,
+            name,
+            super::store::MAX_NODES,
+        )?;
         Ok(stat)
     })
 }

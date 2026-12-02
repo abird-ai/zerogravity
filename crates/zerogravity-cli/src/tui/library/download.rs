@@ -2,7 +2,7 @@
 use super::Key;
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(target_os = "linux", feature = "native")
+    all(any(target_os = "linux", target_os = "macos"), feature = "native")
 ))]
 use super::Row;
 
@@ -48,7 +48,7 @@ impl Key {
 
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(target_os = "linux", feature = "native")
+    all(any(target_os = "linux", target_os = "macos"), feature = "native")
 ))]
 pub(super) fn append_choices(
     rows: &mut Vec<Row>,
@@ -159,7 +159,7 @@ pub(super) fn append_choices(
     test,
     any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(target_os = "linux", feature = "native")
+        all(any(target_os = "linux", target_os = "macos"), feature = "native")
     )
 ))]
 mod tests {

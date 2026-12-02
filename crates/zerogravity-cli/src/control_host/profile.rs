@@ -17,7 +17,7 @@ pub(crate) struct Row {
 
 /// The only named-profile settings used for an already-loaded model. Never
 /// import a stored prompt, model selector, device policy or listener setting.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "web", derive(serde::Serialize))]
 pub(crate) struct RunDefaults {
@@ -25,7 +25,7 @@ pub(crate) struct RunDefaults {
     pub max_tokens: usize,
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn run_defaults(rows: &[Row]) -> Option<RunDefaults> {
     let value = |key: &str| rows.iter().find(|row| row.key == key)?.value.as_deref();
     let raw = serde_yaml::from_str::<bool>(value("run.task.raw")?).ok()?;
@@ -36,7 +36,11 @@ pub(crate) fn run_defaults(rows: &[Row]) -> Option<RunDefaults> {
     })
 }
 
-#[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    feature = "tui",
+    feature = "native",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Document {
     pub name: String,
@@ -47,7 +51,11 @@ pub(crate) struct Document {
     pub warning: Option<&'static str>,
 }
 
-#[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    feature = "tui",
+    feature = "native",
+    any(target_os = "linux", target_os = "macos")
+))]
 impl Document {
     pub(super) fn from_contents(
         name: String,
@@ -276,7 +284,7 @@ pub(crate) fn project_row(
     }
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn parse(contents: &str) -> Option<(Yaml, Vec<Row>)> {
     // Pure parsers only. Never read a frontend-host file or expose this name.
     let diagnostic = std::path::Path::new("/native-host/config.yaml");
@@ -300,7 +308,12 @@ pub(crate) fn parse(contents: &str) -> Option<(Yaml, Vec<Row>)> {
     Some((node, rows))
 }
 
-#[cfg(all(test, feature = "tui", feature = "native", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "tui",
+    feature = "native",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod tests {
     use super::*;
 

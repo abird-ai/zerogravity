@@ -105,7 +105,7 @@
   in
     mkTarget {
       inherit pkgs target;
-      extraFeatures = ["vulkan" "serve" "acquisition"];
+      extraFeatures = ["vulkan" "product"];
       nativeBuildInputs = [
         pkgs.llvmPackages.clang-unwrapped
         pkgs.llvmPackages.lld
@@ -161,8 +161,8 @@
     zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU/Qwen3.5 and product facilities; no GPU backends)
     zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
     zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
-    zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan, acquisition and serving)
-    zerogravity-macos-aarch64: macOS ARM64 (unsigned, CPU/Vulkan, acquisition and serving)
+    zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan, shared product facilities)
+    zerogravity-macos-aarch64: macOS ARM64 (unsigned, CPU/Vulkan, shared product facilities)
     GPU runtimes are external; compiled backends do not imply model/device support.
     Cross-compilation does not establish runtime or numerical qualification on a target.
     EOF

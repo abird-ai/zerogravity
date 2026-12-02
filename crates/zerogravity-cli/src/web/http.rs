@@ -288,14 +288,14 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
         }
         return match path {
             "/zg/events" => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if let super::Backend::Attached(control) = &shared.backend {
                     return super::attached::events(&mut socket, shared, control);
                 }
                 events(&mut socket, runtime.expect("embedded runtime"), shared)
             }
             "/zg/control/snapshot" => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if let super::Backend::Attached(control) = &shared.backend {
                     return match super::attached::snapshot(control, shared) {
                         Ok(value) => json_response(&mut socket, "200 OK", &value),
@@ -333,7 +333,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                 let Ok(_read) = shared.inventory_read.try_lock() else {
                     return error(&mut socket, "503 Service Unavailable");
                 };
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if let super::Backend::Attached(control) = &shared.backend {
                     if !control.profile_management_available() {
                         return error(&mut socket, "403 Forbidden");
@@ -352,7 +352,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                 }
             }
             _ if config_name.is_some() => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if let super::Backend::Attached(control) = &shared.backend {
                     let name = config_name.expect("config route");
                     if name != "@active"
@@ -384,7 +384,7 @@ pub(super) fn connection(mut socket: TcpStream, shared: &Shared) -> io::Result<(
                 }
             }
             "/zg/control/inventory/models" | "/zg/control/inventory/devices" => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if let super::Backend::Attached(control) = &shared.backend {
                     let models = path.ends_with("/models");
                     let allowed =

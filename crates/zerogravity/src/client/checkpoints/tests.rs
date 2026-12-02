@@ -42,7 +42,7 @@ fn checkpoint_metadata_preserves_exact_shape_and_full_width_byte_counts() {
         original,
     );
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     {
         let mut wire = expected;
         for pointer in [

@@ -20,7 +20,11 @@ pub struct Fixture {
 impl Fixture {
     pub fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        #[cfg(target_os = "macos")]
+        let base = PathBuf::from("/private/tmp");
+        #[cfg(target_os = "linux")]
+        let base = std::env::temp_dir();
+        let root = base.join(format!(
             "zg-process-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

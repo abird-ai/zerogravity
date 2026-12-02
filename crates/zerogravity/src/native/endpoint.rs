@@ -1,18 +1,19 @@
 //! Private Unix discovery, lifetime locking and OS peer authentication.
 use super::{Error, io_error};
 use rustix::fs::{self, AtFlags, FlockOperation, Mode, OFlags};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::MetadataExt},
-    },
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 use tokio::net::{UnixListener, UnixStream};
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// One explicitly published local native host.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,8 +26,15 @@ impl Endpoint {
     pub fn new(path: impl Into<PathBuf>) -> Result<Self, Error> {
         let path = path.into();
         canonical_path(&path)?;
-        // Linux sockaddr_un includes a trailing NUL in its 108-byte pathname.
-        if path.as_os_str().as_bytes().len() >= 108 || path.file_name().is_none() {
+        // Linux retains the absolute-name limit. Darwin binds relative to the
+        // pinned directory, so only the leaf must fit sun_path (104 bytes).
+        #[cfg(target_os = "linux")]
+        let too_long = path.as_os_str().as_bytes().len() >= 108;
+        #[cfg(target_os = "macos")]
+        let too_long = path
+            .file_name()
+            .is_some_and(|name| name.as_bytes().len() >= 104);
+        if too_long || path.file_name().is_none() {
             return Err(Error::Protocol("invalid_socket_path"));
         }
         let endpoint = Self { path };
@@ -35,7 +43,8 @@ impl Endpoint {
     }
 
     /// Resolve a named host beneath the private absolute XDG runtime directory.
-    /// Missing or unsafe XDG_RUNTIME_DIR is an error; no temporary fallback exists.
+    /// macOS uses the OS-private per-user directory when XDG_RUNTIME_DIR is unset.
+    /// An explicitly unsafe override is never replaced with a fallback.
     pub fn for_instance(name: &str) -> Result<Self, Error> {
         Self::instance(name, true)
     }
@@ -54,9 +63,13 @@ impl Endpoint {
         {
             return Err(Error::Protocol("invalid_instance_name"));
         }
-        let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-            .ok_or(Error::Protocol("runtime_directory_unavailable"))?;
-        let runtime = PathBuf::from(runtime);
+        let runtime = match std::env::var_os("XDG_RUNTIME_DIR") {
+            Some(path) => PathBuf::from(path),
+            #[cfg(target_os = "macos")]
+            None => macos::runtime_directory().map_err(io_error)?,
+            #[cfg(target_os = "linux")]
+            None => return Err(Error::Protocol("runtime_directory_unavailable")),
+        };
         let mut directory = open_directory(&runtime)?;
         private_directory(&directory)?;
         for name in ["abird", "zerogravity"] {
@@ -66,13 +79,7 @@ impl Endpoint {
                     Err(error) => return Err(io_error(error.into())),
                 }
             }
-            directory = os(fs::openat(
-                &directory,
-                name,
-                directory_flags(),
-                Mode::empty(),
-            ))?
-            .into();
+            directory = open_child_directory(&directory, OsStr::new(name))?;
             private_directory(&directory)?;
         }
         Self::new(
@@ -114,7 +121,7 @@ impl Endpoint {
     pub(super) async fn connect(&self) -> Result<UnixStream, Error> {
         let directory = self.directory()?;
         let before = socket_stat(&directory, self.name(), true)?;
-        let socket = UnixStream::connect(anchored(&directory, self.name()))
+        let socket = connect_socket(&directory, self.name())
             .await
             .map_err(io_error)?;
         authenticate(&socket)?;
@@ -154,7 +161,7 @@ impl Endpoint {
                 // does not participate in our lifetime-lock protocol.
                 match tokio::time::timeout(
                     Duration::from_secs(1),
-                    UnixStream::connect(anchored(&directory, self.name())),
+                    connect_socket(&directory, self.name()),
                 )
                 .await
                 {
@@ -184,8 +191,7 @@ impl Endpoint {
             Err(rustix::io::Errno::NOENT) => {}
             Err(error) => return Err(io_error(error.into())),
         }
-        let listener = std::os::unix::net::UnixListener::bind(anchored(&directory, self.name()))
-            .map_err(io_error)?;
+        let listener = bind_socket(&directory, self.name()).map_err(io_error)?;
         let mut bound = BoundEndpoint {
             endpoint: self.clone(),
             directory,
@@ -300,17 +306,46 @@ fn open_directory(path: &Path) -> Result<File, Error> {
     let mut directory: File = os(fs::open("/", directory_flags(), Mode::empty()))?.into();
     for part in path.components() {
         if let Component::Normal(part) = part {
-            directory = os(fs::openat(
-                &directory,
-                part,
-                directory_flags(),
-                Mode::empty(),
-            ))?
-            .into();
+            directory = open_child_directory(&directory, part)?;
         }
     }
     Ok(directory)
 }
+fn open_child_directory(parent: &File, name: &OsStr) -> Result<File, Error> {
+    let child: File = os(fs::openat(parent, name, directory_flags(), Mode::empty()))?.into();
+    #[cfg(target_os = "macos")]
+    verify_named(parent, name, &child)?;
+    Ok(child)
+}
+
+#[cfg(target_os = "macos")]
+fn exact_name(parent: &File, name: &OsStr) -> Result<(), Error> {
+    use std::{ffi::CString, os::fd::AsFd};
+    let name = CString::new(name.as_bytes()).map_err(|_| Error::Protocol("invalid_socket_path"))?;
+    zerogravity_core::darwin_filesystem::require_exact_name(parent.as_fd(), &name, 100_000)
+        .map_err(|_| Error::Protocol("endpoint_name_not_exact"))
+}
+
+#[cfg(target_os = "macos")]
+fn verify_named(parent: &File, name: &OsStr, file: &File) -> Result<(), Error> {
+    exact_name(parent, name)?;
+    let named = os(fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW))?;
+    if (named.st_dev as u64, named.st_ino as u64) != identity(&file.metadata().map_err(io_error)?) {
+        return Err(Error::Protocol("endpoint_entry_replaced"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn private_darwin(file: &File) -> Result<(), Error> {
+    if !zerogravity_core::darwin_filesystem::is_owned_apfs(file).map_err(io_error)?
+        || !zerogravity_core::darwin_filesystem::has_no_acl(file).map_err(io_error)?
+    {
+        return Err(Error::Protocol("unsafe_endpoint_permissions"));
+    }
+    Ok(())
+}
+
 fn private_directory(directory: &File) -> Result<(), Error> {
     let metadata = directory.metadata().map_err(io_error)?;
     if !metadata.is_dir()
@@ -320,6 +355,8 @@ fn private_directory(directory: &File) -> Result<(), Error> {
     {
         return Err(Error::Protocol("unsafe_endpoint_directory"));
     }
+    #[cfg(target_os = "macos")]
+    private_darwin(directory)?;
     Ok(())
 }
 fn private_lock(lock: &File) -> Result<(), Error> {
@@ -331,9 +368,13 @@ fn private_lock(lock: &File) -> Result<(), Error> {
     {
         return Err(Error::Protocol("unsafe_endpoint_lock"));
     }
+    #[cfg(target_os = "macos")]
+    private_darwin(lock)?;
     Ok(())
 }
 fn bound_file(directory: &File, name: &OsStr, file: &File) -> Result<(), Error> {
+    #[cfg(target_os = "macos")]
+    exact_name(directory, name)?;
     let named = os(fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW))?;
     let held = file.metadata().map_err(io_error)?;
     if (named.st_dev as u64, named.st_ino as u64) != identity(&held) {
@@ -343,6 +384,8 @@ fn bound_file(directory: &File, name: &OsStr, file: &File) -> Result<(), Error> 
 }
 fn socket_stat(directory: &File, name: &OsStr, private: bool) -> Result<(u64, u64), Error> {
     let stat = os(fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW))?;
+    #[cfg(target_os = "macos")]
+    exact_name(directory, name)?;
     if fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::Socket
         || stat.st_uid != rustix::process::geteuid().as_raw()
         || (private && stat.st_mode & 0o7777 != 0o600)
@@ -354,9 +397,35 @@ fn socket_stat(directory: &File, name: &OsStr, private: bool) -> Result<(u64, u6
 fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
+#[cfg(target_os = "linux")]
 fn anchored(directory: &File, name: &OsStr) -> PathBuf {
     PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name)
 }
+async fn connect_socket(directory: &File, name: &OsStr) -> std::io::Result<UnixStream> {
+    #[cfg(target_os = "linux")]
+    {
+        UnixStream::connect(anchored(directory, name)).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::connect(directory, name).await
+    }
+}
+
+fn bind_socket(
+    directory: &File,
+    name: &OsStr,
+) -> std::io::Result<std::os::unix::net::UnixListener> {
+    #[cfg(target_os = "linux")]
+    {
+        std::os::unix::net::UnixListener::bind(anchored(directory, name))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::bind(directory, name)
+    }
+}
+
 fn os<T>(result: rustix::io::Result<T>) -> Result<T, Error> {
     result.map_err(|error| io_error(error.into()))
 }

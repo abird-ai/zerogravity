@@ -5,6 +5,8 @@ pub mod accelerator;
 pub mod checkpoint;
 pub mod context_filter;
 pub mod context_snapshot;
+#[cfg(all(target_os = "macos", feature = "darwin-filesystem"))]
+pub mod darwin_filesystem;
 pub mod device_events;
 pub mod device_queue;
 pub mod encoding;

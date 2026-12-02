@@ -9,7 +9,7 @@ license = "MIT"
 
 [features]
 state-checkpoint = ["dep:sha2", "dep:rustix"]
-cache = ["dep:sha2", "dep:rustix", "dep:libc"]
+cache = ["dep:sha2", "dep:rustix", "dep:libc", "zerogravity-core/darwin-filesystem"]
 diagnostic-cache = ["cache"]
 acquisition = ["cache", "dep:ureq", "dep:url", "dep:log", "dep:hmac", "dep:quick-xml", "dep:time", "dep:base64", "dep:blake3", "dep:xxhash-rust"]
 diagnostic-acquisition = ["acquisition"]

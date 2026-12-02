@@ -1,5 +1,5 @@
 //! Typed attached control and MCP share the original Service; no model weights.
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 
 #[allow(dead_code)]
 #[path = "support/native.rs"]

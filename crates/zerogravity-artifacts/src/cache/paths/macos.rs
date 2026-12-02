@@ -1,7 +1,6 @@
 //! Darwin capability metadata; never resolve a descriptor back to a pathname.
 use super::*;
 use std::{
-    ffi::c_void,
     mem::{size_of, zeroed},
     os::fd::AsRawFd,
 };
@@ -72,21 +71,6 @@ pub(crate) fn require_mount_at(parent: &File, name: &CStr, expected: u64) -> Res
     Ok(())
 }
 
-// Public Darwin filesec APIs, absent from libc's bindings.
-const FILESEC_ACL: libc::c_int = 5;
-// fstatx_np uses the inode64 ABI on Intel macOS.
-unsafe extern "C" {
-    fn filesec_init() -> *mut c_void;
-    fn filesec_free(security: *mut c_void);
-    #[cfg_attr(target_arch = "x86_64", link_name = "fstatx_np$INODE64")]
-    fn fstatx_np(fd: libc::c_int, stat: *mut libc::stat, security: *mut c_void) -> libc::c_int;
-    fn filesec_query_property(
-        security: *mut c_void,
-        property: libc::c_int,
-        present: *mut libc::c_int,
-    ) -> libc::c_int;
-}
-
 pub(super) fn require_private(file: &File) -> Result<()> {
     let volume = local_volume(file.as_fd())?;
     if fsid(volume.f_fsid) == 0
@@ -96,24 +80,7 @@ pub(super) fn require_private(file: &File) -> Result<()> {
             "macOS writable cache requires local APFS".into(),
         ));
     }
-    // POSIX mode bits alone do not exclude Darwin extended access grants.
-    // Require an explicit successful ACL-property query, not an errno guess.
-    // SAFETY: opaque owned filesec object and valid C output pointers.
-    let private = unsafe {
-        let security = filesec_init();
-        if security.is_null() {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let mut stat: libc::stat = zeroed();
-        let mut present = -1;
-        let status = fstatx_np(file.as_raw_fd(), &mut stat, security);
-        let valid = status == 0
-            && stat.st_nlink != 0
-            && filesec_query_property(security, FILESEC_ACL, &mut present) == 0
-            && present == 0;
-        filesec_free(security);
-        valid
-    };
+    let private = zerogravity_core::darwin_filesystem::has_no_acl(file)?;
     if !private {
         return Err(Error::Unsupported(
             "macOS cache requires verified owner-private permissions without extended ACLs".into(),

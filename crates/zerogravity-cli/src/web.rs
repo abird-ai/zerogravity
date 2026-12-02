@@ -1,7 +1,7 @@
 //! Loopback-default embedded control transport. The process host, not a browser
 //! connection, owns the runtime and the shared action slot.
 mod actions;
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 mod attached;
 mod http;
 mod settings;
@@ -26,14 +26,14 @@ const EVENT_STREAMS: usize = 4;
 
 enum Backend {
     Embedded(Runtime),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Attached(crate::control_host::attached::Attached),
 }
 impl Backend {
     fn runtime(&self) -> Option<&Runtime> {
         match self {
             Self::Embedded(runtime) => Some(runtime),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(_) => None,
         }
     }
@@ -47,7 +47,7 @@ struct Shared {
     streams: AtomicUsize,
     inventory_read: std::sync::Mutex<()>,
     config_snapshot: std::sync::Mutex<settings::Observed>,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     attached_config: std::sync::Mutex<Option<settings::AttachedObserved>>,
     selection: Selection,
     actions: Actions,
@@ -73,7 +73,7 @@ impl Host {
         )
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn start_attached(
         control: crate::control_host::attached::Attached,
         address: SocketAddr,
@@ -107,7 +107,7 @@ impl Host {
             streams: AtomicUsize::new(0),
             inventory_read: std::sync::Mutex::new(()),
             config_snapshot: std::sync::Mutex::new(None),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             attached_config: std::sync::Mutex::new(None),
             selection,
             actions,
@@ -266,7 +266,7 @@ pub(crate) fn listen(args: &[String]) -> Result<SocketAddr> {
     ))
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn run_control(
     control: zerogravity::client::ControlClient,
     address: SocketAddr,
@@ -319,7 +319,7 @@ pub(crate) fn run_control(
 }
 
 pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     {
         use crate::process_host::{UiClient, UiOptions, run_ui};
         let (options, browser_args) = UiOptions::parse(args, selection, offline)?;
@@ -345,7 +345,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
         }
         result
     }
-    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
     {
         let mut embedded = false;
         let mut browser_args = Vec::new();
@@ -357,7 +357,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
                 "--embedded" if argument == "--embedded" && !embedded => embedded = true,
                 "--connect" | "--endpoint" | "--instance" | "--allow" => {
                     return Err(Error::Unsupported(
-                        "UI attachment requires Linux and the native feature".into(),
+                        "UI attachment requires Linux or macOS and the native feature".into(),
                     ));
                 }
                 _ => browser_args.push(argument.clone()),

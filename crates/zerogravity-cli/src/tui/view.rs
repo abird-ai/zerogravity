@@ -125,11 +125,11 @@ pub(super) enum FormKind {
     SourceEdit {
         expected: Vec<zerogravity::discovery::Source>,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     AttachedSourceEdit {
         observed: zerogravity::client::OperationId,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Acquisition {
         binding: super::acquisition::Binding,
     },
@@ -148,20 +148,20 @@ pub(super) enum FormKind {
         device: String,
         load: bool,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     AttachedProfileCreate {
         binding: super::profiles::Binding,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     AttachedProfileCopy {
         binding: super::profiles::Binding,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     AttachedProfileRun {
         binding: super::profiles::Binding,
         run: super::profiles::Run,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     AttachedConfigValue {
         binding: super::profiles::Binding,
         key: String,
@@ -179,7 +179,7 @@ pub(super) enum FormKind {
     },
 }
 impl FormKind {
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn attached_profile(&self) -> bool {
         matches!(
             self,
@@ -190,31 +190,31 @@ impl FormKind {
         )
     }
     fn profile_value(&self) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             matches!(self, Self::AttachedConfigValue { .. })
         }
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         {
             false
         }
     }
     pub fn acquisition(&self) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             matches!(self, Self::Acquisition { .. })
         }
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         {
             false
         }
     }
     pub fn attached_sources(&self) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             matches!(self, Self::AttachedSourceEdit { .. })
         }
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         {
             false
         }
@@ -233,7 +233,7 @@ impl Form {
             || self.kind.acquisition()
     }
     fn multiline(&self) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if matches!(self.kind, FormKind::AttachedProfileRun { .. }) {
             return true;
         }
@@ -248,7 +248,7 @@ impl Form {
             )
     }
     fn editing(&mut self) {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let FormKind::Acquisition { binding } = &mut self.kind {
             binding.edit = binding.edit.wrapping_add(1);
         }
@@ -270,12 +270,12 @@ impl Form {
 pub(super) enum Confirmation {
     Quit,
     Request(Request),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Profile {
         binding: super::profiles::Binding,
         request: super::work::AttachedProfile,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Acquisition {
         binding: super::acquisition::Binding,
         request: zerogravity::client::adapter::AcquisitionRequest,
@@ -372,7 +372,7 @@ pub(super) use zerogravity::control::DownloadCommand as DownloadAction;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsAction {
     Move(i8),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     RunOnce,
     Open,
     Choose,
@@ -434,14 +434,14 @@ pub(super) enum Action {
     OpenWeb,
     Appearance,
     Submit(Form),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     PreviewAcquisition {
         form: Form,
         offline: bool,
     },
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     SwitchAcquisition,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     ReviewAcquisition(Form),
     SetExecution {
         digest: String,
@@ -610,7 +610,7 @@ impl Navigation {
         self.workspace
             .set_follow_output(self.view.index(), !self.following_output());
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn switch_acquisition(&mut self, quant_available: bool) -> Result<(), String> {
         let Modal::Form { form, editor } = &mut self.modal else {
             return Err("No editable acquisition draft".into());
@@ -624,7 +624,7 @@ impl Navigation {
         form.value = yaml;
         Ok(())
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn acquisition_binding(&self) -> Option<super::acquisition::Binding> {
         match &self.modal {
             Modal::Form {
@@ -642,7 +642,7 @@ impl Navigation {
             _ => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn profile_binding(&self) -> Option<&super::profiles::Binding> {
         match &self.modal {
             Modal::Form {
@@ -664,7 +664,7 @@ impl Navigation {
             _ => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn profile_run_draft(&self) -> Option<&super::profiles::Run> {
         match &self.modal {
             Modal::Form {
@@ -678,7 +678,7 @@ impl Navigation {
             _ => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn dismiss_profile_modal(&mut self) {
         if self.profile_binding().is_some() {
             self.dismiss_modal();
@@ -687,7 +687,7 @@ impl Navigation {
     fn accept_modal(&mut self) -> Option<Action> {
         self.pointer.cancel();
         // Acquisition consent is an exact keyboard 'y', not a generic click.
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if matches!(
             &self.modal,
             Modal::Confirm {
@@ -697,7 +697,7 @@ impl Navigation {
         ) {
             return Some(Action::Redraw);
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if matches!(&self.modal, Modal::Form { form, .. } if matches!(form.kind, FormKind::AttachedProfileRun { .. }) && form.value.trim().is_empty())
         {
             return Some(Action::Redraw);
@@ -706,7 +706,7 @@ impl Navigation {
             return Some(Action::Redraw);
         }
         match std::mem::take(&mut self.modal) {
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Modal::Form { form, .. } if form.kind.acquisition() => {
                 Some(Action::ReviewAcquisition(form))
             }
@@ -1332,7 +1332,7 @@ impl Navigation {
                 let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
                 let extend = key.modifiers.contains(KeyModifiers::SHIFT);
                 let raw = form.yaml_editor();
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if form.kind.acquisition()
                     && key.code == F(2)
                     && key.modifiers.is_empty()
@@ -1340,7 +1340,7 @@ impl Navigation {
                 {
                     return Action::SwitchAcquisition;
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if form.kind.acquisition() && ctrl && matches!(key.code, Char('o' | 'p')) {
                     let offline = key.code == Char('o');
                     if key.kind == crossterm::event::KeyEventKind::Press {
@@ -1358,7 +1358,7 @@ impl Navigation {
                 {
                     return Action::Redraw;
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if matches!(form.kind, FormKind::AttachedProfileRun { .. })
                     && key.code == Enter
                     && key.kind != crossterm::event::KeyEventKind::Press
@@ -1419,7 +1419,7 @@ impl Navigation {
                 return Action::Redraw;
             }
             Modal::Confirm { scroll, action, .. } => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if matches!(action, Confirmation::Acquisition { .. })
                     && matches!(key.code, Char('y' | 'Y'))
                 {
@@ -1434,7 +1434,10 @@ impl Navigation {
                     }
                     return Action::Redraw;
                 }
-                #[cfg(not(all(feature = "native", target_os = "linux")))]
+                #[cfg(not(all(
+                    feature = "native",
+                    any(target_os = "linux", target_os = "macos")
+                )))]
                 let _ = action;
                 match key.code {
                     Up | PageUp => {
@@ -1598,7 +1601,7 @@ impl Navigation {
             Char('c') if !self.rail() && self.view == View::Profiles => {
                 Action::Settings(SettingsAction::Create)
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Char('p') if !self.rail() && self.view == View::Config => {
                 Action::Settings(SettingsAction::RunOnce)
             }
@@ -1880,9 +1883,9 @@ struct Content {
 }
 fn content(app: &App, theme: Theme, detail: Rect) -> Content {
     let Some(snapshot) = app.snapshot.native() else {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         return attached_content(app, theme);
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         unreachable!("native snapshot required");
     };
     let runtime = &snapshot.runtime;
@@ -2052,7 +2055,7 @@ fn content(app: &App, theme: Theme, detail: Rect) -> Content {
     }
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 fn attached_content(app: &App, theme: Theme) -> Content {
     let snapshot = app.snapshot.remote().expect("attached snapshot");
     let runtime = &snapshot.runtime;
@@ -2887,7 +2890,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
         _ => true,
     };
     let busy = app.active.is_some() || app.job.is_some();
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     let run_expired = app.navigation.profile_run_draft().is_some_and(|run| {
         app.profile_run().as_ref() != Ok(run)
             || !app
@@ -3228,13 +3231,13 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "Edit source list (YAML). kind: hugging_face, github or local; local scope is an absolute path. Ctrl-J adds a line.",
                     "",
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedSourceEdit { .. } => (
                     " Configure sources ",
                     "Ctrl-S save · Enter newline · Esc discard. Local roots hidden/preserved by name. Stale/unknown: cancel and reopen.",
                     "",
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::Acquisition { .. } => (
                     " Stage host acquisition (YAML) ",
                     "Ctrl-O offline metadata · Ctrl-P online preview · Ctrl-S review pull · Enter newline · Esc discard.",
@@ -3264,23 +3267,23 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                     "MODEL or ID=MODEL; blank uses selected document. Exact selected physical device overrides device list.",
                     "",
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileCreate { .. } => (
                     " Create profile ",
                     "New bounded lowercase name; no overwrite or activation. Stored host profile only.",
                     "",
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileRun { .. } => {
                     (" Run once with profile ", "No load or activation.", "")
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileCopy { .. } => (
                     " Copy profile ",
                     "New bounded lowercase name; copy the original named observation. Never activates.",
                     "",
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedConfigValue { .. } => (
                     " Edit setting ",
                     "One allowlisted YAML value; stored host profile only. No activation or presentation update.",
@@ -3308,15 +3311,15 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 ),
             };
             let title = match &form.kind {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedSourceEdit { observed } => {
                     format!("{title}· Service {} ", observed.service_id())
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::Acquisition { binding } => {
                     format!("{title}· Service {} ", binding.service)
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileCreate { binding }
                 | FormKind::AttachedProfileCopy { binding }
                 | FormKind::AttachedProfileRun { binding, .. }
@@ -3343,27 +3346,27 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
             let inner = block.inner(popup);
             frame.render_widget(block, popup);
             let header = match &form.kind {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedSourceEdit { .. } => format!(
                     "{hint}\n{}",
                     app.notice.as_deref().unwrap_or(
                         "Staged YAML only; the original Service observation is never rebased."
                     )
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::Acquisition { .. } => format!(
                     "{} · {hint}\n{}", if app.permissions.acquisition_quant { "F2 Files ↔ GGUF quant (clears selector)" } else { "GGUF quant unavailable on this host" },
                     app.notice.as_deref().unwrap_or("Editing sends nothing. File and quant pulls need an immutable commit or matching online preview.")
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileRun { run, .. } => format!(
                     "{} #{} · {} · max tokens: {}. {hint} {}", clean(&run.owner.alias), run.owner.registration,
                     if run.defaults.chat { "chat" } else { "raw" }, run.defaults.max_tokens,
                     if run_expired { "Draft expired; Esc to discard." } else { "Type a fresh prompt." },
                 ),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedConfigValue { key, .. } => format!("{key} · {hint}\n{}", app.notice.as_deref().unwrap_or("Original named observation; stale drafts are never rebased.")),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileCreate { .. } | FormKind::AttachedProfileCopy { .. } => format!("{hint}\n{}", app.notice.as_deref().unwrap_or("Enter submits once; Esc discards. No automatic retry or activation.")),
                 FormKind::ConfigValue { key, .. } => format!("{key} · {hint}"),
                 FormKind::Prompt {
@@ -3406,7 +3409,7 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 Paragraph::new(text(header)).wrap(Wrap { trim: false }),
                 head,
             );
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             let input = if let FormKind::Acquisition { binding } = &form.kind {
                 let report = app.acquisition.preview(*binding);
                 if !report.is_empty() && input.height >= 5 {
@@ -3444,13 +3447,13 @@ pub(super) fn render(frame: &mut Frame<'_>, app: &mut App) {
                 _ if raw => " Ctrl-S save ",
                 FormKind::Prompt { .. } => " Enter send ",
                 FormKind::ConfigValue { .. } => " Enter save ",
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileRun { .. } => " Enter send ",
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedConfigValue { .. } => " Enter save ",
                 _ => " Enter accept ",
             };
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             let busy = busy
                 || matches!(form.kind, FormKind::AttachedProfileRun { .. })
                     && (run_expired || form.value.trim().is_empty());
@@ -3732,12 +3735,12 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
             Kind::Models => "Models".to_owned(),
             Kind::Devices => "Devices".to_owned(),
             Kind::Profiles => "Profiles · Original host".to_owned(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Kind::Config => format!(
                 "Config · {} · Original host",
                 clean(app.profiles.editor.as_deref().unwrap_or("unavailable"))
             ),
-            #[cfg(not(all(feature = "native", target_os = "linux")))]
+            #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
             Kind::Config => "Config".to_owned(),
         };
         let inner = pane_body(frame, area, &mut app.navigation, theme, Pane::Main, &title);
@@ -3794,7 +3797,7 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
         Kind::Devices => " Devices ".into(),
         Kind::Profiles if app.permissions.attached => " Profiles · Original host ".into(),
         Kind::Profiles => " Profiles ".into(),
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         Kind::Config if app.permissions.attached => format!(
             " Config · {} · Original host ",
             clean(app.profiles.editor.as_deref().unwrap_or("unavailable")),
@@ -3867,7 +3870,7 @@ fn render_library(frame: &mut Frame<'_>, area: Rect, app: &mut App, kind: Kind, 
     } else {
         head.x
     };
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     if paged && head.height > 1 {
         let scope = std::rc::Rc::new(Scope::capture(app));
         let buttons = scope.buttons();
@@ -4763,7 +4766,7 @@ pub(super) mod tests {
         service.shutdown_blocking().unwrap();
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn serve_button_attached_respects_grant_and_original_registration() {
         use super::super::host::{Snapshot, tests::portable};
@@ -4896,7 +4899,7 @@ pub(super) mod tests {
         );
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(in crate::tui) fn attached_app() -> App {
         use super::super::host::{Permissions, Snapshot};
         App {
@@ -4936,11 +4939,11 @@ pub(super) mod tests {
             actions: crate::control_host::Actions::default(),
             job: None,
             cold_revision: 0,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             model_intent: None,
             active: None,
             selected: None,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             listener_owner: None,
             response: None,
             running_query: String::new(),
@@ -4954,7 +4957,7 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn acquisition_yaml_enter_is_data_and_consent_requires_exact_y() {
         let mut app = attached_app();
@@ -4997,7 +5000,7 @@ pub(super) mod tests {
         );
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn pending_source_save_keeps_its_draft_until_the_user_leaves() {
         use super::super::work::{Completed, Job, SourceJob};
@@ -5044,7 +5047,7 @@ pub(super) mod tests {
         );
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn attached_views_preserve_original_facts_and_disable_unavailable_authority() {
         use super::super::{controls::Command, host::Snapshot};
@@ -5130,7 +5133,7 @@ pub(super) mod tests {
             snapshot: runtime.control().snapshot().unwrap().into(),
             connected: true,
             permissions: Default::default(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             observer: None,
             logs: super::super::logs::Logs::default(),
             #[cfg(feature = "web")]
@@ -5143,20 +5146,20 @@ pub(super) mod tests {
             ),
             job: None,
             cold_revision: 0,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             model_intent: None,
             actions: crate::control_host::Actions::default(),
             active: None,
             selected: None,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             listener_owner: None,
             response: None,
             running_query: String::new(),
             abandoned_discovery: None,
             performance: super::super::performance::History::default(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             acquisition: Default::default(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             profiles: Default::default(),
             library: super::super::library::Library::new(
                 super::super::work::Document::test_default().target,

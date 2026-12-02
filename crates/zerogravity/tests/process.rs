@@ -1,5 +1,5 @@
 //! Delayed native publication keeps the original lock through Service cleanup.
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 
 #[path = "support/process.rs"]
 mod support;

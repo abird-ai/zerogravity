@@ -237,8 +237,8 @@ GPU-enabled desktop cross builds had verified formats and checksums.
 | `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU/Qwen3.5 and product facilities |
 | `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU/CUDA/HIP/Vulkan |
 | `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU/CUDA/Vulkan |
-| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan, acquisition and serving |
-| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU/Vulkan, acquisition and serving |
+| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan, shared product facilities |
+| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU/Vulkan, shared product facilities |
 
 The table specifies release build features, not qualified execution routes.
 GPU libraries remain external to the release binaries. CUDA/HIP source-resident
@@ -273,8 +273,11 @@ cache publication and alias refusal on GNU/musl/Mac binaries. Linux
 regressions and strict Clippy passed. Both refreshed optimized Mac
 distributions and the x86-64 static musl build from 7318982e realized;
 all three headers/checksums verified and the actual musl cache smoke passed.
-Native Mac APFS execution, Windows cache and authenticated desktop local
-attachment remain open.
+macOS now selects the shared product profile. Native attachment uses the
+same Unix HTTP/SSE owner and fixed grants as Linux, with descriptor-relative
+socket operations, exact APFS name checks and peer UID authentication.
+Actual Mac filesystem/transport execution and Windows cache and authenticated
+attachment remain open; the release runner must validate the Mac binary.
 
 On an ordinary compatible GNU Linux build host:
 

@@ -6,12 +6,16 @@ Absent vendor runtimes must be reported, not abort the entire executable.
 """
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import platform
+import select
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import tomllib
 import unicodedata
 
@@ -125,6 +129,103 @@ def validate_cache(root, run):
 
 
 
+
+def validate_native(root, binary, environment, run):
+    """Exercise the actual daemon, fixed Service identity, MCP and joined exit."""
+    directory = root
+    if platform.system() == "Darwin":
+        directory = root / ("long" * 35)
+        directory.mkdir(mode=0o700)
+    endpoint = directory / "control.sock"
+
+    def info():
+        with socket.socket(socket.AF_UNIX) as peer:
+            peer.settimeout(2)
+            cwd = os.getcwd()
+            try:
+                os.chdir(directory)
+                peer.connect(endpoint.name)
+            finally:
+                os.chdir(cwd)
+            peer.sendall(b"GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\n"
+                         b"Connection: close\r\n\r\n")
+            response = http.client.HTTPResponse(peer)
+            response.begin()
+            assert response.status == 200
+            return json.loads(response.read())
+
+    def reap(process):
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+    with (root / "daemon.log").open("wb") as log:
+        daemon = subprocess.Popen(
+            [str(binary), "--offline", "daemon", "--endpoint", str(endpoint)],
+            env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                try:
+                    service_id = info()["service_id"]
+                    break
+                except OSError:
+                    assert daemon.poll() is None and time.monotonic() < deadline, (
+                        root / "daemon.log").read_text()
+                    time.sleep(0.02)
+            assert isinstance(service_id, str) and service_id
+            run("daemon", "--endpoint", str(endpoint), success=False)
+            alias = endpoint.with_name("CONTROL.sock")
+            if alias.exists():
+                run("daemon", "--endpoint", str(alias), success=False)
+            with (root / "mcp.log").open("wb") as mcp_log:
+                mcp = subprocess.Popen(
+                    [str(binary), "mcp", "--stdio", "--connect", str(endpoint)],
+                    env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=mcp_log,
+                )
+                try:
+                    request = {
+                        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": "capabilities", "arguments": {}, "_meta": {
+                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                            "io.modelcontextprotocol/clientInfo": {"name": "release-test", "version": "1"},
+                            "io.modelcontextprotocol/clientCapabilities": {},
+                        }},
+                    }
+                    mcp.stdin.write(json.dumps(request).encode() + b"\n")
+                    mcp.stdin.flush()
+                    data = bytearray()
+                    deadline = time.monotonic() + 15
+                    while b"\n" not in data:
+                        ready, _, _ = select.select([mcp.stdout], [], [], max(0, deadline - time.monotonic()))
+                        assert ready, (root / "mcp.log").read_text()
+                        chunk = os.read(mcp.stdout.fileno(), 65536)
+                        assert chunk and len(data) + len(chunk) <= 4 * 1024 * 1024
+                        data.extend(chunk)
+                    reply = json.loads(data.split(b"\n", 1)[0])
+                    result = reply["result"]
+                    assert not result.get("isError", False), reply
+                    assert result["structuredContent"]["value"]["service_id"] == service_id
+                    # Signal while stdio remains open: the attached owner must
+                    # join without stopping the foreign daemon.
+                    mcp.terminate()
+                    assert mcp.wait(timeout=15) == 0, (root / "mcp.log").read_text()
+                finally:
+                    reap(mcp)
+                    mcp.stdin.close()
+                    mcp.stdout.close()
+            assert info()["service_id"] == service_id
+            daemon.terminate()
+            assert daemon.wait(timeout=15) == 0, (root / "daemon.log").read_text()
+            assert not endpoint.exists()
+        finally:
+            reap(daemon)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -136,6 +237,8 @@ def main():
                         help="verify the downloaded binary's SHA-256 sidecar before execution")
     parser.add_argument("--cache-smoke", action="store_true",
                         help="exercise local import and exact cache names on product builds")
+    parser.add_argument("--native-smoke", action="store_true",
+                        help="exercise authenticated daemon and MCP attachment on POSIX product builds")
     args = parser.parse_args()
     gpu_backends = set(filter(None, args.gpu_backends.split(",")))
     if not gpu_backends <= GPU_COMPONENTS.keys():
@@ -183,6 +286,8 @@ def main():
         assert not (root / "cache").exists(), "cold diagnostics created model cache"
         if args.cache_smoke:
             validate_cache(root, run)
+        if args.native_smoke:
+            validate_native(root, binary, environment, run)
     print(f"{binary.name}: {args.arch} compiled-backend and cold startup contract passed")
 
 

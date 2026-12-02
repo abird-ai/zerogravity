@@ -53,6 +53,39 @@ independent of model and backend selection. Deliver in coherent batches:
   Finish standard Windows builds and native serving/lifecycle validation;
   cache publication and authenticated local transport remain open. Windows
   job ancestry and finite macOS process limits fail closed as unknown.
+  3 Dec continuation: macOS native attachment, process hosting, MCP and
+  attached TUI/Web now share the existing POSIX Service/Client protocol
+  and lifetime lock. Cache and endpoint traversal share the optional
+  core Darwin exact-name and descriptor ACL checks; the engine retains
+  its original dependency boundary. Socket operations use a short-lived
+  joined thread with a directory-descriptor-relative cwd and nonblocking
+  connect, preserving the process cwd, peer UID verification and original
+  endpoint identity/retirement checks. Long absolute paths are supported
+  subject to the Darwin socket leaf limit. Missing XDG_RUNTIME_DIR selects
+  the OS-private per-user cache base on Darwin; unsafe explicit overrides
+  refuse. Both Mac release definitions select the common product profile.
+  The POSIX release gate now exercises actual daemon/MCP identity,
+  duplicate-owner refusal, case aliases where present, and joined signals.
+  Final cross checks on both Darwin architectures passed for CPU/Qwen,
+  Vulkan and the complete product, including native/control/process test
+  targets. Isolated Linux source/architecture checks, default production
+  CLI compilation, two GPU runtime-discovery tests, acquisition/native
+  strict Clippy and native-only control/native/process tests (18/0/0)
+  passed. The richer acquisition/native/MCP-HTTP facade strict Clippy
+  and its control, MCP, MCP-HTTP, native and process tests also passed
+  (36/0/0). Remaining CLI-native/MCP and UI gate checks stopped before
+  completion at the turn limit. Both optimized Mac dependency closures
+  realized, but the Nix build timed out during final product compilation;
+  neither new distribution is realized. Resume those standard builds
+  using the cached closures. The new release smoke passed on the accepted x86-64 static
+  musl binary without source changes to that binary. Logs are under
+  target/desktop-native-{assembled,focused,mac-final-check,
+  mac-intel-final-check,mac-release,smoke}.log. The complete assembled
+  gate was interrupted during GPU checks to prioritize the changed
+  native routes within the turn limit; do not infer full acceptance.
+  Native Mac execution (including ACLs, runtime-directory discovery,
+  cancellation and APFS semantics) is still unqualified; Windows cache,
+  transport/MCP hosting and full product releases remain the next scope.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;

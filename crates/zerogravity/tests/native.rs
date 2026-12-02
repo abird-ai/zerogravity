@@ -1,5 +1,5 @@
 //! Restricted native attachment over actual Unix HTTP; no models or downloads.
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 
 #[path = "support/native_events.rs"]
 mod event_support;
@@ -572,4 +572,32 @@ async fn accepted_work_results_and_original_cursors_survive_peer_and_host_loss()
     );
     bounded(replacement.shutdown()).await.unwrap();
     bounded(service.shutdown()).await.unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn darwin_relative_endpoint_keeps_exact_names_and_process_cwd() {
+    let fixture = Fixture::new();
+    let directory = fixture.root.join("long".repeat(35));
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let endpoint = Endpoint::new(directory.join("service.sock")).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let service = Service::embedded().await.unwrap();
+    let host = start(Server::new(service.client()), &endpoint).await;
+    let connection = bounded(Connection::connect(&endpoint)).await.unwrap();
+    assert!(matches!(
+        decode(connection.query(Query::Tasks).await.unwrap()),
+        QueryResult::Tasks(_)
+    ));
+    let alias = Endpoint::new(directory.join("SERVICE.sock")).unwrap();
+    if alias.path().exists() {
+        assert!(Connection::connect(&alias).await.is_err());
+        assert!(alias.bind().await.is_err());
+        assert!(Connection::connect(&endpoint).await.is_ok());
+    }
+    assert_eq!(std::env::current_dir().unwrap(), cwd);
+    bounded(host.shutdown()).await.unwrap();
+    assert!(!endpoint.path().exists());
+    service.shutdown().await.unwrap();
 }

@@ -19,7 +19,7 @@ mod process_host;
     feature = "web",
     any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(target_os = "linux", feature = "native")
+        all(any(target_os = "linux", target_os = "macos"), feature = "native")
     )
 ))]
 mod signals;

@@ -7,7 +7,11 @@ mod exact;
 pub(crate) use exact::{encode, fits};
 type JsonObject = Map<String, Value>;
 
-#[cfg(all(test, feature = "native", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "native",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod response_tests;
 
 pub(crate) fn query_native() -> &'static Value {
@@ -199,21 +203,21 @@ fn normalize_mode(
     Ok(())
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn request_query(query: &Query) -> Result<Value, String> {
     request(query, query_native())
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn request_command(command: &Command) -> Result<Value, String> {
     request(command, command_native())
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 fn request<T: Serialize>(request: &T, schema: &Value) -> Result<Value, String> {
     let mut value = serde_json::to_value(request).map_err(|error| error.to_string())?;
     normalize(&mut value, schema, schema, true)?;
     Ok(value)
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn decode_value<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     mut value: Value,
 ) -> Result<T, String> {
@@ -225,7 +229,7 @@ pub(crate) fn decode_value<T: serde::de::DeserializeOwned + schemars::JsonSchema
 
 /// Invert exact response encoding using the original result DTO schema.
 /// Unlike requests, serde encodes usize through serialize_u64 as well.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn decode_response<T: serde::de::DeserializeOwned + schemars::JsonSchema>(
     mut value: Value,
 ) -> Result<T, String> {

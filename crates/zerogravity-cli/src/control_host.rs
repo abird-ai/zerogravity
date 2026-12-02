@@ -3,7 +3,7 @@ mod actions;
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) mod attached;
 pub(crate) mod execution;
@@ -11,7 +11,11 @@ pub(crate) mod inventory;
 pub(crate) use crate::output::operational::ring as logs;
 #[cfg(any(
     feature = "web",
-    all(feature = "tui", feature = "native", target_os = "linux")
+    all(
+        feature = "tui",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    )
 ))]
 pub(crate) mod profile;
 pub(crate) mod progress;
@@ -218,7 +222,7 @@ pub(crate) fn runtime_builder() -> zerogravity::RuntimeBuilder {
 
 /// The foreground application owns the Service; native and Web views borrow it.
 #[cfg(any(
-    not(all(feature = "native", target_os = "linux")),
+    not(all(feature = "native", any(target_os = "linux", target_os = "macos"))),
     all(test, feature = "tui", feature = "web")
 ))]
 pub(crate) fn service() -> Result<zerogravity::Service> {
@@ -252,7 +256,7 @@ impl Stop {
     pub fn requested(&self) -> bool {
         self.flag.load(Ordering::Acquire)
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn flag(&self) -> Arc<AtomicBool> {
         self.flag.clone()
     }

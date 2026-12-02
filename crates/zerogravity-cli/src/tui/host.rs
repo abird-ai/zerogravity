@@ -1,7 +1,7 @@
 //! Presentation views retain original native or portable observations.
 use super::work::{Owner, Request};
 use crate::control_host::Actions;
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -12,7 +12,7 @@ use zerogravity::{
     control::{ControlSnapshot, ServeSummary},
     diagnostics::RuntimeStatus,
 };
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 use zerogravity::{
     Error,
     client::adapter::{AcquisitionRequest, DownloadRef, DownloadView},
@@ -22,25 +22,25 @@ use zerogravity::{
 
 pub(super) enum Host {
     Embedded(Client),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Attached(crate::control_host::attached::Attached),
 }
 impl Host {
     pub fn runtime(&self) -> Option<&Runtime> {
         match self {
             Self::Embedded(client) => Some(client.runtime()),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(_) => None,
         }
     }
     pub fn snapshot(&self) -> Result<Snapshot> {
         match self {
             Self::Embedded(client) => client.runtime().control().snapshot().map(Snapshot::from),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(control) => Snapshot::attached(control.snapshot()?),
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn observer(&self) -> Result<Option<Observer>> {
         match self {
             Self::Embedded(_) => Ok(None),
@@ -50,21 +50,21 @@ impl Host {
     pub fn library(&self, target: crate::control_host::Target) -> super::library::Library {
         match self {
             Self::Embedded(_) => super::library::Library::new(target),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(control) => super::library::Library::attached(target, control.clone()),
         }
     }
     pub fn actions(&self) -> Actions {
         match self {
             Self::Embedded(client) => Actions::new(client),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(control) => Actions::attached(control.clone()),
         }
     }
     pub fn permissions(&self) -> Permissions {
         match self {
             Self::Embedded(_) => Permissions::default(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached(control) => {
                 let grants = control.client.grants();
                 Permissions {
@@ -115,11 +115,11 @@ impl Host {
                 permissions.browse && (!online || permissions.online_browse)
             }
             Request::Repository { .. } => permissions.repository,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::ReadSources | Request::ReplaceSources { .. } => permissions.edit_sources,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::AttachedProfile(_) => permissions.profiles,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::PreviewAcquisition { request, offline } => {
                 permissions.supports_selector(request)
                     && if *offline {
@@ -128,7 +128,7 @@ impl Host {
                         permissions.online_acquisition_preview
                     }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::Acquire { request, consent } => {
                 *consent && permissions.acquire && permissions.supports_selector(request)
             }
@@ -136,14 +136,18 @@ impl Host {
             Request::Verify(_) => permissions.cache[1],
             Request::Alias { .. } => permissions.cache[2],
             Request::Reclaim { .. } => permissions.cache[3],
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::StartListener { .. } => permissions.start,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::StopListener(_) => permissions.stop,
             _ => false,
         }
     }
-    #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+    #[cfg(all(
+        feature = "web",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub fn attached_control(&self) -> Option<&crate::control_host::attached::Attached> {
         match self {
             Self::Attached(control) => Some(control),
@@ -157,7 +161,7 @@ pub(super) struct Permissions {
     pub attached: bool,
     pub download_observation: bool,
     pub control_download: bool,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub acquisition_quant: bool,
     pub preview_acquisition: bool,
     pub online_acquisition_preview: bool,
@@ -175,7 +179,7 @@ pub(super) struct Permissions {
     pub cache: [bool; 4],
 }
 impl Permissions {
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn supports_selector(&self, request: &AcquisitionRequest) -> bool {
         self.acquisition_quant || !matches!(request, AcquisitionRequest::Quant { .. })
     }
@@ -195,7 +199,7 @@ impl Default for Permissions {
                 feature = "acquisition",
                 any(target_os = "linux", target_os = "macos")
             )),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             acquisition_quant: false,
             preview_acquisition: false,
             online_acquisition_preview: false,
@@ -232,7 +236,7 @@ pub(super) enum Listener {
 
 pub(super) enum Snapshot {
     Native(Box<ControlSnapshot>),
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     Attached {
         value: Box<zerogravity::client::adapter::ControlSnapshot>,
         status: RuntimeStatus,
@@ -249,7 +253,7 @@ impl Snapshot {
     pub fn native(&self) -> Option<&ControlSnapshot> {
         match self {
             Self::Native(value) => Some(value),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached { .. } => None,
         }
     }
@@ -257,11 +261,11 @@ impl Snapshot {
     pub fn native_mut(&mut self) -> Option<&mut ControlSnapshot> {
         match self {
             Self::Native(value) => Some(value),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached { .. } => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn attached(value: Box<zerogravity::client::adapter::ControlSnapshot>) -> Result<Self> {
         let status = &value.runtime.status;
         let phase = match status.phase.as_str() {
@@ -317,21 +321,21 @@ impl Snapshot {
             download_warning: Some("Waiting for the original host download observation"),
         })
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn remote(&self) -> Option<&zerogravity::client::adapter::ControlSnapshot> {
         match self {
             Self::Attached { value, .. } => Some(value),
             Self::Native(_) => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn remote_download(&self) -> Option<&DownloadView> {
         match self {
             Self::Attached { download, .. } => download.as_deref(),
             Self::Native(_) => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn download_warning(&self) -> Option<&'static str> {
         match self {
             Self::Attached {
@@ -340,7 +344,7 @@ impl Snapshot {
             Self::Native(_) => None,
         }
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn observed_download(&mut self, observation: Result<Option<DownloadView>>) {
         if let Self::Attached {
             download,
@@ -361,7 +365,7 @@ impl Snapshot {
         }
     }
     /// Revoke only transfer actionability; unrelated original facts remain visible.
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub fn clear_remote_download(&mut self) {
         if let Self::Attached {
             download,
@@ -374,7 +378,7 @@ impl Snapshot {
         }
     }
     pub fn service_id(&self) -> Option<u64> {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(value) = self.remote() {
             return Some(value.service_id);
         }
@@ -383,7 +387,7 @@ impl Snapshot {
     pub fn status(&self) -> RuntimeStatus {
         match self {
             Self::Native(value) => value.runtime.status,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached { status, .. } => *status,
         }
     }
@@ -407,7 +411,7 @@ impl Snapshot {
                     })
                 })
                 .collect(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached { value, .. } => value
                 .runtime
                 .models
@@ -445,7 +449,7 @@ impl Snapshot {
                     address: binding.address,
                 }),
             },
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Self::Attached { value, .. } => match value.serving.as_ref() {
                 Some(listener) => {
                     let binding = listener.reference.as_ref().map(|reference| Binding {
@@ -471,12 +475,12 @@ impl Snapshot {
     }
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 enum ObserveRequest {
     Read,
     Control(DownloadRef, DownloadCommand),
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) struct Observed {
     pub value: Result<Snapshot>,
     pub control_message: Option<String>,
@@ -484,7 +488,7 @@ pub(super) struct Observed {
 
 /// One bounded, ordered worker on the fixed Attached/reactor, independent of
 /// Actions. Read requests coalesce; an admitted control is sent exactly once.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 pub(super) struct Observer {
     stop: Arc<AtomicBool>,
     request: Option<mpsc::SyncSender<ObserveRequest>>,
@@ -494,7 +498,7 @@ pub(super) struct Observer {
     worker: Option<std::thread::JoinHandle<()>>,
     download_pending: bool,
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 impl Observer {
     fn new(control: crate::control_host::attached::Attached) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -656,14 +660,18 @@ impl Observer {
         })
     }
 }
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 impl Drop for Observer {
     fn drop(&mut self) {
         let _ = self.close();
     }
 }
 
-#[cfg(all(test, feature = "native", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "native",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(super) mod tests {
     use super::*;
     pub fn portable() -> Box<zerogravity::client::adapter::ControlSnapshot> {

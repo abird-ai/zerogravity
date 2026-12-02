@@ -15,7 +15,11 @@ pub(crate) use presentation::{install_document, reporter};
 #[cfg(any(
     feature = "serve",
     feature = "tui",
-    all(feature = "web", feature = "native", target_os = "linux")
+    all(
+        feature = "web",
+        feature = "native",
+        any(target_os = "linux", target_os = "macos")
+    )
 ))]
 pub(crate) fn inference_endpoint(address: std::net::SocketAddr) -> String {
     if address.ip().is_unspecified() {
@@ -129,7 +133,7 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
             );
             println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
             println!(
-                "Linux/native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Other builds embed locally."
+                "Linux/macOS native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Other builds embed locally."
             );
             println!(
                 "--embedded creates a private owner without endpoint discovery. --connect only attaches. Host creation flags refuse an existing Service; new endpoints observe by default, with additional remote authority selected by --allow."

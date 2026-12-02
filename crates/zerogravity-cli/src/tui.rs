@@ -1,6 +1,6 @@
 //! Native client shell. Runtime lifetime belongs to the outer host; view
 //! selection owns no model, task, listener or download.
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 mod acquisition;
 mod choice;
 mod controls;
@@ -14,7 +14,7 @@ pub(crate) mod library;
 mod logs;
 mod model_tasks;
 mod performance;
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 mod profiles;
 pub(crate) mod settings;
 mod terminal;
@@ -50,7 +50,7 @@ pub(super) fn launch(
         output::usage();
         return Ok(());
     }
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     {
         let (options, remaining) = crate::process_host::UiOptions::parse(args, selection, offline)?;
         if !remaining.is_empty() {
@@ -100,11 +100,11 @@ pub(super) fn launch(
             )
         })
     }
-    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
     {
         if !args.is_empty() && args != ["--embedded"] {
             return Err(zerogravity::Error::Unsupported(
-                "TUI attachment requires Linux and the native feature".into(),
+                "TUI attachment requires Linux or macOS and the native feature".into(),
             ));
         }
         crate::config_cli::apply_presentation(selection)?;
@@ -173,9 +173,9 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
     );
     let control = runtime.map(Runtime::control);
     let mut events = control.as_ref().map(|control| control.subscribe());
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     let mut observer = host.observer()?;
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     let snapshot = if let Some(observer) = &mut observer {
         observer.request(false);
         loop {
@@ -190,7 +190,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
     } else {
         host.snapshot()?
     };
-    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
     let snapshot = host.snapshot()?;
     let actions = host.actions();
     let cold_revision = actions.cold_revision();
@@ -199,7 +199,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         snapshot,
         connected: true,
         permissions: host.permissions(),
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         observer,
         logs: logs::Logs::new(actions.clone()),
         #[cfg(feature = "web")]
@@ -213,14 +213,14 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         active: None,
         job: None,
         cold_revision,
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         model_intent: None,
         selected: None,
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         listener_owner: None,
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         acquisition: Default::default(),
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         profiles: Default::default(),
         response: None,
         running_query: String::new(),
@@ -239,7 +239,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         let mut config_revision = app.document.configuration_revision();
         let mut log_revision = 0;
         while !stop.requested() {
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             if let Some(observation) = app.observer.as_mut().and_then(host::Observer::poll) {
                 app.observed(observation.value);
                 if app.navigation.view() == View::Downloads
@@ -257,7 +257,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
             let cold_revision = app.actions.cold_revision();
             if cold_revision != app.cold_revision {
                 app.cold_revision = cold_revision;
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if app.permissions.attached {
                     app.library.invalidate_attached(Kind::Models, false);
                     app.library.invalidate_attached(Kind::Devices, false);
@@ -266,7 +266,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
                 dirty = true;
             }
             let cold_changed = runtime.is_some_and(|runtime| app.library.poll(runtime));
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             let cold_changed =
                 cold_changed || (app.permissions.attached && app.library.poll_attached());
             if cold_changed {
@@ -285,7 +285,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
                 }
                 app.navigation.cancel_pointer();
                 app.library.invalidate_config();
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if app.permissions.attached {
                     app.invalidate_profile_configuration();
                 }
@@ -438,7 +438,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         app.web.take().map_or(Ok(()), crate::web::Host::close),
     );
     // Never hold raw terminal state over a synchronous load/retirement join.
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     let restored = work::combine(
         restored,
         app.observer
@@ -467,7 +467,7 @@ struct App {
     snapshot: Snapshot,
     connected: bool,
     permissions: Permissions,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     observer: Option<host::Observer>,
     logs: logs::Logs,
     #[cfg(feature = "web")]
@@ -480,14 +480,14 @@ struct App {
     active: Option<ActionSummary>,
     job: Option<Job>,
     cold_revision: u64,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     model_intent: Option<(u64, u64, Key)>, // Service, observation revision and initiating row.
     selected: Option<Owner>,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     listener_owner: Option<Owner>,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     acquisition: acquisition::Drafts,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     profiles: profiles::State,
     response: Option<Response>,
     running_query: String,
@@ -505,7 +505,7 @@ impl App {
     }
 
     fn host_label(&self) -> String {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(snapshot) = self.snapshot.remote() {
             return format!("Attached Service {}", snapshot.service_id);
         }
@@ -562,9 +562,9 @@ impl App {
                     any(target_os = "linux", target_os = "macos")
                 ))
         };
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         let revision = self.library.remote_revision();
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         let revision = 0;
         Some(view::SourceTarget {
             source,
@@ -608,7 +608,7 @@ impl App {
             return;
         }
         if let Some(kind) = self.navigation.view().library() {
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             if matches!(kind, Kind::Profiles | Kind::Config) {
                 self.invalidate_profile_intent();
             }
@@ -663,11 +663,11 @@ impl App {
     }
 
     fn cancel(&mut self) {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if self.job.as_ref().is_some_and(|job| job.profile.is_some()) {
             self.invalidate_profile_intent();
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if self
             .job
             .as_ref()
@@ -698,12 +698,12 @@ impl App {
                 Some("An action is already in progress; wait or request cancellation".into());
             return;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if self.permissions.attached && !self.attached_request_valid(&request) {
             self.notice = Some("Host cache selection or observation changed; refresh and choose the exact digest again".into());
             return;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if self.permissions.attached
             && matches!(request, Request::Browse { .. } | Request::Repository { .. })
         {
@@ -736,7 +736,7 @@ impl App {
     }
 
     fn poll_job(&mut self, host: &Host) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             self.observe_editor_context();
             self.observe_acquisition_context();
@@ -759,21 +759,21 @@ impl App {
         };
         let mut job = self.job.take().expect("finished native ticket");
         let abandoned = self.abandoned_discovery.take() == Some(job.id);
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(profile) = job.profile.take() {
             self.finish_profile(profile, result);
             // Named profile completions never reopen another screen, read a
             // second time, or run the generic cold-refresh path.
             return true;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(sources) = job.sources.take() {
             self.finish_sources(sources, result);
             // Shared action invalidation refreshes inventory, never the source
             // observation or draft. Do not refresh/reopen a different view here.
             return true;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(ticket) = job.acquisition.take() {
             self.finish_acquisition(ticket, job.id, result);
             self.refresh(host);
@@ -792,7 +792,7 @@ impl App {
                 }
                 "Discovery sources updated".into()
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Cache {
                 message, succeeded, ..
             }) => {
@@ -802,9 +802,9 @@ impl App {
                     format!("Cache action failed: {message}")
                 }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Acquisition { .. }) => "Original acquisition outcome ready".into(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Profile(_)) => return true, // No matching named-profile intent.
             #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::ConfirmPull { intent, message }) => {
@@ -814,7 +814,7 @@ impl App {
             }
             Ok(Completed::Discovery(_)) if abandoned => return true,
             Ok(Completed::Discovery(result)) => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if self.permissions.attached && !self.take_discover_intent() {
                     // The original action completed; the user has since left its context.
                     return true;
@@ -898,7 +898,7 @@ impl App {
         true
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn source_editor_context(&self) -> bool {
         self.navigation.idle()
             && !self.navigation.inline_search()
@@ -909,7 +909,7 @@ impl App {
 
     // Poll between input events. Leaving the editor's context gives up only UI
     // delivery; a redraw or ignored key must not discard a failed save's draft.
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn observe_editor_context(&mut self) {
         if !self.source_editor_context()
             && let Some(editor) = self.job.as_mut().and_then(|job| job.sources.as_mut())
@@ -918,7 +918,7 @@ impl App {
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn finish_sources(
         &mut self,
         job: work::SourceJob,
@@ -988,7 +988,7 @@ impl App {
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn save_attached_sources(
         &mut self,
         host: &Host,
@@ -1092,7 +1092,7 @@ impl App {
                 }
             }
             Action::ShowDetails => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if self.permissions.attached && self.navigation.view() == View::Downloads {
                     self.navigation.details("Last original acquisition result".into(), self.acquisition.result.clone());
                     return false;
@@ -1103,7 +1103,7 @@ impl App {
                         let title=format!("Performance · registration {}",model.registration_id);
                         self.navigation.details(title,performance::details(model));
                     }
-                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                     if let Some(model) = self.selected.as_ref().and_then(|owner| self.snapshot.remote().and_then(|snapshot| snapshot.runtime.models.iter().find(|model| model.registration_id == owner.registration))) {
                         self.navigation.details(format!("Performance · registration {}", model.registration_id), performance::remote_details(model));
                     }
@@ -1141,7 +1141,7 @@ impl App {
             ),
             Action::Quit | Action::Confirmed(view::Confirmation::Quit) => return true,
             Action::Open => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if self.permissions.attached {
                     self.invalidate_profile_intent();
                     self.profiles.editor = None;
@@ -1154,7 +1154,7 @@ impl App {
                 }
                 self.refresh_cold(host);
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Refresh if self.permissions.attached && matches!(self.navigation.view(), View::Profiles | View::Config) => {
                 self.refresh(host);
                 self.refresh_profiles(host);
@@ -1165,15 +1165,15 @@ impl App {
             }
             Action::Library(action @ (LibraryAction::Pull | LibraryAction::ChooseGguf | LibraryAction::OriginalFiles)) if self.navigation.view() == View::Models && self.library.shelf == library::Shelf::Catalog && matches!(self.library.rows(Kind::Models).selected.as_ref(), Some(Key::Repository {..})) => self.repository_download(host, action),
             Action::Library(LibraryAction::ChooseGguf | LibraryAction::OriginalFiles) => self.notice = Some("Select an observed Discover repository first".into()),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Library(LibraryAction::Pull) if self.permissions.attached => self.stage_acquisition(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Library(action) if self.permissions.attached => self.attached_library_action(host, action),
             Action::Library(action) => if host.runtime().is_some() { self.library_action(host, action) } else { self.unavailable() },
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Download(action) if self.permissions.attached => self.control_host_download(action),
             Action::Download(action) => if let Some(runtime) = host.runtime() { self.download_action(host, runtime.control(), action) } else { self.unavailable() },
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Settings(action) if self.permissions.attached => self.attached_profile_settings(host, action),
             Action::Settings(action) => if let Some(runtime) = host.runtime() { self.settings_action(host, runtime, action) } else { self.unavailable() },
             Action::Logs(action) => self.log_action(action),
@@ -1214,7 +1214,7 @@ impl App {
                 }
             }
             Action::SelectRow(kind,key) => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if matches!(kind, Kind::Profiles | Kind::Config)
                     && self.library.rows(kind).selected.as_ref() != Some(&key)
                 {
@@ -1232,21 +1232,21 @@ impl App {
                     }
                 }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::SwitchAcquisition => self.switch_acquisition(),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::PreviewAcquisition { form, offline } => self.preview_acquisition(host, form, offline),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::ReviewAcquisition(form) => self.review_acquisition(form),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Acquisition { binding, request }) => self.acquire(host, binding, request),
             // A generic form/Request confirmation cannot manufacture acquisition consent.
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Submit(form) if form.kind.acquisition() => {
                 self.navigation.restore_form(form);
                 self.notice = Some("Use Ctrl-O / Ctrl-P to preview, or Ctrl-S to review; nothing submitted".into());
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Request(Request::Acquire { .. } | Request::PreviewAcquisition { .. })) => self.unavailable(),
             #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Request(Request::Pull(_) | Request::PullPreview(_))) if self.permissions.attached => self.unavailable(),
@@ -1258,11 +1258,11 @@ impl App {
             _ if self.active.is_some() || self.job.is_some() => {
                 self.notice = Some("An action is already in progress; wait or request cancellation".into());
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Submit(form) if form.kind.attached_profile() => self.submit_profile(host, form),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Profile { binding, request }) => self.confirm_profile(host, binding, request),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Request(Request::AttachedProfile(_))) => self.unavailable(),
             Action::Load if self.permissions.attached => {
                 self.start(host, Request::Load { source: String::new(), prompt: None, execution: Execution::default() });
@@ -1298,7 +1298,7 @@ impl App {
                     );
                 } else { self.notice = Some("No ready model owner".into()); }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Start if self.permissions.attached => {
                 if !self.connected || !self.permissions.start || self.snapshot.listener() != Listener::Idle {
                     self.unavailable();
@@ -1318,7 +1318,7 @@ impl App {
                     self.navigation.form(FormKind::Listen);
                 }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Action::Stop if self.permissions.attached => {
                 if !self.connected || !self.permissions.stop { self.unavailable(); }
                 else if let Some(reference) = self.snapshot.remote().and_then(|snapshot| snapshot.serving.as_ref()).and_then(|listener| listener.reference) {
@@ -1366,13 +1366,13 @@ impl App {
                     self.start(host, request);
                 }
                 FormKind::Listen => {
-                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                     if self.permissions.attached {
                         if let (Some(owner), Ok(address)) = (self.listener_owner.take(), value.parse::<std::net::SocketAddr>()) {
                             self.start(host, Request::StartListener { owner, address });
                         } else { self.notice = Some("Choose the exact model again and supply numeric IP:PORT".into()); }
                     } else { self.start(host, Request::Start(value)); }
-                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
                     self.start(host, Request::Start(value));
                 },
                 FormKind::ProfileCreate => self.start(host, Request::Settings(settings::Action::Create(value))),
@@ -1387,11 +1387,11 @@ impl App {
                         Err(_) => self.notice = Some("Invalid source list; edit the YAML and retry".into()),
                     }
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedSourceEdit { observed } => self.save_attached_sources(host, observed, value),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::Acquisition { .. } => unreachable!("acquisition drafts have bound handlers"),
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 FormKind::AttachedProfileCreate { .. } | FormKind::AttachedProfileCopy { .. } | FormKind::AttachedProfileRun { .. } | FormKind::AttachedConfigValue { .. } => unreachable!("profile drafts have bound handlers"),
                 FormKind::PullSelection { source } => self.confirm_pull(host, &source, &value),
                 FormKind::Alias { digest } => self.start(host, Request::Alias { digest, name: value }),
@@ -1412,7 +1412,7 @@ impl App {
                 self.start(host, request);
             }
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             self.observe_acquisition_context();
             self.observe_profile_context();
@@ -1424,11 +1424,11 @@ impl App {
         if !self.permissions.attached {
             return true;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             self.library.remote_ready(kind)
         }
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = kind;
             false
@@ -1439,18 +1439,18 @@ impl App {
         if !self.permissions.attached {
             return true;
         }
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         {
             self.library.remote_available(kind)
         }
-        #[cfg(not(all(feature = "native", target_os = "linux")))]
+        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = kind;
             false
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn refresh_attached_cold(&mut self, reset: bool) {
         if !self.connected {
             return;
@@ -1465,7 +1465,7 @@ impl App {
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn model_selection(&self) -> Option<(u64, u64, Key)> {
         if !self.connected || !self.library.remote_ready(Kind::Models) {
             return None;
@@ -1483,7 +1483,7 @@ impl App {
         ))
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn take_discover_intent(&mut self) -> bool {
         self.navigation.view() == View::Models
             && self.library.shelf == library::Shelf::Catalog
@@ -1493,12 +1493,12 @@ impl App {
                 .is_some_and(|intent| Some(intent) == self.model_selection())
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn attached_intent_valid(&self, digest: &str) -> bool {
         self.library.remote_observed(digest) && self.model_intent == self.model_selection()
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn attached_request_valid(&self, request: &Request) -> bool {
         match request {
             Request::Load {
@@ -1535,7 +1535,7 @@ impl App {
         }
     }
 
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     fn attached_library_action(&mut self, host: &Host, action: LibraryAction) {
         if self.navigation.view() == View::Profiles {
             if matches!(action, LibraryAction::NextPage | LibraryAction::FirstPage) {
@@ -1886,7 +1886,7 @@ impl App {
                 self.unavailable();
                 return;
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             if action == LibraryAction::Pull && key.offered_catalog().is_some() {
                 self.stage_acquisition();
                 return;
@@ -1972,7 +1972,7 @@ impl App {
                     );
                 }
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Some(Key::SourceManager) if self.permissions.attached => {
                 if !self.permissions.edit_sources
                     || !self.navigation.idle()
@@ -2114,7 +2114,7 @@ impl App {
     }
 
     fn refresh(&mut self, host: &Host) -> bool {
-        #[cfg(all(feature = "native", target_os = "linux"))]
+        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
         if let Some(observer) = &self.observer {
             observer.request(self.navigation.view() == View::Downloads);
             return self.connected;
@@ -2125,7 +2125,7 @@ impl App {
     fn observed(&mut self, result: Result<Snapshot>) -> bool {
         match result {
             Ok(snapshot) => {
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if !self.connected || self.snapshot.service_id() != snapshot.service_id() {
                     self.acquisition.disconnect();
                     self.disconnect_profiles();
@@ -2133,7 +2133,7 @@ impl App {
                         self.library.invalidate_attached(Kind::Profiles, true);
                     }
                 }
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 let cold_changed = self.permissions.attached
                     && (!self.connected
                         || self.snapshot.owners("") != snapshot.owners("")
@@ -2147,7 +2147,7 @@ impl App {
                 self.actions
                     .with_logs_mut(|ring| ring.observe_download(self.snapshot.download()));
                 self.reconcile_owner();
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if cold_changed {
                     self.library.invalidate_attached(Kind::Models, true);
                     self.library.invalidate_attached(Kind::Devices, false);
@@ -2158,11 +2158,11 @@ impl App {
             Err(error) => {
                 self.connected = false;
                 self.selected = None;
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 self.acquisition.disconnect();
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 self.disconnect_profiles();
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 if self.permissions.attached {
                     self.library.invalidate_attached(Kind::Models, true);
                     self.library.invalidate_attached(Kind::Devices, false);
@@ -2178,7 +2178,7 @@ impl App {
 
     fn refresh_cold(&mut self, host: &Host) {
         let Some(runtime) = host.runtime() else {
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             self.refresh_attached_cold(true);
             return;
         };
@@ -2204,7 +2204,7 @@ impl App {
                 self.navigation.reveal_library(index);
                 return;
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             SettingsAction::RunOnce => return, // Attached Config only.
             SettingsAction::RawView => {
                 self.library.raw = !self.library.raw;
@@ -2345,7 +2345,7 @@ impl App {
                         self.actions.clone(),
                     )
                 } else {
-                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                     {
                         crate::web::Host::start_attached(
                             host.attached_control().expect("attached host").clone(),
@@ -2354,7 +2354,10 @@ impl App {
                             self.actions.clone(),
                         )
                     }
-                    #[cfg(not(all(feature = "native", target_os = "linux")))]
+                    #[cfg(not(all(
+                        feature = "native",
+                        any(target_os = "linux", target_os = "macos")
+                    )))]
                     {
                         unreachable!("embedded host required")
                     }

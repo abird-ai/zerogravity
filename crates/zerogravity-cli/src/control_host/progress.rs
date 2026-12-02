@@ -93,14 +93,14 @@ pub(crate) struct FinishedTask {
 impl FinishedTask {
     pub fn new(task: Task, result: &super::work::ActionResult<Completed>) -> Self {
         let (failed, message) = match result {
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Profile(_)) => (false, "Host profile ready".into()),
             Ok(Completed::SourcesUpdated) => (false, "Discovery sources updated".into()),
             Ok(Completed::Message(message)) => (false, message.clone()),
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Ok(Completed::Cache {
                 message, succeeded, ..
@@ -108,7 +108,7 @@ impl FinishedTask {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Ok(Completed::Acquisition { .. }) => {
                 (false, "Original acquisition outcome ready".into())

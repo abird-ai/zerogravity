@@ -1389,6 +1389,15 @@ Bound message/body/page depth and size, outstanding requests, wait deadlines, st
 
 Use the existing private XDG runtime namespace, owner-only socket/directory permissions and OS peer credentials. Verify the expected owner; authenticated service descriptions are not proof by display name. Restricted adapters receive native grant contexts, not authority from submitted principal strings. Attached filesystem paths name the service host; importing local client data is explicit.
 
+On macOS the same native owner uses a local owner-private APFS directory,
+exact entry spelling and verified absence of extended ACLs on its directory
+and lifetime lock. Darwin socket bind/connect is relative to the pinned
+directory on a joined thread with a thread-local cwd; no process-wide cwd
+mutation or pathname reopening. Peer UID authentication and all native
+protocol admission remain shared. When XDG_RUNTIME_DIR is unset, macOS
+uses its OS-selected private per-user cache base for the runtime namespace;
+an unsafe explicit override refuses.
+
 Hold one instance lock throughout discoverable host lifetime. Bootstrap probes/creates under this ownership protocol. Only established absence allows embedding; starting, busy, unresponsive, unauthorized or incompatible owners return their actual state. Clean a stale socket only while holding the lock and verifying its ownership. Embedded Service construction itself opens no socket: only a process host explicitly publishes discovery/attachment.
 
 `Endpoint::bind()` reserves the original checked listener and lifetime lock before
@@ -1403,7 +1412,7 @@ These are views of the same file lock, not another discovery authority.
 
 ### Foreground control process modes
 
-On Linux, CLI `native` adds `zerogravity daemon`; CLI `mcp` adds
+On Linux and macOS, CLI `native` adds `zerogravity daemon`; CLI `mcp` adds
 `zerogravity mcp --stdio` and includes native attachment. The product `all` feature
 includes both. A daemon always reserves its endpoint before building Service and
 stays in the foreground. Select `--endpoint PATH` or `--instance NAME`; the default
@@ -1439,7 +1448,7 @@ until owned Service cleanup completes. No detached daemon is created.
 
 ### Native UI attachment and serialized bootstrap
 
-On Linux with `native`, bare `zerogravity`, `zerogravity tui` and `zerogravity web`
+On Linux and macOS with `native`, bare `zerogravity`, `zerogravity tui` and `zerogravity web`
 use the same serialized endpoint selection as MCP. `--endpoint PATH` and
 `--instance NAME` select automatic attachment or reserved embedding; the default
 is the private `default` instance. Only verified absence permits reservation and

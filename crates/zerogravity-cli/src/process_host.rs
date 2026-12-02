@@ -2,13 +2,13 @@
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 mod ui;
 #[cfg(all(
     any(feature = "tui", feature = "web"),
     feature = "native",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) use ui::{UiClient, UiOptions, run_ui};
 pub(crate) fn help(mcp: bool) {
@@ -31,7 +31,7 @@ pub(crate) fn help(mcp: bool) {
         "Observation is enabled by default. Host creation options refuse attachment to an existing host."
     );
     println!(
-        "No model is loaded or acquired during bootstrap. Native modes require Linux and the native feature; MCP also requires mcp."
+        "No model is loaded or acquired during bootstrap. Native modes require Linux or macOS and the native feature; MCP also requires mcp."
     );
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn run(
     selection: Option<(&'static str, String)>,
     offline: bool,
 ) -> zerogravity::Result<()> {
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     {
         crate::output::operational::start(crate::output::operational::Mode::Service);
         let options = host::Options::parse(mcp, args, selection, offline)?;
@@ -50,16 +50,16 @@ pub(crate) fn run(
             .build()?;
         runtime.block_on(host::run(options))
     }
-    #[cfg(not(all(feature = "native", target_os = "linux")))]
+    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
     {
         let _ = (mcp, args, selection, offline);
         Err(zerogravity::Error::Unsupported(
-            "native process hosting requires Linux and the native feature".into(),
+            "native process hosting requires Linux or macOS and the native feature".into(),
         ))
     }
 }
 
-#[cfg(all(feature = "native", target_os = "linux"))]
+#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 mod host {
     use std::{
         io,
@@ -584,7 +584,7 @@ mod host {
     }
 }
 
-#[cfg(all(feature = "mcp", target_os = "linux"))]
+#[cfg(all(feature = "mcp", any(target_os = "linux", target_os = "macos")))]
 mod stdio {
     use std::{
         fs::File,

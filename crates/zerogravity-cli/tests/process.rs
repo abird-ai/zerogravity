@@ -1,5 +1,5 @@
 //! Actual foreground owners and stdio peers; isolated settings, no model sources.
-#![cfg(all(feature = "native", target_os = "linux"))]
+#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
 
 use serde_json::{Value, json};
 use std::{
@@ -26,7 +26,11 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        #[cfg(target_os = "macos")]
+        let base = PathBuf::from("/private/tmp");
+        #[cfg(target_os = "linux")]
+        let base = std::env::temp_dir();
+        let root = base.join(format!(
             "zg-cli-process-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
@@ -515,55 +519,58 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
         assert_eq!(std::fs::metadata(&fixture.endpoint).unwrap().ino(), inode);
     }
 
-    let fixture = Fixture::new();
-    let mut peer = fixture.spawn_with_output(
-        &[
-            "mcp",
-            "--stdio",
-            "--endpoint",
-            fixture.endpoint.to_str().unwrap(),
-        ],
-        false,
-    );
-    fixture.ready(&mut peer);
-    let probe = |pipe: &ChildStdout, code: &str| {
-        use std::os::fd::AsFd;
-        let fd = pipe.as_fd().try_clone_to_owned().unwrap();
-        let output = Command::new("python3")
-            .args(["-B", "-c", code])
-            .stdin(Stdio::from(fd))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
+    #[cfg(target_os = "linux")]
+    {
+        let fixture = Fixture::new();
+        let mut peer = fixture.spawn_with_output(
+            &[
+                "mcp",
+                "--stdio",
+                "--endpoint",
+                fixture.endpoint.to_str().unwrap(),
+            ],
+            false,
         );
-    };
-    probe(
-        peer.stdout_hold.as_ref().unwrap(),
-        "import fcntl; fcntl.fcntl(0,fcntl.F_SETPIPE_SZ,4096)",
-    );
-    let mut frames = String::new();
-    for id in 1..=8 {
-        let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{"_meta":{
-            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities":{},
-        }}});
-        frames.push_str(&request.to_string());
-        frames.push('\n');
+        fixture.ready(&mut peer);
+        let probe = |pipe: &ChildStdout, code: &str| {
+            use std::os::fd::AsFd;
+            let fd = pipe.as_fd().try_clone_to_owned().unwrap();
+            let output = Command::new("python3")
+                .args(["-B", "-c", code])
+                .stdin(Stdio::from(fd))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        probe(
+            peer.stdout_hold.as_ref().unwrap(),
+            "import fcntl; fcntl.fcntl(0,fcntl.F_SETPIPE_SZ,4096)",
+        );
+        let mut frames = String::new();
+        for id in 1..=8 {
+            let request = json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{"_meta":{
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":{},
+            }}});
+            frames.push_str(&request.to_string());
+            frames.push('\n');
+        }
+        // Finite input fits an empty Linux pipe, independently of response backpressure.
+        assert!(frames.len() <= 4096);
+        peer.input
+            .as_mut()
+            .unwrap()
+            .write_all(frames.as_bytes())
+            .unwrap();
+        probe(
+            peer.stdout_hold.as_ref().unwrap(),
+            "import array,fcntl,termios,time\ncapacity=fcntl.fcntl(0,fcntl.F_GETPIPE_SZ)\nend=time.monotonic()+2\nwhile True:\n pending=array.array('i',[0]); fcntl.ioctl(0,termios.FIONREAD,pending)\n if pending[0]>=capacity: break\n assert time.monotonic()<end, 'stdout pipe never filled'\n time.sleep(.005)",
+        );
+        peer.signal();
+        assert!(!fixture.endpoint.exists());
     }
-    // Finite input fits an empty Linux pipe, independently of response backpressure.
-    assert!(frames.len() <= 4096);
-    peer.input
-        .as_mut()
-        .unwrap()
-        .write_all(frames.as_bytes())
-        .unwrap();
-    probe(
-        peer.stdout_hold.as_ref().unwrap(),
-        "import array,fcntl,termios,time\ncapacity=fcntl.fcntl(0,fcntl.F_GETPIPE_SZ)\nend=time.monotonic()+2\nwhile True:\n pending=array.array('i',[0]); fcntl.ioctl(0,termios.FIONREAD,pending)\n if pending[0]>=capacity: break\n assert time.monotonic()<end, 'stdout pipe never filled'\n time.sleep(.005)",
-    );
-    peer.signal();
-    assert!(!fixture.endpoint.exists());
 }

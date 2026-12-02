@@ -88,9 +88,9 @@ pub(crate) struct WebResult {
     pub message: Option<String>,
     pub response: Option<Response>,
     pub discovery: Option<Box<work::DiscoveryResult>>,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub cache: Option<Box<zerogravity::client::adapter::ManagementOutcome>>,
-    #[cfg(all(feature = "native", target_os = "linux"))]
+    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
     pub acquisition: Option<serde_json::Value>,
 }
 
@@ -100,7 +100,7 @@ struct Slot {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     attached: Option<super::attached::Attached>,
     next: u64,
@@ -164,7 +164,7 @@ impl Slot {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             Ok(Completed::Cache {
                 message, succeeded, ..
@@ -215,16 +215,16 @@ impl Slot {
                 let response = job.sample(None);
                 let settings = job.settings;
                 let mut discovery = None;
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 let mut cache = None;
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 let mut acquisition = None;
                 let (state, message) = match result {
             Ok(Completed::Discovery(result)) => {
                 discovery = Some(result);
                 ("completed", "Source observations ready".into())
             }
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Acquisition {operation_id,outcome}) => {
                 let mut value = serde_json::json!(*outcome);
                 for field in ["total_bytes", "maximum_bytes"] {
@@ -239,11 +239,11 @@ impl Slot {
                 acquisition = Some(value);
                 ("completed", "Original acquisition outcome ready".into())
             }
-            #[cfg(all(feature = "tui", feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "tui", feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Profile(_)) => ("completed", "Host profile ready".into()),
             Ok(Completed::SourcesUpdated) => ("completed", "Discovery sources updated".into()),
             Ok(Completed::Message(message)) => ("completed", message),
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Cache {outcome,message,succeeded}) => {
                 cache = Some(outcome);
                 (if succeeded {"completed"} else {"failed"}, message)
@@ -279,9 +279,9 @@ impl Slot {
                     message: Some(message),
                     response,
                     discovery,
-                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                     cache,
-                    #[cfg(all(feature = "native", target_os = "linux"))]
+                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                     acquisition,
                 });
             }
@@ -331,7 +331,7 @@ impl Actions {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "native",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn attached(control: super::attached::Attached) -> Self {
         let mut slot = Slot::default();
@@ -371,7 +371,7 @@ impl Actions {
             | Request::Unload(_)
             | Request::Alias { .. }
             | Request::Reclaim { apply: true, .. } => true,
-            #[cfg(all(feature = "native", target_os = "linux"))]
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             Request::Acquire { .. } | Request::ReplaceSources { .. } => true,
             #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Request::Pull(_) => true,
@@ -379,7 +379,11 @@ impl Actions {
         };
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
-        #[cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+        #[cfg(all(
+            feature = "web",
+            feature = "native",
+            any(target_os = "linux", target_os = "macos")
+        ))]
         let settings = settings
             || matches!(
                 &request,
@@ -390,14 +394,14 @@ impl Actions {
         #[cfg(all(
             any(feature = "tui", feature = "web"),
             feature = "native",
-            target_os = "linux"
+            any(target_os = "linux", target_os = "macos")
         ))]
         let attached = slot.attached.clone();
         if client.is_none() {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             if attached.is_none() {
                 return Err(Error::State("Action host has no control client".into()));
@@ -405,7 +409,7 @@ impl Actions {
             #[cfg(not(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             )))]
             return Err(Error::State("Action host has no native Service".into()));
         }
@@ -416,13 +420,13 @@ impl Actions {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             None => work::Cancellation::attached(),
             #[cfg(not(all(
                 any(feature = "tui", feature = "web"),
                 feature = "native",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             )))]
             None => unreachable!("checked native client"),
         };
@@ -454,7 +458,7 @@ impl Actions {
                     #[cfg(all(
                         any(feature = "tui", feature = "web"),
                         feature = "native",
-                        target_os = "linux"
+                        any(target_os = "linux", target_os = "macos")
                     ))]
                     if let Some(attached) = &attached {
                         return attached.perform(
@@ -619,9 +623,9 @@ impl Actions {
                 message: None,
                 response: job.sample(None),
                 discovery: None,
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 cache: None,
-                #[cfg(all(feature = "native", target_os = "linux"))]
+                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
                 acquisition: None,
             });
         }
