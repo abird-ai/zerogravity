@@ -53,7 +53,10 @@ pub(crate) struct Reporter {
     color: bool,
     progress: bool,
     verbosity: Verbosity,
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     jsonl: bool,
     interactive: Switch,
     terminal_input: bool,
@@ -84,7 +87,10 @@ impl Reporter {
             },
             progress: options.progress != Switch::Never,
             verbosity: options.verbosity,
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             jsonl: options.jsonl,
             interactive: options.interactive,
             terminal_input: terminal.input && terminal.diagnostics && !terminal.dumb,
@@ -120,12 +126,18 @@ impl Reporter {
         }
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn download_jsonl(self) -> bool {
         self.jsonl
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn download_interaction(self) -> Switch {
         self.interactive
     }

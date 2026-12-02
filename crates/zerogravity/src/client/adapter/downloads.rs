@@ -47,7 +47,10 @@ pub struct DownloadView {
 impl AdapterClient {
     pub(super) fn download_view(&self) -> Result<Option<DownloadView>> {
         self.require(self.grants.observe)?;
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             self.client
                 .shared
@@ -100,7 +103,10 @@ impl AdapterClient {
                 snapshot: row.snapshot,
             }))
         }
-        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        )))]
         {
             Err(self.error(
                 crate::Error::Unsupported("download observation is not compiled".into()).into(),
@@ -119,7 +125,10 @@ impl AdapterClient {
                 self.invalid_management("download reference does not belong to this Service")
             );
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             self.client
                 .shared
@@ -144,7 +153,10 @@ impl AdapterClient {
                 })?;
             Ok(CommandResult::DownloadControlled(reference))
         }
-        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        )))]
         {
             let _ = command;
             Err(self.error(
@@ -252,7 +264,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn download_controls_exact_original_slot_without_management_admission() {
         use std::sync::{

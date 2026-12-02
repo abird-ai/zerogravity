@@ -12,7 +12,7 @@ pub(crate) const CONFIGURED_LOADING_COMPILED: bool = cfg!(all(
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    any(target_os = "linux", target_os = "macos"),
+    any(target_os = "linux", target_os = "macos", windows),
     any(
         feature = "cpu",
         all(target_os = "linux", any(feature = "cuda", feature = "hip"))
@@ -177,10 +177,11 @@ mod tests {
 
     #[test]
     fn cancelled_configured_load_does_not_read_document_or_cache() {
-        let target = ConfigurationTarget::new("/missing/config.yaml".into(), false).unwrap();
+        let base = std::env::temp_dir().join("missing");
+        let target = ConfigurationTarget::new(base.join("config.yaml"), false).unwrap();
         let error = configured_request(
             target,
-            Path::new("/missing/cache"),
+            &base.join("cache"),
             None,
             false,
             &AtomicBool::new(true),
@@ -236,7 +237,9 @@ mod tests {
 
     #[test]
     fn configured_load_refuses_relative_cache_before_document_io() {
-        let target = ConfigurationTarget::new("/missing/config.yaml".into(), false).unwrap();
+        let target =
+            ConfigurationTarget::new(std::env::temp_dir().join("missing/config.yaml"), false)
+                .unwrap();
         let error = configured_request(
             target,
             Path::new("relative-cache"),

@@ -414,18 +414,10 @@ impl PullRequest {
     fn cache_options(&self) -> Result<CacheOptions> {
         if let Some(cache) = &self.cache {
             let mut cache = cache.clone();
-            cache.root = Some(crate::cache::paths::resolve_root(
-                cache.root.as_deref(),
-                std::env::var_os("XDG_CACHE_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            )?);
+            cache.root = Some(crate::cache::paths::process_root(cache.root.as_deref())?);
             return Ok(cache);
         }
-        let root = crate::cache::paths::resolve_root(
-            None,
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )?;
+        let root = crate::cache::paths::process_root(None)?;
         let disk = match CacheMetadata::open(&root) {
             Ok(metadata) => metadata.disk_limit_bytes()?,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -533,7 +525,8 @@ fn refuse_payload_hold(selection: HubSelection<'_>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "model-qwen35"))]
+// Trusted-cache fixture constructs POSIX private directories.
+#[cfg(all(test, unix, feature = "model-qwen35"))]
 #[path = "qwen08_tests.rs"]
 mod qwen08_tests;
 

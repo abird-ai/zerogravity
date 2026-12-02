@@ -61,7 +61,11 @@ pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode) -> Re
     let _ = mode.offer;
     if mode.pull {
         return Err(Error::Unsupported(
-            "--pull requires the optional Linux acquisition feature".into(),
+            if cfg!(windows) {
+                "run --pull is unavailable on Windows; use model pull for explicit acquisition, not execution qualification"
+            } else {
+                "--pull requires acquisition on a platform with a supported execution route"
+            }.into(),
         ));
     }
     Ok(())

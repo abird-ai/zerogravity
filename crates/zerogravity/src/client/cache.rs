@@ -1,7 +1,9 @@
 //! Supervised cache observations and explicit maintenance through original owners.
 use super::Client;
+#[cfg(unix)]
+use crate::cache::{ByNameUpdate, ReclaimMode, ReclaimOutcome};
 use crate::{
-    cache::{ByNameUpdate, ReclaimMode, ReclaimOutcome, VerificationProgress},
+    cache::VerificationProgress,
     control::CachedModelDetail,
     run_policy::SourceSelector,
     service::{Operation, OperationKind, RetainedValue},
@@ -56,6 +58,7 @@ impl Client {
             |value| RetainedValue::Cached(Arc::clone(value)),
         )
     }
+    #[cfg(unix)]
     pub fn alias_cached(
         &self,
         root: PathBuf,
@@ -72,6 +75,7 @@ impl Client {
             |value| RetainedValue::CacheAlias(Arc::clone(value)),
         )
     }
+    #[cfg(unix)]
     pub fn reclaim_cached(
         &self,
         root: PathBuf,
@@ -108,6 +112,7 @@ pub(crate) fn cached_bytes(value: &CachedModelDetail) -> usize {
         },
     )
 }
+#[cfg(unix)]
 pub(crate) fn reclaim_bytes(value: &ReclaimOutcome) -> usize {
     let report = match value {
         ReclaimOutcome::DryRun(report)

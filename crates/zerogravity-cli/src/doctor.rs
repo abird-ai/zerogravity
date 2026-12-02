@@ -375,15 +375,14 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
     }
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn cache(report: &mut Report) {
-    use zerogravity::cache::{CacheMetadata, paths};
+    use zerogravity::cache::CacheMetadata;
     let result = (|| -> Result<_> {
-        let root = paths::resolve_root(
-            None,
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )?;
+        let root = zerogravity::cache::paths::process_root(None)?;
         let metadata = match CacheMetadata::open(&root) {
             Ok(metadata) => metadata,
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -458,7 +457,10 @@ fn cache(report: &mut Report) {
         ),
     }
 }
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 fn cache(report: &mut Report) {
     report.add(
         "cache",

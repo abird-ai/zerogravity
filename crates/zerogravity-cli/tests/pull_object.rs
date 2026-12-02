@@ -5,7 +5,10 @@ fn binary() -> Command {
         .env("HF_TOKEN", "invalid\ncredential");
     c
 }
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn object_requires_optional_acquisition_before_io_or_argument_echo() {
     let output = binary()
@@ -23,6 +26,68 @@ fn object_requires_optional_acquisition_before_io_or_argument_echo() {
     assert!(!err.contains("DO_NOT_ECHO"));
     assert!(!err.contains("I/O error"));
 }
+#[cfg(all(feature = "acquisition", windows))]
+#[test]
+fn canonical_object_preview_uses_stdin_not_secret_paths_on_windows() {
+    use std::{io::Write, process::Stdio};
+    let root = std::env::temp_dir().join(format!("zg-no-preview-cache-{}", std::process::id()));
+    let command = || {
+        let mut command = binary();
+        command
+            .env("XDG_CONFIG_HOME", &root)
+            .args([
+                "model",
+                "pull",
+                "object",
+                "--origin",
+                "https://example.invalid",
+                "--file",
+                "note",
+                "--role",
+                "auxiliary",
+                "--bytes",
+                "3",
+                "--sha256",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "--dry-run",
+                "--cache",
+            ])
+            .arg(&root)
+            .arg("--url-file");
+        command
+    };
+    let mut child = command()
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"https://example.invalid/notes?sig=PRIVATE\r\n")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stdout).contains("DRY RUN"));
+    assert!(!String::from_utf8_lossy(&result.stdout).contains("PRIVATE"));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("PRIVATE"));
+    let result = command().arg(root.join("PRIVATE")).output().unwrap();
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(2));
+    assert!(
+        error.contains("stdin") && !error.contains("PRIVATE"),
+        "{error}"
+    );
+    assert!(!root.exists());
+}
+
 #[cfg(all(feature = "acquisition", target_os = "linux"))]
 mod enabled {
     use super::*;

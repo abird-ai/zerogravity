@@ -1,10 +1,12 @@
 //! SSD extent foundation. Source-only: no trained tensor geometry or GPU.
-#![cfg(all(feature = "cache", target_os = "linux"))]
+#![cfg(all(feature = "cache", any(target_os = "linux", windows)))]
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Seek, SeekFrom, Write};
+#[cfg(unix)]
+use std::io::Write;
+use std::io::{Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use zerogravity_artifacts::Error;
@@ -77,8 +79,10 @@ fn exact_source_chunks_are_verified_coalesced_and_pinned_through_drop() {
     let raw = (0..4096u32).flat_map(u32::to_le_bytes).collect::<Vec<_>>();
     let path = fx.write(&raw);
     let index = manifest(&raw, 4096);
+    let mut cursor = File::open(&path).unwrap();
+    cursor.seek(SeekFrom::Start(7)).unwrap();
     let source =
-        ExtentSource::from_open_file(File::open(&path).unwrap(), &index, &sha(&index)).unwrap();
+        ExtentSource::from_open_file(cursor.try_clone().unwrap(), &index, &sha(&index)).unwrap();
     assert_eq!(source.chunk_count(), 4);
     assert_eq!(source.file_bytes(), raw.len() as u64);
     assert_eq!(source.index_sha256(), sha(&index));
@@ -101,6 +105,7 @@ fn exact_source_chunks_are_verified_coalesced_and_pinned_through_drop() {
         2 * staging_charge(8192, 2)
     );
     assert_eq!(second.bytes_for(3).unwrap(), &raw[12288..]);
+    assert_eq!(cursor.stream_position().unwrap(), 7);
     drop(second);
     assert_eq!(
         admit.arbiter.snapshot(&key).unwrap().reserved,
@@ -196,6 +201,7 @@ fn pathname_replacement_keeps_opened_descriptor_identity() {
     drop(staged);
     assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, 0);
 }
+#[cfg(unix)] // set_len alone does not make an NTFS file sparse.
 #[test]
 fn sparse_multi_gib_source_manifest_never_requires_multi_gib_residency() {
     let fx = Fixture::new();

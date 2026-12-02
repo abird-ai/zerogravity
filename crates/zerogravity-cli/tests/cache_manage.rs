@@ -8,7 +8,10 @@ fn binary() -> Command {
     command
 }
 
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn cache_maintenance_requires_cache_before_io() {
     let output = binary()
@@ -27,6 +30,35 @@ fn cache_maintenance_requires_cache_before_io() {
     assert!(error.contains("optional cache feature"));
     assert!(!error.contains("DO_NOT_ECHO_TOKEN"));
     assert!(!error.contains("I/O error"));
+}
+
+#[cfg(all(feature = "cache", windows))]
+#[test]
+fn nonportable_operations_refuse_without_opening_a_root() {
+    let absent = std::env::temp_dir().join(format!("zg-win-no-maintenance-{}", std::process::id()));
+    let digest = "a".repeat(64);
+    for (args, reason) in [
+        (vec!["model", "remove", &digest, "--dry-run"], "reclamation"),
+        (vec!["cache", "remove", &digest, "--apply"], "reclamation"),
+        (vec!["model", "alias", "list"], "by-name"),
+        (vec!["model", "verify", "by-name:alias"], "by-name"),
+        (vec!["model", "import"], "HF cache import"),
+    ] {
+        let result = binary()
+            .env("XDG_CONFIG_HOME", &absent)
+            .args(args)
+            .arg("--cache")
+            .arg(&absent)
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2));
+        assert!(
+            error.contains(reason) && error.contains("Windows"),
+            "{error}"
+        );
+        assert!(!absent.exists());
+    }
 }
 
 #[cfg(all(feature = "cache", target_os = "linux"))]

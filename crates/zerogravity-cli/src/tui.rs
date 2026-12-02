@@ -1770,8 +1770,10 @@ impl App {
                 any(target_os = "linux", target_os = "macos")
             )))]
             {
-                self.notice =
-                    Some("Acquisition requires the optional Linux acquisition feature".into());
+                self.notice = Some(
+                    "Acquisition is unavailable in this UI build; use model pull where compiled."
+                        .into(),
+                );
             }
             return;
         }
@@ -2033,8 +2035,10 @@ impl App {
         #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = (host, source);
-            self.notice =
-                Some("Acquisition requires the optional Linux acquisition feature".into());
+            self.notice = Some(
+                "Acquisition is unavailable in this UI build; use model pull where compiled."
+                    .into(),
+            );
         }
     }
     fn confirm_pull(&mut self, host: &Host, source: &str, selection: &str) {

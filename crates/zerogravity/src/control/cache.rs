@@ -1,14 +1,16 @@
 //! Cold cache observations and explicit actions on the original cache owners.
-use super::{ControlEventKind, ControlPlane, ReclaimStatus};
+use super::{ControlEventKind, ControlPlane};
 use crate::{
     Error, Result,
-    cache::{
-        CacheMetadata, CacheOptions, CacheStore, Manifest, ReclaimMode, ReclaimOutcome,
-        SnapshotMetadata,
-    },
+    cache::{CacheMetadata, CacheOptions, CacheStore, Manifest, SnapshotMetadata},
     run_policy::SourceSelector,
 };
 use std::{path::Path, sync::atomic::AtomicBool};
+#[cfg(unix)]
+use {
+    super::ReclaimStatus,
+    crate::cache::{ReclaimMode, ReclaimOutcome},
+};
 
 #[derive(Debug, serde::Serialize)]
 pub struct CachedModelSummary {
@@ -131,6 +133,7 @@ impl ControlPlane<'_> {
 
     /// Add a human alias for the exact snapshot. Never silently retarget an
     /// existing alias; the original publisher/projection owner validates.
+    #[cfg(unix)]
     pub fn alias_cached(
         &self,
         root: &Path,
@@ -155,6 +158,7 @@ impl ControlPlane<'_> {
 
     /// A mutation targets an exact digest selected/confirmed by the caller.
     /// Preserve all original Busy/Referenced/Incomplete/Durable outcomes.
+    #[cfg(unix)]
     pub fn reclaim_cached(
         &self,
         root: &Path,

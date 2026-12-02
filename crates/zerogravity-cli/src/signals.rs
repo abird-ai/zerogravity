@@ -12,10 +12,11 @@ pub(super) struct CancellationSignals {
 impl CancellationSignals {
     #[cfg(any(
         feature = "serve",
-        any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            all(any(target_os = "linux", target_os = "macos"), feature = "native")
-        )
+        all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        ),
+        all(any(target_os = "linux", target_os = "macos"), feature = "native")
     ))]
     pub(super) fn register(cancel: Arc<AtomicBool>) -> io::Result<Self> {
         Self::register_inner(cancel, false)

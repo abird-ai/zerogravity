@@ -284,6 +284,15 @@ def main():
         report = json.loads(run("--offline", "--interactive", "never", "doctor", "--format", "json"))
         validate_report(report, gpu_backends)
         assert not (root / "cache").exists(), "cold diagnostics created model cache"
+        if os.name == "nt":
+            # Native Windows shells normally supply USERPROFILE, not HOME.
+            # Discovery must not create the cache (or require acquisition).
+            environment.pop("HOME")
+            environment.pop("XDG_CACHE_HOME")
+            environment["USERPROFILE"] = str(root)
+            inventory = run("--offline", "model", "list", "--format=json")
+            assert json.loads(inventory) == []
+            assert not (root / ".cache").exists()
         if args.cache_smoke:
             validate_cache(root, run)
         if args.native_smoke:

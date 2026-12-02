@@ -1,20 +1,32 @@
 //! One immutable original source allocation and bounded cold decoding.
 use crate::artifact::{Artifact, ArtifactFormat, ArtifactInfo, TensorInfo};
 use crate::codecs::dequantize;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use crate::verified_shards::{ExpectedSourceShard, SourceOpenLimits, VerifiedShardPlan};
 use crate::{Error, Result};
 use std::{collections::HashMap, path::Path};
 use zerogravity_core::accelerator::{EmbeddingRegion, SourceIdentity};
 use zerogravity_core::resource_arbiter::GlobalResourceLease;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
 
 const MAX_GGUF_SOURCE: u64 = 4 * 1024 * 1024 * 1024;
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod tensor_window;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use tensor_window::{
     ParameterWindow, SourceOwnerWitness, TensorWindow, VerifiedMatrix, VerifiedParameter,
     VerifiedTensorSource, VerifiedWindowPlan, WindowCacheStats, WindowOpenLimits, WindowWorkspace,
@@ -24,21 +36,30 @@ pub use tensor_window::{
 /// immutable allocations. GGUF keeps the original 4GiB policy.
 enum SourceStorage {
     Gguf(Vec<u8>),
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Safetensors(Vec<Vec<u8>>),
 }
 impl SourceStorage {
     fn total_bytes(&self) -> usize {
         match self {
             Self::Gguf(source) => source.len(),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::Safetensors(shards) => shards.iter().map(Vec::len).sum(),
         }
     }
     fn file(&self, shard: usize) -> Option<&[u8]> {
         match self {
             Self::Gguf(source) if shard == 0 => Some(source),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::Safetensors(shards) => shards.get(shard).map(Vec::as_slice),
             _ => None,
         }
@@ -56,16 +77,28 @@ pub struct SourceWeights {
     /// Exact independently authenticated index of the owned ORIGINAL
     /// Safetensors shard collection. GGUF has none. This provenance is
     /// published only by the verified_shards cold transaction.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     verified_shard_index_sha256: Option<String>,
     /// Authenticated source bundle digest covers the pinned index SHA256 and
     /// every exact owned shard basename, length and whole-file SHA256.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     verified_bundle_sha256: Option<String>,
     /// Digest of an exact single-file Safetensors owner, not a shard index.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     verified_single_sha256: Option<String>,
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     _memory: Option<GlobalResourceLease>,
 }
 
@@ -133,7 +166,10 @@ impl SourceWeights {
     /// The caller's existing resource domain retains exactly the raw source
     /// byte charge until this source drops; metadata/allocator/host-wide memory
     /// are outside that scoped reservation.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn from_verified_artifact(
         parsed: Artifact,
         expected_bytes: u64,
@@ -176,13 +212,25 @@ impl SourceWeights {
             tensors,
             shards,
             architecture: info.architecture.unwrap_or_default(),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             verified_shard_index_sha256: None,
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             verified_bundle_sha256: None,
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             verified_single_sha256: None,
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             _memory,
         })
     }
@@ -190,7 +238,10 @@ impl SourceWeights {
     /// The only materialization seam for indexed source shards.
     /// Verification and admission are owned by the original verified_shards
     /// module; this constructs no second issuer or model/runtime state.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn from_verified_shard_storage(
         source: Vec<Vec<u8>>,
         tensors: HashMap<String, TensorInfo>,
@@ -219,7 +270,10 @@ impl SourceWeights {
     /// A complete single-file Safetensors source; authenticate the actual
     /// owned bytes from the original opened descriptor. No synthetic index
     /// and no inference eligibility inferred from successful ingestion.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn from_verified_single_safetensors(
         file: &std::fs::File,
         expected_bytes: u64,
@@ -227,7 +281,7 @@ impl SourceWeights {
         maximum: u64,
         admission: &crate::cache::TransferAdmission,
     ) -> Result<Self> {
-        use std::os::unix::fs::FileExt;
+        use std::io::Read;
 
         // The first single-file owner uses a deliberately smaller directory
         // envelope than the generic inspector. Price the owned bytes and
@@ -236,7 +290,7 @@ impl SourceWeights {
             return Err(Error::Limit("single source byte extent".into()));
         }
         let mut prefix = [0; 8];
-        file.read_exact_at(&mut prefix, 0)?;
+        crate::artifact::positioned_reader(file)?.read_exact(&mut prefix)?;
         let header = u64::from_le_bytes(prefix);
         if header == 0 || header > 1024 * 1024 || header > expected_bytes - 8 {
             return Err(Error::Limit("single source directory extent".into()));
@@ -287,7 +341,10 @@ impl SourceWeights {
         })
     }
 
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn verified_single_sha256(&self) -> Option<&str> {
         self.verified_single_sha256.as_deref()
     }
@@ -307,7 +364,10 @@ impl SourceWeights {
             SourceStorage::Gguf(bytes) => Ok(*self
                 .gguf_digest
                 .get_or_init(|| Sha256::digest(bytes).into())),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             _ => Err(Error::Unsupported(
                 "checkpoint requires an owned GGUF source".into(),
             )),
@@ -329,7 +389,10 @@ impl SourceWeights {
     /// Original pinned index digest of this *owned* safetensors collection,
     /// or None for an ordinary GGUF allocation. This is provenance only;
     /// it never substitutes family numerical or tokenizer qualification.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn verified_shard_index_sha256(&self) -> Option<&str> {
         self.verified_shard_index_sha256.as_deref()
     }
@@ -337,7 +400,10 @@ impl SourceWeights {
     /// Exact authenticated source bundle digest, unlike an index-only hash.
     /// The latter does not identify learned weight BYTES. Never substitute
     /// this hash for an external numerical reference or model permit.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn verified_bundle_sha256(&self) -> Option<&str> {
         self.verified_bundle_sha256.as_deref()
     }
@@ -388,7 +454,10 @@ impl SourceWeights {
 
     /// Source-only admission for original indexed safetensors. No model
     /// family gains trained numerical support by constructing a source.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn prepare_verified_shards(
         index_json: &[u8],
         expected_index_sha256: &str,
@@ -469,5 +538,8 @@ impl zerogravity_core::source::TensorSource for SourceWeights {
     }
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod parameter_binding;

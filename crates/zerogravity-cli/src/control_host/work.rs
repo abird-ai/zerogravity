@@ -1255,7 +1255,7 @@ fn cache_action(
             _ => {}
         }
         let _ = (client, digest, cancellation, browser, progress);
-        Err(Error::Unsupported("Cache operations require Linux and cache feature".into()).into())
+        Err(Error::Unsupported("Cache controls are unavailable in this UI build; use model list, inspect or verify where compiled.".into()).into())
     }
 }
 

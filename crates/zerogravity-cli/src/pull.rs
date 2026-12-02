@@ -12,7 +12,10 @@ mod components;
 mod gcs;
 #[path = "pull_modelscope.rs"]
 mod modelscope;
-#[cfg(any(feature = "tui", feature = "web", feature = "model-qwen35"))]
+#[cfg(any(
+    all(unix, any(feature = "tui", feature = "web")),
+    feature = "model-qwen35"
+))]
 #[path = "pull_native.rs"]
 pub(crate) mod native;
 #[path = "pull_object.rs"]
@@ -42,6 +45,14 @@ use zerogravity::cache::TransferAdmission;
 const DISK_DEFAULT: u64 = 16 * 1024 * 1024 * 1024;
 const MEMORY_DEFAULT: u64 = 128 * 1024 * 1024;
 
+#[cfg(windows)]
+pub(super) fn check_console() -> Result<()> {
+    if crate::output::reporter().download_interaction() == crate::output::Switch::Always {
+        return Err(Error::Unsupported("Single-key pull controls are unavailable on Windows; omit --interactive=always and use Ctrl-C to cancel.".into()));
+    }
+    Ok(())
+}
+
 pub(super) fn report_publication(snapshot: &PublishedSnapshot) {
     for name in snapshot.by_name() {
         crate::output::emit!(Status, "By-name: by-name/{name}");
@@ -49,7 +60,7 @@ pub(super) fn report_publication(snapshot: &PublishedSnapshot) {
     if let Some(warning) = snapshot.by_name_warning() {
         crate::output::emit!(
             Warning,
-            "canonical snapshot is durable but by-name projection needs refresh: {warning}"
+            "canonical snapshot is durable; by-name projection unavailable: {warning}"
         );
     }
 }
@@ -507,7 +518,8 @@ fn execute_plan(
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cuda", feature = "hip"),
+    unix
 ))]
 pub(super) fn default_disk_limit() -> u64 {
     DISK_DEFAULT
@@ -519,7 +531,8 @@ pub(super) fn default_disk_limit() -> u64 {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cuda", feature = "hip"),
+    unix
 ))]
 pub(super) fn acquire_for_run(
     recipe: &zerogravity::models::QwenPullRecipe,
@@ -586,7 +599,8 @@ pub(super) fn acquire_for_run(
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    any(feature = "cuda", feature = "hip")
+    any(feature = "cuda", feature = "hip"),
+    unix
 ))]
 fn transfer_recipe(
     operation: zerogravity::control::DownloadOperation<'_>,
@@ -839,7 +853,7 @@ fn fetch(
             report_publication(snapshot);
             crate::output::emit!(
                 Status,
-                "Verified during acquisition; data only, not immutable against arbitrary same-UID writers or executable model readiness."
+                "Verified during acquisition; data only, not protection against arbitrary same-user writers or executable model readiness."
             );
             Ok(())
         }
@@ -922,7 +936,7 @@ the exact pinned revision and selected sizes before any APPLY. Native Xet
 --dry-run can refuse a required Xet-backed index without CAS permission; the
 ordinary HF metadata route is the inspection alternative. Source acquisition
 does not grant model loading, license approval, tokenizer parity or GPU support.
-SIGINT/SIGTERM request cooperative cancellation of online pulls; a blocked read
+{cancel} requests cooperative cancellation of online pulls; a blocked read
 can take its configured HTTP deadline. Progress bytes are logical accepted bytes
 including verified cached/resumed prefixes, not a network-throughput measurement.
 For HF/GitHub repository pulls, select an exact weight/index or auxiliary path;
@@ -936,11 +950,15 @@ without opt-in unknown totals refuse. Exact sizes and strict model closure stay 
 The cap is an upper reservation bound, never an expected length; unknown streams
 need proved HTTP body completion and have no resume/checkpoint or body retry.
 This cap is online-only (including metadata-only dry-run); offline-cap combinations refuse.
-HEAD is metadata only and does not establish content digest trust. Protected cache
-roots support explicit cache remove; legacy roots are not migrated. Explicit
-run-cache uses the existing supported CPU loader; acquisition
-adds no inference formats. Exact-length resume requires a rehashed saved prefix and matching strong ETag;
-changed or ignored range responses refuse."
+HEAD is metadata only and does not establish content digest trust. {maintenance}
+Acquisition adds no inference formats. Exact-length resume requires a rehashed saved prefix and matching strong ETag;
+changed or ignored range responses refuse.",
+        cancel = if cfg!(windows) { "Ctrl-C or Ctrl-Break" } else { "SIGINT or SIGTERM" },
+        maintenance = if cfg!(windows) {
+            "Windows requires a private local NTFS cache. Human by-name aliases, local HF import, reclamation and run-cache are unavailable."
+        } else {
+            "Protected cache roots support explicit cache remove; legacy roots are not migrated. Explicit run-cache uses the existing supported CPU loader."
+        }
     );
 }
 
@@ -1310,6 +1328,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn real_process_signals_cancel_pull_and_preserve_previous_reference() {
         let _schedule = PROCESS_FIXTURE_SCHEDULE.lock().unwrap();
@@ -1373,6 +1392,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     #[ignore = "owned child helper; invoked only by real-process signal test"]
     fn signal_child() {

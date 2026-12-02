@@ -48,6 +48,14 @@ pub(crate) fn prepare(
     };
     #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
     let _ = (acquisition.offer, acquisition.pull);
+    #[cfg(windows)]
+    if acquisition.pull {
+        return Err(ServiceError::new(
+            501,
+            "unsupported",
+            "serve --pull is unavailable on Windows; use model pull for explicit acquisition, not execution qualification",
+        ));
+    }
     zerogravity::loading::prepare_with_acquisition(
         request,
         settings,
@@ -56,6 +64,9 @@ pub(crate) fn prepare(
             cancel: acquisition.cancel,
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             acquire,
+            // Explicit model pull does not enable automatic acquisition for serving.
+            #[cfg(all(feature = "cache", windows))]
+            acquire: None,
         },
         observe_route,
     )

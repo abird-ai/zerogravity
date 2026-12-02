@@ -34,7 +34,10 @@ pub enum ControlEventKind {
         kind: crate::service::OperationKind,
         success: bool,
     },
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     DownloadChanged {
         id: u64,
         // Status at emission; a later operation may replace this observation.

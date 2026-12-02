@@ -100,9 +100,20 @@ pub(crate) fn positioned_reader(file: &File) -> Result<File> {
     Ok(zerogravity_core::windows_filesystem::reopen_reader(file)?)
 }
 
-#[cfg(all(feature = "cache", unix))]
+#[cfg(unix)]
 pub(crate) fn positioned_reader(file: &File) -> Result<impl Read + Seek + '_> {
     Ok(PositionedFile::new(file))
+}
+
+#[cfg(any(unix, all(windows, feature = "cache")))]
+use positioned_reader as artifact_reader;
+
+// Standalone inspection on targets without a positioned-reader backend.
+// No cache descriptor or verified shard API is exposed in this configuration.
+#[cfg(not(any(unix, all(windows, feature = "cache"))))]
+fn artifact_reader(mut file: &File) -> Result<&File> {
+    file.rewind()?;
+    Ok(file)
 }
 
 fn read_owned_bytes(reader: &mut impl Read, expected: u64, maximum: u64) -> Result<Vec<u8>> {
@@ -165,7 +176,10 @@ pub(crate) fn copy_verified_file(
 }
 
 impl Artifact {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn into_open_parts(self) -> (ArtifactInfo, File) {
         (self.info, self.file)
     }
@@ -177,10 +191,9 @@ impl Artifact {
     /// Inspect this exact opened descriptor using its original logical name
     /// only as a checked format hint. No pathname is reopened by this method.
     pub fn from_file(file: File, logical_name: &Path) -> Result<Self> {
-        #[cfg(not(unix))]
-        let mut file = file;
-        let len = file.metadata()?.len();
-        if !file.metadata()?.is_file() {
+        let metadata = file.metadata()?;
+        let len = metadata.len();
+        if !metadata.is_file() {
             return Err(Error::Malformed(
                 "artifact descriptor is not a regular file".into(),
             ));
@@ -188,31 +201,31 @@ impl Artifact {
         if len < 8 {
             return Err(Error::Malformed("file too small".into()));
         }
+        let info = Self::inspect(&mut artifact_reader(&file)?, len, logical_name)?;
+        Ok(Self { file, info })
+    }
+
+    fn inspect(
+        reader: &mut (impl Read + Seek),
+        len: u64,
+        logical_name: &Path,
+    ) -> Result<ArtifactInfo> {
         let mut magic = [0; 4];
-        #[cfg(unix)]
-        let mut reader = PositionedFile::new(&file);
-        #[cfg(not(unix))]
-        let mut reader = &mut file;
         reader.read_exact(&mut magic)?;
         reader.seek(SeekFrom::Start(0))?;
         let ext = logical_name
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or_default();
-        let info = match (ext, magic == *b"GGUF") {
-            ("gguf", true) => parse_gguf(&mut reader, len)?,
-            ("safetensors", false) => parse_safetensors(&mut reader, len)?,
-            ("gguf", false) => return Err(Error::Malformed("GGUF magic mismatch".into())),
-            ("safetensors", true) => {
-                return Err(Error::Malformed("safetensors has GGUF magic".into()));
-            }
-            _ => {
-                return Err(Error::Unsupported(
-                    "expected a .safetensors or .gguf file".into(),
-                ));
-            }
-        };
-        Ok(Self { file, info })
+        match (ext, magic == *b"GGUF") {
+            ("gguf", true) => parse_gguf(reader, len),
+            ("safetensors", false) => parse_safetensors(reader, len),
+            ("gguf", false) => Err(Error::Malformed("GGUF magic mismatch".into())),
+            ("safetensors", true) => Err(Error::Malformed("safetensors has GGUF magic".into())),
+            _ => Err(Error::Unsupported(
+                "expected a .safetensors or .gguf file".into(),
+            )),
+        }
     }
 
     /// Consume the EXACT file descriptor used for metadata inspection and
@@ -223,22 +236,17 @@ impl Artifact {
     /// writer cannot mutate a file *during* the read; callers must provide
     /// immutable source checkpoints.
     pub fn into_bounded_source(self, maximum: u64) -> Result<(ArtifactInfo, Vec<u8>)> {
-        #[cfg(unix)]
-        let mut reader = PositionedFile::new(&self.file);
-        #[cfg(not(unix))]
-        let mut file = self.file;
-        #[cfg(not(unix))]
-        let mut reader = {
-            file.seek(SeekFrom::Start(0))?;
-            &mut file
-        };
+        let mut reader = artifact_reader(&self.file)?;
         let source = read_owned_bytes(&mut reader, self.info.file_len, maximum)?;
         Self::reparse_source(self.info.format, source)
     }
 
     /// Hash the actual immutable owned allocation, then reparse those exact
     /// bytes. Cache verification before this copy cannot establish its digest.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn into_verified_bounded_source(
         self,
         maximum: u64,
@@ -283,10 +291,7 @@ impl Artifact {
         let n = usize::try_from(tensor.byte_len)
             .map_err(|_| Error::Limit("tensor too large".into()))?;
         let mut bytes = vec![0; n];
-        #[cfg(unix)]
-        let mut reader = PositionedFile::new(&self.file);
-        #[cfg(not(unix))]
-        let reader = &mut self.file;
+        let mut reader = artifact_reader(&self.file)?;
         reader.seek(SeekFrom::Start(tensor.byte_offset))?;
         reader.read_exact(&mut bytes)?;
         dequantize(tensor.kind, &bytes, count)

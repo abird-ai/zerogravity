@@ -1,4 +1,7 @@
-#![cfg(all(feature = "acquisition", target_os = "linux"))]
+#![cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 //! Public facade only; real bounded cache publication, no model/network input.
 use std::{
     collections::BTreeMap,
@@ -138,6 +141,28 @@ fn sdk_hub_preserves_real_publication_pins_progress_and_offline_validation() {
     let lease = hub.cached(&store, &cancel).unwrap();
     assert_eq!(lease.manifest().source().revision(), PIN);
     assert_eq!(lease.manifest().total_bytes(), 3);
+    // Canonical reference and digest observations agree; inventory is not verification.
+    let selector = zerogravity::run_policy::SourceSelector::Catalog(hub.reference().into());
+    let digest = lease.manifest().digest().unwrap();
+    let control = runtime.control();
+    let rows = control.cached_models(&fixture.0).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].snapshot, digest);
+    assert!(!rows[0].payload_verified && !rows[0].has_weights);
+    let detail = control
+        .inspect_cached(&fixture.0, &selector, Some(&digest))
+        .unwrap();
+    assert!(!detail.payload_verified);
+    let detail = control
+        .verify_cached(&fixture.0, &selector, Some(&digest), &cancel)
+        .unwrap();
+    assert!(detail.payload_verified);
+    assert_eq!(detail.snapshot, digest);
+    assert!(
+        control
+            .inspect_cached(&fixture.0, &selector, Some(&"0".repeat(64)))
+            .is_err()
+    );
     let mut wrong = request.clone();
     wrong.repository = "other/repo".into();
     let wrong = runtime

@@ -1,9 +1,14 @@
 //! Presentation/keyboard adapter over the same bounded control observations.
 //! No second transfer loop, cache writer, request parser or progress authority.
-use crate::output::{Event, Switch, reporter};
+#[cfg(unix)]
+use crate::output::Switch;
+use crate::output::{Event, reporter};
+#[cfg(unix)]
 use rustix::termios::{self, LocalModes, OptionalActions, SpecialCodeIndex, Termios};
+#[cfg(unix)]
+use std::io::IsTerminal;
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, Write},
     time::Duration,
 };
 use zerogravity::{
@@ -16,7 +21,9 @@ use zerogravity::{
 
 /// Normal exit/unwind restores the original terminal modes. Keep ISIG so the
 /// existing signal guard remains the sole SIGINT/SIGTERM cancellation owner.
+#[cfg(unix)]
 pub(super) struct TerminalInput(Termios);
+#[cfg(unix)]
 impl TerminalInput {
     /// Validate the capability before credentials, cache or provider IO.
     pub(super) fn prepare() -> Result<Option<Termios>> {
@@ -104,6 +111,7 @@ impl TerminalInput {
         Ok(())
     }
 }
+#[cfg(unix)]
 impl Drop for TerminalInput {
     fn drop(&mut self) {
         if termios::tcsetattr(io::stdin(), OptionalActions::Now, &self.0).is_err() {
@@ -112,6 +120,26 @@ impl Drop for TerminalInput {
                 "Could not restore terminal input modes; run stty sane in your terminal."
             );
         }
+    }
+}
+
+// Windows keeps the same monitor and console Ctrl-C/Break cancellation guard.
+// Do not read stdin or pretend POSIX single-key controls are available.
+#[cfg(windows)]
+pub(super) enum TerminalInput {}
+#[cfg(windows)]
+impl TerminalInput {
+    pub(super) fn prepare() -> Result<Option<Self>> {
+        super::check_console()?;
+        Ok(None)
+    }
+
+    pub(super) fn enter(saved: Option<Self>) -> Result<Option<Self>> {
+        Ok(saved)
+    }
+
+    fn keys(&self, _: ControlPlane<'_>, _: u64) -> Result<()> {
+        match *self {}
     }
 }
 
@@ -282,7 +310,7 @@ pub(super) fn jsonl_receipt(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

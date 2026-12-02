@@ -1,24 +1,17 @@
-#[cfg(unix)]
-use super::{FileRole, TransferAdmission};
-use super::{Manifest, ManifestEntry};
-#[cfg(unix)]
+use super::{FileRole, Manifest, ManifestEntry, TransferAdmission};
 use crate::SourceWeights;
-#[cfg(unix)]
-use crate::artifact::Artifact;
-use crate::artifact::copy_verified_file;
+use crate::artifact::{Artifact, copy_verified_file};
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::fs::File;
-#[cfg(unix)]
 use std::path::Path;
 
 /// Pins exact opened, read-only object descriptors and their verified manifest.
-/// Ref replacement cannot retarget these handles. Each actual open description
-/// holds a shared advisory pin: ordinary dup/try_clone and inherited child
-/// descriptors retain it after this wrapper drops. Release follows final close,
-/// never a wrapper-owned explicit unlock. Protected v2 maintenance observes
-/// those pins; legacy v1 roots do not support reclamation.
-/// A borrowed file supports positioned reads without shared cursor mutation.
+/// Ref replacement cannot retarget these handles. Source and verified-copy
+/// methods keep the original pin and never use the shared handle's cursor.
+/// On POSIX, dup/try_clone and inherited child descriptors retain the shared
+/// open-description lock until final close. Protected v2 maintenance observes
+/// those pins; legacy roots and the Windows cache do not support reclamation.
 #[derive(Debug)]
 pub struct SnapshotLease {
     pub(crate) manifest: Manifest,
@@ -71,7 +64,6 @@ impl SnapshotLease {
     /// Retain this lease while hashing and reparsing the actual owned source
     /// copy from its original opened descriptor. The logical filename supplies
     /// the checked format hint; a digest-named blob path is never reopened.
-    #[cfg(unix)]
     pub fn source_weights(
         &self,
         logical_path: &str,
@@ -91,7 +83,6 @@ impl SnapshotLease {
     }
 
     /// Complete single-file source from the same manifest-bound descriptor.
-    #[cfg(unix)]
     pub fn single_safetensors(
         &self,
         logical_path: &str,

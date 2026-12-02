@@ -223,7 +223,7 @@ pub(super) fn unlink(parent: &File, name: &str, directory: bool) -> Result<()> {
     )?;
     private(&file, directory)?;
     // SAFETY: exact synchronous mutation handle opened and checked above.
-    Ok(unsafe { fs::unlink(file)? })
+    unsafe { fs::unlink(file) }.map_err(Error::from)
 }
 
 pub(super) fn publish(
@@ -270,5 +270,6 @@ pub(super) fn publish(
         }
     }
     // SAFETY: exact synchronous mutation handle opened and checked above.
-    Ok(unsafe { fs::link_or_rename(&file, target, OsStr::new(b), rename, replace)? })
+    unsafe { fs::link_or_rename(&file, target, OsStr::new(b), rename, replace) }
+        .map_err(Error::from)
 }

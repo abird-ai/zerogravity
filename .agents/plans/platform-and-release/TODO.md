@@ -110,6 +110,12 @@ independent of model and backend selection. Deliver in coherent batches:
   full desktop parity claim. Resume native qualification and integration
   before enabling the common product profile. Full assembled gate remains
   open; no model, benchmark or GPU launch in this continuation.
+  Windows canonical cache publication is now wired through the SDK, CLI
+  and verified source bridge (see Windows cache integration below).
+  Next: native NTFS and Mac runner execution, authenticated Windows
+  local attachment and desktop MCP/UI hosting. Keep the common Windows
+  release profile gated on these routes. Windows local HF import,
+  by-name exchange and reclamation are still unsupported.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;
@@ -209,6 +215,41 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### Windows cache integration — SDK, CLI and verified source
+
+- The shared SDK exposes explicit pull, cancel/control, metadata and exact
+  snapshot verification on Windows. Cached GGUF and Safetensors consumers
+  read the original held objects with independent cursors, admission and
+  owned-byte authentication. NTFS window reads rehash the requested chunks;
+  timestamps alone cannot authorize reuse. No new model execution claim.
+- CLI cache discovery and publication use the same XDG root, including
+  USERPROFILE when HOME is absent. Explicit Windows acquisition builds
+  support `model pull` and provider previews; console cancellation and
+  terminal receipt use the original transfer owner. Secret inputs via stdin,
+  not filenames. No Windows by-name, reclamation or local HF import grant.
+- Native runner matrix now exercises the Windows release's cold cache listing
+  plus canonical NTFS publication, retained leases, the owned source bridge
+  and SDK acquisition/verification. Native runs have not been observed here.
+- Linux exercised actual SDK publication/verification, owned-source mutation,
+  window staging and lifetime (64 passed). Windows x64 GNU and ARM64 gnullvm
+  strict CLI/SDK cross-checks covered the selected cache/source tests, CPU,
+  Qwen and product features; both architectures linked the canonical fixture.
+  Wine x64 exercised the actual CLI signed-URL preview (redacted, no cache),
+  path refusal and held-cursor isolation. Wine's `ReOpenFile` returned the
+  *replacement* ID after rename. The reader checks the full volume/file ID
+  and refuses it; Wine does not pass the native positive retained-file case.
+  Do not loosen cache admission or accept a different inode. Nine other
+  indexed-shard cases passed under Wine.
+- Both optimized Windows distributions built; both PE architectures and
+  SHA-256 sidecars verified, no mandatory vendor GPU imports. x64 started
+  under Wine; doctor refused the emulated cache filesystem. ARM64 imports
+  LLVM-MinGW's `libunwind.dll`, absent from the single-executable asset:
+  resolve the unwind linkage and check clean native startup before release.
+- The isolated assembled gate passed source, HIP/Vulkan qualification
+  compilation and the production CUDA transport check. Stopped during the
+  default CLI GPU checks at the turn limit. Full gate and native Windows
+  and Mac qualification remain open. No GPU launch or model acquisition.
 
 ### fix(cuda): explain unbound Cargo hosts on NixOS
 

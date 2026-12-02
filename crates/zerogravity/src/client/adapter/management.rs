@@ -545,10 +545,11 @@ impl AdapterClient {
                 .update(snapshot.clone(), change),
         )
     }
-    pub(super) fn cache_maintenance_available(&self) -> bool {
+    /// A fixed cache namespace and grant; individual actions still require platform support.
+    pub(super) fn cache_context_available(&self) -> bool {
         cfg!(all(
             feature = "cache",
-            any(target_os = "linux", target_os = "macos")
+            any(target_os = "linux", target_os = "macos", windows)
         )) && self.grants.maintain_cache
             && self
                 .management
@@ -595,7 +596,7 @@ impl AdapterClient {
             | ManagementCommand::RemoveProfile { .. }) => self.profile_command(command),
             #[cfg(not(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))]
             ManagementCommand::PreviewPull { .. }
             | ManagementCommand::Pull { .. }
@@ -608,13 +609,22 @@ impl AdapterClient {
                 .into(),
                 None,
             )),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             ManagementCommand::PreviewPull { request, offline } => {
                 self.preview_acquisition(request, offline)
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             ManagementCommand::Pull { request, consent } => self.acquire(request, consent),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             ManagementCommand::LoadAcquired { observed } => self.load_acquired(observed),
             ManagementCommand::LoadModel { source } => {
                 self.management_text(&source, false)?;
@@ -717,7 +727,10 @@ impl AdapterClient {
             ManagementCommand::InspectRepository { locator, offline } => {
                 self.management_text(&locator, false)?;
                 let target = self.configuration_target()?;
-                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos", windows)
+                ))]
                 {
                     let transport = self
                         .acquisition
@@ -731,7 +744,7 @@ impl AdapterClient {
                 }
                 #[cfg(not(all(
                     feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
+                    any(target_os = "linux", target_os = "macos", windows)
                 )))]
                 {
                     let _ = (target, offline);
@@ -791,7 +804,10 @@ impl AdapterClient {
                 }
                 self.accept_task_operation(self.client.stop_serving(reference.generation))
             }
-            #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+            #[cfg(not(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            )))]
             ManagementCommand::InspectCache { .. }
             | ManagementCommand::VerifyCache { .. }
             | ManagementCommand::AliasCache { .. }
@@ -807,7 +823,10 @@ impl AdapterClient {
                     None,
                 ))
             }
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             ManagementCommand::InspectCache { selector } => {
                 let selector = self.cache_selector(&selector)?;
                 self.accept_task_operation(self.client.inspect_cached(
@@ -816,12 +835,28 @@ impl AdapterClient {
                     None,
                 ))
             }
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             ManagementCommand::VerifyCache { selector } => {
                 let selector = self.cache_selector(&selector)?;
                 self.accept_task_operation(self.client.verify_cached(
                     self.cache_root()?,
                     selector,
+                    None,
+                ))
+            }
+            #[cfg(all(feature = "cache", windows))]
+            ManagementCommand::AliasCache { .. } | ManagementCommand::ReclaimCache { .. } => {
+                self.cache_root()?;
+                Err(self.error(
+                    ServiceError::new(
+                        400,
+                        "unsupported_cache_operation",
+                        "cache alias mutation and reclamation are not supported on Windows",
+                    )
+                    .into(),
                     None,
                 ))
             }
@@ -857,7 +892,10 @@ impl AdapterClient {
         }
         Ok(())
     }
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     fn cache_selector(&self, selector: &str) -> Result<crate::run_policy::SourceSelector> {
         self.management_text(selector, false)?;
         let selector = crate::run_policy::SourceSelector::parse(selector)
@@ -869,9 +907,15 @@ impl AdapterClient {
     }
     pub(super) fn management_permission(&self, kind: OperationKind) -> Option<bool> {
         Some(match kind {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             OperationKind::PullPreview => self.grants.preview_acquisition,
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             OperationKind::Pull => self.grants.acquire,
             OperationKind::Load | OperationKind::Unload | OperationKind::LoadCheck => {
                 self.grants.manage_models
@@ -896,11 +940,17 @@ impl AdapterClient {
         value: &RetainedValue,
     ) -> Result<Option<ManagementOutcome>> {
         let outcome = match value {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             RetainedValue::PullPreview(preview) => {
                 ManagementOutcome::PullPreview(self.acquisition_preview(preview)?)
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             RetainedValue::Pulled(source) => {
                 ManagementOutcome::Acquired(self.acquisition_view(source)?)
             }
@@ -993,11 +1043,17 @@ impl AdapterClient {
                     next_cursor: page.result.next_cursor.clone(),
                 }
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             RetainedValue::Repository(repository) => {
                 ManagementOutcome::Repository(repository.as_ref().clone())
             }
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             RetainedValue::Cached(detail) => ManagementOutcome::Cached {
                 snapshot: detail.snapshot.clone(),
                 bytes: detail.manifest.total_bytes(),
@@ -1119,10 +1175,13 @@ mod tests {
                 .any(|kind| kind == "inspect_repository"),
             cfg!(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
-        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        )))]
         assert!(
             adapter
                 .command(Command::Management {
@@ -1188,7 +1247,10 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn repository_inspection_reuses_original_pinned_metadata_and_retained_operation_without_cache()
     {
@@ -1472,9 +1534,22 @@ mod tests {
                 capability(&available).iter().any(|item| item == kind),
                 cfg!(all(
                     feature = "cache",
-                    any(target_os = "linux", target_os = "macos")
-                ))
+                    any(target_os = "linux", target_os = "macos", windows)
+                )) && (!cfg!(windows) || matches!(kind, "inspect_cache" | "verify_cache"))
             );
+        }
+        #[cfg(all(windows, feature = "cache"))]
+        for command in cache_commands().into_iter().filter(|command| {
+            matches!(
+                command,
+                ManagementCommand::AliasCache { .. } | ManagementCommand::ReclaimCache { .. }
+            )
+        }) {
+            let error = available
+                .command(Command::Management { command })
+                .unwrap_err();
+            assert_eq!(error.code.as_ref(), "unsupported_cache_operation");
+            assert!(error.operation.is_none());
         }
         let no_grants = client
             .restricted(Grants::default())
@@ -1499,7 +1574,10 @@ mod tests {
                 assert!(adapter.command(Command::Management { command }).is_err());
             }
         }
-        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos", windows)
+        )))]
         for command in cache_commands() {
             let error = available
                 .command(Command::Management { command })

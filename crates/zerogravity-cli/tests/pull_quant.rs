@@ -3,7 +3,10 @@ use std::process::Command;
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn quant_is_optional_and_does_not_read_credentials_or_echo_unknown_args() {
     let out = binary()

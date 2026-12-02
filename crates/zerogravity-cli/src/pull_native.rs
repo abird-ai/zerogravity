@@ -11,7 +11,7 @@ pub(crate) enum Intent {
 }
 
 impl Intent {
-    #[cfg(any(feature = "tui", feature = "web"))]
+    #[cfg(all(unix, any(feature = "tui", feature = "web")))]
     pub(crate) fn subject(&self) -> crate::control_host::progress::Subject {
         use crate::control_host::progress::Subject;
         match self {

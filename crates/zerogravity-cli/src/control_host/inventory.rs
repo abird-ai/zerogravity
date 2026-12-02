@@ -9,11 +9,7 @@ use zerogravity::{
 
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn cache_root() -> Result<std::path::PathBuf> {
-    zerogravity::cache::paths::resolve_root(
-        None,
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
+    zerogravity::cache::paths::process_root(None)
 }
 
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]

@@ -4,14 +4,15 @@
 //! contiguous positional read group and physical staging lease. No mmap,
 //! untrusted cache, dynamic model fallback, GPU submission or device readiness.
 
+use crate::artifact::positioned_reader;
 use crate::cache::TransferAdmission;
+use crate::cache::paths::{FileStamp, stamp};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::ops::Range;
-use std::os::unix::fs::FileExt;
-use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
@@ -45,30 +46,17 @@ struct ExtentChunk {
     bytes: usize,
     sha256: String,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct SourceStamp([u64; 7]);
-impl SourceStamp {
-    fn read(file: &File) -> Result<Self> {
-        let m = file.metadata()?;
-        if !m.is_file() {
-            return Err(Error::Malformed(
-                "regular immutable source descriptor".into(),
-            ));
-        }
-        Ok(Self([
-            m.dev(),
-            m.ino(),
-            m.len(),
-            m.mtime() as u64,
-            m.mtime_nsec() as u64,
-            m.ctime() as u64,
-            m.ctime_nsec() as u64,
-        ]))
+fn regular_file_stamp(file: &File) -> Result<FileStamp> {
+    if !file.metadata()?.is_file() {
+        return Err(Error::Malformed(
+            "regular immutable source descriptor".into(),
+        ));
     }
+    stamp(file)
 }
 pub struct ExtentSource {
     file: Arc<File>,
-    stamp: SourceStamp,
+    stamp: FileStamp,
     file_bytes: u64,
     index_sha256: String,
     claimed_whole_sha256: String,
@@ -149,8 +137,8 @@ impl ExtentSource {
         cancelled: Option<&AtomicBool>,
     ) -> Result<Self> {
         let count = Self::scan_chunk_count(expected_bytes, chunk_bytes)?;
-        let stamp = SourceStamp::read(&file)?;
-        if !digest_ok(expected_sha256) || file.metadata()?.len() != expected_bytes {
+        let original_stamp = regular_file_stamp(&file)?;
+        if !digest_ok(expected_sha256) || original_stamp.bytes != expected_bytes {
             return Err(Error::Malformed(
                 "verified source descriptor length/digest".into(),
             ));
@@ -168,24 +156,24 @@ impl ExtentSource {
         let mut buffer = vec![0u8; buffer_bytes];
         let mut chunks = Vec::with_capacity(count);
         let mut whole = Sha256::new();
-        let mut offset = 0u64;
-        while offset < expected_bytes {
-            source_not_cancelled(cancelled)?;
-            let bytes = (buffer_bytes as u64).min(expected_bytes - offset) as usize;
-            file.read_exact_at(&mut buffer[..bytes], offset)?;
-            whole.update(&buffer[..bytes]);
-            chunks.push(ExtentChunk {
-                offset,
-                bytes,
-                sha256: format!("{:x}", Sha256::digest(&buffer[..bytes])),
-            });
-            offset += bytes as u64;
+        {
+            let mut reader = positioned_reader(&file)?;
+            let mut offset = 0u64;
+            while offset < expected_bytes {
+                source_not_cancelled(cancelled)?;
+                let bytes = (buffer_bytes as u64).min(expected_bytes - offset) as usize;
+                reader.read_exact(&mut buffer[..bytes])?;
+                whole.update(&buffer[..bytes]);
+                chunks.push(ExtentChunk {
+                    offset,
+                    bytes,
+                    sha256: format!("{:x}", Sha256::digest(&buffer[..bytes])),
+                });
+                offset += bytes as u64;
+            }
         }
         source_not_cancelled(cancelled)?;
-        if SourceStamp::read(&file)? != stamp
-            || file.metadata()?.len() != expected_bytes
-            || format!("{:x}", whole.finalize()) != expected_sha256
-        {
+        if stamp(&file)? != original_stamp || format!("{:x}", whole.finalize()) != expected_sha256 {
             return Err(Error::Malformed(
                 "original source whole-file SHA256 mismatch".into(),
             ));
@@ -203,7 +191,7 @@ impl ExtentSource {
         }
         Ok(Self {
             file: Arc::new(file),
-            stamp,
+            stamp: original_stamp,
             file_bytes: expected_bytes,
             index_sha256: format!("{:x}", Sha256::digest(&manifest_json)),
             claimed_whole_sha256: manifest.whole_sha256,
@@ -218,7 +206,7 @@ impl ExtentSource {
         manifest_json: &[u8],
         expected_manifest_sha256: &str,
     ) -> Result<Self> {
-        let stamp = SourceStamp::read(&file)?;
+        let stamp = regular_file_stamp(&file)?;
         if !digest_ok(expected_manifest_sha256)
             || manifest_json.is_empty()
             || manifest_json.len() > MAX_MANIFEST
@@ -291,7 +279,13 @@ impl ExtentSource {
         self.file_bytes
     }
     pub(crate) fn cache_stamp_unchanged(&self) -> Result<bool> {
-        Ok(SourceStamp::read(&self.file)? == self.stamp)
+        if cfg!(windows) {
+            return Err(Error::Unsupported(
+                "NTFS timestamps cannot revalidate a materialized window; reread verified bytes"
+                    .into(),
+            ));
+        }
+        Ok(stamp(&self.file)? == self.stamp)
     }
 
     /// Sorted unique source indices; adjacent chunks coalesce into one
@@ -413,6 +407,7 @@ impl ExtentSource {
                 "SSD source descriptor size mutated".into(),
             ));
         }
+        let mut reader = positioned_reader(&self.file)?;
         let mut start = 0usize;
         while start < indices.len() {
             let mut end = start + 1;
@@ -420,8 +415,8 @@ impl ExtentSource {
                 end += 1;
             }
             let range = ranges[start].1.start..ranges[end - 1].1.end;
-            self.file
-                .read_exact_at(&mut bytes[range], self.chunks[indices[start]].offset)?;
+            reader.seek(SeekFrom::Start(self.chunks[indices[start]].offset))?;
+            reader.read_exact(&mut bytes[range])?;
             start = end;
         }
         for (index, range) in &ranges {

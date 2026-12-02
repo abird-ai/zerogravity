@@ -127,7 +127,10 @@ impl SourceQuery {
         let result = if source.kind == Kind::Local {
             discovery::local(&source, &self.query, self.page, cancel)?
         } else if self.online {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             {
                 discovery::browse(
                     &source,
@@ -140,7 +143,7 @@ impl SourceQuery {
             }
             #[cfg(not(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))]
             {
                 return Err(Error::Unsupported(
@@ -203,11 +206,17 @@ impl Sources {
             |value| RetainedValue::Browse(Arc::new(value.clone())),
         )
     }
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn repository(&self, locator: String, offline: bool) -> Operation<discovery::Repository> {
         self.repository_with_transport(locator, offline, None)
     }
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn repository_with_transport(
         &self,
         locator: String,

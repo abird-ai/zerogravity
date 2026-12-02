@@ -54,7 +54,10 @@ pub use management::{
     SourceKind,
 };
 mod acquisition;
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use acquisition::AcquisitionContext;
 pub use acquisition::{
     AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, AcquisitionView,
@@ -111,7 +114,10 @@ pub struct AdapterClient {
     management: ManagementContext,
     #[cfg(feature = "serve")]
     inference_api_key: Option<std::sync::Arc<str>>,
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     acquisition: Option<AcquisitionContext>,
 }
 
@@ -776,7 +782,10 @@ impl AdapterClient {
             management: ManagementContext::default(),
             #[cfg(feature = "serve")]
             inference_api_key: None,
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             acquisition: None,
         }
     }
@@ -829,11 +838,14 @@ impl AdapterClient {
             } else {
                 Vec::new()
             };
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             let acquisition_configured = self.acquisition.is_some();
             #[cfg(not(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))]
             let acquisition_configured = false;
             return Ok(QueryResult::Capabilities(Capabilities {
@@ -922,13 +934,13 @@ impl AdapterClient {
                 download_observation: self.grants.observe
                     && cfg!(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     )),
                 control_download: self.grants.observe
                     && self.grants.control_download
                     && cfg!(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     )),
                 device_inventory: self.grants.observe,
                 source_inventory: self.source_inventory_available(),
@@ -937,7 +949,7 @@ impl AdapterClient {
                     && self.grants.online_sources
                     && cfg!(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     )),
                 acquisition_quant: acquisition_configured
                     && (self.grants.preview_acquisition || self.grants.acquire),
@@ -948,17 +960,17 @@ impl AdapterClient {
                 management_commands: [
                     #[cfg(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     ))]
                     "preview_pull",
                     #[cfg(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     ))]
                     "pull",
                     #[cfg(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     ))]
                     "load_acquired",
                     "load_model",
@@ -968,7 +980,7 @@ impl AdapterClient {
                     "browse_sources",
                     #[cfg(all(
                         feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
+                        any(target_os = "linux", target_os = "macos", windows)
                     ))]
                     "inspect_repository",
                     "replace_sources",
@@ -984,9 +996,15 @@ impl AdapterClient {
                     "start_listener",
                     #[cfg(feature = "serve")]
                     "stop_listener",
-                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(all(
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos", windows)
+                    ))]
                     "inspect_cache",
-                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(all(
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos", windows)
+                    ))]
                     "verify_cache",
                     #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     "alias_cache",
@@ -1020,7 +1038,7 @@ impl AdapterClient {
                     !matches!(
                         *kind,
                         "inspect_cache" | "verify_cache" | "alias_cache" | "reclaim_cache"
-                    ) || self.cache_maintenance_available()
+                    ) || self.cache_context_available()
                 })
                 .filter(|kind| {
                     *kind != "load_configured"

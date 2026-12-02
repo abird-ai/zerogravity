@@ -1,9 +1,10 @@
 //! Source-only multi-shard loading / physical reservation contract.
 //! NO trained weights, network, GPU or family-specific math.
-#![cfg(all(feature = "cache", target_os = "linux"))]
+#![cfg(all(feature = "cache", any(target_os = "linux", windows)))]
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -418,6 +419,7 @@ fn multiple_cold_transactions_share_one_admitted_host_budget_and_rollback_exactl
     drop(owned);
     assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, 0);
 }
+#[cfg(unix)] // set_len alone does not make an NTFS file sparse.
 #[test]
 fn sparse_large_original_file_header_must_refuse_pre_admission_not_read_5gib() {
     let fixture = Fixture::new();

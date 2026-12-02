@@ -2,7 +2,10 @@ use std::process::Command;
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn xet_requires_optional_acquisition_without_argument_echo_or_io() {
     let output = binary()

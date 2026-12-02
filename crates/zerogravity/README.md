@@ -13,6 +13,15 @@ Core state/resource contracts and bounded artifact inspection are available
 without default features. Model source ownership belongs to artifacts and the
 family adapter; CPU math and GPU execution remain optional independent owners.
 
+On Windows, `cache` exposes canonical snapshots and references on a private
+local NTFS cache. `acquisition` adds the same bounded pull/preview and download
+control APIs. Inspecting a manifest does not verify its payloads or make it
+runnable. With `model-qwen35`, `prepare::PreparedQwen::from_cache` binds GGUF,
+config and tokenizer entries to verified leases and applies the normal source
+and model checks. CPU route selection and admission remain separate. By-name
+mutation, reclamation, local HF cache import and native control attachment
+are not Windows capabilities.
+
 API integration tests and the existing diagnostic examples live here. Their
 checkpoint fixtures retain workspace-root coordinates, independent of Cargo's
 per-package test working directory. The default workspace members include this

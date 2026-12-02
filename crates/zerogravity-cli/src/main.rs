@@ -17,10 +17,11 @@ mod process_host;
     feature = "serve",
     feature = "tui",
     feature = "web",
-    any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
-    )
+    all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ),
+    all(any(target_os = "linux", target_os = "macos"), feature = "native")
 ))]
 mod signals;
 use args::Command;
@@ -35,7 +36,10 @@ use zerogravity::Result;
 use zerogravity::artifact::{Artifact, ArtifactFormat};
 use zerogravity::model::DeclaredModel;
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod pull;
 
 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
@@ -242,7 +246,11 @@ fn execute_qwen_cache(args: Vec<String>) -> Result<()> {
 )))]
 fn execute_qwen_cache(_: Vec<String>) -> Result<()> {
     Err(zerogravity::Error::Unsupported(
-        "run-cache requires a supported platform and compiled cache, cpu, model-qwen35 and text features".into(),
+        if cfg!(windows) {
+            "run-cache: the cache-to-model execution bridge is unavailable on Windows; model verify checks data only"
+        } else {
+            "run-cache requires a supported platform and compiled cache, cpu, model-qwen35 and text features"
+        }.into(),
     ))
 }
 
@@ -259,7 +267,28 @@ fn execute_cache_manage(args: Vec<String>) -> Result<()> {
     cache_manage::run(&args)
 }
 
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(feature = "cache", windows))]
+fn execute_cache_manage(args: Vec<String>) -> Result<()> {
+    if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        return output::topic_usage(args::Topic::Cache, None);
+    }
+    let detail = match args.first().map(String::as_str) {
+        Some("remove") => model_cli::NO_RECLAIM,
+        Some("by-name") => model_cli::NO_BY_NAME,
+        Some("import-hf") => model_cli::NO_IMPORT,
+        _ => {
+            return Err(zerogravity::Error::Malformed(
+                "invalid cache command; see cache --help".into(),
+            ));
+        }
+    };
+    Err(zerogravity::Error::Unsupported(detail.into()))
+}
+
+#[cfg(not(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 fn execute_cache_manage(_: Vec<String>) -> Result<()> {
     Err(zerogravity::Error::Unsupported(
         "cache commands require a supported platform and the optional cache feature".into(),

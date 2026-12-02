@@ -40,7 +40,10 @@ pub(crate) fn with_service<T>(
     any(
         all(feature = "cpu", feature = "text"),
         any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ),
             all(
                 target_os = "linux",
                 all(feature = "text", any(feature = "cuda", feature = "hip"))

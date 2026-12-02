@@ -37,6 +37,26 @@ The library facade keeps its own smaller defaults. For the portable CPU CLI:
 cargo run --release -p zerogravity-cli --no-default-features --features cpu,model-qwen35,text,tui,web
 ```
 
+With `acquisition` compiled, use the same commands on Windows. For example, in
+PowerShell, preview an exact file selection, then use the revision printed by
+that preview for the transfer (replace the placeholders):
+
+```powershell
+zerogravity model pull hf:OWNER/REPO@main --file LICENSE --dry-run
+zerogravity model pull hf:OWNER/REPO@COMMIT --file LICENSE --cache C:\zg-cache
+zerogravity model list --cache C:\zg-cache --format json
+zerogravity model verify hf:OWNER/REPO@COMMIT --snapshot DIGEST --cache C:\zg-cache
+```
+
+The preview resolves metadata; it does not write a snapshot. `model list` and
+`model inspect` read metadata; `model verify` checks the selected local payloads
+without fetching. The store requires a private local NTFS cache on Windows;
+choose a writable location and let the store create the cache directory.
+Ctrl-C or Ctrl-Break requests cooperative transfer cancellation. Single-key
+pause/resume, by-name aliases, local HF import, reclamation and `run-cache`
+are not available on Windows. These commands do not qualify model execution or
+imply native Windows release qualification.
+
 Existing diagnostic feature names remain explicit forwarders for API examples.
 
 The CPU frontend preserves its existing argument/audit limits. The resident GPU

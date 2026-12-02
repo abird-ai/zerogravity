@@ -570,7 +570,7 @@ OPTIONS:
     --conditional-read            Object-only HEAD ETag/size observation; FirstSeen
     --etag QUOTED_ETAG             Required offline conditional observation only
     --bytes N                     Offline revision/conditional pin or content contract; zero allowed
-    --token-env NAME | --shared-key-env NAME | --sas-file ABS_PATH|-
+    --token-env NAME | --shared-key-env NAME | --sas-file ABS_PATH|- (Windows: stdin '-' only)
                                   Optional mutually exclusive explicit credentials
     --content-contract --bytes N --sha256 SHA
                                   Explicit object content; no version/snapshot selector

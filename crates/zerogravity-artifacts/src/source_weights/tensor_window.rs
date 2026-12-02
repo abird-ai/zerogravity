@@ -272,7 +272,8 @@ impl SourceWeights {
             metadata_baseline,
             source_bytes,
             admission: admission.clone(),
-            reuse_windows: true,
+            // NTFS may defer timestamps until writer close. Rehash each read.
+            reuse_windows: cfg!(unix),
             metadata,
         })
     }

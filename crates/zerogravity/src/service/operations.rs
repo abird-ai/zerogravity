@@ -68,7 +68,10 @@ pub enum RetainedValue {
     ))]
     Region(crate::client::RegionSnapshot),
     Serving(crate::control::ServeBinding),
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Cached(Arc<crate::control::CachedModelDetail>),
     #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CacheAlias(Arc<crate::cache::ByNameUpdate>),
@@ -82,11 +85,20 @@ pub enum RetainedValue {
     Settings(Arc<crate::client::ConfigurationSnapshot>),
     Sources(Arc<crate::client::SourceSnapshot>),
     Browse(Arc<crate::client::SourcePage>),
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Repository(Arc<crate::discovery::Repository>),
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Pulled(Arc<crate::loading::pull::AcquiredSource>),
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     PullPreview(Arc<crate::loading::pull::PullPreview>),
 }
 impl RetainedValue {
@@ -120,7 +132,10 @@ impl RetainedValue {
                         })
                         .sum::<usize>(),
                 ),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::Cached(value) => crate::client::cache::cached_bytes(value),
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::CacheAlias(value) => std::mem::size_of_val(value.as_ref())
@@ -142,7 +157,10 @@ impl RetainedValue {
             Self::Settings(value) => value.accounted_bytes(),
             Self::Sources(value) => value.accounted_bytes(),
             Self::Browse(value) => value.accounted_bytes(),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::Repository(repository) => size_of::<crate::discovery::Repository>()
                 .saturating_add(repository.locator.capacity())
                 .saturating_add(repository.curated.as_ref().map_or(0, String::capacity))
@@ -159,9 +177,15 @@ impl RetainedValue {
                         .map(|file| file.path.capacity().saturating_add(file.role.capacity()))
                         .sum::<usize>(),
                 ),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::Pulled(value) => value.accounted_bytes(),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Self::PullPreview(value) => value.accounted_bytes(),
         };
         size_of::<Self>().saturating_add(payload)

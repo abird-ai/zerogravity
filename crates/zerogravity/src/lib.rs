@@ -6,9 +6,15 @@
 //! `model-gemma4` exposes source metadata contracts. Feature selection alone
 //! does not qualify a runnable checkpoint or add a model execution command.
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use zerogravity_artifacts::acquisition;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use zerogravity_artifacts::cache;
 pub use zerogravity_artifacts::{artifact, codecs, json_allocation, sharded};
 pub mod artifacts;

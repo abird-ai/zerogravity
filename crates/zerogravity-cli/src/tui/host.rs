@@ -212,9 +212,18 @@ impl Default for Permissions {
             browse: true,
             edit_sources: true,
             profiles: false,
-            online_browse: true,
-            repository: true,
-            cache: [true; 4],
+            online_browse: cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )),
+            repository: cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )),
+            cache: [cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            )); 4],
         }
     }
 }

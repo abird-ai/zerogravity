@@ -405,7 +405,10 @@ fn unsupported_globals_fail_before_effects() {
     }
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 #[test]
 fn download_modes_refuse_before_provider_or_cache_io() {
     let root = std::env::temp_dir().join(format!("zg-download-modes-{}", std::process::id()));

@@ -196,7 +196,12 @@ No implicit download is implied by search, inspection or dry-run.
 `--offline` prohibits acquisition. Supported online hub/Xet transfers
 have pause/resume/cancel and structured JSONL progress. Removal requires
 `--dry-run` or explicit `--yes`; referenced or busy data refuses.
-Cache operations require the relevant Linux build features.
+Cache commands require the corresponding build features. Windows builds with
+`cache` expose canonical list, inspect and verify on local NTFS. With
+`acquisition` they also expose explicit pulls; use stdin (`-`) for secret
+inputs and Ctrl-C or Ctrl-Break to cancel. Local HF import, by-name aliases,
+snapshot removal and single-key pull controls are not supported on Windows.
+The Windows distributions do not yet select `acquisition`.
 
 ## Configuration and profiles
 

@@ -121,7 +121,7 @@ All other limits are positive; library validation applies before I/O. Credential
 use HF_TOKEN only through the original origin-scoped owner. Hub/CAS origins cannot
 be overridden by CLI. Exact file sizes and ordinary required model closure remain;
 GitHub/releases/components and unknown-size caps refuse. Explicit native selection
-has no silent compatibility fallback. Online SIGINT/SIGTERM, byte progress, bounded
+has no silent compatibility fallback. Online foreground cancellation, byte progress, bounded
 admission, full raw SHA/length/EOF and typed completion use the shared fetch path.
 Offline cache verification does not attest native Xet protocol execution, remote
 freshness or current authorization. Native scratch and the original cache transaction

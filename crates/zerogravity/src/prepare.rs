@@ -23,7 +23,10 @@ pub fn gguf_target_in(
     use source::{GgufSource, require_geometry};
     let geometry = match GgufSource::resolve(model, cache_root)? {
         GgufSource::Local(source) => source.read_config()?.1,
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         GgufSource::Cached(source) => source.geometry()?,
     };
     require_geometry(&geometry, Some(&model.target), context)
@@ -155,7 +158,10 @@ impl PreparedQwen {
 
     /// Resolve each named snapshot once and retain those original leases through
     /// verified preparation. Equal selectors share the same resolved generation.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn from_cache(
         store: &crate::cache::CacheStore,
         model: crate::artifacts::SnapshotFile<'_>,
@@ -208,7 +214,10 @@ impl PreparedQwen {
     /// Explicit already-open cache inputs may come from independently pinned
     /// snapshots. Leases stay borrowed until actual owned bytes have been
     /// hashed and parsed. Cache metadata alone grants no model eligibility.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn from_snapshots(
         model: &crate::cache::SnapshotLease,
         model_file: &str,
@@ -232,7 +241,10 @@ impl PreparedQwen {
 
     /// Optional routing table binds only metadata; original verified owned
     /// source bytes must reproduce it before model decoded allocations.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[allow(clippy::too_many_arguments)]
     pub fn from_snapshots_with_layout(
         model: &crate::cache::SnapshotLease,
@@ -333,7 +345,10 @@ pub(crate) mod source;
 pub mod selection;
 
 /// Original raw cache-source/staging pool. Not total model/session or host RAM.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub fn cached_source_admission(memory: u64) -> Result<crate::resource_arbiter::TransferAdmission> {
     use crate::resource_arbiter::{
         PhysicalDeviceKey, ResourceArbiter, ResourceOwner, TransferAdmission,

@@ -18,7 +18,12 @@ fn cache_run_requires_explicit_capabilities_before_io() {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&result.stderr).contains("run-cache requires"));
+    let error = String::from_utf8_lossy(&result.stderr);
+    if cfg!(windows) {
+        assert!(error.contains("cache-to-model execution bridge is unavailable on Windows"));
+    } else {
+        assert!(error.contains("run-cache requires"));
+    }
 }
 
 #[cfg(all(

@@ -107,7 +107,10 @@ pub(crate) fn require_geometry(
 
 pub(crate) enum GgufSource {
     Local(LocalGguf),
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Cached(Box<CachedGguf>),
 }
 impl GgufSource {
@@ -139,18 +142,23 @@ impl GgufSource {
                 )))
             }
             other => {
-                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos", windows)
+                ))]
                 {
                     Ok(Self::Cached(Box::new(CachedGguf::resolve(
                         model, other, cache_root,
                     )?)))
                 }
-                #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+                #[cfg(not(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos", windows)
+                )))]
                 {
                     let _ = (other, cache_root);
                     Err(Error::Unsupported(
-                        "cached source selection requires Linux and cache; acquire explicitly"
-                            .into(),
+                        "cached source selection requires cache support on this platform".into(),
                     ))
                 }
             }
@@ -158,7 +166,10 @@ impl GgufSource {
     }
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(crate) struct CachedGguf {
     pub root: PathBuf,
     disk: u64,
@@ -168,7 +179,10 @@ pub(crate) struct CachedGguf {
     pub config: crate::cache::ManifestEntry,
     pub tokenizer: crate::cache::ManifestEntry,
 }
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl CachedGguf {
     fn resolve(
         model: &crate::pipeline::ModelInstance,
@@ -200,11 +214,7 @@ impl CachedGguf {
             }
             _ => {}
         }
-        let root = crate::cache::paths::resolve_root(
-            cache_root,
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
-        )?;
+        let root = crate::cache::paths::process_root(cache_root)?;
         let metadata = CacheMetadata::open(&root)?;
         let snapshot =
             crate::models::select_cached(&metadata, &selector, model.snapshot.as_deref())?;

@@ -17,11 +17,20 @@ mod listener;
 #[cfg(feature = "serve")]
 pub use listener::{ListenerHandle, ServeBuilder};
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod pull;
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub use pull::{PullBuilder, PullInput};
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(crate) mod cache;
 mod native_load;
 use native_load::native_aliases;
@@ -336,7 +345,10 @@ impl Client {
                 ))
             })
     }
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub fn pull(&self, request: impl Into<PullInput>) -> PullBuilder {
         PullBuilder {
             client: self.clone(),
@@ -457,7 +469,10 @@ impl ModelHandle {
     }
 }
 pub enum LoadInput {
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Acquired(Box<crate::loading::pull::AcquiredSource>),
     Native(Box<ModelLoadRequest>),
     Source(String),
@@ -468,7 +483,10 @@ pub enum LoadInput {
         pending_override: Option<Option<usize>>,
     },
 }
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl From<crate::loading::pull::AcquiredSource> for LoadInput {
     fn from(value: crate::loading::pull::AcquiredSource) -> Self {
         Self::Acquired(Box::new(value))
@@ -510,10 +528,10 @@ impl LoadBuilder {
         let input = self.input.take().expect("load builder consumed once");
         let client = self.client.clone();
         self.client.shared.submit_recorded(OperationKind::Load, move |runtime, cancel| {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos", windows)))]
             let input = match input {
                 LoadInput::Acquired(acquired) => {
-                    let default_root = crate::cache::paths::resolve_root(None, std::env::var_os("XDG_CACHE_HOME").as_deref(), std::env::var_os("HOME").as_deref())?;
+                    let default_root = crate::cache::paths::process_root(None)?;
                     if acquired.cache_options().root.as_ref().is_some_and(|root| root != &default_root) {
                         return Err(RuntimeControlError::Service(ServiceError::new(400, "unsupported_cache_context", "selector loading currently uses the configured default cache; use an explicit native load request for a custom cache")));
                     }
@@ -528,7 +546,7 @@ impl LoadBuilder {
             };
             let preferred_alias = match input {
                 LoadInput::Path(_) => unreachable!("path input resolved"),
-                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos", windows)))]
                 LoadInput::Acquired(_) => unreachable!("acquired input resolved"),
                 LoadInput::Native(request) => {
                     let aliases = native_aliases(&request);

@@ -3,20 +3,26 @@
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", windows)
 ))]
 //! Tiny ordinary gates plus explicitly ignored, original-checkpoint A3 parity.
-use std::fs::{File, OpenOptions};
-use std::io::{Cursor, Write};
-use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
+use std::{
+    fs::File,
+    io::Cursor,
+    path::{Path, PathBuf},
+};
+#[cfg(target_os = "linux")]
+use std::{fs::OpenOptions, io::Write};
 use zerogravity::cache::{
     CacheLimits, CacheOptions, CacheStore, FileRole, Manifest, ManifestEntry, ManifestSource,
-    ReclaimMode, ReclaimOutcome, TransferAdmission,
+    TransferAdmission,
 };
+#[cfg(target_os = "linux")]
+use zerogravity::cache::{ReclaimMode, ReclaimOutcome};
 use zerogravity::prepare::PreparedQwen;
 use zerogravity::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
 
@@ -53,7 +59,9 @@ impl Fixture {
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
+        if self.0.exists() {
+            std::fs::remove_dir_all(&self.0).unwrap();
+        }
     }
 }
 
@@ -268,8 +276,10 @@ fn import_real(
 #[derive(Clone, Copy)]
 enum ImportRoute {
     Original,
+    #[cfg(target_os = "linux")]
     HfCache,
 }
+#[cfg(target_os = "linux")]
 fn import_hf_real(
     store: &CacheStore,
     destination: &Path,
@@ -375,6 +385,7 @@ fn approved_cached_models_match_direct_source_exactly() {
     qualify_approved_models(ImportRoute::Original);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires approved original checkpoints; creates private HF source copies; sequential CPU only"]
 fn approved_hf_import_models_match_direct_source_exactly() {
@@ -407,10 +418,12 @@ fn qualify_approved_models(route: ImportRoute) {
         ];
         let digest = match route {
             ImportRoute::Original => import_real(&store, &original, hashes, &memory),
+            #[cfg(target_os = "linux")]
             ImportRoute::HfCache => import_hf_real(&store, &fixture.0, &original, hashes, &memory),
         };
         let lease = match route {
             ImportRoute::Original => store.resolve_ref("model").unwrap(),
+            #[cfg(target_os = "linux")]
             ImportRoute::HfCache => store.open_snapshot(&digest).unwrap(),
         };
         for path in ["config.json", "tokenizer.json"] {
@@ -546,28 +559,31 @@ fn qualify_approved_models(route: ImportRoute) {
         drop(tokenizer_lease);
         // Mutate only the newly imported PRIVATE cache copy, never originals.
         // Opened immutable model bytes must remain independent of cache inodes.
-        OpenOptions::new()
-            .write(true)
-            .open(fixture.0.join("blobs/sha256").join(model_hash))
-            .unwrap()
-            .write_all(b"X")
-            .unwrap();
-        assert!(store.open_snapshot(&digest).is_err());
-        let before_reclamation = store.usage().unwrap().used_bytes;
-        let ReclaimOutcome::Durable(reclaimed) = store
-            .reclaim_snapshot(&digest, ReclaimMode::Apply, &AtomicBool::new(false))
-            .unwrap()
-        else {
-            panic!("private cached weights must be reclaimable after source copying");
-        };
-        assert!(!fixture.0.join("snapshots").join(&digest).exists());
-        assert!(!fixture.0.join("blobs/sha256").join(model_hash).exists());
-        assert_eq!(reclaimed.used_before_bytes(), before_reclamation);
-        assert_eq!(
-            reclaimed.used_after_bytes(),
-            Some(store.usage().unwrap().used_bytes)
-        );
-        assert!(reclaimed.used_after_bytes().unwrap() < before_reclamation);
+        #[cfg(target_os = "linux")]
+        {
+            OpenOptions::new()
+                .write(true)
+                .open(fixture.0.join("blobs/sha256").join(model_hash))
+                .unwrap()
+                .write_all(b"X")
+                .unwrap();
+            assert!(store.open_snapshot(&digest).is_err());
+            let before_reclamation = store.usage().unwrap().used_bytes;
+            let ReclaimOutcome::Durable(reclaimed) = store
+                .reclaim_snapshot(&digest, ReclaimMode::Apply, &AtomicBool::new(false))
+                .unwrap()
+            else {
+                panic!("private cached weights must be reclaimable after source copying");
+            };
+            assert!(!fixture.0.join("snapshots").join(&digest).exists());
+            assert!(!fixture.0.join("blobs/sha256").join(model_hash).exists());
+            assert_eq!(reclaimed.used_before_bytes(), before_reclamation);
+            assert_eq!(
+                reclaimed.used_after_bytes(),
+                Some(store.usage().unwrap().used_bytes)
+            );
+            assert!(reclaimed.used_after_bytes().unwrap() < before_reclamation);
+        }
         assert_eq!(
             memory.arbiter.snapshot(&memory.resource).unwrap().reserved,
             retained_model.source_bytes() as u64
@@ -621,7 +637,12 @@ fn qualify_approved_models(route: ImportRoute) {
             0
         );
         println!(
-            "A3_CACHE_CPU_PASS model={name} tokens=2 full_vocab=exact all_state_domains=exact independent_sessions=1 rawlease_lifetime=exact mutation_isolated=1 reclamation_isolated=1"
+            "A3_CACHE_CPU_PASS model={name} tokens=2 full_vocab=exact all_state_domains=exact independent_sessions=1 rawlease_lifetime=exact mutation_isolated={maintenance} reclamation_isolated={maintenance}",
+            maintenance = if cfg!(target_os = "linux") {
+                "1"
+            } else {
+                "untested"
+            }
         );
     }
 }
@@ -629,9 +650,11 @@ fn qualify_approved_models(route: ImportRoute) {
 // Reuse the approved real import and the existing public language-chain
 // comparison. The environment selects only which already-qualified backend
 // executes this ignored test, never an automatic runtime fallback.
+#[cfg(target_os = "linux")]
 #[path = "support/language_pipeline.rs"]
 mod language_pipeline;
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "actual approved Qwen 0.8B GGUF cache import; explicit CPU or CUDA policy"]
 fn declared_cached_sources_reuse_exact_snapshot_and_refuse_retargeted_pin() {

@@ -317,11 +317,7 @@ mod host {
             let context = ManagementContext {
                 configuration: Some(target),
                 #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
-                cache_root: Some(zerogravity::cache::paths::resolve_root(
-                    None,
-                    std::env::var_os("XDG_CACHE_HOME").as_deref(),
-                    std::env::var_os("HOME").as_deref(),
-                )?),
+                cache_root: Some(zerogravity::cache::paths::process_root(None)?),
                 #[cfg(not(all(
                     feature = "cache",
                     any(target_os = "linux", target_os = "macos")

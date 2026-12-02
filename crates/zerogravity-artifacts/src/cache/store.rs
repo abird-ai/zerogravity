@@ -1,5 +1,5 @@
 use super::paths::{
-    CacheLock, CacheNode, PayloadAccess, RootDir, resolve_root, stamp, validate_digest,
+    CacheLock, CacheNode, PayloadAccess, RootDir, process_root, stamp, validate_digest,
     validate_relative_path,
 };
 use super::{
@@ -464,14 +464,7 @@ impl CacheStore {
 
     fn open_inner(options: CacheOptions, create: bool) -> Result<Self> {
         Self::validate_options(&options)?;
-        let home = std::env::var_os("HOME");
-        #[cfg(windows)]
-        let home = home.or_else(|| std::env::var_os("USERPROFILE"));
-        let path = resolve_root(
-            options.root.as_deref(),
-            std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            home.as_deref(),
-        )?;
+        let path = process_root(options.root.as_deref())?;
         let root = RootDir::open(&path, create)?;
         Self::initialize_root(options, root, create)
     }

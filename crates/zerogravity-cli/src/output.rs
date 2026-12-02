@@ -65,18 +65,26 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
         Topic::Model => match child {
             Some("pull") => {
                 println!(
-                    "USAGE: zerogravity model pull hf:OWNER/REPO[@REV] [--dry-run]\n       zerogravity model pull hf:OWNER/GGUF-REPO[@REV] --quant TAG [--dry-run]\n       zerogravity model pull hf:OWNER/REPO[@REV] --file PATH [--file PATH ...]\n       zerogravity model pull gh:OWNER/REPO@REV --file PATH\nA bare HF repository uses an approved exact catalog recipe or one unambiguous original Safetensors model. Use a GGUF repository and an explicit tag for quantized files.\nAdvanced provider forms retain the existing pull grammar. Acquisition is explicit.\nOnline hub/Xet transfers: --format jsonl, --interactive auto|always|never.\nSpace requests pause/resume; c/Ctrl-C requests cancellation."
+                    "USAGE: zerogravity model pull hf:OWNER/REPO[@REV] [--dry-run]\n       zerogravity model pull hf:OWNER/GGUF-REPO[@REV] --quant TAG [--dry-run]\n       zerogravity model pull hf:OWNER/REPO[@REV] --file PATH [--file PATH ...]\n       zerogravity model pull gh:OWNER/REPO@REV --file PATH\nA bare HF repository uses an approved exact catalog recipe or one unambiguous original Safetensors model. Use a GGUF repository and an explicit tag for quantized files.\nAdvanced provider forms retain the existing pull grammar. Acquisition is explicit.\nOnline hub/Xet transfers: --format jsonl."
+                );
+                #[cfg(windows)]
+                println!(
+                    "Ctrl-C or Ctrl-Break requests cancellation. Single-key pause/resume and --interactive=always are unavailable on Windows."
+                );
+                #[cfg(unix)]
+                println!(
+                    "--interactive auto|always|never: space requests pause/resume; c/Ctrl-C requests cancellation."
                 );
                 #[cfg(all(
                     feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
+                    any(target_os = "linux", target_os = "macos", windows)
                 ))]
                 crate::pull::help();
                 #[cfg(not(all(
                     feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
+                    any(target_os = "linux", target_os = "macos", windows)
                 )))]
-                println!("Requires the optional acquisition feature on Linux.");
+                println!("Requires the optional acquisition feature on a supported platform.");
             }
             Some("list") => println!(
                 "USAGE: zerogravity model list [--partial] [--cache ABS_PATH] [--format json]\nRead-only manifest metadata or recorded checkpoints; no payload or execution qualification."
@@ -84,9 +92,16 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
             Some("inspect") | Some("verify") => {
                 let operation = child.expect("known operation");
                 println!(
-                    "USAGE: zerogravity model {operation} REF [--snapshot DIGEST] [--cache ABS_PATH] [--format json]\nREF: explicit local file (inspect only), canonical reference, sha256:DIGEST, full digest, by-name:NAME, or acquired hf:/gh:/http(s): locator. No remote lookup."
+                    "USAGE: zerogravity model {operation} REF [--snapshot DIGEST] [--cache ABS_PATH] [--format json]\nREF: explicit local file (inspect only), canonical reference, sha256:DIGEST, full digest, or acquired hf:/gh:/http(s): locator. No remote lookup."
                 );
+                #[cfg(unix)]
+                println!("by-name:NAME selects an explicit human name.");
+                #[cfg(windows)]
+                println!("{}", crate::model_cli::NO_BY_NAME);
             }
+            #[cfg(windows)]
+            Some("remove") => println!("{}", crate::model_cli::NO_RECLAIM),
+            #[cfg(not(windows))]
             Some("remove") => println!(
                 "USAGE: zerogravity model remove REF [--cache ABS_PATH] --dry-run | --yes\nExact canonical snapshot reclamation; referenced or busy data refuses."
             ),
@@ -99,9 +114,15 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
             Some("browse") => println!(
                 "USAGE: zerogravity model browse NAME [QUERY] [--page N] | REPOSITORY_URL\nMetadata only. --offline uses curated/local observations; never downloads model weights."
             ),
+            #[cfg(windows)]
+            Some("import") => println!("{}", crate::model_cli::NO_IMPORT),
+            #[cfg(not(windows))]
             Some("import") => println!(
                 "USAGE: zerogravity model import --source PATH --repository REPO --commit SHA --file ROLE:PATH ...\nExisting cache import-hf grammar; see cache import-hf --help."
             ),
+            #[cfg(windows)]
+            Some("alias") => println!("{}", crate::model_cli::NO_BY_NAME),
+            #[cfg(not(windows))]
             Some("alias") => println!(
                 "USAGE: zerogravity model alias list|set|remove [arguments]\nExisting cache by-name grammar; see cache --help."
             ),
@@ -111,7 +132,7 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                     println!("    {child}");
                 }
                 println!(
-                    "\nRun 'zerogravity help model <command>' for details. Cached source operations require Linux and the cache feature."
+                    "\nRun 'zerogravity help model <command>' for details. Cached source operations require the cache feature. See command help for platform restrictions."
                 );
             }
         },
@@ -122,8 +143,20 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
         Topic::Cache => {
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             crate::cache_manage::help();
-            #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
-            println!("Advanced cache maintenance requires Linux and the cache feature.");
+            #[cfg(all(feature = "cache", windows))]
+            println!(
+                "Use model list, model inspect or model verify with [--cache ABS_PATH].\n{}\n{}\n{}",
+                crate::model_cli::NO_RECLAIM,
+                crate::model_cli::NO_BY_NAME,
+                crate::model_cli::NO_IMPORT
+            );
+            #[cfg(not(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            )))]
+            println!(
+                "Advanced cache maintenance requires the optional cache feature on a supported platform."
+            );
         }
         Topic::Completion => println!("USAGE: zerogravity completion bash|zsh|fish|powershell"),
         Topic::Tui | Topic::Web => {

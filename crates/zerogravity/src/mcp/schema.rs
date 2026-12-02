@@ -72,6 +72,12 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
     });
     let management_allowed = |kind: &str| {
         ManagementCommand::kind_allowed(kind, grants)
+            && (!matches!(kind, "alias_cache" | "reclaim_cache")
+                || remote.is_some()
+                || cfg!(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                )))
             && (!matches!(kind, "start_listener" | "stop_listener")
                 || remote.is_some()
                 || cfg!(feature = "serve"))
@@ -81,7 +87,7 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
             ) || remote.is_some()
                 || cfg!(all(
                     feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
+                    any(target_os = "linux", target_os = "macos", windows)
                 )))
             && remote.is_none_or(|caps| {
                 caps.management_commands
@@ -124,7 +130,7 @@ pub(super) fn has_management(grants: Grants) -> bool {
     ((grants.preview_acquisition || grants.acquire)
         && cfg!(all(
             feature = "acquisition",
-            any(target_os = "linux", target_os = "macos")
+            any(target_os = "linux", target_os = "macos", windows)
         )))
         || grants.manage_models
         || grants.manage_sources
@@ -133,7 +139,7 @@ pub(super) fn has_management(grants: Grants) -> bool {
         || (grants.maintain_cache
             && cfg!(all(
                 feature = "cache",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))
 }
 
@@ -199,7 +205,7 @@ fn command_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
         return kind != "control_download"
             || cfg!(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ));
     };
     let domain = |value| caps.definition_domains.contains(&value);
@@ -378,7 +384,7 @@ mod tests {
             capabilities.download_observation,
             cfg!(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
         assert_eq!(
@@ -491,7 +497,7 @@ mod tests {
                 kinds(&direct).iter().any(|kind| kind == command),
                 cfg!(all(
                     feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
+                    any(target_os = "linux", target_os = "macos", windows)
                 ))
             );
         }
@@ -895,7 +901,7 @@ mod tests {
                 .contains("partial_inventory"),
             cfg!(all(
                 feature = "cache",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
         // Portable local DTOs may advertise a capable unlike-build remote host.
@@ -1016,8 +1022,8 @@ mod tests {
                 fixed.contains(kind),
                 cfg!(all(
                     feature = "cache",
-                    any(target_os = "linux", target_os = "macos")
-                ))
+                    any(target_os = "linux", target_os = "macos", windows)
+                )) && (!cfg!(windows) || matches!(kind, "inspect_cache" | "verify_cache"))
             );
         }
         assert!(
@@ -1193,7 +1199,7 @@ mod tests {
             }),
             cfg!(all(
                 feature = "cache",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
     }
@@ -1271,7 +1277,7 @@ mod tests {
             exposes(command_for(grants, None)),
             cfg!(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
         let service = crate::Service::embedded_blocking().unwrap();

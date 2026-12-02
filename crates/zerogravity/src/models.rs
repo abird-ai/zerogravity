@@ -70,7 +70,7 @@ pub fn qwen_target_for_snapshot(snapshot: &str) -> Option<&'static str> {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "cache",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub fn qwen_target_for_locator(locator: &str) -> crate::Result<Option<&'static str>> {
     let locator = crate::cache::provenance::ProviderLocator::parse("huggingface", locator)?;
@@ -85,7 +85,10 @@ pub fn qwen_target_for_locator(locator: &str) -> crate::Result<Option<&'static s
 /// explicit claims take precedence over a built-in default, never over an
 /// explicit snapshot pin. A known catalog default is only an exact approved
 /// snapshot, not an arbitrary repo/quantization guess.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub fn select_cached(
     metadata: &crate::cache::CacheMetadata,
     selector: &crate::run_policy::SourceSelector,
@@ -103,7 +106,10 @@ pub fn select_cached(
 }
 
 /// Missing name/default is distinct from invalid, ambiguous or dangling state.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub fn find_named_cached(
     metadata: &crate::cache::CacheMetadata,
     name: &str,
@@ -138,14 +144,14 @@ pub fn find_named_cached(
 #[cfg(all(
     feature = "model-qwen35",
     feature = "acquisition",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 #[path = "qwen35_source/pull_recipe.rs"]
 mod pull_recipe;
 #[cfg(all(
     feature = "model-qwen35",
     feature = "acquisition",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 pub use pull_recipe::QwenPullRecipe;
 

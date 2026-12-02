@@ -5,7 +5,10 @@ fn binary() -> Command {
         .env("GITHUB_TOKEN", "invalid\ncredential");
     cmd
 }
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn import_is_cache_only_and_refuses_before_io_when_disabled() {
     let output = binary()

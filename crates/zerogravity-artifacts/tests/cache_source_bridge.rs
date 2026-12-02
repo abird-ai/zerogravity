@@ -1,14 +1,15 @@
 //! Synthetic verified cache-to-owned-source boundary. No model/provider/device.
-#![cfg(all(feature = "cache", target_os = "linux"))]
+#![cfg(all(feature = "cache", any(target_os = "linux", windows)))]
 
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use zerogravity_artifacts::artifact::{Artifact, ArtifactFormat};
+use zerogravity_artifacts::artifact::Artifact;
 use zerogravity_artifacts::cache::{
     CacheOptions, CacheStore, CommitOutcome, FileRole, Manifest, ManifestEntry, ManifestSource,
     SnapshotLease, TransferAdmission,
@@ -36,7 +37,10 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&base).unwrap();
         Self {
             root: base.join("cache"),
             base,
@@ -172,6 +176,7 @@ fn original_logical_format_and_actual_owned_bytes_reach_only_existing_source_iss
     assert!(lease.read_verified("absent", 4096).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn original_open_descriptors_survive_object_and_root_path_replacement() {
     let fixture = Fixture::new();
@@ -298,8 +303,15 @@ fn verified_copy_reparses_actual_bytes_instead_of_original_inspection_metadata()
     let after = gguf("other", [3., 4.]);
     assert_eq!(before.len(), after.len());
     fs::write(&path, &before).unwrap();
-    let artifact =
-        Artifact::from_file(File::open(&path).unwrap(), Path::new("original.gguf")).unwrap();
+    let mut held = File::open(&path).unwrap();
+    held.seek(SeekFrom::Start(7)).unwrap();
+    let inspect =
+        || Artifact::from_file(held.try_clone().unwrap(), Path::new("original.gguf")).unwrap();
+    let mut ordinary = inspect();
+    assert_eq!(ordinary.read_reference_f32("first").unwrap(), [1., 2.]);
+    assert_eq!(ordinary.into_bounded_source(4096).unwrap().1, before);
+    let artifact = inspect();
+    assert_eq!(held.stream_position().unwrap(), 7);
     assert_eq!(artifact.info.tensors[0].name, "first");
     fs::write(&path, &after).unwrap();
     let source = SourceWeights::from_verified_artifact(
@@ -381,6 +393,16 @@ fn source_caps_format_roles_length_and_digest_never_gain_loading_support() {
     assert!(
         Artifact::from_file(File::open(&path).unwrap(), Path::new("model.safetensors")).is_err()
     );
+}
+
+#[cfg(unix)] // set_len on NTFS does not by itself make a sparse file.
+#[test]
+fn nonregular_and_oversized_sources_are_refused() {
+    use std::io::Write;
+    use zerogravity_artifacts::artifact::ArtifactFormat;
+    let fixture = Fixture::new();
+    let path = fixture.base.join("source");
+    fs::write(&path, gguf("value", [1., 2.])).unwrap();
     assert!(
         Artifact::from_file(File::open(&fixture.base).unwrap(), Path::new("model.gguf")).is_err()
     );
@@ -486,7 +508,10 @@ fn single_safetensors_authenticates_owned_bytes_and_prices_directory() {
     let (_, lease) = publish_named(&store, name, &bytes, FileRole::Weights);
     let a = admission();
     let before = a.arbiter.snapshot(&a.resource).unwrap().reserved;
+    let mut cursor = lease.file(name).unwrap().try_clone().unwrap();
+    cursor.seek(SeekFrom::Start(3)).unwrap();
     let owned = lease.single_safetensors(name, 4096, &a).unwrap();
+    assert_eq!(cursor.stream_position().unwrap(), 3);
     assert_eq!(owned.vector("value").unwrap(), [1., 2.]);
     assert_eq!(owned.verified_single_sha256(), Some(hash(&bytes).as_str()));
     assert!(owned.verified_bundle_sha256().is_none());

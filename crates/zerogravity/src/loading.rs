@@ -1,6 +1,9 @@
 //! Shared canonical resident text preparation. Original loaders retain source
 //! authentication, physical admission and atomic route publication.
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub mod pull;
 #[cfg(all(
     feature = "model-qwen35",
@@ -10,12 +13,18 @@ pub mod pull;
     any(feature = "cuda", feature = "hip")
 ))]
 pub mod qwen_source;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub mod source;
 
 /// Explicit acquisition adapter. Called only after the complete cold route
 /// policy and eligible backend have been checked; no implicit transfer or UI.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub type AcquisitionHandler = dyn Fn(
         &crate::run_policy::Request,
         &crate::devices::Inventory,
@@ -51,7 +60,10 @@ pub const DEFAULT_ACTIVE: usize = 2;
 pub const DEFAULT_HOST_MIB: usize = 4096;
 
 pub struct Acquisition {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub acquire: Option<Arc<AcquisitionHandler>>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -72,7 +84,7 @@ enum Load {
             feature = "model-qwen35",
             feature = "text",
             feature = "cache",
-            any(target_os = "linux", target_os = "macos")
+            any(target_os = "linux", target_os = "macos", windows)
         )),
         allow(dead_code, reason = "no canonical resident route compiled")
     )]
@@ -188,7 +200,10 @@ pub fn prepare_in(
         pending_override,
         Acquisition {
             cancel,
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             acquire: None,
         },
         observe_route,
@@ -252,7 +267,7 @@ fn prepare_with_acquisition_in(
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     {
         prepare_routes(
@@ -269,7 +284,7 @@ fn prepare_with_acquisition_in(
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     )))]
     {
         let _ = (
@@ -292,7 +307,7 @@ fn prepare_with_acquisition_in(
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 fn limits(max_active: usize, max_queued: Option<usize>) -> SchedulerLimits {
     SchedulerLimits {
@@ -304,7 +319,10 @@ fn limits(max_active: usize, max_queued: Option<usize>) -> SchedulerLimits {
 
 /// Cold source route observation shared by the canonical planner and
 /// both control clients. Candidate is not authenticated or admitted.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CachedRoute {
     #[cfg(feature = "model-qwen35")]
@@ -318,7 +336,10 @@ pub enum CachedRoute {
         reason: &'static str,
     },
 }
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedRoute {
     use CachedRoute::*;
     let unsupported = |reason| Refused {
@@ -345,10 +366,10 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
             OriginalQwen { cuda, hip }
         } else if target == "qwen3.8-27b" {
             uncompiled(
-                "Original Qwen 27B requires the qualified ROCm route; CUDA support is not yet qualified",
+                "Original Qwen 27B requires the qualified Linux ROCm route; CUDA support is not yet qualified",
             )
         } else {
-            uncompiled("Original Qwen requires a compiled CUDA or ROCm backend")
+            uncompiled("Original Qwen requires a compiled Linux CUDA or ROCm source route")
         };
     }
     if let Some(reason) = layout.single_gguf_refusal() {
@@ -364,7 +385,7 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 fn prepare_routes(
     mut request: Request,
@@ -521,12 +542,7 @@ fn prepare_routes(
                     "original selected GPU route changed during startup",
                 ));
             }
-            let root = crate::cache::paths::resolve_root(
-                cache_root,
-                std::env::var_os("XDG_CACHE_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            )
-            .map_err(core)?;
+            let root = crate::cache::paths::process_root(cache_root).map_err(core)?;
             let metadata = crate::cache::CacheMetadata::open(&root).map_err(core)?;
             let cache = crate::cache::CacheOptions::new(
                 Some(root),
@@ -565,7 +581,7 @@ fn prepare_routes(
             return Err(ServiceError::new(
                 400,
                 "backend_not_compiled",
-                "Original-source Qwen models require CUDA or ROCm/HIP. Neither backend is compiled. Build the default CLI or enable cuda/hip; use a supported GGUF for CPU.",
+                "Original-source Qwen requires a compiled Linux CUDA or ROCm/HIP source route; use a supported GGUF for CPU.",
             ));
         }
     }
@@ -647,8 +663,8 @@ mod tests {
         resolve_serving(
             None,
             RunOverrides::default(),
-            vec![route(Some("model"), "/nonexistent/model.gguf").unwrap()],
-            std::path::Path::new("/"),
+            vec![route(Some("model"), "./nonexistent/model.gguf").unwrap()],
+            &std::env::temp_dir(),
         )
         .unwrap()
         .0
@@ -679,7 +695,10 @@ mod tests {
     fn invalid_route_set_never_invokes_acquisition() {
         let mut request = request();
         request.graph.models.push(request.graph.models[0].clone());
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         let acquire: Arc<AcquisitionHandler> = Arc::new(|_, _, _, _| {
             panic!("invalid declaration attempted acquisition");
         });
@@ -690,7 +709,10 @@ mod tests {
                 None,
                 Acquisition {
                     cancel: Arc::new(AtomicBool::new(false)),
-                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(all(
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos", windows)
+                    ))]
                     acquire: Some(acquire),
                 },
                 &|_| panic!("invalid declaration observed a device route"),
@@ -703,7 +725,7 @@ mod tests {
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        any(target_os = "linux", target_os = "macos")
+        any(target_os = "linux", target_os = "macos", windows)
     ))]
     #[test]
     fn local_source_cannot_be_reinterpreted_as_a_cached_snapshot() {
@@ -725,7 +747,10 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn source_layout_observation_does_not_admit_unapproved_original_weights() {
         assert!(matches!(

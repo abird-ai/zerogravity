@@ -3,7 +3,10 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
 
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn acquisition_is_explicit_optional_and_refuses_before_io() {
     let output = binary()
@@ -24,7 +27,10 @@ fn acquisition_is_explicit_optional_and_refuses_before_io() {
     assert!(!error.contains("do-not-log-secret"));
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod enabled {
     use super::*;
     use std::io::Cursor;
@@ -170,6 +176,62 @@ mod enabled {
         assert!(list.status.success());
         assert!(String::from_utf8_lossy(&list.stdout).contains(&digest));
     }
+    #[test]
+    fn model_commands_select_the_original_pinned_snapshot() {
+        let fixture = Fixture::new();
+        let digest = fixture.seed();
+        let locator = format!("gh:owner/repo@{COMMIT}");
+        let invoke = |args: &[&str]| {
+            fixture
+                .command()
+                .env("XDG_CONFIG_HOME", fixture.0.with_extension("config"))
+                .arg("model")
+                .args(args)
+                .arg("--cache")
+                .arg(&fixture.0)
+                .output()
+                .unwrap()
+        };
+        let json = |args: &[&str]| {
+            let result = invoke(args);
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+        };
+        let rows = json(&["list", "--format=json"]);
+        assert_eq!(rows[0]["snapshot"], digest);
+        assert_eq!(rows[0]["payload_verified"], false);
+        for (command, verified) in [("inspect", false), ("verify", true)] {
+            let report = json(&[command, &locator, "--snapshot", &digest, "--format=json"]);
+            assert_eq!(report["snapshot"], digest);
+            assert_eq!(report["payload_verified"], verified);
+            assert_eq!(report["execution_qualified"], false);
+        }
+        // A real digest does not authorize a different source.
+        assert!(
+            !invoke(&["verify", "gh:another/repo", "--snapshot", &digest])
+                .status
+                .success()
+        );
+        let offline = invoke(&[
+            "pull",
+            &locator,
+            "--file",
+            "tiny.gguf",
+            "--offline",
+            "--ref",
+            "original",
+        ]);
+        assert!(
+            offline.status.success(),
+            "{}",
+            String::from_utf8_lossy(&offline.stderr)
+        );
+    }
+
     #[test]
     fn unknown_cap_offline_and_invalid_limits_refuse_before_any_io_or_credentials() {
         let fixture = Fixture::new();
@@ -346,8 +408,12 @@ mod enabled {
         assert!(text.contains("without opt-in unknown totals refuse"));
         assert!(text.contains("--unknown-size-cap-bytes"));
         assert!(text.contains("no resume/checkpoint or body retry"));
-        assert!(text.contains("explicit cache remove; legacy roots are not migrated"));
-        assert!(text.contains("run-cache uses the existing supported CPU loader"));
+        if cfg!(windows) {
+            assert!(text.contains("reclamation and run-cache are unavailable"));
+        } else {
+            assert!(text.contains("explicit cache remove; legacy roots are not migrated"));
+            assert!(text.contains("run-cache uses the existing supported CPU loader"));
+        }
         assert!(!text.contains("No eviction, A3 loader"));
     }
     #[test]

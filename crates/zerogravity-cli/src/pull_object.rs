@@ -1,6 +1,7 @@
 //! Explicit content-bound HTTPS input; signed object URLs are never argv/output.
 use super::{Action, Options, admission, limits, signals};
 use std::collections::BTreeSet;
+#[cfg(unix)]
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -176,27 +177,35 @@ pub(super) fn read_secret_input(input: &str, limit: usize) -> Result<String> {
             .read_to_end(&mut bytes)
             .map_err(|_| Error::State("secret input could not be read".into()))?;
     } else {
-        let fd = rustix::fs::open(
-            input,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::NONBLOCK
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        )
-        .map_err(|_| Error::State("secret file could not be opened".into()))?;
-        let file = File::from(fd);
-        let metadata = file
-            .metadata()
-            .map_err(|_| Error::State("secret file could not be inspected".into()))?;
-        if !metadata.is_file() || metadata.len() > limit as u64 {
-            return Err(Error::Limit(
-                "secret input must be a bounded regular file".into(),
-            ));
+        #[cfg(windows)]
+        return Err(Error::Unsupported(
+            "Secret file paths are unavailable on Windows; pass '-' to read the secret from stdin."
+                .into(),
+        ));
+        #[cfg(unix)]
+        {
+            let fd = rustix::fs::open(
+                input,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::NOFOLLOW
+                    | rustix::fs::OFlags::NONBLOCK
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+            .map_err(|_| Error::State("secret file could not be opened".into()))?;
+            let file = File::from(fd);
+            let metadata = file
+                .metadata()
+                .map_err(|_| Error::State("secret file could not be inspected".into()))?;
+            if !metadata.is_file() || metadata.len() > limit as u64 {
+                return Err(Error::Limit(
+                    "secret input must be a bounded regular file".into(),
+                ));
+            }
+            file.take((limit + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|_| Error::State("secret input could not be read".into()))?;
         }
-        file.take((limit + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Error::State("secret input could not be read".into()))?;
     }
     if bytes.len() > limit {
         return Err(Error::Limit("secret input exceeds its bound".into()));
@@ -298,7 +307,7 @@ fn help() {
 
 The origin is a strict bare HTTPS origin (no path/query/userinfo); it is identity,
 not the object URL. Object URLs and token values are never command-line arguments.
---url-file is an explicitly selected regular file or stdin, bounded16KiB, with at
+--url-file selects stdin (-) or, on Linux/macOS, a regular file. Bounded16KiB, with at
 most one final LF/CRLF. No FIFO/leaf-symlink/device input. Explicit stdin can block.
 ROLE: weights/config/tokenizer/index/license/auxiliary. Exact bytes may be zero.
 The caller supplies an authorized raw SHA256; ETags/Git IDs/URLs do not supply it.
@@ -316,7 +325,7 @@ Signed URL path/query and credentials are not printed or stored in cache metadat
 Source identities derive from canonical origin and the exact content contract.
 Uses existing HTTPS/redirect/deadline/resume/cancel/progress and admitted publisher.
 No source authenticity beyond TLS/caller SHA, repository closure, license, model
-format or execution support is granted. SIGINT/SIGTERM cancellation is cooperative;
+format or execution support is granted. Foreground cancellation is cooperative;
 blocked HTTP reads can take their configured whole-request deadline."
     );
 }

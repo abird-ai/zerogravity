@@ -493,11 +493,7 @@ pub(super) fn run(
     let cached = match &selector {
         SourceSelector::Local(_) => None,
         _ => {
-            let root = crate::cache::paths::resolve_root(
-                None,
-                std::env::var_os("XDG_CACHE_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
-            )?;
+            let root = crate::cache::paths::process_root(None)?;
             let metadata = crate::cache::CacheMetadata::open(&root)?;
             let snapshot = metadata.select(&selector, m.snapshot.as_deref())?;
             Some((root, metadata.disk_limit_bytes()?, snapshot))

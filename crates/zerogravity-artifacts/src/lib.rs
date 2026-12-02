@@ -8,9 +8,15 @@ pub mod derived;
 pub mod json_allocation;
 pub mod sharded;
 pub mod source_weights;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub mod ssd_extent;
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub mod verified_shards;
 pub use source_weights::SourceWeights;
 

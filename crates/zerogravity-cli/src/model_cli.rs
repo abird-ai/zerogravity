@@ -2,6 +2,14 @@
 use crate::args::{Format, ModelRead};
 use zerogravity::{Client, Error, Result, run_policy::SourceSelector};
 
+#[cfg(windows)]
+pub(super) const NO_RECLAIM: &str =
+    "Snapshot reclamation (including dry-run) is unavailable on Windows.";
+#[cfg(windows)]
+pub(super) const NO_BY_NAME: &str = "Human by-name aliases and projection are unavailable on Windows; use a canonical reference or snapshot digest.";
+#[cfg(windows)]
+pub(super) const NO_IMPORT: &str = "Local HF cache import is unavailable on Windows; model pull is a separate explicit acquisition.";
+
 fn wait<T>(operation: zerogravity::service::Operation<T>) -> Result<T> {
     operation
         .wait()
@@ -160,7 +168,10 @@ fn discovery_with_client(
         if operation != "browse" || !query.is_empty() || page != 0 || cursor.is_some() {
             return Err(bad());
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             let repository = wait(native.repository(name.clone(), offline))?;
             if format == Format::Json {
@@ -177,12 +188,18 @@ fn discovery_with_client(
             }
             return Ok(());
         }
-        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        )))]
         return Err(Error::Unsupported(
             "remote repository discovery requires acquisition".into(),
         ));
     };
-    #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    )))]
     if source.kind != Kind::Local && !offline {
         return Err(Error::Unsupported(
             "remote discovery requires acquisition; use --offline for curated metadata".into(),
@@ -234,7 +251,10 @@ fn discovery_with_client(
     Ok(())
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(super) fn pull(args: &[String]) -> Result<()> {
     use zerogravity::cache::provenance::ProviderLocator;
     let first = args.first().ok_or_else(|| {
@@ -278,6 +298,11 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
     }
     let options = &args[1..];
     let default_model = options.is_empty() || options == ["--dry-run"];
+    #[cfg(windows)]
+    if default_model {
+        // Catalog/default selection can do IO before reaching the transfer monitor.
+        crate::pull::check_console()?;
+    }
     #[cfg(feature = "model-qwen35")]
     if default_model
         && provider == "huggingface"
@@ -290,6 +315,9 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
             .as_deref()
             .is_none_or(|revision| revision == recipe.revision())
     {
+        if crate::output::reporter().download_jsonl() {
+            return Err(Error::Unsupported("JSONL download events require an explicit file or quant selection, not a catalog recipe".into()));
+        }
         if !options.is_empty() {
             let zerogravity::acquisition::Selection::Files { paths, .. } =
                 recipe.request().selection
@@ -319,7 +347,7 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
                 zerogravity::cache::CommitOutcome::Durable(snapshot)
                     if snapshot.by_name_warning().is_some() =>
                 {
-                    " · by-name projection needs refresh"
+                    " · by-name projection unavailable"
                 }
                 _ => "",
             };
@@ -360,7 +388,10 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
     crate::pull::run(&canonical)
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn original_args(
     locator: &zerogravity::cache::provenance::ProviderLocator,
     repository: &zerogravity::discovery::Repository,
@@ -401,7 +432,10 @@ fn original_args(
     ])
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn immutable(revision: &str) -> bool {
     revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -409,7 +443,7 @@ fn immutable(revision: &str) -> bool {
 #[cfg(all(
     test,
     feature = "acquisition",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 mod pull_tests {
     use super::*;
@@ -453,7 +487,10 @@ mod pull_tests {
     }
 }
 
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 pub(super) fn pull(_: &[String]) -> Result<()> {
     Err(Error::Unsupported(
         "model pull requires the optional acquisition feature on a supported platform".into(),
@@ -527,15 +564,21 @@ pub(super) fn read(operation: ModelRead, args: &[String], format: Format, yes: b
     cached(operation, query, format)
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
-    use std::sync::atomic::AtomicBool;
-    use zerogravity::cache::ReclaimMode;
-    let root = zerogravity::cache::paths::resolve_root(
-        query.cache.as_deref(),
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )?;
+    #[cfg(windows)]
+    {
+        if operation == ModelRead::Remove {
+            return Err(Error::Unsupported(NO_RECLAIM.into()));
+        }
+        if matches!(query.selector, Some(SourceSelector::ByName(_))) {
+            return Err(Error::Unsupported(NO_BY_NAME.into()));
+        }
+    }
+    let root = zerogravity::cache::paths::process_root(query.cache.as_deref())?;
     crate::command_host::with_default_service(|client| {
         let control = client.runtime().control();
         if operation == ModelRead::List {
@@ -575,7 +618,6 @@ fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
         }
         let selector = query.selector.as_ref().expect("validated selector");
         let pin = query.snapshot.as_deref();
-        let cancel = AtomicBool::new(false);
         match operation {
             ModelRead::Inspect | ModelRead::Verify => {
                 let detail = if operation == ModelRead::Inspect {
@@ -598,7 +640,11 @@ fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
                     format,
                 )
             }
+            #[cfg(windows)]
+            ModelRead::Remove => unreachable!("refused before cache access"),
+            #[cfg(unix)]
             ModelRead::Remove => {
+                use zerogravity::cache::ReclaimMode;
                 let selected = wait(client.inspect_cached(
                     root.clone(),
                     selector.clone(),
@@ -612,7 +658,7 @@ fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
                     } else {
                         ReclaimMode::Apply
                     },
-                    &cancel,
+                    &std::sync::atomic::AtomicBool::new(false),
                 )?;
                 crate::cache_manage::describe_reclaim(outcome)
             }
@@ -621,7 +667,10 @@ fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
     })
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn describe(
     digest: &str,
     manifest: &zerogravity::cache::Manifest,
@@ -656,7 +705,10 @@ fn describe(
     Ok(())
 }
 
-#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 fn cached(_: ModelRead, _: Query, _: Format) -> Result<()> {
     Err(Error::Unsupported(
         "cached model commands require a supported platform and the cache feature".into(),

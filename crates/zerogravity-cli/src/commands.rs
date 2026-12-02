@@ -1,6 +1,9 @@
 //! Process command dispatch over the public SDK.
 use super::output::{Failure, fail, topic_usage, usage};
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 use super::pull;
 #[cfg(feature = "serve")]
 use super::serve;
@@ -16,7 +19,10 @@ fn finish(command: &'static str, result: Result<()>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             fail(Failure::core(command, &error));
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             if matches!(command, "pull" | "model pull" | "run")
                 && zerogravity::control::DownloadStatus::from_error(&error)
                     == zerogravity::control::DownloadStatus::Cancelled
@@ -154,11 +160,14 @@ pub(super) fn run(command: Command) -> ExitCode {
         }
         Command::Inspect(path) => finish("inspect", inspect(Path::new(&path))),
         Command::Pull(args) => {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             let result = pull::run(&args);
             #[cfg(not(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))]
             let result = {
                 let _ = args;

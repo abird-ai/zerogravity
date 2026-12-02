@@ -260,8 +260,10 @@ Windows ARM64 intentionally excludes HIP/ROCm; no vendor support is
 claimed there. Desktop release profiles now select standalone serving, reusing the same
 Service owner and joined retirement path. Cold memory observation and
 foreground cancellation have native Windows/macOS implementations. Both
-macOS release builds passed; Windows CPU-serving compilation passed on
-x86-64, with complete Windows builds and native execution still open.
+macOS and both Windows release builds passed. The ARM64 Windows executable
+imports the toolchain's `libunwind.dll`, which its asset does not include;
+standalone ARM64 Windows delivery is not yet qualified. Native Windows
+execution remains open on both architectures.
 The Mac release profiles now select acquisition. The shared cache,
 acquisition, facade and CLI compile on Intel and ARM64 macOS; the artifact
 unit-test harness links on both. Local APFS with enforced ownership and
@@ -276,8 +278,20 @@ all three headers/checksums verified and the actual musl cache smoke passed.
 macOS now selects the shared product profile. Native attachment uses the
 same Unix HTTP/SSE owner and fixed grants as Linux, with descriptor-relative
 socket operations, exact APFS name checks and peer UID authentication.
-Actual Mac filesystem/transport execution and Windows cache and authenticated
-attachment remain open; the release runner must validate the Mac binary.
+Native Mac filesystem/transport execution remains unqualified. The Windows
+cache SDK and CLI use the same canonical snapshot, pull and verified-source
+owners. Cache storage requires a local NTFS volume with an allocation unit
+of at most 4 KiB and an owner-private root. Let the store create the root;
+it does not repair inherited ACLs. `model list` and other cold reads never
+create it. `XDG_CACHE_HOME` takes precedence over the home fallback
+(`USERPROFILE` when `HOME` is absent on Windows).
+
+Windows release profiles still omit acquisition and authenticated native
+hosting. Source builds with `acquisition` expose explicit pulls, not
+Windows by-name exchange, local HF import or snapshot reclamation.
+The native Windows runner checks both the release binary and canonical
+publication, retained readers and SDK verification fixtures on NTFS.
+Cross-linking and Wine do not establish native filesystem qualification.
 
 On an ordinary compatible GNU Linux build host:
 

@@ -2,7 +2,10 @@ use std::process::Command;
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
-#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+#[cfg(not(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+)))]
 #[test]
 fn candidate_discovery_is_optional_and_refuses_before_io_or_secret_echo() {
     let out = binary()

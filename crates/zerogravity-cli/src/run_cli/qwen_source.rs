@@ -226,11 +226,7 @@ fn resolve(model: &zerogravity::pipeline::ModelInstance, alias: &str) -> Result<
                 .into(),
         ));
     }
-    let root = zerogravity::cache::paths::resolve_root(
-        None,
-        std::env::var_os("XDG_CACHE_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )?;
+    let root = zerogravity::cache::paths::process_root(None)?;
     let metadata = CacheMetadata::open(&root)?;
     let snapshot =
         zerogravity::models::select_cached(&metadata, &selector, model.snapshot.as_deref())?;

@@ -95,7 +95,10 @@ impl From<ControlEvent> for ObservationEvent {
             E::OperationFinished { id, kind, success } => {
                 ObservationKind::OperationFinished { id, kind, success }
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             E::DownloadChanged { id, status } => ObservationKind::DownloadChanged { id, status },
             E::ModelLoadFinished { success } => ObservationKind::ModelLoadFinished { success },
             E::ModelUnloadFinished {

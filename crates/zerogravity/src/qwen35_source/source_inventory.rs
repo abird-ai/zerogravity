@@ -108,7 +108,10 @@ pub(crate) fn for_target_snapshots(target: &str) -> impl Iterator<Item = &'stati
 pub(crate) fn for_snapshot(snapshot: &str) -> Option<&'static Spec> {
     SPECS.iter().find(|spec| spec.snapshot_sha == snapshot)
 }
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(crate) fn for_locator(repository: &str, revision: &str) -> Option<&'static Spec> {
     SPECS
         .iter()

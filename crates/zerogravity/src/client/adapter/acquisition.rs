@@ -1,19 +1,28 @@
 //! Explicit acquisition over native source, transfer and retained-operation owners.
 use super::*;
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 use crate::{
     acquisition::{self, PullLimits, http::HttpTransport},
     cache::CacheOptions,
     loading::pull::{AcquiredSource, PullPreview, PullRequest},
 };
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 use std::{sync::Arc, time::Duration};
 
 /// Bounds native provider inventory and selected closure, as well as wire paths.
 pub const MAX_ACQUISITION_FILES: usize = 64;
 
 /// Fixed trusted host policy; never deserialized from an adapter request.
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 #[derive(Clone)]
 pub struct AcquisitionContext {
     pub cache: CacheOptions,
@@ -22,7 +31,10 @@ pub struct AcquisitionContext {
     pub timeout: Option<Duration>,
     pub transport: Option<Arc<dyn HttpTransport>>,
 }
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl AcquisitionContext {
     pub fn new(cache: CacheOptions) -> Self {
         let limits = PullLimits {
@@ -45,7 +57,10 @@ pub enum AcquisitionProvider {
     HuggingFace,
     Github,
 }
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl From<AcquisitionProvider> for acquisition::Provider {
     fn from(provider: AcquisitionProvider) -> Self {
         match provider {
@@ -107,7 +122,10 @@ pub struct AcquisitionView {
     pub total_bytes: u64,
     pub files: usize,
 }
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 impl AdapterClient {
     /// Fix native cache, limits and transport policy in the trusted embedding host.
     pub fn with_acquisition(mut self, context: AcquisitionContext) -> Self {
@@ -404,7 +422,7 @@ mod tests {
             assert!(error.operation.is_none());
             #[cfg(not(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             )))]
             assert_eq!(error.code.as_ref(), "acquisition_not_compiled");
         }
@@ -434,10 +452,13 @@ mod tests {
                 .any(|kind| kind == "load_acquired"),
             cfg!(all(
                 feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+                any(target_os = "linux", target_os = "macos", windows)
             ))
         );
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             let configured = adapter
                 .clone()

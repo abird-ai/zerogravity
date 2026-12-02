@@ -279,8 +279,18 @@ fn reopen(file: &File, access: u32) -> io::Result<File> {
 /// readers; File::try_clone would share the Windows file pointer.
 pub fn reopen_reader(file: &File) -> io::Result<File> {
     let reader = reopen(file, FILE_GENERIC_READ)?;
-    if metadata(&reader)?.identity != metadata(file)?.identity {
-        return Err(invalid("Windows reopened file identity changed"));
+    // Some filesystem implementations can resolve a replaced name on reopen.
+    // Compare full IDs; standalone readers do not require NTFS cache admission.
+    let original: FILE_ID_INFO = query(file, FileIdInfo)?;
+    let current: FILE_ID_INFO = query(&reader, FileIdInfo)?;
+    if original.VolumeSerialNumber == 0
+        || original.FileId.Identifier == [0; 16]
+        || original.VolumeSerialNumber != current.VolumeSerialNumber
+        || original.FileId.Identifier != current.FileId.Identifier
+    {
+        return Err(invalid(
+            "Windows reopened file identity changed or unavailable",
+        ));
     }
     Ok(reader)
 }

@@ -115,6 +115,18 @@ pub fn validate_digest(digest: &str) -> Result<()> {
     Ok(())
 }
 
+/// The process cache root, shared by publication and read-only discovery.
+pub fn process_root(explicit: Option<&Path>) -> Result<PathBuf> {
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE"));
+    resolve_root(
+        explicit,
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        home.as_deref(),
+    )
+}
+
 /// Pure XDG resolution; callers supply environment values without changing the
 /// process environment. Relative/empty XDG is ignored; explicit roots must be absolute.
 pub fn resolve_root(

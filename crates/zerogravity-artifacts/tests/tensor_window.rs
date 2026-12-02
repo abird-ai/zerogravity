@@ -1,5 +1,5 @@
 //! Synthetic file/byte ownership tests, not trained streaming or GPU evidence.
-#![cfg(all(feature = "cache", target_os = "linux"))]
+#![cfg(all(feature = "cache", any(target_os = "linux", windows)))]
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -175,6 +175,7 @@ fn observation_charge_does_not_satisfy_backing_retention_itself() {
     assert_eq!(reserved(&host), 0);
 }
 
+#[cfg(unix)] // Windows reauthenticates ranges rather than trusting write times.
 #[test]
 fn shared_small_window_reuse_spends_only_prepaid_capacity_and_keeps_source_alive() {
     use zerogravity_core::resource_arbiter::AllocationRequest;
@@ -568,11 +569,11 @@ fn mutation_or_short_read_never_exposes_new_bytes_and_keeps_prior_window_immutab
 fn opened_descriptor_survives_path_replacement_and_public_info_cannot_forge_geometry() {
     let fixture = Fixture::new();
     let host = admission(64 * 1024 * 1024, "host");
-    let mut first = Artifact::from_file(
-        File::open(fixture.path.join(A)).unwrap(),
-        std::path::Path::new(A),
-    )
-    .unwrap();
+    use std::io::{Seek, SeekFrom};
+    let mut cursor = File::open(fixture.path.join(A)).unwrap();
+    cursor.seek(SeekFrom::Start(11)).unwrap();
+    let mut first =
+        Artifact::from_file(cursor.try_clone().unwrap(), std::path::Path::new(A)).unwrap();
     first.info.tensors[0].shape = vec![900, 900];
     first.info.tensors[0].byte_len = 1;
     first.info.tensors[0].byte_offset = 0;
@@ -610,6 +611,7 @@ fn opened_descriptor_survives_path_replacement_and_public_info_cannot_forge_geom
             .flat_map(|n| (n as f32).to_le_bytes())
             .collect::<Vec<_>>()
     );
+    assert_eq!(cursor.stream_position().unwrap(), 11);
     drop((source, matrix, window));
     assert_eq!(reserved(&host), 0);
 }
