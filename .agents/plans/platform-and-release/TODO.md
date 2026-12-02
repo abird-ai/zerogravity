@@ -71,8 +71,14 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   The common startup validator checks executable headers as well as runner
   architecture. CI builds each cross target on its own runner, reusing
   existing dist outputs and metadata shared with release-all to bound
-  hosted-runner disk/memory. Final combined release realization and native
-  target startup remain open; direct Metal, non-Linux source-exact GPU routes and
+  hosted-runner disk/memory. The final six-target Nix aggregate and both
+  optimized GNU artifacts realized with the same Rust source; all eight
+  executable headers, checksums and version/platform metadata passed.
+  Refreshed x86-64 GNU startup/installer, both musl startup checks
+  (ARM64 via QEMU), and Windows x86-64 Wine startup passed. Publication
+  assembly exercised locally with a stub publisher, including missing-asset
+  and wrong-tag refusals. Native GitHub runner validation remains open;
+  direct Metal, non-Linux source-exact GPU routes and
   physical execution qualification are separate work. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution
   or require new approval for cache misses. Keep locked/offline

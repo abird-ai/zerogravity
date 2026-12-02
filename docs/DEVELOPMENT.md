@@ -281,6 +281,11 @@ All eight binaries and their SHA-256 sidecars are required before publishing
 a matching version tag. Existing releases are not overwritten. Ordinary
 CI runs upload the individual portable/desktop and GNU artifacts without
 publishing.
+The complete eight-binary set has been assembled locally from the same
+Rust source, with verified headers, SHA-256 sidecars and shared metadata.
+Both GNU builds meet the Debian 12 ABI baseline; the x86-64 installer
+fixture passed on the refreshed GNU artifact. Native GitHub runner execution
+remains unverified until the workflow runs.
 These checks do not establish physical GPU qualification, Authenticode
 signing or macOS notarization.
 
