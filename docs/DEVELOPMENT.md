@@ -63,6 +63,22 @@ user/network isolation:
 CARGO_BUILD_JOBS=2 RAYON_NUM_THREADS=4 python3 scripts/native-gpu.py --require-private-network -- bash scripts/check.sh
 ```
 
+The same gate can be run in bounded, explicit phases when the execution
+environment imposes a job deadline:
+
+```sh
+bash scripts/check.sh --list-phases
+CARGO_BUILD_JOBS=8 RAYON_NUM_THREADS=4 python3 scripts/native-gpu.py \
+  --require-private-network -- bash scripts/check.sh --phase cache
+```
+
+Repeat `--phase NAME` to select multiple phases; they execute in the normal
+gate order, once each. Each phase reports its own successful completion.
+An explicit selection is a partial gate, never a full-pass declaration.
+Run every applicable phase on the same source state to assemble full
+evidence. The default invocation preserves all checks and their order.
+The loopback ownership check also runs before resumed network tests.
+
 [check.sh](../scripts/check.sh) selects CPU owners, optional cache/acquisition
 tests and Web-only isolation explicitly, alongside the separate full-native
 production check and strict lint. A workspace-wide `--all-features` check also
@@ -170,6 +186,21 @@ The same verified ELF passed the corresponding `run-cuda` smoke on L5
 context 512); NVML-reported usage returned to the exact 2131 MiB baseline.
 These are bounded physical CUDA/ROCm results, not comprehensive numerical,
 release-runner or full workspace-gate qualification.
+
+Workspace recovery: the isolated assembled gate on `0fe7aa5e` passed
+source/architecture, all GPU feature-boundary checks and the CPU workspace
+batch. It completed 145 Rust suites (1632 passed, 0 failed, 70 ignored)
+before Web-only strict Clippy refused the unused inference endpoint helper.
+The corrected feature guard passed strict Clippy in Web-only, Web/native,
+TUI-only and serving-only configurations. The new `source` and `sdk`
+phases also completed; dispatch tests preserve the original Linux/macOS
+command order and partial/failure semantics. Remaining gate phases:
+`cache`, `references`, `cpu-product`, `serving`, `native-protocol`,
+`native-ui`, `acquisition`, `portable-release`, and `tooling`.
+Revalidate affected scopes after source changes. Debian GNU release builds
+remain open; the local container image acquisition lacked a configured
+trust policy, so no trust setting was weakened.
+
 The newer host SDK closure is a separate installation and may require
 a newer glibc than the running process provides.
 

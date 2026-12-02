@@ -12,7 +12,11 @@ pub(crate) use presentation::{document_color, launch_interaction};
 pub(crate) use presentation::{install_document, reporter};
 
 /// Wildcard addresses are bindings, not usable client destinations.
-#[cfg(any(feature = "serve", feature = "tui", feature = "web"))]
+#[cfg(any(
+    feature = "serve",
+    feature = "tui",
+    all(feature = "web", feature = "native", target_os = "linux")
+))]
 pub(crate) fn inference_endpoint(address: std::net::SocketAddr) -> String {
     if address.ip().is_unspecified() {
         format!(
