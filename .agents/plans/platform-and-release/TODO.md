@@ -64,7 +64,12 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   imports. Windows needed a Linux-only captured-route guard; ARM64 GNU
   compilation exposed and resolved C-char signedness assumptions in CUDA/HIP.
   Full-feature GNU compilation checks passed on x86-64 and ARM64.
-  Final combined release realization, Debian ARM64 ABI/build and native target
+  Optimized ARM64 GNU cross-link against the Bookworm sysroot passed
+  the glibc baseline (observed GLIBC_2.34), standard interpreter, dynamic
+  imports and SDK-free startup in the isolated Debian root under QEMU.
+  ARM64 musl and Windows x86-64 (Wine) emulated startup also passed.
+  The common startup validator checks executable headers as well as runner
+  architecture. Final combined release realization and native target
   startup remain open; direct Metal, non-Linux source-exact GPU routes and
   physical execution qualification are separate work. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution

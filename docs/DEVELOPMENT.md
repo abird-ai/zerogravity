@@ -184,8 +184,9 @@ The assembled workspace gate passed across the original run and resumed
 phases, including reruns of the corrected feature configurations.
 Keep the default full gate; use named phases only for bounded execution
 or targeted recovery. The x86-64 GNU release build and startup/installer
-checks also passed in an isolated Debian 12 build root. ARM64 GNU and
-the wider cross-platform distribution matrix remain unqualified.
+checks also passed in an isolated Debian 12 build root. The optimized ARM64
+GNU cross build against a Debian 12 sysroot passed ELF ABI and SDK-free
+startup under QEMU. Native ARM64 and desktop runner validation remain open.
 
 A plain full-feature Cargo build, without the packaged runtime manifest
 or SDK environment overrides, also resolved the active Nix profile's CUDA
@@ -216,6 +217,17 @@ dependency. Vendor GPU libraries and their transitive dependencies remain
 external. Cold diagnostics and the POSIX installer fixture passed without
 GPU runtimes. This establishes GNU packaging and startup, not physical
 GPU execution for this distribution artifact.
+
+The full-feature ARM64 release also cross-linked with Rust 1.95.0 and
+the digest-pinned ARM64 Bookworm image's GCC 12/glibc 2.36 sysroot, using
+Clang/LLD and the normal optimized Cargo profile. The ELF requires
+GLIBC_2.34, uses the standard ARM64 interpreter, and has no RPATH/RUNPATH
+or mandatory GPU library imports. Cold version/help/diagnostics passed
+under QEMU in the isolated Bookworm root. The cross-built artifact and
+checksum were materialized locally; this is not a native ARM64 runner
+result. The earlier Windows x86-64 GPU-enabled artifact also passed cold
+diagnostics under Wine; ARM64 static musl passed under QEMU. All four
+GPU-enabled desktop cross builds had verified formats and checksums.
 
 | Asset | ABI / compiled scope |
 | --- | --- |
@@ -260,7 +272,7 @@ runs on pull requests, main pushes, manual dispatch and version tags.
 It builds both GNU Linux assets and all six portable cross assets using the
 existing Nix targets. The portable binaries are then run on matching
 x86-64/ARM64 Linux, Windows and macOS runners, checking their checksums,
-workspace version, compiled backends and cold startup. Linux GNU builds
+workspace version, actual executable headers, compiled backends and cold startup. Linux GNU builds
 run the ABI, startup and installer checks in Debian 12; macOS runs the
 POSIX installer fixture and Windows validates the PowerShell installer.
 All eight binaries and their SHA-256 sidecars are required before publishing

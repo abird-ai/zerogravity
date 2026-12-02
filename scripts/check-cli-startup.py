@@ -27,6 +27,35 @@ GPU_COMPONENTS = {
 }
 
 
+def executable_target(binary):
+    """Read the native header, not the architecture of the test runner."""
+    with binary.open("rb") as file:
+        header = file.read(64)
+        if len(header) == 64:
+            if header[:6] == b"\x7fELF\x02\x01":
+                arch = {62: "x86_64", 183: "aarch64"}.get(
+                    int.from_bytes(header[18:20], "little")
+                )
+                if arch:
+                    return "Linux", arch
+            elif header[:2] == b"MZ":
+                file.seek(int.from_bytes(header[60:64], "little"))
+                pe = file.read(6)
+                if len(pe) == 6 and pe[:4] == b"PE\0\0":
+                    arch = {0x8664: "x86_64", 0xAA64: "aarch64"}.get(
+                        int.from_bytes(pe[4:6], "little")
+                    )
+                    if arch:
+                        return "Windows", arch
+            elif header[:4] == b"\xcf\xfa\xed\xfe":
+                arch = {0x01000007: "x86_64", 0x0100000C: "aarch64"}.get(
+                    int.from_bytes(header[4:8], "little")
+                )
+                if arch:
+                    return "Darwin", arch
+    raise ValueError(f"Unsupported executable header: {binary}")
+
+
 def validate_report(report, gpu_backends):
     assert report["schema"] == "zerogravity.doctor.v1"
     assert report["status"] == "ok", report["status"]
@@ -76,6 +105,9 @@ def main():
     machine = platform.machine().lower()
     native_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
     assert native_arch == args.arch, (native_arch, args.arch)
+    expected_target = (platform.system(), args.arch)
+    actual_target = executable_target(binary)
+    assert actual_target == expected_target, (binary.name, actual_target, expected_target)
     if args.verify_checksum:
         with binary.open("rb") as file:
             digest = hashlib.file_digest(file, "sha256").hexdigest()
