@@ -173,36 +173,27 @@ Repeat with `--numerical native` and `--max-tokens 4` for the qualified
 native numerical route. Check process success and GPU resource retirement.
 Do not implicitly acquire missing model files.
 
-Recovery checkpoint (2026-12-02): the package built from `d77d45d5`
-(CUDA 12.9 / ROCm 7.2.3) passed the wrapper and direct-ELF runtime checks
-on L5; `e2ee3a3f` adds the passing native-runtime and source-integrity
-flake gates. The exact package ELF was transferred to X2 and verified by
-SHA-256. With no SDK environment overrides, both ordinary source-numerical
-(2 generated tokens) and native-numerical (4 generated tokens) Qwen3.5-0.8B
-runs succeeded on PCI `0000:c6:00.0`, context 512, 9 prompt tokens.
-Observed VRAM returned to within 172 KiB of the pre-run baseline.
-The same verified ELF passed the corresponding `run-cuda` smoke on L5
-(RTX 3060, PCI `0000:01:00.0`, 9 prompt tokens, 2 generated tokens,
-context 512); NVML-reported usage returned to the exact 2131 MiB baseline.
-These are bounded physical CUDA/ROCm results, not comprehensive numerical,
-release-runner or full workspace-gate qualification.
+Validation on the native Nix closure (CUDA 12.9 / ROCm 7.2.3):
+wrapper and direct ELF library loading, physical Qwen3.5-0.8B CUDA
+inference on L5, and both source and native numerical ROCm inference on X2
+passed without SDK environment overrides. GPU usage returned to baseline
+(within the observed allocator variance). These are bounded smoke tests,
+not comprehensive numerical or throughput qualification.
 
-Workspace recovery: the isolated assembled gate on `0fe7aa5e` passed
-source/architecture, all GPU feature-boundary checks and the CPU workspace
-batch. It completed 145 Rust suites (1632 passed, 0 failed, 70 ignored)
-before Web-only strict Clippy refused the unused inference endpoint helper.
-The corrected feature guard passed strict Clippy in Web-only, Web/native,
-TUI-only and serving-only configurations. The new `source` and `sdk`
-phases also completed; dispatch tests preserve the original Linux/macOS
-command order and partial/failure semantics. Remaining gate phases:
-`cache`, `references`, `cpu-product`, `serving`, `native-protocol`,
-`native-ui`, `acquisition`, `portable-release`, and `tooling`.
-Revalidate affected scopes after source changes. Debian GNU release builds
-remain open; the local container image acquisition lacked a configured
-trust policy, so no trust setting was weakened.
+The assembled workspace gate passed across the original run and resumed
+phases, including reruns of the corrected feature configurations.
+Keep the default full gate; use named phases only for bounded execution
+or targeted recovery. GNU distribution builds still require their Debian
+release-runner qualification. Local container provisioning remains blocked
+by the missing configured image trust policy.
 
-The newer host SDK closure is a separate installation and may require
-a newer glibc than the running process provides.
+A plain full-feature Cargo build, without the packaged runtime manifest
+or SDK environment overrides, also resolved the active Nix profile's CUDA
+13.5 and ROCm 7.2.4 split outputs. CUDA inference passed and Vulkan's
+loader opened successfully. The system ROCm installation was discovered
+but its LLVM dependency requires GLIBC_2.44, unavailable in the running
+glibc 2.42 process. Use a compatible native closure in that case; do not
+mix glibc versions or treat discovery as execution qualification.
 
 ## Linux GNU releases and optional CPU cross-releases
 
