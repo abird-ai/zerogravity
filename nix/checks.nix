@@ -10,7 +10,7 @@
     pkgs.runCommand "zerogravity-shellcheck" {
       nativeBuildInputs = [pkgs.shellcheck];
     } ''
-      shellcheck ${sourceRoot}/install.sh ${sourceRoot}/scripts/build-release-artifacts.sh ${sourceRoot}/scripts/check.sh ${sourceRoot}/scripts/test-install.sh
+      shellcheck ${sourceRoot}/install.sh ${sourceRoot}/scripts/build-release-artifacts.sh ${sourceRoot}/scripts/build-linux-release.sh ${sourceRoot}/scripts/check.sh ${sourceRoot}/scripts/test-install.sh
       touch "$out"
     '';
 

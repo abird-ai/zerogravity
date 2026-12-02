@@ -29,6 +29,11 @@ case "$(uname -s)" in
       aarch64|arm64) ASSET='zerogravity-linux-aarch64' ;;
       *) die "unsupported Linux architecture: $(uname -m)" ;;
     esac
+    case "${ZEROGRAVITY_LINUX_ABI:-gnu}" in
+      gnu) ;;
+      musl) ASSET="$ASSET-musl" ;;
+      *) die 'ZEROGRAVITY_LINUX_ABI must be gnu or musl' ;;
+    esac
     ;;
   Darwin)
     case "$(uname -m)" in
@@ -76,7 +81,14 @@ actual="$(hash_file "$workdir/$ASSET" | tr 'A-F' 'a-f')"
 [ "$actual" = "$expected" ] || die 'SHA-256 mismatch, refusing to install'
 
 chmod 0755 "$workdir/$ASSET"
-reported="$("$workdir/$ASSET" --version)" || die 'downloaded asset fails --version'
+if ! reported="$("$workdir/$ASSET" --version)"; then
+  case "$ASSET" in
+    zerogravity-linux-x86_64|zerogravity-linux-aarch64)
+      die 'GNU binary cannot start; use the native Nix package on NixOS, or explicitly select ZEROGRAVITY_LINUX_ABI=musl for the portable CPU-only build'
+      ;;
+    *) die 'downloaded asset fails --version' ;;
+  esac
+fi
 case "$reported" in
   'zerogravity v'*) reported_version="${reported#zerogravity v}" ;;
   *) die 'downloaded asset reports an unexpected version string' ;;

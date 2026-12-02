@@ -164,9 +164,12 @@ flake gates. The exact package ELF was transferred to X2 and verified by
 SHA-256. With no SDK environment overrides, both ordinary source-numerical
 (2 generated tokens) and native-numerical (4 generated tokens) Qwen3.5-0.8B
 runs succeeded on PCI `0000:c6:00.0`, context 512, 9 prompt tokens.
-Observed VRAM returned to within 172 KiB of the pre-run baseline. This is
-bounded physical ROCm evidence, not a comprehensive numerical,
-CUDA execution, release-runner or full workspace-gate qualification.
+Observed VRAM returned to within 172 KiB of the pre-run baseline.
+The same verified ELF passed the corresponding `run-cuda` smoke on L5
+(RTX 3060, PCI `0000:01:00.0`, 9 prompt tokens, 2 generated tokens,
+context 512); NVML-reported usage returned to the exact 2131 MiB baseline.
+These are bounded physical CUDA/ROCm results, not comprehensive numerical,
+release-runner or full workspace-gate qualification.
 The newer host SDK closure is a separate installation and may require
 a newer glibc than the running process provides.
 
@@ -176,7 +179,10 @@ The primary Linux assets retain the installer-compatible names, but use the
 native GNU ABI. CI builds them in Debian 12 (glibc 2.36), without vendor SDKs
 or a GPU. The build helper checks the ELF interpreter, required glibc symbol
 versions, absence of build-local RPATH/RUNPATH and absence of GPU DT_NEEDED
-entries before accepting the artifact.
+entries before accepting the artifact. The cold startup check additionally
+verifies the workspace version, CPU inventory, expected compiled backends
+and actionable runtime failures with a clean SDK environment. It runs
+before the release asset and checksum are materialized.
 
 | Asset | ABI / compiled scope |
 | --- | --- |
@@ -228,6 +234,13 @@ ZEROGRAVITY_REPO=OWNER/zerogravity ZEROGRAVITY_VERSION=0.1.0 \
 ```powershell
 .\install.ps1 -Repository "OWNER/zerogravity" -Version "0.1.0"
 ```
+
+Linux defaults to the GNU release. To explicitly install the portable
+CPU-only musl artifact instead, use `ZEROGRAVITY_LINUX_ABI=musl` with
+the POSIX installer. An unavailable or unstartable GNU artifact is an
+error; the installer never silently substitutes a CPU-only binary.
+For GPU execution on NixOS prefer the native Nix package and its
+compatible runtime closure.
 
 The base URL override is `ZEROGRAVITY_RELEASE_BASE_URL` or PowerShell
 `-ReleaseBaseUrl`. A checksum fetched from the same release host detects

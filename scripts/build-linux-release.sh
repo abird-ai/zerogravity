@@ -45,6 +45,11 @@ if readelf -d "$binary" | grep -Ei 'NEEDED.*(libcuda|libnvrtc|libcublas|libamdhi
   echo "A GPU dependency was linked instead of dynamically loaded" >&2
   exit 1
 fi
+# An SDK-free runner must be able to observe the CPU and inspect every
+# compiled GPU backend even when the vendor runtime is not installed.
+# Validate before materializing the distribution asset.
+python3 -B scripts/check-cli-startup.py "$binary" \
+  --arch "$arch" --workspace "$repo/Cargo.toml"
 mkdir -p "$output"
 asset="zerogravity-linux-$arch"
 install -m 0755 "$binary" "$output/$asset"
@@ -52,6 +57,4 @@ install -m 0755 "$binary" "$output/$asset"
   cd "$output"
   sha256sum "$asset" > "$asset.sha256"
 )
-"$output/$asset" --version
-"$output/$asset" --help >/dev/null
 printf '%s\n' "$asset: glibc >= $required; $target"
