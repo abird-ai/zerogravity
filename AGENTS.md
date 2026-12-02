@@ -144,6 +144,9 @@ remain part of the implementation wherever needed.
 
 ## Execution cadence
 
+- User turn budget: about 30 minutes. Finish at the next coherent signed
+  checkpoint, with no unsupervised active work, then pause for continuation.
+  Do not split helpers or checks into artificial acceptance milestones.
 - Work in substantial end-to-end units with a concrete user-visible outcome.
   Bindings, readers, helpers and individual layers are usually internal steps,
   not separate acceptance phases or coordination cycles. Isolate a component

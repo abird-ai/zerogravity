@@ -9,6 +9,38 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
+User-priority release parity (2 Dec): use one product feature profile,
+independent of model and backend selection. Deliver in coherent batches:
+- [x] Enable full existing CPU product on both static musl architectures
+  (shared CLI `product` feature, independent model/backend selection).
+  Actual optimized x86-64/ARM64 binaries built; static linkage and checksums
+  verified. Cold startup, cache listing, acquisition preview, daemon
+  lifecycle and MCP stdio passed on both (ARM64 QEMU); x86-64 authorized
+  local GGUF generation and HTTP inference with joined retirement passed.
+  Original Qwen Safetensors CPU route remains unsupported. No model fetch.
+  Gemma 4 remains last.
+- [ ] Port desktop filesystem/cache publication, cold host admission,
+  process signals and authenticated native transport through small shared
+  platform primitives. Reuse acquisition, serving and MCP owners rather
+  than creating desktop-specific execution stacks. Preserve handle-relative
+  traversal, no-replace/exchange publication, private peer authorization and
+  joined shutdown. Enable the common product profile when these routes work.
+- [ ] Separate optional CUDA attention provider compilation, runtime
+  availability and selection. Default CUDA distributions should support
+  FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;
+  load compatible precompiled providers at cold preparation, price only
+  selected scratch, retain the built-in provider, and refuse unsupported
+  device/shape/ABI contracts before submission. Keep physical and numerical
+  acceptance separate from compiled availability.
+- [ ] Add dynamic musl Vulkan distributions for compatible native musl
+  runtimes; keep static musl CPU-only. Reuse authenticated native service
+  attachment to a compatible GNU GPU process for CUDA/HIP on musl hosts,
+  without per-operator IPC or mixed libc in one process.
+- [ ] Keep Windows ARM64 CPU/CUDA/Vulkan only (explicit user instruction:
+  no HIP/ROCm). Windows x86-64 retains HIP. Metal remains a later separate
+  backend. Include Gemma 4 consistently and complete its production routes
+  last, after the preceding portability/provider work.
+
 - [ ] Owner23Oct: bring Vulkan execution to CUDA feature/correctness parity;
   use ROCm/HIP for AMD including pvl-x2 gfx1151. Vulkan source catalogue
   landed in `19ff059`; the real offline build PASSED on x2 25Oct (v-build,

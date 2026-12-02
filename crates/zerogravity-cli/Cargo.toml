@@ -47,8 +47,10 @@ qwen35-cuda-serving = ["serve", "qwen35-cuda", "zerogravity/qwen35-cuda-serving"
 hip = ["zerogravity/hip"]
 all-models = ["model-qwen35", "model-gemma4"]
 all-backends = ["cpu", "vulkan", "cuda", "hip"]
+# Product facilities are independent of selected models and execution backends.
+product = ["acquisition", "serve", "native", "mcp", "tui", "web"]
 # Normal production superset. Diagnostics/qualification remain explicit.
-all = ["all-models", "all-backends", "acquisition", "serve", "tui", "web", "mcp"]
+all = ["all-models", "all-backends", "product"]
 diagnostic-gdn-trace = ["zerogravity/diagnostic-gdn-trace"]
 diagnostic-cpu-checkpoint = ["zerogravity/diagnostic-cpu-checkpoint"]
 

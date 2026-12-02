@@ -30,6 +30,7 @@
     };
     target = "x86_64-unknown-linux-musl";
     rustFlags = "-C target-feature=+crt-static";
+    extraFeatures = ["product"];
   };
 
   linuxAarch64 = mkCross {
@@ -40,6 +41,7 @@
     };
     target = "aarch64-unknown-linux-musl";
     rustFlags = "-C target-feature=+crt-static";
+    extraFeatures = ["product"];
   };
 
   windowsX86_64 = mkCross {
@@ -49,7 +51,7 @@
       libc = "msvcrt";
     };
     target = "x86_64-pc-windows-gnu";
-    gpuFeatures = ["cuda" "hip" "vulkan"];
+    extraFeatures = ["cuda" "hip" "vulkan"];
   };
 
   # LLVM/MinGW UCRT supports the Rust Windows ARM64 gnullvm target.
@@ -63,7 +65,7 @@
   windowsAarch64 = mkTarget {
     inherit pkgs;
     target = "aarch64-pc-windows-gnullvm";
-    gpuFeatures = ["cuda" "vulkan"];
+    extraFeatures = ["cuda" "vulkan"];
     nativeBuildInputs = [
       llvmMingw
       (pkgs.writeShellScriptBin "windres" ''
@@ -103,7 +105,7 @@
   in
     mkTarget {
       inherit pkgs target;
-      gpuFeatures = ["vulkan"];
+      extraFeatures = ["vulkan"];
       nativeBuildInputs = [
         pkgs.llvmPackages.clang-unwrapped
         pkgs.llvmPackages.lld
@@ -155,8 +157,8 @@
         mkdir -p "$out"
         printf '%s\n' '${version}' > "$out/VERSION"
         cat > "$out/PLATFORMS.txt" <<'EOF'
-    zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU only)
-    zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU only)
+    zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU/Qwen3.5 and product facilities; no GPU backends)
+    zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU/Qwen3.5 and product facilities; no GPU backends)
     zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
     zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
     zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan compiled)

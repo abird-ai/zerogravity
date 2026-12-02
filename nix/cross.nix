@@ -11,7 +11,7 @@
     rustFlags ? null,
     nativeBuildInputs ? [],
     extraArgs ? {},
-    gpuFeatures ? [],
+    extraFeatures ? [],
   }: let
     craneLib = mkCraneLib pkgs target;
     src = import ./source.nix {
@@ -25,7 +25,7 @@
         pname = "zerogravity";
         strictDeps = true;
         doCheck = false;
-        cargoExtraArgs = workspace.cliArgs + nixpkgs.lib.optionalString (gpuFeatures != []) " --features ${nixpkgs.lib.concatStringsSep "," gpuFeatures}";
+        cargoExtraArgs = workspace.cliArgs + nixpkgs.lib.optionalString (extraFeatures != []) " --features ${nixpkgs.lib.concatStringsSep "," extraFeatures}";
         CARGO_NET_OFFLINE = "true";
         CARGO_BUILD_TARGET = target;
       }
@@ -55,7 +55,7 @@
     crossSystem,
     target,
     rustFlags ? null,
-    gpuFeatures ? [],
+    extraFeatures ? [],
   }: let
     pkgs = import nixpkgs {
       inherit localSystem crossSystem;
@@ -63,7 +63,7 @@
     };
   in
     mkTarget {
-      inherit pkgs target rustFlags gpuFeatures;
+      inherit pkgs target rustFlags extraFeatures;
       # Some Windows dependencies invoke windres without the cross prefix.
       nativeBuildInputs = nixpkgs.lib.optional pkgs.stdenv.hostPlatform.isWindows (
         pkgs.buildPackages.writeShellScriptBin "windres" ''

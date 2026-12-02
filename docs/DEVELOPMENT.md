@@ -233,8 +233,8 @@ GPU-enabled desktop cross builds had verified formats and checksums.
 | --- | --- |
 | `zerogravity-linux-x86_64` | x86_64 GNU, full production features |
 | `zerogravity-linux-aarch64` | ARM64 GNU, full production features (CPU, CUDA, HIP, Vulkan) |
-| `zerogravity-linux-x86_64-musl` | x86_64 static musl, CPU text only |
-| `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU text only |
+| `zerogravity-linux-x86_64-musl` | x86_64 static musl, CPU/Qwen3.5 and product facilities |
+| `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU/Qwen3.5 and product facilities |
 | `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU/CUDA/HIP/Vulkan |
 | `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU/CUDA/Vulkan |
 | `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan |
@@ -247,7 +247,17 @@ backend elsewhere does not remove those restrictions. AMD's Windows HIP SDK
 currently targets x86-64, not ARM64. macOS Vulkan uses an installed Vulkan
 loader and compatible Metal-backed portability driver; a direct Metal backend
 is future work. Static musl remains deliberately CPU-only rather than trying
-to load proprietary glibc SDKs into a static executable.
+to load proprietary glibc SDKs into a static executable. The CLI
+`product` feature groups acquisition, serving, native control, MCP, TUI
+and Web independently of models/backends. Both static musl distributions
+enable it. Both built with no ELF interpreter or shared-library imports,
+passed cache listing, offline acquisition preview, native daemon joined
+shutdown and embedded MCP stdio (ARM64 under QEMU); actual x86-64 CPU GGUF
+generation and HTTP chat completion with an existing authorized model also
+passed. Original Qwen Safetensors CPU execution is not a supported CLI
+route; Gemma 4 expansion remains last in the platform parity work.
+Windows ARM64 intentionally excludes HIP/ROCm; no vendor support is
+claimed there. Desktop cache/native/serving portability remains open.
 
 On an ordinary compatible GNU Linux build host:
 
