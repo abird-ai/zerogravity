@@ -4,7 +4,7 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
 
-#[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn filters_are_disabled_without_the_optional_acquisition_feature() {
     let output = binary()

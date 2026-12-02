@@ -53,7 +53,7 @@ pub(crate) struct Reporter {
     color: bool,
     progress: bool,
     verbosity: Verbosity,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     jsonl: bool,
     interactive: Switch,
     terminal_input: bool,
@@ -84,7 +84,7 @@ impl Reporter {
             },
             progress: options.progress != Switch::Never,
             verbosity: options.verbosity,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             jsonl: options.jsonl,
             interactive: options.interactive,
             terminal_input: terminal.input && terminal.diagnostics && !terminal.dumb,
@@ -120,17 +120,17 @@ impl Reporter {
         }
     }
 
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn download_jsonl(self) -> bool {
         self.jsonl
     }
 
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn download_interaction(self) -> Switch {
         self.interactive
     }
 
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn download_auto_input(self) -> bool {
         self.rich && self.progress() && !self.jsonl && io::stdout().is_terminal()
     }

@@ -1,7 +1,7 @@
 //! Version 1 authoring boundary for authenticated adapters.
 //! Trusted embedded code grants a service-wide view; requests cannot elevate it.
 //! Recipe-save and keyed mapping preparation commands have durable scoped-key replay.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use super::inspection::{
     MAX_PROGRAM_METADATA_BYTES, MAX_PROGRAM_NAME_BYTES, MAX_PROGRAM_OPERANDS, MAX_PROGRAM_PAGE,
     MAX_PROGRAM_PARAMETER_RANK, MAX_PROGRAM_PORTS,
@@ -16,7 +16,7 @@ use super::{
     TaskBindingReference, TaskBindingSnapshot, TaskReference, TaskSnapshot,
 };
 use crate::authoring::{MappingDefinition, MappingRecipe, ModelRecipe};
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use crate::authoring::{MappingDescription, MappingEdit};
 use crate::service::{PreparationRef, PreparationSnapshot};
 use crate::{
@@ -54,7 +54,7 @@ pub use management::{
     SourceKind,
 };
 mod acquisition;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use acquisition::AcquisitionContext;
 pub use acquisition::{
     AcquisitionPreview, AcquisitionProvider, AcquisitionRequest, AcquisitionView,
@@ -111,7 +111,7 @@ pub struct AdapterClient {
     management: ManagementContext,
     #[cfg(feature = "serve")]
     inference_api_key: Option<std::sync::Arc<str>>,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     acquisition: Option<AcquisitionContext>,
 }
 
@@ -248,7 +248,7 @@ pub struct SourceGeometryView {
     pub context_capacity: usize,
     pub max_rows: usize,
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl From<crate::provider::ProgramDescription> for ProgramView {
     fn from(description: crate::provider::ProgramDescription) -> Self {
         Self {
@@ -281,7 +281,7 @@ pub struct MappingView {
     pub state_output_count: usize,
     pub observation_count: usize,
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl From<MappingDescription> for MappingView {
     fn from(description: MappingDescription) -> Self {
         Self {
@@ -555,61 +555,77 @@ pub enum Command {
     Run {
         request: RunRequest,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CreateMappingDraft {
         definition: MappingDefinition,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     EditMappingDraft {
         reference: DraftRef,
         edits: Vec<MappingEdit>,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     FreezeModelDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     DeriveModelDraft {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     RemoveModelDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     RemoveModelRevision {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     FreezeMappingDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     DeriveMappingDraft {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     RemoveMappingDraft {
         reference: DraftRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     RemoveMappingRevision {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     PrepareMapping {
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     PrepareMappingKeyed {
         key: String,
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     ReconcilePreparation {
         reference: PreparationRef,
     },
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     ForgetRegion {
         reference: RegionReference,
     },
@@ -617,12 +633,12 @@ pub enum Command {
         key: String,
         recipe: TaskRecipe,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     SaveModelRecipe {
         key: String,
         reference: RevisionRef,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     SaveMappingRecipe {
         key: String,
         reference: RevisionRef,
@@ -760,7 +776,7 @@ impl AdapterClient {
             management: ManagementContext::default(),
             #[cfg(feature = "serve")]
             inference_api_key: None,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             acquisition: None,
         }
     }
@@ -790,7 +806,7 @@ impl AdapterClient {
                     DurableCommand::ActivateTask,
                     DurableCommand::DeactivateTask,
                 ];
-                #[cfg(all(feature = "cache", target_os = "linux"))]
+                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                 let commands = {
                     let mut commands = commands;
                     commands.extend([
@@ -799,7 +815,11 @@ impl AdapterClient {
                     ]);
                     commands
                 };
-                #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                #[cfg(all(
+                    feature = "cpu",
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                ))]
                 let commands = {
                     let mut commands = commands;
                     commands.push(DurableCommand::PrepareMapping);
@@ -809,9 +829,12 @@ impl AdapterClient {
             } else {
                 Vec::new()
             };
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             let acquisition_configured = self.acquisition.is_some();
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             let acquisition_configured = false;
             return Ok(QueryResult::Capabilities(Capabilities {
                 version: 1,
@@ -831,13 +854,17 @@ impl AdapterClient {
                 durable_commands,
                 resource_operations: vec![
                     ResourceOperation::Inspect,
-                    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "cpu",
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     ResourceOperation::EstimatePreparedRegion,
                 ],
                 resource_max_page: ResourceQuery::MAX_PAGE,
                 definition_domains: {
                     let domains = vec![DefinitionDomain::SerialTask];
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     let domains = {
                         let mut domains = domains;
                         domains
@@ -848,7 +875,11 @@ impl AdapterClient {
                 },
                 preparation_kinds: {
                     let kinds = vec![PreparationKind::SerialTask];
-                    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "cpu",
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     let kinds = {
                         let mut kinds = kinds;
                         kinds.push(PreparationKind::MappingRegion);
@@ -858,7 +889,7 @@ impl AdapterClient {
                 },
                 task_activation: true,
                 program_inspection: {
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     {
                         Some(ProgramInspectionCapabilities {
                             immutable_model_revisions: true,
@@ -871,7 +902,10 @@ impl AdapterClient {
                             max_parameter_rank: MAX_PROGRAM_PARAMETER_RANK,
                         })
                     }
-                    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+                    #[cfg(not(all(
+                        feature = "cache",
+                        any(target_os = "linux", target_os = "macos")
+                    )))]
                     {
                         None
                     }
@@ -886,16 +920,25 @@ impl AdapterClient {
                 cache_inventory: self.cache_inventory_available(),
                 partial_inventory: self.cache_inventory_available(),
                 download_observation: self.grants.observe
-                    && cfg!(all(feature = "acquisition", target_os = "linux")),
+                    && cfg!(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    )),
                 control_download: self.grants.observe
                     && self.grants.control_download
-                    && cfg!(all(feature = "acquisition", target_os = "linux")),
+                    && cfg!(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    )),
                 device_inventory: self.grants.observe,
                 source_inventory: self.source_inventory_available(),
                 profile_inventory: self.profile_inventory_available(),
                 source_browse_online: self.source_inventory_available()
                     && self.grants.online_sources
-                    && cfg!(all(feature = "acquisition", target_os = "linux")),
+                    && cfg!(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    )),
                 acquisition_quant: acquisition_configured
                     && (self.grants.preview_acquisition || self.grants.acquire),
                 bounded_run: self.grants.run,
@@ -903,18 +946,30 @@ impl AdapterClient {
                 run_max_result_bytes: MAX_RUN_RESULT_BYTES,
                 run_max_tokens: MAX_RUN_TOKENS,
                 management_commands: [
-                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     "preview_pull",
-                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     "pull",
-                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     "load_acquired",
                     "load_model",
                     "load_configured",
                     "unload_model",
                     "read_sources",
                     "browse_sources",
-                    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                    #[cfg(all(
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     "inspect_repository",
                     "replace_sources",
                     "read_settings",
@@ -929,13 +984,13 @@ impl AdapterClient {
                     "start_listener",
                     #[cfg(feature = "serve")]
                     "stop_listener",
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     "inspect_cache",
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     "verify_cache",
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     "alias_cache",
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     "reclaim_cache",
                 ]
                 .into_iter()
@@ -1007,7 +1062,7 @@ impl AdapterClient {
             Query::Capabilities => unreachable!("capabilities handled above"),
             // Query vocabulary is portable. Never substitute an empty inventory
             // for an inspection this host cannot perform.
-            #[cfg(not(all(feature = "cache", target_os = "linux")))]
+            #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
             Query::ModelDraft { .. }
             | Query::ModelRevision { .. }
             | Query::ModelNodes { .. }
@@ -1021,7 +1076,11 @@ impl AdapterClient {
             | Query::MappingRevisions
             | Query::SavedModelRecipe { .. }
             | Query::SavedMappingRecipe { .. } => Err(self.metadata_unavailable()),
-            #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             Query::Region { .. }
             | Query::Regions
             | Query::Preparation { .. }
@@ -1054,7 +1113,7 @@ impl AdapterClient {
             }
             Query::Model { reference } => self.inspect_model(reference).map(QueryResult::Model),
             Query::Listener {} => self.listener_view().map(QueryResult::Listener),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelDraft { reference } => self
                 .client
                 .model_drafts()
@@ -1064,7 +1123,7 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelRevision { reference } => self
                 .client
                 .model_drafts()
@@ -1074,14 +1133,14 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelNodes { reference, query } => self
                 .client
                 .model_drafts()
                 .inspect(reference, query)
                 .map(QueryResult::ProgramNodes)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelRegion {
                 reference,
                 nodes,
@@ -1092,14 +1151,14 @@ impl AdapterClient {
                 .inspect_region(reference, nodes, query)
                 .map(QueryResult::ProgramRegion)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::MappingRegion { reference, query } => self
                 .client
                 .mapping_drafts()
                 .inspect(reference, query)
                 .map(QueryResult::ProgramRegion)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelValidation { reference } => self
                 .client
                 .model_drafts()
@@ -1109,14 +1168,14 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::ModelRevisions => self
                 .client
                 .model_drafts()
                 .list()
                 .map(QueryResult::ModelRevisions)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::MappingDraft { reference } => self
                 .client
                 .mapping_drafts()
@@ -1126,7 +1185,7 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::MappingRevision { reference } => self
                 .client
                 .mapping_drafts()
@@ -1136,7 +1195,7 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::MappingValidation { reference } => self
                 .client
                 .mapping_drafts()
@@ -1146,20 +1205,28 @@ impl AdapterClient {
                     description: description.into(),
                 })
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::MappingRevisions => self
                 .client
                 .mapping_drafts()
                 .list()
                 .map(QueryResult::MappingRevisions)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::Regions => self
                 .client
                 .regions()
                 .map(QueryResult::Regions)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::Region { reference } => self
                 .client
                 .region(reference)
@@ -1167,19 +1234,31 @@ impl AdapterClient {
                 .map(QueryResult::Region)
                 .map_err(|error| self.error(error, None)),
 
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::Preparation { reference } => self
                 .client
                 .preparation(reference)
                 .map(QueryResult::Preparation)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::PreparationCommand { key } => self
                 .client
                 .preparation_command_in(&self.command_scope, &key)
                 .map(QueryResult::Preparation)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::Preparations {} => self
                 .client
                 .preparations()
@@ -1213,7 +1292,11 @@ impl AdapterClient {
                 .inspect(query)
                 .map(|observation| QueryResult::ResourceInspection(Box::new(observation)))
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Query::RegionResourceEstimate { reference, rows } => self
                 .client
                 .resources()
@@ -1255,14 +1338,14 @@ impl AdapterClient {
                     .map(QueryResult::SavedRecord)
                     .map_err(|error| self.error(error, None))
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::SavedModelRecipe { reference } => self
                 .client
                 .recipes()
                 .get_model(reference)
                 .map(QueryResult::SavedModelRecipe)
                 .map_err(|error| self.error(error, None)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Query::SavedMappingRecipe { reference } => self
                 .client
                 .recipes()
@@ -1357,7 +1440,11 @@ impl AdapterClient {
             Command::CancelOperation { .. } => {}
             Command::Management { command } => self.require(command.is_allowed(self.grants))?,
             Command::Run { .. } => self.require(self.grants.run)?,
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Command::PrepareMapping { .. }
             | Command::PrepareMappingKeyed { .. }
             | Command::ReconcilePreparation { .. }
@@ -1374,82 +1461,98 @@ impl AdapterClient {
             }
             Command::Management { command } => return self.management_command(command),
             Command::Run { request } => return self.run_request(request),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::CreateMappingDraft { definition } => self
                 .client
                 .mapping_drafts()
                 .create(definition)
                 .map(CommandResult::Draft),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::EditMappingDraft { reference, edits } => self
                 .client
                 .mapping_drafts()
                 .edit(reference, edits)
                 .map(CommandResult::Draft),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::FreezeModelDraft { reference } => self
                 .client
                 .model_drafts()
                 .freeze(reference)
                 .map(CommandResult::Revision),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::DeriveModelDraft { reference } => self
                 .client
                 .model_drafts()
                 .derive(reference)
                 .map(CommandResult::Draft),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::RemoveModelDraft { reference } => self
                 .client
                 .model_drafts()
                 .remove(reference)
                 .map(|()| CommandResult::Removed),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::RemoveModelRevision { reference } => self
                 .client
                 .model_drafts()
                 .remove_revision(reference)
                 .map(|()| CommandResult::Removed),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::FreezeMappingDraft { reference } => self
                 .client
                 .mapping_drafts()
                 .freeze(reference)
                 .map(CommandResult::Revision),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::DeriveMappingDraft { reference } => self
                 .client
                 .mapping_drafts()
                 .derive(reference)
                 .map(CommandResult::Draft),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::RemoveMappingDraft { reference } => self
                 .client
                 .mapping_drafts()
                 .remove(reference)
                 .map(|()| CommandResult::Removed),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::RemoveMappingRevision { reference } => self
                 .client
                 .mapping_drafts()
                 .remove_revision(reference)
                 .map(|()| CommandResult::Removed),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Command::ForgetRegion { reference } => self
                 .client
                 .forget_region(reference)
                 .map(|()| CommandResult::Removed),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Command::PrepareMappingKeyed { key, reference } => self
                 .client
                 .prepare_mapping_keyed_in(&self.command_scope, &key, reference)
                 .map(CommandResult::Preparation),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Command::ReconcilePreparation { reference } => self
                 .client
                 .reconcile_preparation(reference)
                 .map(CommandResult::Preparation),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Command::PrepareMapping { reference } => {
                 let operation = self.client.prepare_mapping(reference);
                 if let Some(id) = operation.id() {
@@ -1469,13 +1572,13 @@ impl AdapterClient {
                 };
             }
 
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::SaveModelRecipe { key, reference } => self
                 .client
                 .recipes_in(&self.command_scope)
                 .save_model(&key, reference)
                 .map(CommandResult::SavedRecipe),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Command::SaveMappingRecipe { key, reference } => self
                 .client
                 .recipes_in(&self.command_scope)
@@ -1607,7 +1710,7 @@ impl AdapterClient {
     #[cfg(not(all(
         feature = "cpu",
         feature = "cache",
-        target_os = "linux",
+        any(target_os = "linux", target_os = "macos"),
         feature = "model-qwen35",
         feature = "state-checkpoint"
     )))]
@@ -1690,7 +1793,11 @@ impl AdapterClient {
                 Ok(RetainedValue::TaskBinding(binding)) => {
                     TaskOperationState::BindingSucceeded(binding.clone())
                 }
-                #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+                #[cfg(all(
+                    feature = "cpu",
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                ))]
                 Ok(RetainedValue::Region(region)) => {
                     TaskOperationState::RegionSucceeded(region.clone())
                 }

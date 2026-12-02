@@ -17,7 +17,10 @@ mod process_host;
     feature = "serve",
     feature = "tui",
     feature = "web",
-    all(target_os = "linux", any(feature = "acquisition", feature = "native"))
+    any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    )
 ))]
 mod signals;
 use args::Command;
@@ -32,10 +35,10 @@ use zerogravity::Result;
 use zerogravity::artifact::{Artifact, ArtifactFormat};
 use zerogravity::model::DeclaredModel;
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 mod pull;
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod cache_manage;
 
 #[cfg(all(
@@ -43,7 +46,7 @@ mod cache_manage;
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 mod cache_run;
 
@@ -224,7 +227,7 @@ fn infer_prepared(
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 fn execute_qwen_cache(args: Vec<String>) -> Result<()> {
     cache_run::run(args)
@@ -235,11 +238,11 @@ fn execute_qwen_cache(args: Vec<String>) -> Result<()> {
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 )))]
 fn execute_qwen_cache(_: Vec<String>) -> Result<()> {
     Err(zerogravity::Error::Unsupported(
-        "run-cache requires Linux and compiled cache, cpu, model-qwen35 and text features".into(),
+        "run-cache requires a supported platform and compiled cache, cpu, model-qwen35 and text features".into(),
     ))
 }
 
@@ -251,15 +254,15 @@ fn execute_cache(args: Vec<String>) -> Result<()> {
     execute_qwen_cache(args)
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn execute_cache_manage(args: Vec<String>) -> Result<()> {
     cache_manage::run(&args)
 }
 
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 fn execute_cache_manage(_: Vec<String>) -> Result<()> {
     Err(zerogravity::Error::Unsupported(
-        "cache commands require Linux and the optional cache feature".into(),
+        "cache commands require a supported platform and the optional cache feature".into(),
     ))
 }
 

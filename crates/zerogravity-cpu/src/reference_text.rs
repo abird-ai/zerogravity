@@ -8,11 +8,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use zerogravity_core::accelerator::{SourceIdentity, program::*};
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod windowed;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub use windowed::{ReferenceTextParameter, WindowReferenceTextSource};
-#[cfg(all(test, feature = "cache", target_os = "linux"))]
+#[cfg(all(test, feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod windowed_tests;
 
 mod bf16;

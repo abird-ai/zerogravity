@@ -140,7 +140,7 @@ impl Slot {
                         ));
                 let sensitive = (task.subject.is_none() && !load_failure)
                     || task.progress.stage == super::progress::Stage::Generating;
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
                 let sensitive =
                     sensitive || task.progress.stage == super::progress::Stage::Downloading;
                 let causes = if sensitive {
@@ -150,7 +150,7 @@ impl Slot {
                 };
                 (false, Some(details), causes)
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -248,9 +248,9 @@ impl Slot {
                 cache = Some(outcome);
                 (if succeeded {"completed"} else {"failed"}, message)
             },
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::ConfirmPull { intent, message }) => { let _ = intent; ("completed", message) },
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -373,7 +373,7 @@ impl Actions {
             | Request::Reclaim { apply: true, .. } => true,
             #[cfg(all(feature = "native", target_os = "linux"))]
             Request::Acquire { .. } | Request::ReplaceSources { .. } => true,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Request::Pull(_) => true,
             _ => false,
         };

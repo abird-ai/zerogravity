@@ -1,6 +1,9 @@
 //! Repository-level actions use the original pinned file/recipe acquisition owners.
 use super::Key;
-#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+#[cfg(any(
+    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+    all(target_os = "linux", feature = "native")
+))]
 use super::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +46,10 @@ impl Key {
     }
 }
 
-#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+#[cfg(any(
+    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+    all(target_os = "linux", feature = "native")
+))]
 pub(super) fn append_choices(
     rows: &mut Vec<Row>,
     repo: &zerogravity::discovery::Repository,
@@ -151,8 +157,10 @@ pub(super) fn append_choices(
 
 #[cfg(all(
     test,
-    any(feature = "native", feature = "acquisition"),
-    target_os = "linux"
+    any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    )
 ))]
 mod tests {
     use super::*;

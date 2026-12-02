@@ -376,7 +376,10 @@ fn grants_deny_before_mutation_and_private_inspection_is_separate() {
     assert!(capabilities.durable_commands.is_empty());
     assert_eq!(
         capabilities.program_inspection.is_some(),
-        cfg!(all(feature = "cache", target_os = "linux"))
+        cfg!(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        ))
     );
     assert_eq!(
         capabilities.checkpoint_inspection,
@@ -568,7 +571,7 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         serde_json::to_value(observed).unwrap(),
         serde_json::to_value(&recipe).unwrap()
     );
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     {
         // A prior key must conflict before this foreign, nonexistent ref is resolved.
         let foreign = RevisionRef {
@@ -669,7 +672,7 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         DurableCommand::ActivateTask,
         DurableCommand::DeactivateTask,
     ];
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     let durable_commands = {
         let mut commands = durable_commands;
         commands.extend([
@@ -678,7 +681,11 @@ fn durable_recipe_save_replay_reopen_and_scopes_obey_current_grants() {
         ]);
         commands
     };
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     let durable_commands = {
         let mut commands = durable_commands;
         commands.push(DurableCommand::PrepareMapping);
@@ -978,7 +985,11 @@ fn resource_inspection_projects_original_limits_ledger_and_safe_metadata() {
         capabilities.resource_operations,
         [
             ResourceOperation::Inspect,
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             ResourceOperation::EstimatePreparedRegion,
         ]
     );
@@ -996,7 +1007,7 @@ fn resource_inspection_projects_original_limits_ledger_and_safe_metadata() {
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks() {
     use crate::provider::{ExecutionMode, ProviderKind, SelectedMode};
@@ -1162,7 +1173,7 @@ fn imported_model_and_mapping_wire_lifecycles_deny_before_native_domain_checks()
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn saved_model_and_mapping_wire_types_require_exact_refs_and_native_rebinding() {
     let reference = RevisionRef {
@@ -1248,7 +1259,7 @@ fn saved_model_and_mapping_wire_types_require_exact_refs_and_native_rebinding() 
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn model_description_wire_view_has_no_source_constructor_or_parameter_payload() {
     let source = crate::identity::SourceIdentity::for_new_allocation().unwrap();
@@ -1295,7 +1306,7 @@ fn model_description_wire_view_has_no_source_constructor_or_parameter_payload() 
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn program_inspection_checks_grants_before_resolution_and_preserves_exact_refusals() {
     let service = Service::builder().build_blocking().unwrap();
@@ -1456,7 +1467,11 @@ fn program_inspection_wire_queries_reject_constructor_fields_and_draft_versions(
     }
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn keyed_preparation_checks_current_grants_and_shared_key_intent_before_resolution() {
     use crate::authoring::RecipeStoreLimits;
@@ -1603,7 +1618,11 @@ fn keyed_preparation_checks_current_grants_and_shared_key_intent_before_resoluti
     service.shutdown_blocking().unwrap();
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn keyed_preparation_wire_types_reject_authority_and_wrong_reference_fields() {
     use crate::service::{PreparationFailure, PreparationStatus};
@@ -1857,7 +1876,11 @@ fn region_resource_wire_preserves_exact_request_and_rejects_unknown_fields() {
     assert!(serde_json::from_value::<QueryResult>(injected).is_err());
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn region_resource_grants_precede_reference_and_row_checks() {
     let service = Service::builder().build_blocking().unwrap();

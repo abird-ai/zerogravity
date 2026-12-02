@@ -5,7 +5,7 @@ fn binary() -> Command {
         .env("HF_TOKEN", "invalid\ncredential");
     c
 }
-#[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn object_requires_optional_acquisition_before_io_or_argument_echo() {
     let output = binary()

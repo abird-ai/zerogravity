@@ -22,7 +22,11 @@ use zerogravity_cpu::ops::{gdn_conv_step, ggml_source_exp, ggml_source_silu as s
 pub mod config;
 #[cfg(all(feature = "source-binding", target_os = "linux"))]
 pub mod plan;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub mod reference;
 pub mod source;
 pub use zerogravity_core::{Error, Result, accelerator, session_root};

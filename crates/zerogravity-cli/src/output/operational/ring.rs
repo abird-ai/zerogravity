@@ -14,7 +14,7 @@ pub(crate) struct Ring {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "acquisition",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     download: Option<(
         u64,
@@ -25,7 +25,7 @@ pub(crate) struct Ring {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "acquisition",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     download_sample: Option<(std::time::Instant, u64)>,
 }
@@ -39,13 +39,13 @@ impl Ring {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "acquisition",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             download: None,
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "acquisition",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             download_sample: None,
         }
@@ -96,7 +96,7 @@ impl Ring {
                 operational::bounded_message(resolved)
             ));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         if let Some(v) = task.progress.verification {
             message.push_str(&format!(
                 " · hashed {}/{} bytes · verified {}/{} files",
@@ -173,7 +173,7 @@ impl Ring {
     #[cfg(all(
         any(feature = "tui", feature = "web"),
         feature = "acquisition",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     pub fn observe_download(&mut self, row: Option<&zerogravity::control::DownloadSummary>) {
         use zerogravity::control::DownloadStatus;
@@ -239,13 +239,13 @@ impl Default for Ring {
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "acquisition",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             download: None,
             #[cfg(all(
                 any(feature = "tui", feature = "web"),
                 feature = "acquisition",
-                target_os = "linux"
+                any(target_os = "linux", target_os = "macos")
             ))]
             download_sample: None,
         }

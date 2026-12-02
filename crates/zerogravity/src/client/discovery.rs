@@ -127,7 +127,7 @@ impl SourceQuery {
         let result = if source.kind == Kind::Local {
             discovery::local(&source, &self.query, self.page, cancel)?
         } else if self.online {
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 discovery::browse(
                     &source,
@@ -138,7 +138,10 @@ impl SourceQuery {
                     cancel,
                 )?
             }
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 return Err(Error::Unsupported(
                     "Remote discovery requires acquisition".into(),
@@ -200,11 +203,11 @@ impl Sources {
             |value| RetainedValue::Browse(Arc::new(value.clone())),
         )
     }
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub fn repository(&self, locator: String, offline: bool) -> Operation<discovery::Repository> {
         self.repository_with_transport(locator, offline, None)
     }
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn repository_with_transport(
         &self,
         locator: String,

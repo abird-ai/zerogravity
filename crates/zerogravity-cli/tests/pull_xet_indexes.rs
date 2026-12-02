@@ -5,7 +5,7 @@ fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
 
-#[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn native_index_frontend_remains_optional_in_the_default_binary() {
     let output = binary()

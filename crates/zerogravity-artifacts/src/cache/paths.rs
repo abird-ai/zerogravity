@@ -1,9 +1,9 @@
 //! POSIX directory capabilities and cooperative stable-inode advisory locks.
 //! No pathname reopening, source issuer, cache quota or publication authority.
+use crate::cache::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use crate::{Error, Result};
 #[cfg(target_os = "linux")]
 use rustix::fs::StatxFlags;
-use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -91,18 +91,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{mount_id, require_mount_at};
 
-pub fn validate_relative_path(path: &str) -> Result<()> {
-    crate::validate_relative_path(path)?;
-    // The initial Darwin cache owner requires byte-distinct ASCII names on
-    // a case-sensitive local volume. Logical source names remain independent.
-    #[cfg(target_os = "macos")]
-    if !path.is_ascii() {
-        return Err(Error::Unsupported(
-            "macOS cache path requires ASCII names".into(),
-        ));
-    }
-    Ok(())
-}
+pub use crate::validate_relative_path;
 
 pub fn validate_digest(digest: &str) -> Result<()> {
     if !zerogravity_core::run_policy::SourceSelector::is_snapshot_digest(digest) {
@@ -361,7 +350,11 @@ impl RootDir {
                 if name == "." || name == ".." {
                     continue;
                 }
-                let before = os(fs::statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW))?;
+                let before = os(rustix::fs::statat(
+                    &directory,
+                    name,
+                    AtFlags::SYMLINK_NOFOLLOW,
+                ))?;
                 let kind = FileType::from_raw_mode(before.st_mode);
                 if skip_by_name && prefix.is_empty() && is_by_name_auxiliary(name) {
                     // Human projection state is intentionally outside canonical
@@ -384,8 +377,13 @@ impl RootDir {
                 };
                 validate_relative_path(&path)?;
                 let file = match kind {
-                    FileType::Directory => child_dir(&directory, OsStr::new(name), false)?,
-                    FileType::RegularFile => File::from(os(fs::openat(
+                    FileType::Directory => File::from(os(rustix::fs::openat(
+                        &directory,
+                        name,
+                        dir_flags(),
+                        Mode::empty(),
+                    ))?),
+                    FileType::RegularFile => File::from(os(rustix::fs::openat(
                         &directory,
                         name,
                         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
@@ -614,7 +612,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
-            let path = std::env::temp_dir().join(format!(
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "zerogravity-cache-path-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
@@ -627,6 +625,50 @@ mod tests {
     impl Drop for Fixture {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn exact_apfs_names_preserve_hardlinks_and_refuse_alias_mutation() {
+        let fixture = Fixture::new();
+        let root = RootDir::open(&fixture.0, false).unwrap();
+        let dir = root.open_dir("", false).unwrap();
+        let name = "Café";
+        let mut file = root
+            .open_file(
+                name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .unwrap();
+        file.write_all(b"original").unwrap();
+        drop(file);
+        fs::linkat(&dir, name, &dir, "other", AtFlags::empty()).unwrap();
+        let first = root.open_file(name, OFlags::RDONLY, Mode::empty()).unwrap();
+        let second = root
+            .open_file("other", OFlags::RDONLY, Mode::empty())
+            .unwrap();
+        assert_eq!(
+            first.metadata().unwrap().ino(),
+            second.metadata().unwrap().ino()
+        );
+        for alias in ["café", "Cafe\u{301}"] {
+            // On case-sensitive APFS, the case alias may be absent. Both
+            // absence and kernel lookup equivalence must refuse the operation.
+            assert!(
+                root.open_file(alias, OFlags::RDONLY, Mode::empty())
+                    .is_err()
+            );
+            assert!(fs::unlinkat(&dir, alias, AtFlags::empty()).is_err());
+            if rustix::fs::statat(&dir, alias, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
+                assert!(
+                    fs::renameat_with(&dir, "other", &dir, alias, fs::RenameFlags::empty())
+                        .is_err()
+                );
+            }
+            assert_eq!(std::fs::read(fixture.0.join(name)).unwrap(), b"original");
+            assert_eq!(std::fs::read(fixture.0.join("other")).unwrap(), b"original");
         }
     }
 
@@ -791,13 +833,7 @@ mod tests {
         for good in ["model.gguf", "A/config.json", "a..b"] {
             validate_relative_path(good).unwrap();
         }
-        // Logical source names are portable; Darwin cache spelling is not yet
-        // qualified for normalized Unicode names.
-        crate::validate_relative_path("β/模型").unwrap();
-        #[cfg(target_os = "linux")]
         validate_relative_path("β/模型").unwrap();
-        #[cfg(target_os = "macos")]
-        assert!(validate_relative_path("β/模型").is_err());
         assert!(validate_digest(&"a".repeat(64)).is_ok());
         assert!(validate_digest(&"A".repeat(64)).is_err());
         assert!(validate_digest(&"a".repeat(63)).is_err());

@@ -1,7 +1,7 @@
 //! Explicit source IO and existing cache/acquisition APIs. No constructor IO.
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use zerogravity_artifacts::acquisition;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub use zerogravity_artifacts::cache;
 pub use zerogravity_artifacts::{
     SourceWeights,
@@ -23,13 +23,13 @@ impl<'a> ArtifactService<'a> {
     }
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 mod pull;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use pull::{HubPull, HubSelection, PreparedHubPull, PullMode};
 
 /// Resolve a digest or human reference through the original verified cache.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn cached(store: &cache::CacheStore, selector: &str) -> crate::Result<cache::SnapshotLease> {
     if selector.len() == 64
         && selector
@@ -44,7 +44,7 @@ pub fn cached(store: &cache::CacheStore, selector: &str) -> crate::Result<cache:
 
 /// Original process-shared transfer pool, not host-RAM or inference admission.
 /// An existing pool must retain its configured limit; no per-call fresh ledger.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn transfer_admission(memory: u64) -> crate::Result<cache::TransferAdmission> {
     use crate::resource_arbiter::{PhysicalDeviceKey, ResourceArbiter, ResourceOwner};
     let arbiter = ResourceArbiter::process_shared();
@@ -57,13 +57,13 @@ pub fn transfer_admission(memory: u64) -> crate::Result<cache::TransferAdmission
     })
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 mod components;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use components::{ComponentClients, ComponentDocument};
 
 /// Unverified selection only; resolution must retain the actual snapshot lease.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[derive(Clone, Copy)]
 pub struct SnapshotFile<'a> {
     pub snapshot: &'a str,

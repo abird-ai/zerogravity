@@ -5,7 +5,7 @@ fn binary() -> Command {
         .env("GITHUB_TOKEN", "invalid\ncredential");
     cmd
 }
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn import_is_cache_only_and_refuses_before_io_when_disabled() {
     let output = binary()
@@ -24,7 +24,7 @@ fn import_is_cache_only_and_refuses_before_io_when_disabled() {
     assert!(!error.contains("DO_NOT_LOG_TOKEN"));
     assert!(!error.contains("I/O error"));
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod enabled {
     use super::*;
     use std::fs;
@@ -43,7 +43,7 @@ mod enabled {
     impl Fixture {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let base = std::env::temp_dir().join(format!(
+            let base = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "zg-import-cli-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)

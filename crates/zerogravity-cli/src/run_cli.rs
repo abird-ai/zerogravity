@@ -225,7 +225,7 @@ mod tests;
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 pub(super) fn cached_cpu_options(args: &[String]) -> Result<crate::InferenceOptions> {
     let parsed = parse(args, None)?;

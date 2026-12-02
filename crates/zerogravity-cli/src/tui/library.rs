@@ -16,7 +16,11 @@ use zerogravity::{Error, Result, Runtime, control::ControlPlane};
 pub(super) enum Key {
     Snapshot(String),
     #[cfg_attr(
-        not(all(feature = "model-qwen35", feature = "acquisition", target_os = "linux")),
+        not(all(
+            feature = "model-qwen35",
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos")
+        )),
         allow(
             dead_code,
             reason = "exact recipe rows require a compiled acquisition recipe"
@@ -35,7 +39,10 @@ pub(super) enum Key {
         held: bool,
     },
     #[cfg_attr(
-        not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")),
+        not(any(
+            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(target_os = "linux", feature = "native")
+        )),
         allow(
             dead_code,
             reason = "remote file observations require a native consumer"
@@ -48,7 +55,10 @@ pub(super) enum Key {
     },
     // One literal model entry point from an explicitly inspected immutable tree.
     #[cfg_attr(
-        not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")),
+        not(any(
+            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(target_os = "linux", feature = "native")
+        )),
         allow(
             dead_code,
             reason = "repository trees require native host observation or acquisition"
@@ -65,7 +75,7 @@ pub(super) enum Key {
     SourceManager,
 
     #[cfg_attr(
-        not(all(feature = "cache", target_os = "linux")),
+        not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))),
         allow(dead_code, reason = "checkpoint inventory is optional")
     )]
     Partial(String),
@@ -214,7 +224,7 @@ impl Rows {
 }
 #[derive(Default)]
 struct Models {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     sources: Vec<zerogravity::control::CachedModelSummary>,
     execution_choices: Vec<Choice>,
     cached: Vec<Row>,
@@ -303,7 +313,7 @@ pub(super) struct Library {
     execution_choices: Vec<Choice>,
     execution: Option<(String, Execution)>,
     cached: Rows,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     sources: Vec<zerogravity::control::CachedModelSummary>,
     catalog: Rows,
     // At most one source list and one result page; Back never replays a provider read.
@@ -365,7 +375,7 @@ impl Library {
             execution_choices: execution::choices(&[]),
             execution: None,
             cached: Rows::default(),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             sources: Vec::new(),
             catalog: Rows::default(),
             source_list: None,
@@ -468,7 +478,10 @@ impl Library {
         download: Option<DownloadFormat>,
     ) {
         use crate::control_host::work::DiscoveryResult;
-        #[cfg(not(all(any(feature = "acquisition", feature = "native"), target_os = "linux")))]
+        #[cfg(not(any(
+            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(target_os = "linux", feature = "native")
+        )))]
         let _ = download;
         #[cfg(all(feature = "native", target_os = "linux"))]
         let attached = self.remote.is_some();
@@ -587,7 +600,10 @@ impl Library {
                 }
                 rows
             }
-            #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+            #[cfg(any(
+                all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+                all(target_os = "linux", feature = "native")
+            ))]
             DiscoveryResult::Repository { result } => {
                 if self.source_list.is_none() {
                     self.source_list = Some(std::mem::take(&mut self.catalog));
@@ -749,7 +765,7 @@ impl Library {
         true
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub fn source(&self, digest: &str) -> Option<&zerogravity::control::CachedModelSummary> {
         self.sources.iter().find(|source| source.snapshot == digest)
     }
@@ -772,13 +788,13 @@ impl Library {
                 .any(|value| value == digest)
                 .then_some("Original host reports this route unavailable");
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         {
             self.source(digest).and_then(|model| {
                 crate::resident::cached_route(&model.snapshot, model.source_layout).refusal()
             })
         }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = digest;
             None
@@ -796,7 +812,7 @@ impl Library {
         self.execution = (execution != Execution::default()).then_some((digest, execution));
     }
     pub fn execution_choices(&self, digest: &str) -> Vec<Choice> {
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         if let Some(model) = self.source(digest) {
             let route = crate::resident::cached_route(&model.snapshot, model.source_layout);
             return route.choices(&self.execution_choices);
@@ -960,7 +976,7 @@ impl Library {
                 } else {
                     models.execution_choices
                 };
-                #[cfg(all(feature = "cache", target_os = "linux"))]
+                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                 {
                     self.sources = models.sources;
                 }
@@ -1046,7 +1062,10 @@ fn repository_details(entry: &zerogravity::discovery::Entry) -> Vec<String> {
     details
 }
 
-#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+#[cfg(any(
+    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+    all(target_os = "linux", feature = "native")
+))]
 fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
     let missing = files.iter().filter(|file| file.bytes.is_none()).count();
     let mut summary = format!("Inspected listing: {} files", files.len());
@@ -1079,7 +1098,10 @@ fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
     summary
 }
 
-#[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+#[cfg(any(
+    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+    all(target_os = "linux", feature = "native")
+))]
 fn remember_listing(rows: &mut Rows, result: &zerogravity::discovery::Repository, summary: &str) {
     let Some((base, pin)) = result.locator.rsplit_once('@') else {
         return;
@@ -1168,7 +1190,7 @@ fn source_manager(description: &str) -> Row {
 }
 
 fn models(control: ControlPlane<'_>) -> Models {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     {
         let result = (|| {
             let observation = crate::control_host::inventory::cache(control)?;
@@ -1272,7 +1294,7 @@ fn models(control: ControlPlane<'_>) -> Models {
             ..Default::default()
         })
     }
-    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
     {
         let _ = control;
         Models {
@@ -1364,7 +1386,10 @@ mod tests {
         assert_eq!(rows.visible().len(), count);
         assert!(rows.selected().is_some());
     }
-    #[cfg(all(any(feature = "native", feature = "acquisition"), target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    ))]
     #[test]
     fn back_restores_filtered_results_selection_and_opaque_next_cursor() {
         use crate::control_host::work::{DiscoveryResult, Request};
@@ -1407,7 +1432,10 @@ mod tests {
         assert!(!library.pop_discovery());
         assert!(library.next_discovery().is_none());
     }
-    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    ))]
     #[test]
     fn inspected_listing_counts_only_reported_files_and_stays_with_its_repository() {
         use zerogravity::discovery::{File, Repository};

@@ -63,9 +63,15 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                 println!(
                     "USAGE: zerogravity model pull hf:OWNER/REPO[@REV] [--dry-run]\n       zerogravity model pull hf:OWNER/GGUF-REPO[@REV] --quant TAG [--dry-run]\n       zerogravity model pull hf:OWNER/REPO[@REV] --file PATH [--file PATH ...]\n       zerogravity model pull gh:OWNER/REPO@REV --file PATH\nA bare HF repository uses an approved exact catalog recipe or one unambiguous original Safetensors model. Use a GGUF repository and an explicit tag for quantized files.\nAdvanced provider forms retain the existing pull grammar. Acquisition is explicit.\nOnline hub/Xet transfers: --format jsonl, --interactive auto|always|never.\nSpace requests pause/resume; c/Ctrl-C requests cancellation."
                 );
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                #[cfg(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                ))]
                 crate::pull::help();
-                #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+                #[cfg(not(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                )))]
                 println!("Requires the optional acquisition feature on Linux.");
             }
             Some("list") => println!(
@@ -110,9 +116,9 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
         ),
         Topic::Pipeline => crate::pipeline::help(child),
         Topic::Cache => {
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             crate::cache_manage::help();
-            #[cfg(not(all(feature = "cache", target_os = "linux")))]
+            #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
             println!("Advanced cache maintenance requires Linux and the cache feature.");
         }
         Topic::Completion => println!("USAGE: zerogravity completion bash|zsh|fish|powershell"),

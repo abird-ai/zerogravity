@@ -8,7 +8,7 @@ fn binary() -> Command {
     command
 }
 
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn cache_maintenance_requires_cache_before_io() {
     let output = binary()

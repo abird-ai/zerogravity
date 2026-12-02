@@ -67,7 +67,11 @@ pub fn qwen_target_for_snapshot(snapshot: &str) -> Option<&'static str> {
 
 /// Only an already approved immutable repository/revision is a catalog
 /// default. Floating or unregistered locators never become acquisition recipes.
-#[cfg(all(feature = "model-qwen35", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub fn qwen_target_for_locator(locator: &str) -> crate::Result<Option<&'static str>> {
     let locator = crate::cache::provenance::ProviderLocator::parse("huggingface", locator)?;
     Ok(locator
@@ -81,7 +85,7 @@ pub fn qwen_target_for_locator(locator: &str) -> crate::Result<Option<&'static s
 /// explicit claims take precedence over a built-in default, never over an
 /// explicit snapshot pin. A known catalog default is only an exact approved
 /// snapshot, not an arbitrary repo/quantization guess.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn select_cached(
     metadata: &crate::cache::CacheMetadata,
     selector: &crate::run_policy::SourceSelector,
@@ -99,7 +103,7 @@ pub fn select_cached(
 }
 
 /// Missing name/default is distinct from invalid, ambiguous or dangling state.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn find_named_cached(
     metadata: &crate::cache::CacheMetadata,
     name: &str,
@@ -131,10 +135,18 @@ pub fn find_named_cached(
     Ok(None)
 }
 
-#[cfg(all(feature = "model-qwen35", feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[path = "qwen35_source/pull_recipe.rs"]
 mod pull_recipe;
-#[cfg(all(feature = "model-qwen35", feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    feature = "model-qwen35",
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub use pull_recipe::QwenPullRecipe;
 
 pub use crate::model::DeclaredModel;

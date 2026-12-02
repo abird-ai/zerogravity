@@ -38,13 +38,13 @@ impl SourceDeclarations<'_> {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum SourceKey {
     Local(PathBuf),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Cached(PathBuf, String),
 }
 fn key(source: &GgufSource) -> SourceKey {
     match source {
         GgufSource::Local(source) => SourceKey::Local(source.weights.clone()),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => {
             SourceKey::Cached(source.root.clone(), source.digest().to_owned())
         }
@@ -111,7 +111,7 @@ impl GgufRoutes {
                     None,
                     None,
                 )),
-                #[cfg(all(feature = "cache", target_os = "linux"))]
+                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                 other => other,
             };
             if groups
@@ -239,12 +239,12 @@ pub(super) fn load(
             }
             other => ServiceError::inference(other),
         })?),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(_) => None,
     };
     let (input_len, cached_raw_bytes) = match source {
         GgufSource::Local(_) => (held.as_ref().expect("held local source").bytes, 0),
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => (source.weights.bytes(), source.weights.bytes()),
     };
     let tokenizer_bytes = crate::tokenize::APPROVED_TOKENIZER_BYTES;
@@ -275,14 +275,14 @@ pub(super) fn load(
         AllocationClass::Scratch,
         tokenizer_bytes,
     )?;
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     let cached = match source {
         GgufSource::Cached(source) => Some(source.open().map_err(ServiceError::inference)?),
         GgufSource::Local(_) => None,
     };
     let tokenizer_bytes = match source {
         GgufSource::Local(source) => read_approved_tokenizer(&source.tokenizer)?,
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => {
             if source.tokenizer.bytes() != crate::tokenize::APPROVED_TOKENIZER_BYTES {
                 return Err(ServiceError::new(
@@ -332,7 +332,7 @@ pub(super) fn load(
         })?;
     let (config, geometry) = match source {
         GgufSource::Local(source) => source.read_config().map_err(ServiceError::inference)?,
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => {
             let bytes = cached
                 .as_ref()
@@ -364,7 +364,7 @@ pub(super) fn load(
             LoadedQwenModel::from_inspected_gguf(artifact, geometry)
                 .map_err(ServiceError::inference)?
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => {
             let lease = cached.as_ref().expect("opened cached source");
             let artifact = zerogravity_artifacts::artifact::Artifact::from_file(
@@ -396,7 +396,7 @@ pub(super) fn load(
     drop(config);
     let cache_snapshot = match source {
         GgufSource::Local(_) => None,
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => Some(source.digest().to_owned()),
     };
     let weights = Arc::new(AdmittedGguf {

@@ -148,7 +148,7 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         .to_owned();
     let mut task = plan.task().clone();
     let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
     crate::command_host::with_default_service(|client| {
         let models = crate::command_host::wait_operation(
@@ -173,11 +173,14 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         crate::output::emit!(Verbose, "Selected CPU source: {source_label}");
         if interactive {
             let generate = |prompt| invoke(&model, prompt, &task, &cancellation);
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 super::input::session_cancellable(&target, generate, &cancellation)
             }
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 super::input::session(&target, generate)
             }

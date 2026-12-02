@@ -14,7 +14,7 @@ fn fsid(value: libc::fsid_t) -> u64 {
     unsafe { std::mem::transmute(value) }
 }
 
-pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
+fn local_volume(file: BorrowedFd<'_>) -> Result<fs::StatFs> {
     let stat = os(fs::fstatfs(file))?;
     if stat.f_flags & libc::MNT_LOCAL as u32 == 0
         || stat.f_flags & libc::MNT_IGNORE_OWNERSHIP as u32 != 0
@@ -23,7 +23,11 @@ pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
             "cache requires a local volume with ownership enforced".into(),
         ));
     }
-    let id = fsid(stat.f_fsid);
+    Ok(stat)
+}
+
+pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
+    let id = fsid(local_volume(file)?.f_fsid);
     if id == 0 {
         return Err(Error::Unsupported(
             "cache requires readable filesystem identity".into(),
@@ -84,11 +88,12 @@ unsafe extern "C" {
 }
 
 pub(super) fn require_private(file: &File) -> Result<()> {
-    mount_id(file.as_fd())?;
-    // SAFETY: the descriptor is borrowed, and fpathconf is read-only.
-    if unsafe { libc::fpathconf(file.as_raw_fd(), libc::_PC_CASE_SENSITIVE) } != 1 {
+    let volume = local_volume(file.as_fd())?;
+    if fsid(volume.f_fsid) == 0
+        || volume.f_fstypename[..5] != [b'a' as _, b'p' as _, b'f' as _, b's' as _, 0]
+    {
         return Err(Error::Unsupported(
-            "macOS cache requires a case-sensitive local volume".into(),
+            "macOS writable cache requires local APFS".into(),
         ));
     }
     // POSIX mode bits alone do not exclude Darwin extended access grants.

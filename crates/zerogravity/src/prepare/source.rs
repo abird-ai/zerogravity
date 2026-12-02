@@ -107,7 +107,7 @@ pub(crate) fn require_geometry(
 
 pub(crate) enum GgufSource {
     Local(LocalGguf),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Cached(Box<CachedGguf>),
 }
 impl GgufSource {
@@ -139,13 +139,13 @@ impl GgufSource {
                 )))
             }
             other => {
-                #[cfg(all(feature = "cache", target_os = "linux"))]
+                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                 {
                     Ok(Self::Cached(Box::new(CachedGguf::resolve(
                         model, other, cache_root,
                     )?)))
                 }
-                #[cfg(not(all(feature = "cache", target_os = "linux")))]
+                #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
                 {
                     let _ = (other, cache_root);
                     Err(Error::Unsupported(
@@ -158,7 +158,7 @@ impl GgufSource {
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) struct CachedGguf {
     pub root: PathBuf,
     disk: u64,
@@ -168,7 +168,7 @@ pub(crate) struct CachedGguf {
     pub config: crate::cache::ManifestEntry,
     pub tokenizer: crate::cache::ManifestEntry,
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl CachedGguf {
     fn resolve(
         model: &crate::pipeline::ModelInstance,

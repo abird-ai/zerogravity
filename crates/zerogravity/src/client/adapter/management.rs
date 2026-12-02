@@ -546,8 +546,10 @@ impl AdapterClient {
         )
     }
     pub(super) fn cache_maintenance_available(&self) -> bool {
-        cfg!(all(feature = "cache", target_os = "linux"))
-            && self.grants.maintain_cache
+        cfg!(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        )) && self.grants.maintain_cache
             && self
                 .management
                 .cache_root
@@ -591,7 +593,10 @@ impl AdapterClient {
             | ManagementCommand::ValidateProfile { .. }
             | ManagementCommand::UpdateProfile { .. }
             | ManagementCommand::RemoveProfile { .. }) => self.profile_command(command),
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             ManagementCommand::PreviewPull { .. }
             | ManagementCommand::Pull { .. }
             | ManagementCommand::LoadAcquired { .. } => Err(self.error(
@@ -603,13 +608,13 @@ impl AdapterClient {
                 .into(),
                 None,
             )),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::PreviewPull { request, offline } => {
                 self.preview_acquisition(request, offline)
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::Pull { request, consent } => self.acquire(request, consent),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::LoadAcquired { observed } => self.load_acquired(observed),
             ManagementCommand::LoadModel { source } => {
                 self.management_text(&source, false)?;
@@ -712,7 +717,7 @@ impl AdapterClient {
             ManagementCommand::InspectRepository { locator, offline } => {
                 self.management_text(&locator, false)?;
                 let target = self.configuration_target()?;
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
                 {
                     let transport = self
                         .acquisition
@@ -724,7 +729,10 @@ impl AdapterClient {
                             .repository_with_transport(locator, offline, transport),
                     )
                 }
-                #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+                #[cfg(not(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                )))]
                 {
                     let _ = (target, offline);
                     Err(self.error(
@@ -783,7 +791,7 @@ impl AdapterClient {
                 }
                 self.accept_task_operation(self.client.stop_serving(reference.generation))
             }
-            #[cfg(not(all(feature = "cache", target_os = "linux")))]
+            #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
             ManagementCommand::InspectCache { .. }
             | ManagementCommand::VerifyCache { .. }
             | ManagementCommand::AliasCache { .. }
@@ -799,7 +807,7 @@ impl AdapterClient {
                     None,
                 ))
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::InspectCache { selector } => {
                 let selector = self.cache_selector(&selector)?;
                 self.accept_task_operation(self.client.inspect_cached(
@@ -808,7 +816,7 @@ impl AdapterClient {
                     None,
                 ))
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::VerifyCache { selector } => {
                 let selector = self.cache_selector(&selector)?;
                 self.accept_task_operation(self.client.verify_cached(
@@ -817,7 +825,7 @@ impl AdapterClient {
                     None,
                 ))
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::AliasCache { digest, name } => {
                 self.cache_digest(&digest)?;
                 self.management_text(&name, false)?;
@@ -827,7 +835,7 @@ impl AdapterClient {
                     name,
                 ))
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             ManagementCommand::ReclaimCache { digest, apply } => {
                 self.cache_digest(&digest)?;
                 self.accept_task_operation(self.client.reclaim_cached(
@@ -842,14 +850,14 @@ impl AdapterClient {
             }
         }
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     fn cache_digest(&self, digest: &str) -> Result<()> {
         if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(self.invalid_management("cache target requires an exact SHA256 digest"));
         }
         Ok(())
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     fn cache_selector(&self, selector: &str) -> Result<crate::run_policy::SourceSelector> {
         self.management_text(selector, false)?;
         let selector = crate::run_policy::SourceSelector::parse(selector)
@@ -861,9 +869,9 @@ impl AdapterClient {
     }
     pub(super) fn management_permission(&self, kind: OperationKind) -> Option<bool> {
         Some(match kind {
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             OperationKind::PullPreview => self.grants.preview_acquisition,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             OperationKind::Pull => self.grants.acquire,
             OperationKind::Load | OperationKind::Unload | OperationKind::LoadCheck => {
                 self.grants.manage_models
@@ -888,11 +896,11 @@ impl AdapterClient {
         value: &RetainedValue,
     ) -> Result<Option<ManagementOutcome>> {
         let outcome = match value {
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::PullPreview(preview) => {
                 ManagementOutcome::PullPreview(self.acquisition_preview(preview)?)
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::Pulled(source) => {
                 ManagementOutcome::Acquired(self.acquisition_view(source)?)
             }
@@ -985,25 +993,25 @@ impl AdapterClient {
                     next_cursor: page.result.next_cursor.clone(),
                 }
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::Repository(repository) => {
                 ManagementOutcome::Repository(repository.as_ref().clone())
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::Cached(detail) => ManagementOutcome::Cached {
                 snapshot: detail.snapshot.clone(),
                 bytes: detail.manifest.total_bytes(),
                 files: detail.manifest.entries().len(),
                 payload_verified: detail.payload_verified,
             },
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::CacheAlias(alias) => ManagementOutcome::CacheAlias {
                 name: alias.name().into(),
                 snapshot: alias.snapshot().map(Into::into),
                 changed: alias.changed(),
                 projection_warning: alias.projection_warning().is_some(),
             },
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             RetainedValue::Reclaimed(outcome) => {
                 use crate::cache::ReclaimOutcome;
                 let (status, report, references) = match outcome.as_ref() {
@@ -1109,9 +1117,12 @@ mod tests {
             caps.management_commands
                 .iter()
                 .any(|kind| kind == "inspect_repository"),
-            cfg!(all(feature = "acquisition", target_os = "linux"))
+            cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         assert!(
             adapter
                 .command(Command::Management {
@@ -1177,7 +1188,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn repository_inspection_reuses_original_pinned_metadata_and_retained_operation_without_cache()
     {
@@ -1459,7 +1470,10 @@ mod tests {
         ] {
             assert_eq!(
                 capability(&available).iter().any(|item| item == kind),
-                cfg!(all(feature = "cache", target_os = "linux"))
+                cfg!(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                ))
             );
         }
         let no_grants = client
@@ -1485,7 +1499,7 @@ mod tests {
                 assert!(adapter.command(Command::Management { command }).is_err());
             }
         }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         for command in cache_commands() {
             let error = available
                 .command(Command::Management { command })
@@ -1978,7 +1992,7 @@ mod tests {
         assert!(!second_root.exists());
         service.shutdown_blocking().unwrap();
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn maintenance_projects_original_verification_alias_and_reclamation() {
         use crate::cache::{

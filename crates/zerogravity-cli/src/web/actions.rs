@@ -123,18 +123,21 @@ enum Input {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     PullPreview {
         source: String,
         selection: String,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Pull {
         source: String,
         selection: String,
         confirm: bool,
     },
-    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    ))]
     Download {
         service_id: Option<String>,
         operation_id: String,
@@ -180,7 +183,7 @@ fn device(value: String) -> Option<String> {
         });
     valid.then_some(value)
 }
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 fn pull(source: &str, selection: &str) -> Option<crate::pull::native::Intent> {
     if source.len() > 4096
         || selection.len() > 64 * 1024
@@ -278,7 +281,10 @@ enum Intent {
     Settings(super::settings::Input),
     Start(Request),
     Cancel(u64),
-    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    ))]
     Download {
         service_id: Option<u64>,
         id: u64,
@@ -491,17 +497,20 @@ impl Input {
                 request,
                 consent: true,
             } => Request::acquire(request).ok()?,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::PullPreview { source, selection } => {
                 Request::PullPreview(pull(&source, &selection)?)
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::Pull {
                 source,
                 selection,
                 confirm: true,
             } => Request::Pull(pull(&source, &selection)?),
-            #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+            #[cfg(any(
+                all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+                all(target_os = "linux", feature = "native")
+            ))]
             Self::Download {
                 service_id,
                 operation_id,
@@ -628,7 +637,10 @@ pub(super) fn submit(
                 return Err("403 Forbidden");
             }
             if runtime.is_some()
-                && !cfg!(all(feature = "cache", target_os = "linux"))
+                && !cfg!(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                ))
                 && (matches!(
                     &request,
                     Request::Inspect(_)
@@ -640,7 +652,7 @@ pub(super) fn submit(
             {
                 return Err("403 Forbidden");
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             if matches!(&request, Request::Pull(_)) && shared.selection.snapshot().offline {
                 return Err("403 Forbidden");
             }
@@ -653,7 +665,10 @@ pub(super) fn submit(
                 })?;
             Ok(("202 Accepted", json!({"id": id.to_string()})))
         }
-        #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+        #[cfg(any(
+            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(target_os = "linux", feature = "native")
+        ))]
         Intent::Download {
             service_id,
             id,
@@ -836,7 +851,10 @@ mod tests {
         assert!(decode(json!({"kind":"preview_acquisition", "request":{"kind":"catalog","target":"qwen35/0.8b"}, "offline":true})).is_some());
     }
 
-    #[cfg(all(any(feature = "acquisition", feature = "native"), target_os = "linux"))]
+    #[cfg(any(
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+        all(target_os = "linux", feature = "native")
+    ))]
     #[test]
     fn download_input_preserves_exact_native_identity_without_an_action_submission() {
         let decode = |value| {

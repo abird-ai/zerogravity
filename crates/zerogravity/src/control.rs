@@ -1,18 +1,18 @@
 //! Shared Rust control plane below CLI/TUI/Web. Original runtime, cache and
 //! transport owners remain authoritative; no frontend-owned execution state.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod cache;
 mod download_status;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 mod downloads;
 mod events;
 #[cfg(feature = "serve")]
 mod serving;
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub use cache::{CachedModelDetail, CachedModelSummary};
 pub use download_status::{DownloadCommand, DownloadPhase, DownloadStatus};
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use downloads::{DownloadOperation, DownloadSummary};
 pub(crate) use events::ControlEventPage;
 pub use events::{
@@ -37,7 +37,7 @@ use std::{net::SocketAddr, path::Path};
 #[derive(Default)]
 pub(crate) struct ControlState {
     events: std::sync::Arc<events::Events>,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     downloads: downloads::Downloads,
     #[cfg(feature = "serve")]
     serving: serving::ServeState,
@@ -95,7 +95,7 @@ pub enum ServeSummary {
 pub struct ControlSnapshot {
     pub runtime: RuntimeSnapshot,
     pub serving: ServeSummary,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     pub download: Option<DownloadSummary>,
 }
 
@@ -119,35 +119,35 @@ pub enum ControlAction<'a> {
     Devices,
     InspectDevice(&'a DeviceRef),
     CheckConfig(&'a Path),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Download {
         id: u64,
         command: DownloadCommand,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CachedModels(&'a Path),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CachedPartials(&'a Path),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     InspectCached {
         root: &'a Path,
         selector: &'a crate::run_policy::SourceSelector,
         pin: Option<&'a str>,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     VerifyCached {
         root: &'a Path,
         selector: &'a crate::run_policy::SourceSelector,
         pin: Option<&'a str>,
         cancel: &'a std::sync::atomic::AtomicBool,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     AliasCached {
         root: &'a Path,
         digest: &'a str,
         name: &'a str,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     ReclaimCached {
         root: &'a Path,
         digest: &'a str,
@@ -169,15 +169,15 @@ pub enum ControlReply {
     Devices(Inventory),
     Device(Observation),
     Config(Box<CheckedDocument>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CachedModels(Vec<CachedModelSummary>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CachedPartials(Vec<crate::cache::PartialSummary>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CachedModel(CachedModelDetail),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Alias(crate::cache::ByNameUpdate),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Reclamation(crate::cache::ReclaimOutcome),
     #[cfg(feature = "serve")]
     Serving(ServeBinding),
@@ -291,7 +291,7 @@ impl<'a> ControlPlane<'a> {
     pub fn snapshot(&self) -> Result<ControlSnapshot> {
         Ok(ControlSnapshot {
             runtime: self.runtime.snapshot()?,
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             download: self.download(),
             #[cfg(feature = "serve")]
             serving: self.state.serving.observe()?,
@@ -448,33 +448,33 @@ impl<'a> ControlPlane<'a> {
             A::Devices => R::Devices(self.devices()?),
             A::InspectDevice(device) => R::Device(self.inspect_device(device)?),
             A::CheckConfig(path) => R::Config(Box::new(self.check_config(path)?)),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             A::Download { id, command } => {
                 self.control_download(id, command)?;
                 R::Done
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::CachedModels(root) => R::CachedModels(self.cached_models(root)?),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::CachedPartials(root) => R::CachedPartials(self.cached_partials(root)?),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::InspectCached {
                 root,
                 selector,
                 pin,
             } => R::CachedModel(self.inspect_cached(root, selector, pin)?),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::VerifyCached {
                 root,
                 selector,
                 pin,
                 cancel,
             } => R::CachedModel(self.verify_cached(root, selector, pin, cancel)?),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::AliasCached { root, digest, name } => {
                 R::Alias(self.alias_cached(root, digest, name)?)
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             A::ReclaimCached {
                 root,
                 digest,

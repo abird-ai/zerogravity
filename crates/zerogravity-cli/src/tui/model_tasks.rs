@@ -1,5 +1,5 @@
 //! Model detail projection over the foreground slot and original runtime owners.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use super::format;
 use super::{
     App,
@@ -19,7 +19,7 @@ fn digest(key: &Key) -> Option<&str> {
     }
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 fn catalog_repository(key: &Key) -> Option<&'static str> {
     let Key::Target(target) = key else {
         return None;
@@ -53,11 +53,11 @@ fn registration_matches(app: &App, key: &Key, registration: u64) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Relation {
     Exact,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Related,
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 fn source_relation(
     app: &App,
     key: &Key,
@@ -93,7 +93,7 @@ fn relation(app: &App, key: &Key, task: &Task) -> Option<Relation> {
             }
         }
         Subject::Registration(id) => registration_matches(app, key, *id),
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         Subject::Repository {
             provider,
             repository,
@@ -185,7 +185,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
         if let Some(resolved) = &task.progress.resolved {
             rows.push(text(format!("Selected backend · {resolved}")));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         if let Some(progress) = task.progress.verification {
             rows.push(text(format!(
                 "Files verified · {} / {}",
@@ -200,7 +200,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
             rows.push(text("Cancellation requested · awaiting owner").style(theme.warning()));
         }
     }
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     if let Some(download) = app.snapshot.download()
         && !download.status.terminal()
     {
@@ -279,7 +279,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
         if let Some(resolved) = &finished.task.progress.resolved {
             rows.push(text(format!("Selected backend · {resolved}")));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         if !finished.failed
             && finished.task.progress.stage == crate::control_host::progress::Stage::Verifying
         {
@@ -291,7 +291,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
     execution(rows, app, key, theme);
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn append_download(
     rows: &mut Vec<Line<'static>>,
     download: &zerogravity::control::DownloadSummary,

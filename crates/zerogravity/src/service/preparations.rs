@@ -6,11 +6,23 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod records;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) use records::PreparationRecord;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub use records::PreparationState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

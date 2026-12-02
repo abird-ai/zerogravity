@@ -79,7 +79,10 @@ pub(super) fn command_for(grants: Grants, remote: Option<&Capabilities>) -> Json
                 kind,
                 "inspect_repository" | "preview_pull" | "pull" | "load_acquired"
             ) || remote.is_some()
-                || cfg!(all(feature = "acquisition", target_os = "linux")))
+                || cfg!(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                )))
             && remote.is_none_or(|caps| {
                 caps.management_commands
                     .iter()
@@ -119,12 +122,19 @@ fn has_management_for(grants: Grants, remote: Option<&Capabilities>) -> bool {
 }
 pub(super) fn has_management(grants: Grants) -> bool {
     ((grants.preview_acquisition || grants.acquire)
-        && cfg!(all(feature = "acquisition", target_os = "linux")))
+        && cfg!(all(
+            feature = "acquisition",
+            any(target_os = "linux", target_os = "macos")
+        )))
         || grants.manage_models
         || grants.manage_sources
         || grants.manage_settings
         || (grants.manage_listeners && cfg!(feature = "serve"))
-        || (grants.maintain_cache && cfg!(all(feature = "cache", target_os = "linux")))
+        || (grants.maintain_cache
+            && cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            )))
 }
 
 // Both direct and attached discovery intersect actual native support with the
@@ -187,7 +197,10 @@ pub(super) fn query_supported(kind: &str, caps: &Capabilities) -> bool {
 fn command_supported(kind: &str, remote: Option<&Capabilities>) -> bool {
     let Some(caps) = remote else {
         return kind != "control_download"
-            || cfg!(all(feature = "acquisition", target_os = "linux"));
+            || cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            ));
     };
     let domain = |value| caps.definition_domains.contains(&value);
     let preparation = |value| caps.preparation_kinds.contains(&value);
@@ -363,7 +376,10 @@ mod tests {
         };
         assert_eq!(
             capabilities.download_observation,
-            cfg!(all(feature = "acquisition", target_os = "linux"))
+            cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         assert_eq!(
             capabilities.control_download,
@@ -473,7 +489,10 @@ mod tests {
         for command in ["preview_pull", "pull"] {
             assert_eq!(
                 kinds(&direct).iter().any(|kind| kind == command),
-                cfg!(all(feature = "acquisition", target_os = "linux"))
+                cfg!(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                ))
             );
         }
         assert!(
@@ -874,7 +893,10 @@ mod tests {
             serde_json::to_string(&fixed)
                 .unwrap()
                 .contains("partial_inventory"),
-            cfg!(all(feature = "cache", target_os = "linux"))
+            cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         // Portable local DTOs may advertise a capable unlike-build remote host.
         remote.partial_inventory = true;
@@ -992,7 +1014,10 @@ mod tests {
         for kind in cache_kinds {
             assert_eq!(
                 fixed.contains(kind),
-                cfg!(all(feature = "cache", target_os = "linux"))
+                cfg!(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                ))
             );
         }
         assert!(
@@ -1166,7 +1191,10 @@ mod tests {
                 maintain_cache: true,
                 ..Default::default()
             }),
-            cfg!(all(feature = "cache", target_os = "linux"))
+            cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
     }
     #[test]
@@ -1181,7 +1209,10 @@ mod tests {
         assert!(!variants(&observer).contains(&"draft"));
         assert_eq!(
             variants(&observer).contains(&"model_revision"),
-            cfg!(all(feature = "cache", target_os = "linux"))
+            cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         assert!(!variants(&observer).contains(&"saved_recipes"));
         let author = command(Grants {
@@ -1238,7 +1269,10 @@ mod tests {
         };
         assert_eq!(
             exposes(command_for(grants, None)),
-            cfg!(all(feature = "acquisition", target_os = "linux"))
+            cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         let service = crate::Service::embedded_blocking().unwrap();
         let crate::client::adapter::QueryResult::Capabilities(mut caps) = service

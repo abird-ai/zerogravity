@@ -44,7 +44,7 @@ impl Recipes<'_> {
         })
     }
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl Recipes<'_> {
     /// Save this exact immutable revision. Replays resolve the original key before
     /// looking up live records, including after deletion or a Service restart.

@@ -2,7 +2,7 @@ use std::process::Command;
 fn binary() -> Command {
     Command::new(env!("CARGO_BIN_EXE_zerogravity"))
 }
-#[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn content_modes_require_optional_acquisition_without_io_or_secret_echo() {
     for provider in ["s3", "azure"] {

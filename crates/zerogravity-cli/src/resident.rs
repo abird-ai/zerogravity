@@ -24,7 +24,7 @@ pub(crate) fn prepare(
     acquisition: Acquisition,
     observe_route: &dyn Fn(&str),
 ) -> Result<Option<Plan>, ServiceError> {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     let acquire = if acquisition.offer || acquisition.pull {
         let offer = acquisition.offer;
         let pull = acquisition.pull;
@@ -46,7 +46,7 @@ pub(crate) fn prepare(
     } else {
         None
     };
-    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
     let _ = (acquisition.offer, acquisition.pull);
     zerogravity::loading::prepare_with_acquisition(
         request,
@@ -54,7 +54,7 @@ pub(crate) fn prepare(
         pending_override,
         zerogravity::loading::Acquisition {
             cancel: acquisition.cancel,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             acquire,
         },
         observe_route,
@@ -65,7 +65,7 @@ pub(crate) fn prepare(
 /// both control clients. Candidate is not authenticated or admitted.
 #[cfg(all(
     feature = "cache",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(feature = "tui", feature = "web")
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +83,7 @@ pub(crate) enum CachedRoute {
 }
 #[cfg(all(
     feature = "cache",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(feature = "tui", feature = "web")
 ))]
 impl CachedRoute {
@@ -172,7 +172,7 @@ impl CachedRoute {
 
 #[cfg(all(
     feature = "cache",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(feature = "tui", feature = "web")
 ))]
 pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayout) -> CachedRoute {
@@ -192,7 +192,7 @@ pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayou
     test,
     feature = "model-qwen35",
     feature = "cache",
-    target_os = "linux",
+    any(target_os = "linux", target_os = "macos"),
     any(feature = "tui", feature = "web")
 ))]
 mod tests {

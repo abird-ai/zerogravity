@@ -237,8 +237,8 @@ GPU-enabled desktop cross builds had verified formats and checksums.
 | `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU/Qwen3.5 and product facilities |
 | `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU/CUDA/HIP/Vulkan |
 | `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU/CUDA/Vulkan |
-| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan |
-| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU/Vulkan |
+| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan, acquisition and serving |
+| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU/Vulkan, acquisition and serving |
 
 The table specifies release build features, not qualified execution routes.
 GPU libraries remain external to the release binaries. CUDA/HIP source-resident
@@ -262,14 +262,17 @@ Service owner and joined retirement path. Cold memory observation and
 foreground cancellation have native Windows/macOS implementations. Both
 macOS release builds passed; Windows CPU-serving compilation passed on
 x86-64, with complete Windows builds and native execution still open.
-The shared artifact cache/acquisition crate also compiles on Intel and ARM64
-macOS, with its unit-test executable linked for both targets. The initial
-Darwin filesystem admission requires a local case-sensitive volume, enforced
-ownership, no extended ACL grants and ASCII cache paths. This is not native
-execution qualification; ordinary case-insensitive APFS, Unicode aliases,
-native fixture execution, facade/CLI integration and desktop acquisition
-release enablement remain open. Windows cache and desktop authenticated
-local attachment remain open.
+The Mac release profiles now select acquisition. The shared cache,
+acquisition, facade and CLI compile on Intel and ARM64 macOS; the artifact
+unit-test harness links on both. Local APFS with enforced ownership and
+no extended ACL is required for a writable Mac cache. Both case modes
+are supported by exact directory-entry spelling checks, not Unicode
+normalization or case folding of source identities. Local import remains
+same-volume. The existing release startup validator checks actual local
+cache publication and alias refusal on GNU/musl/Mac binaries. Linux
+regressions and the static musl smoke passed; native Mac execution and
+the refreshed optimized Mac distribution build remain to be qualified.
+Windows cache and desktop authenticated local attachment remain open.
 
 On an ordinary compatible GNU Linux build host:
 

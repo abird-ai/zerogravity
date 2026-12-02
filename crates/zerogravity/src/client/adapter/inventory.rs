@@ -175,8 +175,10 @@ impl AdapterClient {
     }
 
     pub(super) fn cache_inventory_available(&self) -> bool {
-        cfg!(all(feature = "cache", target_os = "linux"))
-            && self.grants.observe
+        cfg!(all(
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        )) && self.grants.observe
             && self.grants.maintain_cache
             && self
                 .management
@@ -205,7 +207,7 @@ impl AdapterClient {
         if !root.is_absolute() {
             return Err(self.invalid_management("explicit cache root must be absolute"));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         {
             // Preserve the original total snapshot/metadata bounds and absence semantics.
             let mut rows = self
@@ -226,7 +228,7 @@ impl AdapterClient {
                 .and_then(|_| entries.last().map(|row| row.digest.clone()));
             self.bounded_management(CachePage { entries, next })
         }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = root;
             Err(self.error(
@@ -243,10 +245,10 @@ impl AdapterClient {
 
     pub(super) fn partial_inventory(&self, offset: usize, limit: usize) -> Result<PartialPage> {
         self.require(self.grants.maintain_cache)?;
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         let max_offset = crate::cache::CacheLimits::default().max_files;
         // Preserve the host reader's bound in clients without its execution feature.
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         let max_offset = 4096;
         if !(1..=MAX_MANAGEMENT_PAGE).contains(&limit)
             || offset > max_offset
@@ -263,7 +265,7 @@ impl AdapterClient {
         if !root.is_absolute() {
             return Err(self.invalid_management("explicit cache root must be absolute"));
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         {
             // Keep original bounds, order and duplicate records; keys are not cursors.
             let rows = self
@@ -287,7 +289,7 @@ impl AdapterClient {
             let next = (next_offset < total).then_some(next_offset);
             self.bounded_management(PartialPage { entries, next })
         }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = root;
             Err(self.error(
@@ -335,7 +337,7 @@ impl AdapterClient {
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn remote(provider: &str) -> bool {
     matches!(
         provider,
@@ -347,7 +349,7 @@ fn remote(provider: &str) -> bool {
             | "local-hf-cache"
     )
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 240
@@ -356,7 +358,7 @@ fn label(value: &str) -> bool {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl From<crate::control::CachedModelSummary> for CacheEntry {
     fn from(row: crate::control::CachedModelSummary) -> Self {
         use crate::loading::CachedRoute;
@@ -484,7 +486,10 @@ mod tests {
         assert!(caps.source_inventory);
         assert_eq!(
             caps.source_browse_online,
-            cfg!(all(feature = "acquisition", target_os = "linux"))
+            cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         for _ in 0..2 {
             let QueryResult::SourceInventory(inventory) =
@@ -797,7 +802,10 @@ mod tests {
         let adapter = client.restricted(grants).with_management(context);
         assert_eq!(
             capabilities(&adapter).partial_inventory,
-            cfg!(all(feature = "cache", target_os = "linux"))
+            cfg!(all(
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))
         );
         for (offset, limit) in [(0, 0), (0, 65), (4097, 1), (usize::MAX, 1)] {
             assert_eq!(
@@ -809,7 +817,7 @@ mod tests {
                 "invalid_management_request"
             );
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         {
             let QueryResult::PartialInventory(page) = adapter
                 .query(Query::PartialInventory {
@@ -822,7 +830,7 @@ mod tests {
             };
             assert!(page.entries.is_empty() && page.next.is_none());
         }
-        #[cfg(not(all(feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
         assert_eq!(
             adapter
                 .query(Query::PartialInventory {
@@ -854,7 +862,7 @@ mod tests {
         service.shutdown_blocking().unwrap();
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     fn checkpoint(
         root: &std::path::Path,
         attempt: &str,
@@ -890,7 +898,7 @@ mod tests {
         path
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn partial_inventory_pages_original_duplicate_records_and_refreshes_without_payload_owners() {
         let service = crate::Service::embedded_blocking().unwrap();
@@ -992,7 +1000,7 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn partial_inventory_retains_original_malformed_size_and_path_refusals() {
         let service = crate::Service::embedded_blocking().unwrap();
@@ -1174,7 +1182,7 @@ mod tests {
         assert!(observed.query(Query::DeviceInventory {}).is_err());
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn cache_inventory_pages_exact_host_metadata_without_payload_holds_or_path_disclosure() {
         use crate::cache::{

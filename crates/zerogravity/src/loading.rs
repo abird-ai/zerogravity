@@ -1,6 +1,6 @@
 //! Shared canonical resident text preparation. Original loaders retain source
 //! authentication, physical admission and atomic route publication.
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub mod pull;
 #[cfg(all(
     feature = "model-qwen35",
@@ -10,12 +10,12 @@ pub mod pull;
     any(feature = "cuda", feature = "hip")
 ))]
 pub mod qwen_source;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod source;
 
 /// Explicit acquisition adapter. Called only after the complete cold route
 /// policy and eligible backend have been checked; no implicit transfer or UI.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub type AcquisitionHandler = dyn Fn(
         &crate::run_policy::Request,
         &crate::devices::Inventory,
@@ -51,7 +51,7 @@ pub const DEFAULT_ACTIVE: usize = 2;
 pub const DEFAULT_HOST_MIB: usize = 4096;
 
 pub struct Acquisition {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub acquire: Option<Arc<AcquisitionHandler>>,
     pub cancel: Arc<AtomicBool>,
 }
@@ -72,7 +72,7 @@ enum Load {
             feature = "model-qwen35",
             feature = "text",
             feature = "cache",
-            target_os = "linux"
+            any(target_os = "linux", target_os = "macos")
         )),
         allow(dead_code, reason = "no canonical resident route compiled")
     )]
@@ -188,7 +188,7 @@ pub fn prepare_in(
         pending_override,
         Acquisition {
             cancel,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             acquire: None,
         },
         observe_route,
@@ -252,7 +252,7 @@ fn prepare_with_acquisition_in(
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     {
         prepare_routes(
@@ -269,7 +269,7 @@ fn prepare_with_acquisition_in(
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     )))]
     {
         let _ = (
@@ -283,7 +283,7 @@ fn prepare_with_acquisition_in(
         Err(ServiceError::new(
             400,
             "backend_not_compiled",
-            "canonical serving requires Linux model-qwen35, text and cache with a compiled backend",
+            "canonical serving requires model-qwen35, text and a supported cache/backend",
         ))
     }
 }
@@ -292,7 +292,7 @@ fn prepare_with_acquisition_in(
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 fn limits(max_active: usize, max_queued: Option<usize>) -> SchedulerLimits {
     SchedulerLimits {
@@ -304,7 +304,7 @@ fn limits(max_active: usize, max_queued: Option<usize>) -> SchedulerLimits {
 
 /// Cold source route observation shared by the canonical planner and
 /// both control clients. Candidate is not authenticated or admitted.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CachedRoute {
     #[cfg(feature = "model-qwen35")]
@@ -318,7 +318,7 @@ pub enum CachedRoute {
         reason: &'static str,
     },
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedRoute {
     use CachedRoute::*;
     let unsupported = |reason| Refused {
@@ -339,8 +339,8 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
     }
     #[cfg(feature = "model-qwen35")]
     if let Some(target) = crate::models::qwen_target_for_snapshot(digest) {
-        let cuda = cfg!(feature = "cuda") && target != "qwen3.8-27b";
-        let hip = cfg!(feature = "hip");
+        let cuda = cfg!(all(target_os = "linux", feature = "cuda")) && target != "qwen3.8-27b";
+        let hip = cfg!(all(target_os = "linux", feature = "hip"));
         return if cuda || hip {
             OriginalQwen { cuda, hip }
         } else if target == "qwen3.8-27b" {
@@ -364,7 +364,7 @@ pub fn cached_route(digest: &str, layout: crate::cache::SourceLayout) -> CachedR
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos")
 ))]
 fn prepare_routes(
     mut request: Request,
@@ -452,7 +452,7 @@ fn prepare_routes(
         return Ok(None);
     }
     if let Some(digest) = original {
-        #[cfg(any(feature = "cuda", feature = "hip"))]
+        #[cfg(all(target_os = "linux", any(feature = "cuda", feature = "hip")))]
         {
             if settings.host_mib.is_some() {
                 return Err(invalid(
@@ -559,7 +559,7 @@ fn prepare_routes(
                 load: Load::Native(load),
             }));
         }
-        #[cfg(not(any(feature = "cuda", feature = "hip")))]
+        #[cfg(not(all(target_os = "linux", any(feature = "cuda", feature = "hip"))))]
         {
             let _ = (digest, missing, inventory);
             return Err(ServiceError::new(
@@ -679,7 +679,7 @@ mod tests {
     fn invalid_route_set_never_invokes_acquisition() {
         let mut request = request();
         request.graph.models.push(request.graph.models[0].clone());
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         let acquire: Arc<AcquisitionHandler> = Arc::new(|_, _, _, _| {
             panic!("invalid declaration attempted acquisition");
         });
@@ -690,7 +690,7 @@ mod tests {
                 None,
                 Acquisition {
                     cancel: Arc::new(AtomicBool::new(false)),
-                    #[cfg(all(feature = "cache", target_os = "linux"))]
+                    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                     acquire: Some(acquire),
                 },
                 &|_| panic!("invalid declaration observed a device route"),
@@ -703,7 +703,7 @@ mod tests {
         feature = "model-qwen35",
         feature = "text",
         feature = "cache",
-        target_os = "linux"
+        any(target_os = "linux", target_os = "macos")
     ))]
     #[test]
     fn local_source_cannot_be_reinterpreted_as_a_cached_snapshot() {
@@ -725,7 +725,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     #[test]
     fn source_layout_observation_does_not_admit_unapproved_original_weights() {
         assert!(matches!(

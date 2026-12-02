@@ -12,8 +12,11 @@ pub(crate) const CONFIGURED_LOADING_COMPILED: bool = cfg!(all(
     feature = "model-qwen35",
     feature = "text",
     feature = "cache",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ));
 
 /// Restricted explicit selector; host document routes retain their trusted paths.

@@ -289,8 +289,11 @@ impl Scope {
     }
     fn pull(&self) -> Option<&'static str> {
         self.busy()
-            .or((!cfg!(all(feature = "acquisition", target_os = "linux")))
-                .then_some("Acquisition not compiled"))
+            .or((!cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))
+            .then_some("Acquisition not compiled"))
             .or(self.offline.then_some("Offline mode"))
     }
     fn file(&self) -> Option<&'static str> {

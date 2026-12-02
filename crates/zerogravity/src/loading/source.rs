@@ -7,13 +7,13 @@ fn bad(message: impl Into<String>) -> Error {
 
 /// Cold unresolved catalog source. No credentials, transfer admission or
 /// cache initialization occurs until every serving route has been checked.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub struct MissingSource {
     pub target: String,
     pub root: std::path::PathBuf,
     pub disk: Option<u64>,
 }
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 impl MissingSource {
     #[cfg(all(feature = "model-qwen35", feature = "text"))]
     // A missing source acquires the preferred native manifest, not a recreated
@@ -39,14 +39,14 @@ impl MissingSource {
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub enum Selection {
     Local,
     Cached(crate::cache::SnapshotMetadata),
     Missing(MissingSource),
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn select_model(model: &mut crate::pipeline::ModelInstance) -> Result<Selection> {
     select_model_in(model, None)
 }
@@ -170,7 +170,7 @@ pub fn select_model_in(
     Ok(Selection::Cached(selected))
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub fn bind(model: &mut crate::pipeline::ModelInstance, digest: String) -> Result<()> {
     #[cfg(feature = "model-qwen35")]
     if let Some(target) = crate::models::qwen_target_for_snapshot(&digest) {

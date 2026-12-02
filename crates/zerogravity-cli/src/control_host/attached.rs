@@ -1529,11 +1529,11 @@ fn validate_repository_result(
     Ok(())
 }
 fn validate_repository_path(path: &str) -> zerogravity::Result<()> {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     {
         zerogravity::cache::paths::validate_relative_path(path)
     }
-    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
     {
         // Same logical path policy for portable metadata-only clients.
         let parts = path.split('/').collect::<Vec<_>>();

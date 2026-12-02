@@ -160,7 +160,11 @@ impl Client {
 impl Resources<'_> {
     /// Reuse the retained original preparation's conservative host allocation
     /// envelopes for these rows. No preparation, reservation or policy mutation.
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     pub fn estimate_region(
         &self,
         reference: RegionReference,

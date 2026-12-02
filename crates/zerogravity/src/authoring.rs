@@ -10,11 +10,11 @@ use crate::{
 };
 mod program_metadata;
 pub use program_metadata::{MappingDefinition, MappingRecipe, ModelRecipe};
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod program_recipes;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod programs;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub use programs::{MappingDescription, MappingEdit};
 #[cfg(all(
     feature = "cpu",
@@ -232,21 +232,25 @@ enum Value {
         definition: Arc<TaskDefinition>,
     },
     Revision(Arc<TaskDefinition>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     ModelDraft {
         version: u64,
         program: Arc<programs::ImportedModel>,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     ModelRevision(Arc<programs::ImportedModel>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     MappingDraft {
         version: u64,
         mapping: Arc<programs::MappingRecord>,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     MappingRevision(Arc<programs::MappingRecord>),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     PreparedMapping(Arc<crate::client::execution::PreparedMapping>),
     #[cfg(all(
         feature = "cpu",

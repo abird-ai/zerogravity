@@ -1,13 +1,13 @@
 //! Cold observations through the original cache/device authorities. No leases,
 //! execution eligibility, polling loop or alternate inventory store.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use zerogravity::{
     Result,
     cache::PartialSummary,
     control::{CachedModelSummary, ControlPlane},
 };
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn cache_root() -> Result<std::path::PathBuf> {
     zerogravity::cache::paths::resolve_root(
         None,
@@ -16,13 +16,13 @@ pub(crate) fn cache_root() -> Result<std::path::PathBuf> {
     )
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) struct CacheObservation {
     pub cached: Vec<CachedModelSummary>,
     pub partial: Result<Vec<PartialSummary>>,
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn cache(control: ControlPlane<'_>) -> Result<CacheObservation> {
     let root = cache_root()?;
     Ok(CacheObservation {
@@ -34,7 +34,7 @@ pub(crate) fn cache(control: ControlPlane<'_>) -> Result<CacheObservation> {
 
 // A manifest may describe local or arbitrary provider labels. Only bounded,
 // conventional remote repository/revision labels cross the browser boundary.
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn remote(provider: &str) -> bool {
     matches!(
         provider,
@@ -47,7 +47,7 @@ fn remote(provider: &str) -> bool {
     )
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 240
@@ -57,7 +57,7 @@ fn label(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a str {
     if remote(provider)
         && repository.len() <= 512
@@ -71,7 +71,7 @@ pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a 
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn public_revision<'a>(provider: &str, revision: &'a str) -> &'a str {
     if remote(provider) && label(revision) {
         revision
@@ -89,7 +89,7 @@ pub(crate) fn models_changed(kind: zerogravity::control::ControlEventKind) -> bo
         E::CacheReclamationFinished { outcome } => {
             matches!(outcome, ReclaimStatus::Durable | ReclaimStatus::Incomplete)
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         E::DownloadChanged { status, .. } => status.terminal(),
         _ => false,
     }

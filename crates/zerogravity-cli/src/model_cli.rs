@@ -160,7 +160,7 @@ fn discovery_with_client(
         if operation != "browse" || !query.is_empty() || page != 0 || cursor.is_some() {
             return Err(bad());
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         {
             let repository = wait(native.repository(name.clone(), offline))?;
             if format == Format::Json {
@@ -177,12 +177,12 @@ fn discovery_with_client(
             }
             return Ok(());
         }
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         return Err(Error::Unsupported(
             "remote repository discovery requires acquisition".into(),
         ));
     };
-    #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+    #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
     if source.kind != Kind::Local && !offline {
         return Err(Error::Unsupported(
             "remote discovery requires acquisition; use --offline for curated metadata".into(),
@@ -234,7 +234,7 @@ fn discovery_with_client(
     Ok(())
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn pull(args: &[String]) -> Result<()> {
     use zerogravity::cache::provenance::ProviderLocator;
     let first = args.first().ok_or_else(|| {
@@ -360,7 +360,7 @@ pub(super) fn pull(args: &[String]) -> Result<()> {
     crate::pull::run(&canonical)
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 fn original_args(
     locator: &zerogravity::cache::provenance::ProviderLocator,
     repository: &zerogravity::discovery::Repository,
@@ -401,12 +401,16 @@ fn original_args(
     ])
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 fn immutable(revision: &str) -> bool {
     revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-#[cfg(all(test, feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos")
+))]
 mod pull_tests {
     use super::*;
     use zerogravity::{
@@ -449,10 +453,10 @@ mod pull_tests {
     }
 }
 
-#[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+#[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
 pub(super) fn pull(_: &[String]) -> Result<()> {
     Err(Error::Unsupported(
-        "model pull requires the optional acquisition feature on Linux".into(),
+        "model pull requires the optional acquisition feature on a supported platform".into(),
     ))
 }
 
@@ -523,7 +527,7 @@ pub(super) fn read(operation: ModelRead, args: &[String], format: Format, yes: b
     cached(operation, query, format)
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
     use std::sync::atomic::AtomicBool;
     use zerogravity::cache::ReclaimMode;
@@ -617,7 +621,7 @@ fn cached(operation: ModelRead, query: Query, format: Format) -> Result<()> {
     })
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn describe(
     digest: &str,
     manifest: &zerogravity::cache::Manifest,
@@ -652,9 +656,9 @@ fn describe(
     Ok(())
 }
 
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 fn cached(_: ModelRead, _: Query, _: Format) -> Result<()> {
     Err(Error::Unsupported(
-        "cached model commands require Linux and the cache feature".into(),
+        "cached model commands require a supported platform and the cache feature".into(),
     ))
 }

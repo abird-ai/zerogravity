@@ -141,7 +141,11 @@ pub(super) fn launch(
     }
 }
 
-#[cfg(all(test, feature = "acquisition", target_os = "linux"))]
+#[cfg(all(
+    test,
+    feature = "acquisition",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub(crate) fn download_fixture_session(
     client: &zerogravity::Client,
     root: &std::path::Path,
@@ -224,7 +228,7 @@ fn session(host: &Host, document: Selection, color: bool, stop: &terminal::Stop)
         performance: performance::History::default(),
     };
     app.reconcile_owner();
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     app.actions
         .with_logs_mut(|ring| ring.observe_download(app.snapshot.download()));
     let mut mouse_preference = app.document.snapshot().ui.mouse.unwrap_or_default();
@@ -551,7 +555,12 @@ impl App {
             }
             provider
         } else {
-            provider && !offline && cfg!(all(feature = "acquisition", target_os = "linux"))
+            provider
+                && !offline
+                && cfg!(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                ))
         };
         #[cfg(all(feature = "native", target_os = "linux"))]
         let revision = self.library.remote_revision();
@@ -797,7 +806,7 @@ impl App {
             Ok(Completed::Acquisition { .. }) => "Original acquisition outcome ready".into(),
             #[cfg(all(feature = "native", target_os = "linux"))]
             Ok(Completed::Profile(_)) => return true, // No matching named-profile intent.
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::ConfirmPull { intent, message }) => {
                 self.navigation
                     .confirm(message, view::Confirmation::Request(Request::Pull(*intent)));
@@ -841,7 +850,7 @@ impl App {
                     "Source observations ready".into()
                 }
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -1239,7 +1248,7 @@ impl App {
             }
             #[cfg(all(feature = "native", target_os = "linux"))]
             Action::Confirmed(view::Confirmation::Request(Request::Acquire { .. } | Request::PreviewAcquisition { .. })) => self.unavailable(),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Action::Confirmed(view::Confirmation::Request(Request::Pull(_) | Request::PullPreview(_))) if self.permissions.attached => self.unavailable(),
             Action::Submit(form) if self.active.is_some() || self.job.is_some() => {
                 self.navigation.restore_form(form);
@@ -1396,7 +1405,7 @@ impl App {
 
             },
             Action::Confirmed(view::Confirmation::Request(request)) => {
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
                 if matches!(&request, Request::Pull(_)) {
                     self.navigation.open(View::Downloads);
                 }
@@ -1717,7 +1726,7 @@ impl App {
                 self.notice = Some("Offline mode prohibits acquisition".into());
                 return;
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 if self.navigation.view() == View::Models
                     && let Some(Key::Target(target)) = self.library.rows(kind).selected.clone()
@@ -1756,7 +1765,10 @@ impl App {
                 }
                 self.navigation.form(FormKind::PullSource);
             }
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 self.notice =
                     Some("Acquisition requires the optional Linux acquisition feature".into());
@@ -1884,11 +1896,18 @@ impl App {
                 return;
             }
         } else {
-            if !cfg!(all(feature = "acquisition", target_os = "linux")) {
+            if !cfg!(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )) {
                 self.notice = Some("Acquisition not compiled".into());
                 return;
             }
-            #[cfg(all(feature = "acquisition", feature = "model-qwen35", target_os = "linux"))]
+            #[cfg(all(
+                feature = "acquisition",
+                feature = "model-qwen35",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             if action == LibraryAction::Pull
                 && let Some(target) = key.offered_catalog()
                 && let Ok(intent) = crate::pull::native::Intent::parse(target, "")
@@ -1989,7 +2008,7 @@ impl App {
     }
 
     fn pull_source(&mut self, host: &Host, source: String) {
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         {
             if self.document.snapshot().offline {
                 self.notice = Some("Offline mode prohibits acquisition".into());
@@ -2011,7 +2030,7 @@ impl App {
                 self.confirm_pull(host, &source, "");
             }
         }
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = (host, source);
             self.notice =
@@ -2019,26 +2038,26 @@ impl App {
         }
     }
     fn confirm_pull(&mut self, host: &Host, source: &str, selection: &str) {
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         {
             match crate::pull::native::Intent::parse(source, selection) {
                 Ok(intent) => self.confirm_intent(host, intent),
                 Err(error) => self.notice = Some(error.to_string()),
             }
         }
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = (host, source, selection);
             self.notice = Some("Acquisition unavailable".into());
         }
     }
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     fn confirm_intent(&mut self, host: &Host, intent: crate::pull::native::Intent) {
         self.start(host, Request::PullPreview(intent));
     }
 
     fn download_action(&mut self, host: &Host, control: ControlPlane<'_>, action: DownloadAction) {
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         {
             // Exact observed id, never resolve "latest" at action time.
             let Some(download) = self
@@ -2062,7 +2081,7 @@ impl App {
             });
             self.refresh(host);
         }
-        #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
         {
             let _ = (host, control);
             if action == DownloadAction::Cancel {
@@ -2083,7 +2102,7 @@ impl App {
         {
             return true;
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         if self
             .snapshot
             .download()
@@ -2121,7 +2140,10 @@ impl App {
                         || self.snapshot.status().phase != snapshot.status().phase);
                 self.snapshot = snapshot;
                 self.connected = true;
-                #[cfg(all(feature = "acquisition", target_os = "linux"))]
+                #[cfg(all(
+                    feature = "acquisition",
+                    any(target_os = "linux", target_os = "macos")
+                ))]
                 self.actions
                     .with_logs_mut(|ring| ring.observe_download(self.snapshot.download()));
                 self.reconcile_owner();

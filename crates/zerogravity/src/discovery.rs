@@ -418,11 +418,11 @@ pub fn local(source: &Source, query: &str, page: usize, cancel: &AtomicBool) -> 
     })
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 mod remote;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub(crate) use remote::files_with_transport;
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub use remote::{browse, files};
 
 #[cfg(test)]

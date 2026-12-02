@@ -158,7 +158,7 @@ jobs:
           name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts
       - name: Verify checksum, native architecture and cold startup
-        run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum
+        run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum ${{ runner.os != 'Windows' && '--cache-smoke' || '' }}
       - name: Check POSIX installer against portable release
         if: runner.os == 'macOS'
         shell: bash

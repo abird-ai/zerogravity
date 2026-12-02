@@ -61,14 +61,18 @@ pub enum RetainedValue {
     Done,
     Task(crate::client::TaskSnapshot),
     TaskBinding(crate::client::TaskBindingSnapshot),
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     Region(crate::client::RegionSnapshot),
     Serving(crate::control::ServeBinding),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Cached(Arc<crate::control::CachedModelDetail>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     CacheAlias(Arc<crate::cache::ByNameUpdate>),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Reclaimed(Arc<crate::cache::ReclaimOutcome>),
     Models(Vec<ModelReference>),
     Listener {
@@ -78,11 +82,11 @@ pub enum RetainedValue {
     Settings(Arc<crate::client::ConfigurationSnapshot>),
     Sources(Arc<crate::client::SourceSnapshot>),
     Browse(Arc<crate::client::SourcePage>),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Repository(Arc<crate::discovery::Repository>),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Pulled(Arc<crate::loading::pull::AcquiredSource>),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     PullPreview(Arc<crate::loading::pull::PullPreview>),
 }
 impl RetainedValue {
@@ -91,7 +95,11 @@ impl RetainedValue {
             Self::Run(result) => result.accounted_bytes(),
             Self::Done | Self::Serving(_) => 0,
             Self::TaskBinding(binding) => binding.reference.name.capacity(),
-            #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+            #[cfg(all(
+                feature = "cpu",
+                feature = "cache",
+                any(target_os = "linux", target_os = "macos")
+            ))]
             Self::Region(_) => 0,
             Self::Task(task) => task
                 .name
@@ -112,14 +120,14 @@ impl RetainedValue {
                         })
                         .sum::<usize>(),
                 ),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Cached(value) => crate::client::cache::cached_bytes(value),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::CacheAlias(value) => std::mem::size_of_val(value.as_ref())
                 .saturating_add(value.name().len())
                 .saturating_add(value.snapshot().map_or(0, str::len))
                 .saturating_add(value.projection_warning().map_or(0, str::len)),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Reclaimed(value) => crate::client::cache::reclaim_bytes(value),
             Self::Models(models) => models
                 .capacity()
@@ -134,7 +142,7 @@ impl RetainedValue {
             Self::Settings(value) => value.accounted_bytes(),
             Self::Sources(value) => value.accounted_bytes(),
             Self::Browse(value) => value.accounted_bytes(),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::Repository(repository) => size_of::<crate::discovery::Repository>()
                 .saturating_add(repository.locator.capacity())
                 .saturating_add(repository.curated.as_ref().map_or(0, String::capacity))
@@ -151,9 +159,9 @@ impl RetainedValue {
                         .map(|file| file.path.capacity().saturating_add(file.role.capacity()))
                         .sum::<usize>(),
                 ),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::Pulled(value) => value.accounted_bytes(),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::PullPreview(value) => value.accounted_bytes(),
         };
         size_of::<Self>().saturating_add(payload)

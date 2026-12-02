@@ -2,9 +2,9 @@
 
 pub mod projection;
 mod quantization;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod window_embedding;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod window_projection;
 
 use crate::accelerator::{

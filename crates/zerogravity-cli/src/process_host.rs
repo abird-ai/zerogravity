@@ -316,13 +316,16 @@ mod host {
             crate::config_cli::read_selected_document(selection)?;
             let context = ManagementContext {
                 configuration: Some(target),
-                #[cfg(all(feature = "cache", target_os = "linux"))]
+                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
                 cache_root: Some(zerogravity::cache::paths::resolve_root(
                     None,
                     std::env::var_os("XDG_CACHE_HOME").as_deref(),
                     std::env::var_os("HOME").as_deref(),
                 )?),
-                #[cfg(not(all(feature = "cache", target_os = "linux")))]
+                #[cfg(not(all(
+                    feature = "cache",
+                    any(target_os = "linux", target_os = "macos")
+                )))]
                 cache_root: None,
             };
             #[cfg(feature = "acquisition")]

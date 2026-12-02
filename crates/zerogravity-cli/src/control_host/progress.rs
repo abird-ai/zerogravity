@@ -14,7 +14,7 @@ pub(crate) enum Subject {
     Catalog(String),
     Registration(u64),
     // A pull intent can resolve a different snapshot than any cached row.
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Repository {
         provider: String,
         repository: String,
@@ -28,13 +28,13 @@ pub(crate) enum Stage {
     #[default]
     Starting,
     Resolving,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Verifying,
     Loading,
     Generating,
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Downloading,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Inspecting,
     Retiring,
 }
@@ -43,13 +43,13 @@ impl Stage {
         match self {
             Self::Starting => "Starting",
             Self::Resolving => "Resolving source and execution policy",
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Verifying => "Verifying payloads",
             Self::Loading => "Preparing and loading model",
             Self::Generating => "Generating",
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::Downloading => "Downloading",
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Inspecting => "Inspecting metadata",
             Self::Retiring => "Retiring",
         }
@@ -60,7 +60,7 @@ impl Stage {
 pub(crate) struct Progress {
     pub stage: Stage,
     pub resolved: Option<String>,
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub verification: Option<zerogravity::cache::VerificationProgress>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -114,9 +114,9 @@ impl FinishedTask {
                 (false, "Original acquisition outcome ready".into())
             }
             Ok(Completed::Discovery(_)) => (false, "Source observations ready".into()),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::ConfirmPull { message, .. }) => (false, message.clone()),
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -159,7 +159,7 @@ impl Task {
                 format!("catalog:{name}")
             }
             Some(Subject::Registration(id)) => format!("registration {id}"),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Some(Subject::Repository {
                 provider,
                 repository,
@@ -191,7 +191,7 @@ impl Task {
             Request::Invoke { owner, .. } | Request::Unload(owner) => {
                 (Some(Subject::Registration(owner.registration)), None)
             }
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Request::Pull(intent) => (Some(intent.subject()), None),
             _ => (None, None),
         };

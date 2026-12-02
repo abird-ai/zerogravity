@@ -201,9 +201,9 @@ pub enum RegionPortView {
     Observation { node: usize, port: RegionPort },
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 mod native;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) use native::{inspect_program, inspect_region};
 
 #[cfg(test)]

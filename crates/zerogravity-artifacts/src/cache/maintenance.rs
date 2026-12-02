@@ -97,8 +97,8 @@ impl Work<'_> {
     fn bound(&self, name: &Name) -> Result<()> {
         self.ensure()?;
         let (parent, leaf) = self.store.inner.root.parent_dir(&name.path, false)?;
-        let stat =
-            rustix::fs::statat(&parent, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+        let stat = crate::cache::fs::statat(&parent, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(io)?;
         let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
         if crate::cache::paths::stat_identity(&stat) != (name.dev, name.ino)
             || (name.directory && kind != rustix::fs::FileType::Directory)

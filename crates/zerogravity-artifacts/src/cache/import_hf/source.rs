@@ -1,11 +1,11 @@
 //! Read-only capabilities for an explicitly selected local HF cache snapshot.
 //! Directory labels and blob names describe layout, not authenticated origin.
 use crate::cache::CacheLimits;
+use crate::cache::fs::{self, AtFlags, FileType, Mode, OFlags};
 use crate::cache::paths::{
     is_by_name_auxiliary, mount_id, require_mount, stat_identity, validate_relative_path,
 };
 use crate::{Error, Result};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::collections::BTreeSet;
 use std::fs::{File, Metadata};
 use std::io::{self, Read};
@@ -644,7 +644,11 @@ impl<'a> TreeWalk<'a> {
             {
                 return Err(Error::Limit("local import target inventory limit".into()));
             }
-            let before = os(fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW))?;
+            let before = os(rustix::fs::statat(
+                directory,
+                name,
+                AtFlags::SYMLINK_NOFOLLOW,
+            ))?;
             let kind = FileType::from_raw_mode(before.st_mode);
             let flags = match kind {
                 FileType::Directory => dir_flags(),
@@ -656,7 +660,12 @@ impl<'a> TreeWalk<'a> {
                     ));
                 }
             };
-            let file = File::from(os(fs::openat(directory, name, flags, Mode::empty()))?);
+            let file = File::from(os(rustix::fs::openat(
+                directory,
+                name,
+                flags,
+                Mode::empty(),
+            ))?);
             let metadata = file.metadata()?;
             if identity(&metadata) != stat_identity(&before) {
                 return Err(Error::State(

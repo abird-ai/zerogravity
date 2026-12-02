@@ -9,6 +9,12 @@
 //! the later model-loader bridge must verify the bytes of its owned copy.
 
 pub mod import_hf;
+// Exact logical entry spelling on normalization-insensitive filesystems.
+#[cfg(target_os = "linux")]
+use rustix::fs;
+#[cfg(target_os = "macos")]
+#[path = "paths/namespace.rs"]
+mod fs;
 mod leases;
 pub mod manifest;
 pub mod paths;

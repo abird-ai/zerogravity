@@ -375,7 +375,7 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn cache(report: &mut Report) {
     use zerogravity::cache::{CacheMetadata, paths};
     let result = (|| -> Result<_> {
@@ -458,7 +458,7 @@ fn cache(report: &mut Report) {
         ),
     }
 }
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 fn cache(report: &mut Report) {
     report.add(
         "cache",

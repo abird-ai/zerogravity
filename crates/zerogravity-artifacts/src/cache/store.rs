@@ -28,7 +28,7 @@ pub use metadata::{CacheMetadata, SnapshotMetadata};
 mod by_name;
 
 const UNIT: u64 = 4096;
-const MAX_NODES: usize = 131_072;
+pub(super) const MAX_NODES: usize = 131_072;
 const CONTROL_LIMIT: usize = 4096;
 const ROOT_DIRECTORIES: &[&str] = &[
     "locks",
@@ -681,7 +681,7 @@ impl CacheStore {
 
     fn unlink(&self, path: &str, directory: bool) -> Result<()> {
         let (parent, leaf) = self.inner.root.parent_dir(path, false)?;
-        rustix::fs::unlinkat(
+        crate::cache::fs::unlinkat(
             &parent,
             leaf.as_str(),
             if directory {
@@ -696,13 +696,14 @@ impl CacheStore {
     fn link(&self, from: &str, to: &str) -> Result<()> {
         let (source, a) = self.inner.root.parent_dir(from, false)?;
         let (target, b) = self.inner.root.parent_dir(to, true)?;
-        rustix::fs::linkat(&source, a.as_str(), &target, b.as_str(), AtFlags::empty()).map_err(io)
+        crate::cache::fs::linkat(&source, a.as_str(), &target, b.as_str(), AtFlags::empty())
+            .map_err(io)
     }
 
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
         let (source, a) = self.inner.root.parent_dir(from, false)?;
         let (target, b) = self.inner.root.parent_dir(to, true)?;
-        rustix::fs::renameat_with(
+        crate::cache::fs::renameat_with(
             &source,
             a.as_str(),
             &target,

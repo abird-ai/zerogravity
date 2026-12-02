@@ -17,8 +17,8 @@
 //! mutation detectable without making this layer runtime authority.
 
 use super::*;
+use crate::cache::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use crate::cache::paths::{mount_id, require_mount};
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RenameFlags};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 

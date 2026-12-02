@@ -3,7 +3,7 @@ use super::*;
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", target_os = "linux")),
+    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
     any(
         feature = "cpu",
         all(
@@ -46,12 +46,15 @@ pub(super) fn prompt(
     match value {
         Some(prompt) => Ok(prompt),
         None => {
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 read_process_input_from(&io::stdin(), _cancellation, false)
                     .map(|text| text.unwrap_or_default())
             }
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 read_prompt(io::stdin().lock())
             }
@@ -116,7 +119,7 @@ pub(crate) fn confirm_download() -> Result<bool> {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", target_os = "linux")),
+    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
     any(
         feature = "cpu",
         all(
@@ -149,7 +152,7 @@ fn read_line(reader: &mut impl BufRead) -> Result<Option<String>> {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", target_os = "linux")),
+    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
     any(
         feature = "cpu",
         all(
@@ -168,8 +171,11 @@ pub(super) fn session(model: &str, generate: impl FnMut(String) -> Result<()>) -
     feature = "acquisition",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ))]
 pub(super) fn session_cancellable(
     model: &str,
@@ -190,8 +196,11 @@ pub(super) fn session_cancellable(
     feature = "acquisition",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ))]
 fn read_process_line(cancellation: &std::sync::atomic::AtomicBool) -> Result<Option<String>> {
     read_process_line_from(&io::stdin(), cancellation)
@@ -201,8 +210,11 @@ fn read_process_line(cancellation: &std::sync::atomic::AtomicBool) -> Result<Opt
     feature = "acquisition",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ))]
 fn read_process_line_from(
     input: &impl std::os::fd::AsFd,
@@ -215,8 +227,11 @@ fn read_process_line_from(
     feature = "acquisition",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ))]
 fn read_process_input_from(
     input: &impl std::os::fd::AsFd,
@@ -326,8 +341,11 @@ fn session_loop(
     feature = "acquisition",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux",
-    any(feature = "cpu", feature = "cuda", feature = "hip")
+    any(target_os = "linux", target_os = "macos"),
+    any(
+        feature = "cpu",
+        all(target_os = "linux", any(feature = "cuda", feature = "hip"))
+    )
 ))]
 mod tests {
     use super::*;

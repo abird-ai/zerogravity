@@ -160,7 +160,7 @@ fn owned_failure_and_operation_facts_roundtrip_without_private_diagnostics() {
         kind: crate::service::OperationKind::PrepareTask,
         success: true,
     });
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     plane.emit(ControlEventKind::DownloadChanged {
         id: 7,
         status: crate::control::DownloadStatus::DurabilityUnknown,

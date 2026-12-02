@@ -39,10 +39,10 @@ pub(crate) fn with_service<T>(
     feature = "model-qwen35",
     any(
         all(feature = "cpu", feature = "text"),
-        all(
-            target_os = "linux",
-            any(
-                feature = "acquisition",
+        any(
+            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
+            all(
+                target_os = "linux",
                 all(feature = "text", any(feature = "cuda", feature = "hip"))
             )
         )

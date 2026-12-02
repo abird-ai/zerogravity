@@ -2,7 +2,7 @@
 use super::execute::Mode;
 use super::*;
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(super) fn resolve(
     request: &mut Request,
     inventory: &devices::Inventory,
@@ -51,12 +51,12 @@ pub(super) fn resolve(
     Ok(())
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use zerogravity::loading::source::MissingSource;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) use zerogravity::loading::source::{Selection, bind, select_model};
 
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode) -> Result<()> {
     let _ = mode.offer;
     if mode.pull {
@@ -67,7 +67,7 @@ pub(super) fn resolve(_: &mut Request, _: &devices::Inventory, mode: Mode) -> Re
     Ok(())
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn acquire_missing(
     request: &Request,
     inventory: &devices::Inventory,

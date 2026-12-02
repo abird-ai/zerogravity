@@ -21,7 +21,11 @@ pub use activations::{
 pub(crate) mod collector;
 pub(crate) mod operations;
 pub(crate) mod preparations;
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 pub use preparations::PreparationState;
 pub use preparations::{
     PreparationFailure, PreparationRef, PreparationSnapshot, PreparationStatus,
@@ -877,7 +881,11 @@ mod tests {
         );
         service.shutdown_blocking().unwrap();
     }
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn durable_reservation_blocks_admission_and_shutdown_refuses_unqueued_work() {
         let mut service = Service::embedded_blocking().unwrap();

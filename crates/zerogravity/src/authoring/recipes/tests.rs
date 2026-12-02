@@ -284,7 +284,7 @@ fn mapping_recipe() -> MappingRecipe {
     }
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn model_mapping_commands_replay_original_intent_before_fresh_resolution() {
     use std::cell::Cell;
@@ -406,7 +406,7 @@ fn model_mapping_commands_replay_original_intent_before_fresh_resolution() {
     assert!(encoded["entries"][2].get("submitted").is_none());
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn mixed_recipe_bytes_and_submitted_intent_corruption_fail_closed() {
     let temp = Temp::new();
@@ -505,12 +505,20 @@ fn version_two_reads_without_rewrite_and_rejects_future_fields() {
     assert_eq!(migrated["preparations"], serde_json::json!([]));
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn operation(service: u64, sequence: u64) -> OperationId {
     serde_json::from_value(serde_json::json!({"service": service, "sequence": sequence})).unwrap()
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn preparation_acceptance_deduplicates_before_native_resolution_and_shares_bounds() {
     let temp = Temp::new();
@@ -591,7 +599,11 @@ fn preparation_acceptance_deduplicates_before_native_resolution_and_shares_bound
     assert!(native.is_none());
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn preparation_dispatch_and_interruption_are_atomic_and_terminals_immutable() {
     use crate::service::PreparationFailure;
@@ -691,7 +703,11 @@ fn preparation_dispatch_and_interruption_are_atomic_and_terminals_immutable() {
     assert_eq!(code(a.preparations()), "invalid_recipe_store");
 }
 
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn recipe_appends_preserve_preparation_terminal_headroom() {
     use crate::service::PreparationFailure;
@@ -738,7 +754,7 @@ fn recipe_appends_preserve_preparation_terminal_headroom() {
     assert!(fs::metadata(temp.file()).unwrap().len() as usize <= limits.max_bytes);
 }
 
-#[cfg(not(all(feature = "cache", target_os = "linux")))]
+#[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
 #[test]
 fn portable_decode_does_not_admit_unsupported_local_model_mapping_records() {
     let temp = Temp::new();
@@ -789,7 +805,11 @@ fn portable_decode_does_not_admit_unsupported_local_model_mapping_records() {
     assert_eq!(fs::read(temp.file()).unwrap(), original);
 }
 
-#[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+)))]
 #[test]
 fn unsupported_build_accepts_only_empty_preparation_journals() {
     let temp = Temp::new();
@@ -1013,7 +1033,11 @@ fn activation_preserves_terminal_headroom_and_migrates_version_three_on_mutation
     assert_eq!(migrated["version"], 4);
     assert_eq!(migrated["activations"].as_array().unwrap().len(), 1);
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[test]
 fn activation_and_preparation_refuse_each_others_command_keys() {
     let temp = Temp::new();

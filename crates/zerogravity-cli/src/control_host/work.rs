@@ -11,7 +11,10 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-#[cfg(any(test, all(feature = "cache", target_os = "linux")))]
+#[cfg(any(
+    test,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 use std::time::Duration;
 use zerogravity::{
     Client, Error, control::ControlError, diagnostics::RuntimePhase, run::config::resolve_serving,
@@ -367,9 +370,9 @@ pub(crate) enum Request {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
     },
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     Pull(crate::pull::native::Intent),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     PullPreview(crate::pull::native::Intent),
 }
 impl Request {
@@ -500,9 +503,9 @@ impl Request {
                 target_os = "linux"
             ))]
             Self::Acquire { .. } => "Acquire source",
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::Pull(_) => "Pull model",
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Self::PullPreview(_) => "Pull preview",
         }
     }
@@ -577,7 +580,7 @@ pub(crate) enum DiscoveryResult {
         result: zerogravity::discovery::Page,
     },
     #[cfg(any(
-        all(feature = "acquisition", target_os = "linux"),
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
         all(
             any(feature = "tui", feature = "web"),
             feature = "native",
@@ -626,12 +629,12 @@ pub(crate) enum Completed {
         succeeded: bool,
     },
     Discovery(Box<DiscoveryResult>),
-    #[cfg(all(feature = "acquisition", target_os = "linux"))]
+    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     ConfirmPull {
         intent: Box<crate::pull::native::Intent>,
         message: String,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Refused {
         message: String,
         native_detail: Option<String>,
@@ -774,7 +777,7 @@ pub(super) fn perform(
                 result,
             })))
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         Request::PullPreview(intent) => {
             use zerogravity::loading::pull::PullPreview;
             let mut message = intent.confirmation()?;
@@ -813,7 +816,7 @@ pub(super) fn perform(
             })
         }
         Request::Repository { locator } => {
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 Ok(Completed::Discovery(Box::new(
                     DiscoveryResult::Repository {
@@ -825,7 +828,10 @@ pub(super) fn perform(
                     },
                 )))
             }
-            #[cfg(not(all(feature = "acquisition", target_os = "linux")))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 let _ = locator;
                 Err(Error::Unsupported("Repository discovery requires acquisition".into()).into())
@@ -937,7 +943,7 @@ fn execute(
                 "Cold source/device policy accepted for {device}.\nMetadata and budget observation only; actual load must revalidate and admit."
             ))
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         Request::Pull(intent) => {
             progress::stage(progress, Stage::Downloading);
             let request = intent.request(document.offline)?;
@@ -955,7 +961,7 @@ fn execute(
                 acquired.snapshot()
             ))
         }
-        #[cfg(all(feature = "acquisition", target_os = "linux"))]
+        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
         Request::PullPreview(_) => unreachable!("preview worker dispatch"),
         Request::Load {
             source,
@@ -1114,7 +1120,7 @@ fn cache_action(
     browser: bool,
     progress: &Observer,
 ) -> ActionResult<Completed> {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     {
         use zerogravity::{
             cache::{ReclaimMode, ReclaimOutcome},
@@ -1233,7 +1239,7 @@ fn cache_action(
             }
         }
     }
-    #[cfg(not(all(feature = "cache", target_os = "linux")))]
+    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
     {
         match action {
             CacheAction::Reclaim(apply) => {

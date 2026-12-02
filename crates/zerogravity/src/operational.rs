@@ -487,7 +487,7 @@ impl Log {
                 format!("generation {generation}"),
                 format!("Stop {}", result(success)),
             ),
-            #[cfg(all(feature = "acquisition", target_os = "linux"))]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             E::DownloadChanged { .. } => return, // progress is not log history
         };
         let mut entry = Entry::new(

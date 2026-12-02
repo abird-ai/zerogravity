@@ -1,6 +1,10 @@
 //! Bounded durable recipes and preparation journals; no execution restoration.
 use super::{MappingRecipe, ModelRecipe, RevisionRef, TaskRecipe, capacity, refusal};
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 use crate::service::{PreparationRef, PreparationState, preparations::PreparationRecord};
 use crate::{
     atomic_file,
@@ -111,7 +115,11 @@ struct StateV2 {
     store_id: StoreId,
     entries: Vec<Entry>,
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PreparationEntry {
@@ -120,10 +128,18 @@ struct PreparationEntry {
     record: PreparationRecord,
 }
 // Empty journals remain readable without the native preparation capability.
-#[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+#[cfg(not(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+)))]
 #[derive(Serialize, Deserialize)]
 enum PreparationEntry {}
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 const PREPARATION_RESERVE: usize = 4096;
 impl State {
     fn count(&self) -> usize {
@@ -133,13 +149,21 @@ impl State {
             .saturating_add(self.activations.len())
     }
     fn preparation_key(&self, scope: &str, key: &str) -> bool {
-        #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+        #[cfg(all(
+            feature = "cpu",
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        ))]
         {
             self.preparations
                 .iter()
                 .any(|entry| entry.scope == scope && entry.key == key)
         }
-        #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(
+            feature = "cpu",
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        )))]
         {
             let _ = (scope, key);
             false
@@ -165,7 +189,11 @@ impl State {
         activations.saturating_add(self.preparation_reserved_bytes())
     }
     fn preparation_reserved_bytes(&self) -> usize {
-        #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+        #[cfg(all(
+            feature = "cpu",
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        ))]
         {
             self.preparations
                 .iter()
@@ -178,7 +206,11 @@ impl State {
                 .count()
                 .saturating_mul(PREPARATION_RESERVE)
         }
-        #[cfg(not(all(feature = "cpu", feature = "cache", target_os = "linux")))]
+        #[cfg(not(all(
+            feature = "cpu",
+            feature = "cache",
+            any(target_os = "linux", target_os = "macos")
+        )))]
         {
             0
         }
@@ -212,9 +244,9 @@ struct EntryV1 {
 }
 enum Intent<'a> {
     Task(&'a TaskRecipe),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Model(RevisionRef),
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Mapping(RevisionRef),
 }
 impl Intent<'_> {
@@ -226,7 +258,7 @@ impl Intent<'_> {
                     _ => false,
                 }
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             (Self::Model(submitted), StoredRecipe::Model(_), Some(original))
             | (Self::Mapping(submitted), StoredRecipe::Mapping(_), Some(original)) => {
                 *submitted == original
@@ -237,7 +269,7 @@ impl Intent<'_> {
     fn reference(&self) -> Option<RevisionRef> {
         match self {
             Self::Task(_) => None,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Model(reference) | Self::Mapping(reference) => Some(*reference),
         }
     }
@@ -249,7 +281,7 @@ impl Entry {
         // Without native model/mapping authoring, even valid stored records refuse.
         let valid = match (&self.recipe, self.submitted) {
             (StoredRecipe::Task(_), None) => true,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             (StoredRecipe::Model(_) | StoredRecipe::Mapping(_), Some(reference)) => {
                 reference.service_id != 0 && reference.id != 0
             }
@@ -329,7 +361,7 @@ impl RecipeStore {
             Ok(StoredRecipe::Task(recipe.clone()))
         })
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn save_model(
         &self,
         scope: &str,
@@ -341,7 +373,7 @@ impl RecipeStore {
             resolve().map(StoredRecipe::Model)
         })
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn save_mapping(
         &self,
         scope: &str,
@@ -415,14 +447,14 @@ impl RecipeStore {
             _ => Err(wrong_kind()),
         }
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn get_model(&self, reference: RecipeRef) -> Result<ModelRecipe> {
         match self.get_record(reference)? {
             StoredRecipe::Model(recipe) => Ok(recipe),
             _ => Err(wrong_kind()),
         }
     }
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn get_mapping(&self, reference: RecipeRef) -> Result<MappingRecipe> {
         match self.get_record(reference)? {
             StoredRecipe::Mapping(recipe) => Ok(recipe),
@@ -739,7 +771,11 @@ fn activation_unknown(error: crate::Error) -> ControlError {
         "activation publication durability is unknown; reconcile the original command key".into();
     failure.into()
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 impl RecipeStore {
     pub(crate) fn accept_preparation<N>(
         &self,
@@ -942,7 +978,11 @@ impl RecipeStore {
         Ok(observed.state.preparations[index].record.clone())
     }
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn preparation_conflict() -> ControlError {
     refusal(
         409,
@@ -950,7 +990,11 @@ fn preparation_conflict() -> ControlError {
         "preparation attempt or journal state conflicts",
     )
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn preparation_missing() -> ControlError {
     refusal(
         404,
@@ -958,20 +1002,32 @@ fn preparation_missing() -> ControlError {
         "durable preparation is unknown",
     )
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn preparation_publication(error: atomic_file::PublicationError) -> ControlError {
     match error {
         atomic_file::PublicationError::Before(error) => error.into(),
         atomic_file::PublicationError::Unknown(error) => preparation_unknown(error),
     }
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn preparation_sync(file: &File, parent: &File) -> Result<()> {
     file.sync_all()
         .map_err(|error| preparation_unknown(crate::Error::Io(error)))?;
     atomic_file::sync_parent(parent).map_err(preparation_unknown)
 }
-#[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+#[cfg(all(
+    feature = "cpu",
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos")
+))]
 fn preparation_unknown(error: crate::Error) -> ControlError {
     let mut failure = crate::runtime::text::ServiceError::from_core(
         503,
@@ -1073,7 +1129,11 @@ fn read(path: &Path, limits: RecipeStoreLimits) -> Result<Option<Observed>> {
             return Err(corrupt());
         }
     }
-    #[cfg(all(feature = "cpu", feature = "cache", target_os = "linux"))]
+    #[cfg(all(
+        feature = "cpu",
+        feature = "cache",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     for (index, entry) in state.preparations.iter().enumerate() {
         if entry.record.reference
             != (PreparationRef {

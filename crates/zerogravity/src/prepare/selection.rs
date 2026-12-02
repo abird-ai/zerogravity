@@ -2,7 +2,7 @@
 //! reopens exact immutable snapshots through the existing verified bridge.
 use super::source::{GgufSource, require_geometry};
 use crate::artifact::Artifact;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 use crate::artifact::ArtifactInfo;
 use crate::qwen35::config::ModelGeometry;
 use crate::{Error, Result};
@@ -14,7 +14,7 @@ enum Resolved {
         tokenizer: std::fs::File,
         tokenizer_bytes: u64,
     },
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Cached {
         source: Box<super::source::CachedGguf>,
         layout: ArtifactInfo,
@@ -71,7 +71,7 @@ fn resolve(
                 raw_ticket_peak: 0,
             })
         }
-        #[cfg(all(feature = "cache", target_os = "linux"))]
+        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
         GgufSource::Cached(source) => {
             let (geometry, info) = source.inspect()?;
             let model_target = require_geometry(&geometry, Some(&model.target), context)?;
@@ -266,7 +266,7 @@ impl Selection {
         )?;
         let cache_snapshot = match &self.resolved {
             Resolved::Local { .. } => None,
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Resolved::Cached { source, .. } => Some(source.digest().to_owned()),
         };
         let prepared = match self.resolved {
@@ -288,7 +288,7 @@ impl Selection {
                 }
                 crate::prepare::PreparedQwen::from_inspected_gguf(weights, &config, &bytes)?
             }
-            #[cfg(all(feature = "cache", target_os = "linux"))]
+            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Resolved::Cached { source, layout } => {
                 let lease = source.open()?;
                 crate::prepare::PreparedQwen::from_snapshots_with_layout(
