@@ -69,8 +69,10 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   imports and SDK-free startup in the isolated Debian root under QEMU.
   ARM64 musl and Windows x86-64 (Wine) emulated startup also passed.
   The common startup validator checks executable headers as well as runner
-  architecture. Final combined release realization and native target
-  startup remain open; direct Metal, non-Linux source-exact GPU routes and
+  architecture. CI builds each cross target on its own runner, reusing
+  existing dist outputs and metadata shared with release-all to bound
+  hosted-runner disk/memory. Final combined release realization and native
+  target startup remain open; direct Metal, non-Linux source-exact GPU routes and
   physical execution qualification are separate work. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution
   or require new approval for cache misses. Keep locked/offline

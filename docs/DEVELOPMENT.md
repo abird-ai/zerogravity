@@ -270,14 +270,17 @@ interpreter (for example nix-ld) before its own discovery code can execute.
 The [GitHub Actions workflow](../.github/workflows/build-binaries.yml)
 runs on pull requests, main pushes, manual dispatch and version tags.
 It builds both GNU Linux assets and all six portable cross assets using the
-existing Nix targets. The portable binaries are then run on matching
+existing Nix targets, one build per target to bound hosted-runner disk and
+memory usage. The local `release-all` aggregate uses the same outputs and
+shared release metadata. The portable binaries are then run on matching
 x86-64/ARM64 Linux, Windows and macOS runners, checking their checksums,
-workspace version, actual executable headers, compiled backends and cold startup. Linux GNU builds
-run the ABI, startup and installer checks in Debian 12; macOS runs the
+workspace version, executable headers, compiled backends and cold startup.
+Linux GNU builds run the ABI, startup and installer checks in Debian 12; macOS runs the
 POSIX installer fixture and Windows validates the PowerShell installer.
 All eight binaries and their SHA-256 sidecars are required before publishing
 a matching version tag. Existing releases are not overwritten. Ordinary
-CI runs upload the portable set and both GNU artifacts without publishing.
+CI runs upload the individual portable/desktop and GNU artifacts without
+publishing.
 These checks do not establish physical GPU qualification, Authenticode
 signing or macOS notarization.
 

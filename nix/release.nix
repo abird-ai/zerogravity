@@ -150,28 +150,34 @@
     asset = "zerogravity-macos-aarch64";
   };
 
+  # Shared version/platform metadata; independent of the binary builds.
+  releaseMetadata = pkgs.runCommand "zerogravity-release-metadata" {} ''
+        mkdir -p "$out"
+        printf '%s\n' '${version}' > "$out/VERSION"
+        cat > "$out/PLATFORMS.txt" <<'EOF'
+    zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU only)
+    zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU only)
+    zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
+    zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
+    zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan compiled)
+    zerogravity-macos-aarch64: macOS ARM64 (unsigned, CPU/Vulkan compiled)
+    GPU runtimes are external; compiled backends do not imply model/device support.
+    Cross-compilation does not establish runtime or numerical qualification on a target.
+    EOF
+  '';
+
   releaseAll =
     pkgs.runCommand "zerogravity-release-all" {
       nativeBuildInputs = [pkgs.coreutils];
     } ''
-          mkdir -p "$out"
-          cp "${linuxX86_64Dist}"/zerogravity-* "$out/"
-          cp "${linuxAarch64Dist}"/zerogravity-* "$out/"
-          cp "${windowsX86_64Dist}"/zerogravity-* "$out/"
-          cp "${windowsAarch64Dist}"/zerogravity-* "$out/"
-          cp "${macosX86_64Dist}"/zerogravity-* "$out/"
-          cp "${macosAarch64Dist}"/zerogravity-* "$out/"
-          printf '%s\n' '${version}' > "$out/VERSION"
-          cat > "$out/PLATFORMS.txt" <<'EOF'
-      zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU only)
-      zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU only)
-      zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
-      zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
-      zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan compiled)
-      zerogravity-macos-aarch64: macOS ARM64 (unsigned, CPU/Vulkan compiled)
-      GPU runtimes are external; compiled backends do not imply model/device support.
-      Cross-compilation does not establish runtime or numerical qualification on a target.
-      EOF
+      mkdir -p "$out"
+      cp "${linuxX86_64Dist}"/zerogravity-* "$out/"
+      cp "${linuxAarch64Dist}"/zerogravity-* "$out/"
+      cp "${windowsX86_64Dist}"/zerogravity-* "$out/"
+      cp "${windowsAarch64Dist}"/zerogravity-* "$out/"
+      cp "${macosX86_64Dist}"/zerogravity-* "$out/"
+      cp "${macosAarch64Dist}"/zerogravity-* "$out/"
+      cp "${releaseMetadata}"/{VERSION,PLATFORMS.txt} "$out/"
     '';
 in {
   cross-linux-x86_64 = linuxX86_64.package;
@@ -188,5 +194,6 @@ in {
   dist-macos-x86_64 = macosX86_64Dist;
   dist-macos-aarch64 = macosAarch64Dist;
 
+  release-metadata = releaseMetadata;
   release-all = releaseAll;
 }

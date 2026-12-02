@@ -28,18 +28,28 @@ jobs:
         run: nix --extra-experimental-features "nix-command flakes" flake check --show-trace
 
   build:
-    name: Cross-compile portable and desktop binaries
+    name: Cross-compile ${{ matrix.target }}
     needs: quality
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - linux-x86_64
+          - linux-aarch64
+          - windows-x86_64
+          - windows-aarch64
+          - macos-x86_64
+          - macos-aarch64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install Nix
         uses: cachix/install-nix-action@v31
-      - name: Cross-compile portable Linux and desktop binaries
-        run: nix --extra-experimental-features "nix-command flakes" build .#release-all --out-link result-release
-      - name: Materialize checksummed release artifacts
+      - name: Build checksummed distribution
+        run: nix --extra-experimental-features "nix-command flakes" build .#dist-${{ matrix.target }} --out-link result-release
+      - name: Materialize release artifact
         run: |
           mkdir -p artifacts
           cp -L result-release/* artifacts/
@@ -47,10 +57,15 @@ jobs:
             cd artifacts
             sha256sum -c ./*.sha256
           )
-      - name: Upload CI artifact set
+      - name: Include shared release metadata
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          nix --extra-experimental-features "nix-command flakes" build .#release-metadata --out-link result-metadata
+          cp -L result-metadata/* artifacts/
+      - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:
-          name: zerogravity-release-portable
+          name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts/
           if-no-files-found: error
 
@@ -103,26 +118,32 @@ jobs:
           - runner: ubuntu-24.04
             arch: x86_64
             asset: zerogravity-linux-x86_64-musl
+            target: linux-x86_64
             gpu-backends: ""
           - runner: ubuntu-24.04-arm
             arch: aarch64
             asset: zerogravity-linux-aarch64-musl
+            target: linux-aarch64
             gpu-backends: ""
           - runner: windows-2022
             arch: x86_64
             asset: zerogravity-windows-x86_64.exe
+            target: windows-x86_64
             gpu-backends: "cuda,rocm,vulkan"
           - runner: windows-11-arm
             arch: aarch64
             asset: zerogravity-windows-aarch64.exe
+            target: windows-aarch64
             gpu-backends: "cuda,vulkan"
           - runner: macos-15-intel
             arch: x86_64
             asset: zerogravity-macos-x86_64
+            target: macos-x86_64
             gpu-backends: "vulkan"
           - runner: macos-15
             arch: aarch64
             asset: zerogravity-macos-aarch64
+            target: macos-aarch64
             gpu-backends: "vulkan"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -134,7 +155,7 @@ jobs:
       - name: Download the actual release binaries
         uses: actions/download-artifact@v4
         with:
-          name: zerogravity-release-portable
+          name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts
       - name: Verify checksum, native architecture and cold startup
         run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum
