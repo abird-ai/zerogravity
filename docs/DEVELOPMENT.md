@@ -261,9 +261,9 @@ claimed there. Desktop release profiles now select standalone serving, reusing t
 Service owner and joined retirement path. Cold memory observation and
 foreground cancellation have native Windows/macOS implementations. Both
 macOS and both Windows release builds passed. The ARM64 Windows executable
-imports the toolchain's `libunwind.dll`, which its asset does not include;
-standalone ARM64 Windows delivery is not yet qualified. Native Windows
-execution remains open on both architectures.
+statically links the LLVM-MinGW unwinder and uses the Windows system UCRT;
+its PE imports no longer require a separate toolchain DLL. Startup on
+native Windows remains unqualified on both architectures.
 The Mac release profiles now select acquisition. The shared cache,
 acquisition, facade and CLI compile on Intel and ARM64 macOS; the artifact
 unit-test harness links on both. Local APFS with enforced ownership and

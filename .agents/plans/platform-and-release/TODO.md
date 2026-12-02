@@ -216,7 +216,14 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows cache integration — SDK, CLI and verified source
+### Windows ARM64 standalone linkage
+
+- [x] Link the MinGW unwinder into the optimized ARM64 executable. Verified
+  the distribution checksum, ARM64 PE header and imports: only Windows
+  system DLLs/API sets, no libunwind.dll or vendor GPU DLL. No ARM64 HIP.
+  Native Windows startup remains pending; PE inspection is not execution.
+
+### 370a6e74 — Windows cache integration: SDK, CLI and verified source
 
 - The shared SDK exposes explicit pull, cancel/control, metadata and exact
   snapshot verification on Windows. Cached GGUF and Safetensors consumers

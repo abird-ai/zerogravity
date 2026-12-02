@@ -65,6 +65,8 @@
   windowsAarch64 = mkTarget {
     inherit pkgs;
     target = "aarch64-pc-windows-gnullvm";
+    # Embed the MinGW unwinder; the Windows system UCRT remains external.
+    rustFlags = "-C target-feature=+crt-static";
     extraFeatures = ["cuda" "vulkan" "serve"];
     nativeBuildInputs = [
       llvmMingw
