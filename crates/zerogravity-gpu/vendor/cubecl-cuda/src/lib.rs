@@ -6,7 +6,7 @@ pub mod compiler;
 mod compute;
 mod device;
 mod observation;
-pub use observation::{CudaDeviceMetadata, is_driver_available, observe_cuda_devices};
+pub use observation::{CudaDeviceMetadata, is_driver_available, is_nvrtc_available, observe_cuda_devices};
 #[cfg(all(
     feature = "owned-cublas-allocator",
     target_os = "linux",
@@ -69,13 +69,18 @@ pub mod install {
     }
 
     pub fn cccl_include_path() -> PathBuf {
+        if let Some(path) = std::env::var_os("ZEROGRAVITY_CUDA_CCCL_INCLUDE") {
+            return PathBuf::from(path);
+        }
         let mut path = include_path();
         path.push("cccl");
         path
     }
 
     pub fn cuda_path() -> Option<PathBuf> {
-        if let Ok(path) = std::env::var("CUDA_PATH") {
+        if let Some(path) = std::env::var_os("CUDA_PATH")
+            .or_else(|| std::env::var_os("CUDA_HOME"))
+        {
             return Some(PathBuf::from(path));
         }
 

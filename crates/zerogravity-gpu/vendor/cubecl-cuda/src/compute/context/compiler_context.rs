@@ -7,7 +7,7 @@ use super::compiler_limits::CompilerContextUsage;
 struct SdkConfiguration {
     include: std::path::PathBuf,
     canonical: std::path::PathBuf,
-    cccl: bool,
+    cccl: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 impl SdkConfiguration {
     fn capture() -> Result<Self, &'static str> {
@@ -22,7 +22,16 @@ impl SdkConfiguration {
         if canonical.as_os_str().as_encoded_bytes().len() > 4096 {
             return Err("admitted CUDA canonical include path bound");
         }
-        let cccl = include.join("cccl").exists();
+        let path = crate::install::cccl_include_path();
+        let cccl = if path.exists() {
+            let canonical = path.canonicalize().map_err(|_| "admitted CUDA CCCL include path unavailable")?;
+            if path.as_os_str().as_encoded_bytes().len() > 4096 || canonical.as_os_str().as_encoded_bytes().len() > 4096 {
+                return Err("admitted CUDA CCCL include path bound");
+            }
+            Some((path, canonical))
+        } else {
+            None
+        };
         Ok(Self {
             include,
             canonical,
@@ -62,7 +71,7 @@ impl CompilerContextState {
     pub(super) fn include_paths(&self) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
         (
             self.sdk.include.clone(),
-            self.sdk.cccl.then(|| self.sdk.include.join("cccl")),
+            self.sdk.cccl.as_ref().map(|(path, _)| path.clone()),
         )
     }
     pub(crate) fn begin(&mut self) -> Result<(), &'static str> {
@@ -142,9 +151,10 @@ impl super::CudaCompilerContextPolicy {
                 return Err("CUDA SDK required runtime/FP16 header absent");
             }
         }
-        if (sdk.cccl && !sdk.include.join("cccl/cuda/std").is_dir())
-            || (!sdk.cccl && !sdk.include.join("cuda/std").is_dir())
-        {
+        if !sdk.cccl.as_ref().map_or_else(
+            || sdk.include.join("cuda/std").is_dir(),
+            |(path, _)| path.join("cuda/std").is_dir(),
+        ) {
             return Err("CUDA SDK CCCL headers absent");
         }
         Ok(())

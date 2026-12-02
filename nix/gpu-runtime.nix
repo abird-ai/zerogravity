@@ -18,7 +18,17 @@
       bash ${sourceRoot + "/scripts/cuda-nix-include-view.sh"} \
         "${cuda_cudart}/include" "${cccl}/include" "$out"
     '';
+  runtimeManifest = pkgs.writeText "zerogravity-runtime.json" (builtins.toJSON {
+    cuda_root = toString cudaPath;
+    cuda_cccl_include = "${cudaPath}/include/cccl";
+    hip_root = toString clr;
+    hip_device_lib_path = "${rocm-device-libs}/amdgcn/bitcode";
+    cuda_libraries = map (package: "${lib.getLib package}/lib") [cuda_cudart cuda_nvrtc libcublas];
+    hip_libraries = map (package: "${lib.getLib package}/lib") [clr rocblas rocm-runtime];
+    vulkan_libraries = ["${pkgs.vulkan-loader}/lib"];
+  });
   environment = {
+    ZEROGRAVITY_RUNTIME_MANIFEST = toString runtimeManifest;
     CUDA_PATH = toString cudaPath;
     HIP_PATH = toString clr;
     ROCM_HOME = toString clr;
@@ -28,14 +38,14 @@
   libraryPath = lib.makeLibraryPath (packages ++ [pkgs.stdenv.cc.cc.lib]) + ":/run/opengl-driver/lib";
   binPath = lib.makeBinPath [clr];
 in {
-  inherit packages environment libraryPath binPath cudaPath cudaBuildVersion;
+  inherit packages environment libraryPath binPath cudaPath cudaBuildVersion runtimeManifest;
   # No runtime header copying or SDK acquisition; every packaged reference
   # is a Nix closure edge. Explicit environment overrides remain possible.
   wrapperArgs =
     lib.concatMapStringsSep " " (
       name: "--set-default ${name} ${lib.escapeShellArg environment.${name}}"
     ) (builtins.attrNames environment)
-    + " --prefix LD_LIBRARY_PATH : ${lib.escapeShellArg libraryPath}"
+    + " --suffix LD_LIBRARY_PATH : ${lib.escapeShellArg libraryPath}"
     + " --prefix PATH : ${lib.escapeShellArg binPath}";
   shellHook =
     lib.concatMapStringsSep "\n" (

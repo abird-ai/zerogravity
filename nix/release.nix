@@ -117,11 +117,11 @@
 
   linuxX86_64Dist = mkDist {
     package = linuxX86_64.package;
-    asset = "zerogravity-linux-x86_64";
+    asset = "zerogravity-linux-x86_64-musl";
   };
   linuxAarch64Dist = mkDist {
     package = linuxAarch64.package;
-    asset = "zerogravity-linux-aarch64";
+    asset = "zerogravity-linux-aarch64-musl";
   };
   windowsX86_64Dist = mkDist {
     package = windowsX86_64.package;
@@ -155,8 +155,8 @@
           cp "${macosAarch64Dist}"/zerogravity-* "$out/"
           printf '%s\n' '${version}' > "$out/VERSION"
           cat > "$out/PLATFORMS.txt" <<'EOF'
-      zerogravity-linux-x86_64: Linux x86_64 (static musl)
-      zerogravity-linux-aarch64: Linux ARM64 (static musl)
+      zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU only)
+      zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU only)
       zerogravity-windows-x86_64.exe: Windows x86_64 (GNU)
       zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW)
       zerogravity-macos-x86_64: macOS x86_64 (unsigned)

@@ -28,7 +28,7 @@ jobs:
         run: nix --extra-experimental-features "nix-command flakes" flake check --show-trace
 
   build:
-    name: Explicit six-target CPU release artifacts
+    name: Portable cross-release artifacts
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: quality
     runs-on: ubuntu-24.04
@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Nix
         uses: cachix/install-nix-action@v31
-      - name: Cross-compile six CPU release binaries (includes declared platform SDKs)
+      - name: Cross-compile optional portable CPU binaries (includes declared platform SDKs)
         run: nix --extra-experimental-features "nix-command flakes" build .#release-all --out-link result-release
       - name: Materialize checksummed release artifacts
         run: |
@@ -51,25 +51,62 @@ jobs:
       - name: Native Linux CPU CLI smoke and exact workspace version
         run: |
           set -euo pipefail
-          actual="$(./artifacts/zerogravity-linux-x86_64 --version)"
+          actual="$(./artifacts/zerogravity-linux-x86_64-musl --version)"
           expected="zerogravity v$(cat artifacts/VERSION)"
           test "$actual" = "$expected"
-          ./artifacts/zerogravity-linux-x86_64 --help
-          if ./artifacts/zerogravity-linux-x86_64 serve; then
+          ./artifacts/zerogravity-linux-x86_64-musl --help
+          if ./artifacts/zerogravity-linux-x86_64-musl serve; then
             echo "CLI must refuse the unimplemented serving API" >&2
             exit 1
           fi
       - name: Upload CI artifact set
         uses: actions/upload-artifact@v4
         with:
-          name: zerogravity-release-binaries
+          name: zerogravity-release-portable
+          path: artifacts/
+          if-no-files-found: error
+
+  linux-gnu:
+    name: Native Linux GNU release (${{ matrix.arch }})
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    timeout-minutes: 120
+    steps:
+      - name: Install native build prerequisites
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl git pkg-config clang libclang-dev cmake python3 libssl-dev
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install declared Rust toolchain
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Build and check GNU ABI and startup
+        shell: bash
+        run: bash scripts/build-linux-release.sh artifacts
+      - name: Upload validated native Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zerogravity-release-gnu-${{ matrix.arch }}
           path: artifacts/
           if-no-files-found: error
 
   release:
     name: Publish a GitHub Release only for matching version tags
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, linux-gnu]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -77,7 +114,8 @@ jobs:
       - name: Download validated artifacts
         uses: actions/download-artifact@v4
         with:
-          name: zerogravity-release-binaries
+          pattern: zerogravity-release-*
+          merge-multiple: true
           path: artifacts
       - name: Publish release assets without silently overwriting a tag
         env:
@@ -97,7 +135,13 @@ jobs:
             echo "Release $GITHUB_REF_NAME already exists. Refusing to overwrite signed/versioned assets." >&2
             exit 1
           fi
+          test -f artifacts/zerogravity-linux-x86_64
+          test -f artifacts/zerogravity-linux-aarch64
+          cat >> artifacts/PLATFORMS.txt <<'EOF'
+          zerogravity-linux-x86_64: Linux x86_64 (glibc >= 2.36, CUDA/ROCm/Vulkan compiled; runtime SDK and driver external)
+          zerogravity-linux-aarch64: Linux ARM64 (glibc >= 2.36, CPU only)
+          EOF
           gh release create "$GITHUB_REF_NAME" artifacts/zerogravity-* artifacts/VERSION artifacts/PLATFORMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --title "zerogravity $GITHUB_REF_NAME" \
-            --notes "CPU text release: Qwen3.5 inference and source inspection. GPU backends require separate optional builds and qualification. The serving API remains unimplemented."
+            --notes "Linux GNU x86_64 release with optional GPU runtimes discovered on the host; portable CPU artifacts are also available. Compiled features are not physical qualification."

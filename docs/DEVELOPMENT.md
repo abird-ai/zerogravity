@@ -120,40 +120,47 @@ files; local untracked changes are not automatically part of a Git flake source.
 Local Cargo success does not establish a Nix, cross-target or installed-service
 pass.
 
-## CPU cross-release definitions
+## Linux GNU releases and optional CPU cross-releases
 
-On an x86_64 Linux build host, [nix/release.nix](../nix/release.nix) defines six
-individual CPU assets and SHA-256 sidecars:
+The primary Linux assets retain the installer-compatible names, but use the
+native GNU ABI. CI builds them in Debian 12 (glibc 2.36), without vendor SDKs
+or a GPU. The build helper checks the ELF interpreter, required glibc symbol
+versions, absence of build-local RPATH/RUNPATH and absence of GPU DT_NEEDED
+entries before accepting the artifact.
 
-| Asset | Rust target |
+| Asset | ABI / compiled scope |
 | --- | --- |
-| `zerogravity-linux-x86_64` | `x86_64-unknown-linux-musl` |
-| `zerogravity-linux-aarch64` | `aarch64-unknown-linux-musl` |
-| `zerogravity-windows-x86_64.exe` | `x86_64-pc-windows-gnu` |
-| `zerogravity-windows-aarch64.exe` | `aarch64-pc-windows-gnullvm` |
-| `zerogravity-macos-x86_64` | `x86_64-apple-darwin` |
-| `zerogravity-macos-aarch64` | `aarch64-apple-darwin` |
+| `zerogravity-linux-x86_64` | x86_64 GNU, full production features |
+| `zerogravity-linux-aarch64` | ARM64 GNU, CPU production features |
+| `zerogravity-linux-x86_64-musl` | x86_64 static musl, CPU text only |
+| `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU text only |
+| `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU text only |
+| `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU text only |
+| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU text |
+| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU text |
 
-With the required platform inputs authorized and available:
+On an ordinary compatible GNU Linux build host:
+
+```sh
+./scripts/build-linux-release.sh dist
+```
+
+The optional CPU cross-release set is defined in [nix/release.nix](../nix/release.nix)
+and materialized by [build-release-artifacts.sh](../scripts/build-release-artifacts.sh):
 
 ```sh
 nix build .#release-all
 ./scripts/build-release-artifacts.sh dist
 ```
 
-The [helper](../scripts/build-release-artifacts.sh) materializes and checks the
-assets plus VERSION and PLATFORMS.txt. Linux assets use static musl; Windows
-uses MinGW/LLVM-MinGW, and macOS uses an explicitly fetched Apple SDK plus
-LLVM/LLD. The macOS definitions produce unsigned binaries. GPU backends are not
-bundled in this six-target set. Cross-compilation, native execution on each
-target, model numerics and platform signing/notarization are separate gates;
-their definitions are not a claim of completed qualification.
-
-The [CI workflow](../.github/workflows/build-binaries.yml) runs native quality
-checks on PRs and main pushes. The six-target build runs on manual dispatch or
-version tags after quality checks. Publication runs only for a tag matching
-`v<workspace.package.version>` and refuses to overwrite an existing release.
-Publishing or creating tags still requires the applicable explicit user action.
+The Nix-native package is a different artifact with a compatible runtime closure,
+not a portable ELF copied from the Nix store. On NixOS use `nix run .#zerogravity`
+or install the native package. A foreign GNU ELF may need a compatible ELF
+interpreter (for example nix-ld) before its own discovery code can execute.
+CI combines the GNU Linux builds and portable cross builds only after their
+individual gates, checks SHA-256 sidecars, and publishes only matching version
+tags without overwriting an existing release. Compilation and startup checks
+do not qualify physical GPU execution or platform signing.
 
 ## Release installers
 

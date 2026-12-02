@@ -14,6 +14,12 @@ pub fn is_driver_available() -> bool {
     unsafe { cudarc::driver::sys::is_culib_present() }
 }
 
+/// NVRTC loader probe; no kernel compilation or CUDA context.
+pub fn is_nvrtc_available() -> bool {
+    // SAFETY: only opens the dynamic library, using cudarc's own candidates.
+    unsafe { cudarc::nvrtc::sys::is_culib_present() }
+}
+
 pub fn observe_cuda_devices() -> Result<Vec<CudaDeviceMetadata>, String> {
     use cudarc::driver::{result, sys};
     if !is_driver_available() {

@@ -232,6 +232,41 @@ zerogravity --config examples/pipelines/text-model.yaml pipeline list
 zerogravity --config examples/pipelines/text-model.yaml pipeline inspect chat --format json
 ```
 
+### GPU runtime discovery on Linux
+
+The native CLI resolves an immutable launch environment before backend initialization.
+Explicit `CUDA_PATH` / `CUDA_HOME`, `HIP_PATH` / `ROCM_PATH` and
+`LD_LIBRARY_PATH` retain precedence. A Nix package supplies its exact SDK
+closure via a runtime manifest. Without it, the resolver checks conventional
+toolkit paths (`/usr/local/cuda`, `/opt/cuda`, `/opt/rocm`, distribution
+headers, tools found on PATH), and activated Nix system/user package
+profiles. Nix discovery queries local active closures, never scans the whole
+store, and refuses to mix automatically selected CUDA/ROCm toolkit families.
+The existing system loader still resolves standard sonames and their transitive
+dependencies; discovered vendor directories supplement its search. CPU-only
+builds skip GPU discovery.
+
+For x86-64 GNU releases install a compatible NVIDIA driver plus CUDA toolkit
+with NVRTC and headers, or AMDGPU plus ROCm HIP runtime/RTC, rocBLAS, headers
+and device libraries. Vulkan requires the loader and a hardware ICD.
+Package names and supported toolkit versions depend on the distribution; the
+presence of files is not proof of ABI or model compatibility. The native Nix
+package supplies the SDK closure and uses host drivers. Use the doctor report
+to inspect resolved paths, missing dependencies, compiled features and actual
+loader observations:
+
+```sh
+zerogravity doctor
+zerogravity doctor --format json
+```
+
+The SDK exposes `devices::RuntimeEnvironment::discover()` and
+`apply_to(&mut std::process::Command)` for preparing an inference child
+without altering the embedding process. In-process embedding still uses the
+process's existing dynamic-loader configuration; the SDK never re-executes
+its host.
+
+
 Doctor inspects selected configuration policy, declared local path metadata,
 cache metadata and existing physical inventory. Compiled GPU backends use
 their original loader probes (CUDA driver, HIP runtime/RTC, Vulkan entry

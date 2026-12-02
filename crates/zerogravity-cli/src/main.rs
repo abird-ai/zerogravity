@@ -336,12 +336,56 @@ fn models(args: &[String]) -> Result<()> {
     }
 }
 
+/// The OS loader consumes LD_LIBRARY_PATH at exec, not when it changes later.
+#[cfg(target_os = "linux")]
+fn bootstrap_runtime(command: &Command) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let command = match command {
+        Command::WithDocument { command, .. } => command.as_ref(),
+        command => command,
+    };
+    if !matches!(
+        command,
+        Command::Home { .. }
+            | Command::Run { .. }
+            | Command::Serve(_)
+            | Command::Devices(_)
+            | Command::DeviceInspect { .. }
+            | Command::Doctor { .. }
+            | Command::Process { .. }
+            | Command::Web { .. }
+            | Command::Models(_)
+            | Command::Pipeline { .. }
+            | Command::CacheRun(_)
+    ) {
+        return Ok(());
+    }
+    let environment = zerogravity::devices::RuntimeEnvironment::discover();
+    if !environment.needs_bootstrap() {
+        return Ok(());
+    }
+    let mut args = env::args_os();
+    let mut child = std::process::Command::new(env::current_exe()?);
+    if let Some(arg0) = args.next() {
+        child.arg0(arg0);
+    }
+    child.args(args);
+    environment.apply_to(&mut child);
+    Err(child.exec())
+}
+
 fn main() -> ExitCode {
     let args = env::args_os()
         .skip(1)
         .map(|value| value.to_string_lossy().into_owned());
     let args = args.collect::<Vec<_>>();
     let (options, command) = args::invocation(&args);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = bootstrap_runtime(&command) {
+        output::install(options);
+        output::fail(output::Failure::core("runtime discovery", &error.into()));
+        return ExitCode::from(2);
+    }
     output::install(options);
     let result = run(command);
     output::operational::finish();

@@ -38,15 +38,37 @@ impl GpuBackend {
     /// means no compiled probe; success is not a physical binding or ABI,
     /// compiler/provider or execution qualification.
     pub fn runtime_libraries(self) -> Option<bool> {
+        let components = self.runtime_components();
+        (!components.is_empty()).then(|| components.iter().all(|(_, available)| *available))
+    }
+
+    /// Named loader observations, kept separate from device and model qualification.
+    pub fn runtime_components(self) -> Vec<(&'static str, bool)> {
         match self {
             #[cfg(feature = "cuda")]
-            Self::Cuda => Some(crate::gpu::cuda_driver_available()),
+            Self::Cuda => vec![
+                ("CUDA driver", crate::gpu::cuda_driver_available()),
+                ("NVRTC", crate::gpu::cuda_nvrtc_available()),
+            ],
             #[cfg(feature = "hip")]
-            Self::Hip => Some(crate::gpu::hip_runtime_libraries_available()),
+            Self::Hip => {
+                let components = vec![(
+                    "HIP runtime + RTC",
+                    crate::gpu::hip_runtime_libraries_available(),
+                )];
+                #[cfg(target_os = "linux")]
+                let components = components
+                    .into_iter()
+                    .chain([("rocBLAS", crate::gpu::rocblas_available())])
+                    .collect();
+                components
+            }
             #[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
-            Self::VulkanAmd | Self::VulkanNvidia => Some(crate::gpu::vulkan_loader_available()),
+            Self::VulkanAmd | Self::VulkanNvidia => {
+                vec![("Vulkan loader", crate::gpu::vulkan_loader_available())]
+            }
             #[allow(unreachable_patterns)]
-            _ => None,
+            _ => Vec::new(),
         }
     }
 

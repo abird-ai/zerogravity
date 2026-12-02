@@ -6,6 +6,12 @@ use libloading::Library;
 use std::ffi::{c_int, c_void};
 
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
+/// Probe the same SONAME used by the provider, without creating a handle.
+pub fn is_rocblas_available() -> bool {
+    // SAFETY: opening the library is the only effect; no symbols are invoked.
+    unsafe { Library::new("librocblas.so.5") }.is_ok()
+}
+
 
 /// Row-major dense matrix product. The backend performs the transposed
 /// column-major operation without copying either input.

@@ -194,6 +194,27 @@ fn source_paths(report: &mut Report, request: &Request) {
 }
 
 fn hardware(report: &mut Report, request: Option<&Request>) {
+    #[cfg(target_os = "linux")]
+    {
+        let environment = devices::RuntimeEnvironment::discover();
+        let lines = environment
+            .provenance
+            .iter()
+            .chain(&environment.issues)
+            .cloned()
+            .collect::<Vec<_>>();
+        report.add(
+            "runtime discovery",
+            if environment.issues.is_empty() {
+                "ok"
+            } else {
+                "unprobed"
+            },
+            "Local SDK and dynamic-loader paths; not an execution qualification",
+            serde_json::to_value(&environment).unwrap_or(Value::Null),
+        );
+        report.lines(lines);
+    }
     let inventory = match devices::discover() {
         Ok(inventory) => inventory,
         Err(_) => {
@@ -223,13 +244,13 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
             "cuda",
             Some(GpuBackend::Cuda),
             Some("nvidia"),
-            &["CUDA driver"][..],
+            &["CUDA driver", "NVRTC"][..],
         ),
         (
             "rocm",
             Some(GpuBackend::Hip),
             Some("amd"),
-            &["HIP runtime", "HIP RTC"][..],
+            &["HIP runtime + RTC", "rocBLAS (Linux)"][..],
         ),
         (
             "vulkan",
@@ -239,7 +260,9 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
         ),
     ] {
         let compiled = gpu.map_or(cfg!(feature = "cpu"), GpuBackend::compiled);
-        let libraries = gpu.and_then(GpuBackend::runtime_libraries);
+        let components = gpu.map_or_else(Vec::new, GpuBackend::runtime_components);
+        let libraries =
+            (!components.is_empty()).then(|| components.iter().all(|(_, available)| *available));
         let candidates = inventory
             .devices
             .iter()
@@ -272,6 +295,7 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
             "runtime_binding_observed": observed,
             "runtime_libraries": library_names,
             "runtime_libraries_available": libraries,
+            "runtime_components": components.iter().map(|(name, available)| json!({"name": name, "available": available})).collect::<Vec<_>>(),
         }));
         if gpu.is_some() {
             report.lines([format!(
@@ -283,6 +307,18 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
                     None => "unprobed",
                 }
             )]);
+        }
+        if !components.is_empty() {
+            report.lines(components.iter().map(|(name, available)| {
+                format!(
+                    "{name}: {}",
+                    if *available {
+                        "loadable"
+                    } else {
+                        "missing or incompatible"
+                    }
+                )
+            }));
         }
         if !candidates.is_empty() {
             report.lines([candidates

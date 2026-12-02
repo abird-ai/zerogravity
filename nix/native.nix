@@ -24,6 +24,7 @@
     }
     // pkgs.lib.optionalAttrs (runtime != null) {
       CUDARC_CUDA_VERSION = runtime.cudaBuildVersion;
+      ZEROGRAVITY_RUNTIME_MANIFEST = toString runtime.runtimeManifest;
     };
 
   # Crane caches dependency artifacts across source-only changes.

@@ -712,7 +712,11 @@ fn compile_to_binary(
         program
     };
 
-    let include_path = get_hip_include_path().map_err(|err| CompilationError::Generic {
+    let include_path = std::env::var("HIP_PATH")
+        .or_else(|_| std::env::var("ROCM_PATH"))
+        .map(|root| std::path::Path::new(&root).join("include").to_string_lossy().into_owned())
+        .map_or_else(|_| get_hip_include_path(), Ok)
+        .map_err(|err| CompilationError::Generic {
         reason: format!("Unable to locate the HIP headers to compile against: {err}"),
         backtrace: BackTrace::capture(),
     })?;
