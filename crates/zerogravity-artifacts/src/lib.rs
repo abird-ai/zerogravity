@@ -8,17 +8,17 @@ pub mod derived;
 pub mod json_allocation;
 pub mod sharded;
 pub mod source_weights;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod ssd_extent;
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod verified_shards;
 pub use source_weights::SourceWeights;
 
 mod names;
 pub use names::{valid_quant_tag, validate_relative_path};
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub mod cache;
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
 pub mod acquisition;

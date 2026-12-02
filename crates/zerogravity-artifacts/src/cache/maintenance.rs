@@ -100,8 +100,7 @@ impl Work<'_> {
         let stat =
             rustix::fs::statat(&parent, leaf.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
         let kind = rustix::fs::FileType::from_raw_mode(stat.st_mode);
-        if stat.st_dev != name.dev
-            || stat.st_ino != name.ino
+        if crate::cache::paths::stat_identity(&stat) != (name.dev, name.ino)
             || (name.directory && kind != rustix::fs::FileType::Directory)
             || (!name.directory && kind != rustix::fs::FileType::RegularFile)
         {

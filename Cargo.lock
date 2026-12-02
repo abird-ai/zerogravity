@@ -6420,6 +6420,7 @@ dependencies = [
  "base64 0.22.1",
  "blake3",
  "hmac",
+ "libc",
  "log",
  "quick-xml",
  "rustix 1.1.5",

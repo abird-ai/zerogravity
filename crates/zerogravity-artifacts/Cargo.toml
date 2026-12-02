@@ -9,7 +9,7 @@ license = "MIT"
 
 [features]
 state-checkpoint = ["dep:sha2", "dep:rustix"]
-cache = ["dep:sha2", "dep:rustix"]
+cache = ["dep:sha2", "dep:rustix", "dep:libc"]
 diagnostic-cache = ["cache"]
 acquisition = ["cache", "dep:ureq", "dep:url", "dep:log", "dep:hmac", "dep:quick-xml", "dep:time", "dep:base64", "dep:blake3", "dep:xxhash-rust"]
 diagnostic-acquisition = ["acquisition"]
@@ -32,3 +32,6 @@ base64 = { version = "=0.22.1", default-features = false, features = ["std"], op
 
 blake3 = { version = "=1.8.2", default-features = false, features = ["std", "pure"], optional = true }
 xxhash-rust = { version = "=0.8.19", default-features = false, features = ["xxh32"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { version = "0.2", optional = true }

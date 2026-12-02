@@ -25,6 +25,19 @@ independent of model and backend selection. Deliver in coherent batches:
   than creating desktop-specific execution stacks. Preserve handle-relative
   traversal, no-replace/exchange publication, private peer authorization and
   joined shutdown. Enable the common product profile when these routes work.
+  Shared artifact cache/acquisition now compiles and links on Intel and ARM64
+  macOS. Reuse existing rustix descriptor traversal, locks, hardlinks, atomic
+  no-replace/exchange and publication owners. Darwin adds filesystem identity,
+  metadata-only import handles and explicit owner-private ACL/volume checks;
+  same-volume import only. Initial writable namespace deliberately requires a
+  local case-sensitive volume with ownership enforced and ASCII cache paths,
+  not the default case-insensitive APFS contract. Native cache execution and
+  test fixture setup on a suitable volume remain unqualified. Resolve ordinary
+  desktop filename/ACL semantics before enabling Mac cache/acquisition in the
+  facade, CLI and release profile; do not treat cross-linking as qualification.
+  Linux artifact/acquisition regressions and strict Clippy passed. Desktop
+  CPU-serving CLI feature combination with acquisition selected type-checks
+  on both Mac architectures; the Linux-only command guards remain in place.
   Implemented shared foreground cancellation and native desktop cold memory
   observations; enabled serving in desktop release profiles. Linux existing
   CLI/process/serving shutdown and host-memory regressions plus strict Clippy

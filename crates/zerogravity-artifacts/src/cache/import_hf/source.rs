@@ -1,7 +1,9 @@
 //! Read-only capabilities for an explicitly selected local HF cache snapshot.
 //! Directory labels and blob names describe layout, not authenticated origin.
 use crate::cache::CacheLimits;
-use crate::cache::paths::{is_by_name_auxiliary, mount_id, require_mount, validate_relative_path};
+use crate::cache::paths::{
+    is_by_name_auxiliary, mount_id, require_mount, stat_identity, validate_relative_path,
+};
 use crate::{Error, Result};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use std::collections::BTreeSet;
@@ -39,6 +41,27 @@ fn file_flags() -> OFlags {
     OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK
 }
 
+fn metadata_flags(kind: FileType) -> OFlags {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = kind;
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Event-only open: observe metadata without reading the payload.
+        let flags = OFlags::from_bits_retain(libc::O_EVTONLY as _)
+            | OFlags::NOFOLLOW
+            | OFlags::CLOEXEC
+            | OFlags::NONBLOCK;
+        if kind == FileType::Symlink {
+            flags | OFlags::SYMLINK
+        } else {
+            flags
+        }
+    }
+}
+
 fn identity(metadata: &Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
@@ -50,6 +73,7 @@ fn same_mount(file: &File, expected: u64) -> Result<()> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 enum FilesystemKind {
     Btrfs,
     Tmpfs,
@@ -80,14 +104,21 @@ impl RootIdentity {
     }
 
     fn with_kind(mut self, file: &File) -> Result<Self> {
-        let stat = os(fs::fstatfs(file))?;
-        // Linux filesystem magic values occupy the low 32 bits of FsWord,
-        // whose signedness/width varies by target architecture.
-        self.kind = Some(match stat.f_type as u32 {
-            0x9123_683e => FilesystemKind::Btrfs,
-            0x0102_1994 => FilesystemKind::Tmpfs,
-            _ => FilesystemKind::Other,
-        });
+        #[cfg(target_os = "linux")]
+        {
+            let stat = os(fs::fstatfs(file))?;
+            // Linux magic values occupy the low 32 bits of FsWord.
+            self.kind = Some(match stat.f_type as u32 {
+                0x9123_683e => FilesystemKind::Btrfs,
+                0x0102_1994 => FilesystemKind::Tmpfs,
+                _ => FilesystemKind::Other,
+            });
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = file;
+            self.kind = Some(FilesystemKind::Other);
+        }
         Ok(self)
     }
 
@@ -346,7 +377,7 @@ impl SourceView {
             same_mount(&file, mount)?;
             let stamp = Stamp::of(&file)?;
             if FileType::from_raw_mode(before.st_mode) == FileType::RegularFile
-                && (stamp.device != before.st_dev || stamp.inode != before.st_ino)
+                && (stamp.identity() != stat_identity(&before))
             {
                 return Err(Error::State(
                     "local HF source changed during opening".into(),
@@ -617,10 +648,8 @@ impl<'a> TreeWalk<'a> {
             let kind = FileType::from_raw_mode(before.st_mode);
             let flags = match kind {
                 FileType::Directory => dir_flags(),
-                FileType::RegularFile => OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                FileType::Symlink if self.forbidden.is_none() => {
-                    OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC
-                }
+                FileType::RegularFile => metadata_flags(kind),
+                FileType::Symlink if self.forbidden.is_none() => metadata_flags(kind),
                 _ => {
                     return Err(Error::State(
                         "symlink/special local import target entry refused".into(),
@@ -629,7 +658,7 @@ impl<'a> TreeWalk<'a> {
             };
             let file = File::from(os(fs::openat(directory, name, flags, Mode::empty()))?);
             let metadata = file.metadata()?;
-            if metadata.dev() != before.st_dev || metadata.ino() != before.st_ino {
+            if identity(&metadata) != stat_identity(&before) {
                 return Err(Error::State(
                     "local import target changed during inspection".into(),
                 ));
@@ -907,14 +936,20 @@ mod tests {
         )
         .unwrap();
         assert!(fixture.view(&["chained"]).is_err());
-        fs::mknodat(
+        #[cfg(target_os = "linux")]
+        fs::mkfifoat(
             fs::CWD,
             fixture.snapshot("fifo").as_path(),
-            FileType::Fifo,
             Mode::RUSR | Mode::WUSR,
-            0,
         )
         .unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let path =
+                std::ffi::CString::new(fixture.snapshot("fifo").as_os_str().as_bytes()).unwrap();
+            // SAFETY: a terminated path in the owned test directory.
+            assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        }
         assert!(fixture.view(&["fifo"]).is_err());
     }
 

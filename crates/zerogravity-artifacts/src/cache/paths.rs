@@ -1,7 +1,9 @@
-//! Linux directory capabilities and cooperative stable-inode advisory locks.
+//! POSIX directory capabilities and cooperative stable-inode advisory locks.
 //! No pathname reopening, source issuer, cache quota or publication authority.
 use crate::{Error, Result};
-use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags, StatxFlags};
+#[cfg(target_os = "linux")]
+use rustix::fs::StatxFlags;
+use rustix::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
@@ -30,13 +32,20 @@ pub(crate) fn is_by_name_auxiliary(name: &str) -> bool {
     )
 }
 
+/// Native stat device/inode identity in the same representation as MetadataExt.
+#[allow(clippy::unnecessary_cast)]
+pub(crate) fn stat_identity(stat: &fs::Stat) -> (u64, u64) {
+    (stat.st_dev as u64, stat.st_ino as u64)
+}
+
 fn os<T>(result: rustix::io::Result<T>) -> Result<T> {
     result.map_err(|error| std::io::Error::from(error).into())
 }
 
-/// Linux mount identity for an already-open capability. Device numbers alone
+/// Mount identity for an already-open capability. Device numbers alone
 /// do not distinguish bind mounts, so destructive recursive helpers use this
 /// before descending across directory boundaries.
+#[cfg(target_os = "linux")]
 pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
     let stat = fs::statx(file, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).map_err(|_| {
         Error::Unsupported("cache operation requires readable mount identity".into())
@@ -58,6 +67,7 @@ pub(crate) fn require_mount(file: &File, expected: u64) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn require_mount_at(parent: &File, name: &CStr, expected: u64) -> Result<()> {
     let stat =
         fs::statx(parent, name, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID).map_err(|_| {
@@ -76,7 +86,23 @@ pub(crate) fn require_mount_at(parent: &File, name: &CStr, expected: u64) -> Res
     Ok(())
 }
 
-pub use crate::validate_relative_path;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{mount_id, require_mount_at};
+
+pub fn validate_relative_path(path: &str) -> Result<()> {
+    crate::validate_relative_path(path)?;
+    // The initial Darwin cache owner requires byte-distinct ASCII names on
+    // a case-sensitive local volume. Logical source names remain independent.
+    #[cfg(target_os = "macos")]
+    if !path.is_ascii() {
+        return Err(Error::Unsupported(
+            "macOS cache path requires ASCII names".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub fn validate_digest(digest: &str) -> Result<()> {
     if !zerogravity_core::run_policy::SourceSelector::is_snapshot_digest(digest) {
@@ -126,6 +152,8 @@ fn private_dir(file: &File) -> Result<()> {
             "cache directory must be live, owner-private 0700".into(),
         ));
     }
+    #[cfg(target_os = "macos")]
+    macos::require_private(file)?;
     Ok(())
 }
 fn private_file(file: &File) -> Result<()> {
@@ -139,6 +167,8 @@ fn private_file(file: &File) -> Result<()> {
             "cache file must be live, owner-private and regular".into(),
         ));
     }
+    #[cfg(target_os = "macos")]
+    macos::require_private(file)?;
     Ok(())
 }
 fn child_dir(parent: &File, name: &OsStr, create: bool) -> Result<File> {
@@ -368,7 +398,7 @@ impl RootDir {
                     }
                 };
                 let metadata = file.metadata()?;
-                if metadata.dev() != before.st_dev || metadata.ino() != before.st_ino {
+                if (metadata.dev(), metadata.ino()) != stat_identity(&before) {
                     return Err(Error::State("cache entry changed during inventory".into()));
                 }
                 if kind == FileType::Directory {
@@ -501,8 +531,7 @@ fn file_bound(parent: &File, name: &str, file: &File) -> Result<()> {
     private_file(file)?;
     let metadata = file.metadata()?;
     let named = os(fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW))?;
-    if named.st_dev != metadata.dev()
-        || named.st_ino != metadata.ino()
+    if stat_identity(&named) != (metadata.dev(), metadata.ino())
         || FileType::from_raw_mode(named.st_mode) != FileType::RegularFile
     {
         return Err(Error::State("cache file inode binding changed".into()));
@@ -553,8 +582,7 @@ impl CacheLock {
         ))?;
         if metadata.mode() & 0o777 != 0o600
             || metadata.nlink() != 1
-            || named.st_dev != metadata.dev()
-            || named.st_ino != metadata.ino()
+            || stat_identity(&named) != (metadata.dev(), metadata.ino())
             || FileType::from_raw_mode(named.st_mode) != FileType::RegularFile
         {
             return Err(Error::State("cache lock inode binding changed".into()));
@@ -760,9 +788,16 @@ mod tests {
         }
         assert!(validate_relative_path(&"x".repeat(256)).is_err());
         assert!(validate_relative_path(&vec!["x"; 65].join("/")).is_err());
-        for good in ["model.gguf", "A/config.json", "β/模型", "a..b"] {
+        for good in ["model.gguf", "A/config.json", "a..b"] {
             validate_relative_path(good).unwrap();
         }
+        // Logical source names are portable; Darwin cache spelling is not yet
+        // qualified for normalized Unicode names.
+        crate::validate_relative_path("β/模型").unwrap();
+        #[cfg(target_os = "linux")]
+        validate_relative_path("β/模型").unwrap();
+        #[cfg(target_os = "macos")]
+        assert!(validate_relative_path("β/模型").is_err());
         assert!(validate_digest(&"a".repeat(64)).is_ok());
         assert!(validate_digest(&"A".repeat(64)).is_err());
         assert!(validate_digest(&"a".repeat(63)).is_err());

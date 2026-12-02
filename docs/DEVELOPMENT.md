@@ -262,7 +262,14 @@ Service owner and joined retirement path. Cold memory observation and
 foreground cancellation have native Windows/macOS implementations. Both
 macOS release builds passed; Windows CPU-serving compilation passed on
 x86-64, with complete Windows builds and native execution still open.
-Desktop cache/acquisition and authenticated local attachment remain open.
+The shared artifact cache/acquisition crate also compiles on Intel and ARM64
+macOS, with its unit-test executable linked for both targets. The initial
+Darwin filesystem admission requires a local case-sensitive volume, enforced
+ownership, no extended ACL grants and ASCII cache paths. This is not native
+execution qualification; ordinary case-insensitive APFS, Unicode aliases,
+native fixture execution, facade/CLI integration and desktop acquisition
+release enablement remain open. Windows cache and desktop authenticated
+local attachment remain open.
 
 On an ordinary compatible GNU Linux build host:
 

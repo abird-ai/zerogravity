@@ -1,7 +1,7 @@
 //! Mount-bounded mutation helpers for disposable human-only namespaces.
 
 use super::*;
-use crate::cache::paths::{mount_id, require_mount, require_mount_at};
+use crate::cache::paths::{mount_id, require_mount, require_mount_at, stat_identity};
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::AsFd;
@@ -66,7 +66,7 @@ fn remove_entry_at(
     );
     require_mount(&directory, expected_mount)?;
     let metadata = directory.metadata()?;
-    if metadata.dev() != before.st_dev || metadata.ino() != before.st_ino {
+    if (metadata.dev(), metadata.ino()) != stat_identity(&before) {
         return Err(Error::State(
             "by-name cleanup directory changed during inspection".into(),
         ));

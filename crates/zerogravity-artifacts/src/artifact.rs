@@ -116,7 +116,7 @@ fn read_owned_bytes(reader: &mut impl Read, expected: u64, maximum: u64) -> Resu
     Ok(source)
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 fn verify_owned_bytes(source: &[u8], expected_sha256: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     if format!("{:x}", Sha256::digest(source)) != expected_sha256 {
@@ -127,7 +127,7 @@ fn verify_owned_bytes(source: &[u8], expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "cache", target_os = "linux"))]
+#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn copy_verified_file(
     file: &File,
     expected_bytes: u64,
@@ -147,7 +147,7 @@ pub(crate) fn copy_verified_file(
 }
 
 impl Artifact {
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub(crate) fn into_open_parts(self) -> (ArtifactInfo, File) {
         (self.info, self.file)
     }
@@ -220,7 +220,7 @@ impl Artifact {
 
     /// Hash the actual immutable owned allocation, then reparse those exact
     /// bytes. Cache verification before this copy cannot establish its digest.
-    #[cfg(all(feature = "cache", target_os = "linux"))]
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     pub fn into_verified_bounded_source(
         self,
         maximum: u64,
