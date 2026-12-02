@@ -42,9 +42,14 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   3ec574ab preserves complete declared package source trees. Exact
   source integrity, native release, clean wrapper startup, discovery,
   Auto CUDA original 0.8B generation, precise HIP capacity and source
-  refusals, joined retirement passed. Portable and six cross-target
-  feature boundaries remain CPU-only. Wider platform realization
-  remains open. See CURRENT_HANDOFF. Ordinary declared build dependency
+  refusals, joined retirement passed. The native runtime-discovery work
+  subsequently passed CUDA and ROCm physical smoke tests and raw Cargo
+  CUDA autodiscovery; the assembled workspace gate passed. The full
+  x86-64 GNU release built in isolated Debian 12 (glibc 2.36) with
+  Rust 1.95.0; ELF ABI, SDK-free startup and installer checks passed
+  (observed GLIBC_2.35, no mandatory GPU libraries or build-local RPATH).
+  ARM64 GNU and the wider portable/cross-platform realization remain
+  open; do not infer physical GNU GPU qualification. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution
   or require new approval for cache misses. Keep locked/offline
   compilation, not unnecessarily offline Nix acquisition.

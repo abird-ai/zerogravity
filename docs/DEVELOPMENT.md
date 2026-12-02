@@ -183,9 +183,9 @@ not comprehensive numerical or throughput qualification.
 The assembled workspace gate passed across the original run and resumed
 phases, including reruns of the corrected feature configurations.
 Keep the default full gate; use named phases only for bounded execution
-or targeted recovery. GNU distribution builds still require their Debian
-release-runner qualification. Local container provisioning remains blocked
-by the missing configured image trust policy.
+or targeted recovery. The x86-64 GNU release build and startup/installer
+checks also passed in an isolated Debian 12 build root. ARM64 GNU and
+the wider cross-platform distribution matrix remain unqualified.
 
 A plain full-feature Cargo build, without the packaged runtime manifest
 or SDK environment overrides, also resolved the active Nix profile's CUDA
@@ -205,6 +205,17 @@ entries before accepting the artifact. The cold startup check additionally
 verifies the workspace version, CPU inventory, expected compiled backends
 and actionable runtime failures with a clean SDK environment. It runs
 before the release asset and checksum are materialized.
+
+The full-feature x86-64 release built with Rust 1.95.0 in Bookworm, using
+the normal optimized profile and locked offline Cargo inputs. The tested
+ELF requires GLIBC_2.35 and GCC_4.2.0; its only startup dependencies are
+`libc.so.6`, `libm.so.6`, `libgcc_s.so.1` and the GNU loader (Debian
+`libc6` and `libgcc-s1`). The supported build baseline remains glibc 2.36.
+No vendor SDK, C++ runtime or OpenSSL shared library is a mandatory startup
+dependency. Vendor GPU libraries and their transitive dependencies remain
+external. Cold diagnostics and the POSIX installer fixture passed without
+GPU runtimes. This establishes GNU packaging and startup, not physical
+GPU execution for this distribution artifact.
 
 | Asset | ABI / compiled scope |
 | --- | --- |
