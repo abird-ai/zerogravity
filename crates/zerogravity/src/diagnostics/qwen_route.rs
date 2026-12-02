@@ -51,21 +51,32 @@ pub fn selected(backend: &Backend, model: &crate::pipeline::ModelInstance) -> bo
 /// Ordinary builds refuse before inventory/NVML/CUDA metadata. Only the
 /// explicit diagnostic target may enter the captured finite route.
 pub fn require_route_capability() -> Result<()> {
-    #[cfg(feature = "qwen35-cuda-qualification")]
+    #[cfg(all(target_os = "linux", feature = "qwen35-cuda-qualification"))]
     {
         Ok(())
     }
     #[cfg(all(
-        all(feature = "model-qwen35", feature = "cuda"),
+        target_os = "linux",
+        feature = "model-qwen35",
+        feature = "cuda",
         not(feature = "qwen35-cuda-qualification")
     ))]
     {
         crate::qwen35_cuda::require_forward_capability()
     }
-    #[cfg(not(all(feature = "model-qwen35", feature = "cuda")))]
+    #[cfg(all(
+        target_os = "linux",
+        not(all(feature = "model-qwen35", feature = "cuda"))
+    ))]
     {
         Err(Error::Unsupported(
             "Qwen CUDA requires the qwen35-cuda feature".into(),
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(Error::Unsupported(
+            "Captured Qwen CUDA diagnostic route requires Linux".into(),
         ))
     }
 }

@@ -767,8 +767,8 @@ fn compile_to_binary(
         let mut code_size: usize = 0;
         let status = cubecl_hip_sys::hiprtcGetCodeSize(program.handle, &mut code_size);
         checked("hiprtcGetCodeSize", status)?;
-        let mut code = vec![0; code_size];
-        let status = cubecl_hip_sys::hiprtcGetCode(program.handle, code.as_mut_ptr());
+        let mut code = vec![0i8; code_size];
+        let status = cubecl_hip_sys::hiprtcGetCode(program.handle, code.as_mut_ptr().cast());
         checked("hiprtcGetCode", status)?;
         program.destroy()?;
         Ok(code)

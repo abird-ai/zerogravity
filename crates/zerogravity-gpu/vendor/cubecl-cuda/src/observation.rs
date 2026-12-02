@@ -41,7 +41,7 @@ pub fn observe_cuda_devices() -> Result<Vec<CudaDeviceMetadata>, String> {
     let mut observations = Vec::new();
     for ordinal in 0..count {
         let device = result::device::get(ordinal).map_err(|e| e.to_string())?;
-        let mut pci = [0i8; 64];
+        let mut pci = [0u8; 64];
         let uuid = result::device::get_uuid(device)
             .map_err(|e| e.to_string())?
             .bytes
@@ -49,7 +49,7 @@ pub fn observe_cuda_devices() -> Result<Vec<CudaDeviceMetadata>, String> {
         // SAFETY: driver-issued device and bounded writable output; these
         // cuDevice calls query metadata and have no context-retain side effect.
         let (total, major, minor) = unsafe {
-            sys::cuDeviceGetPCIBusId(pci.as_mut_ptr(), pci.len() as i32, device)
+            sys::cuDeviceGetPCIBusId(pci.as_mut_ptr().cast(), pci.len() as i32, device)
                 .result()
                 .map_err(|e| e.to_string())?;
             (
@@ -66,8 +66,7 @@ pub fn observe_cuda_devices() -> Result<Vec<CudaDeviceMetadata>, String> {
                 .map_err(|e| e.to_string())?,
             )
         };
-        let bytes = pci.iter().map(|&b| b as u8).collect::<Vec<_>>();
-        let pci_bus_id = std::ffi::CStr::from_bytes_until_nul(&bytes)
+        let pci_bus_id = std::ffi::CStr::from_bytes_until_nul(&pci)
             .map_err(|_| "CUDA inventory PCI terminator")?
             .to_str()
             .map_err(|_| "CUDA inventory PCI UTF8")?

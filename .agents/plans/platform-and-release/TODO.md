@@ -59,7 +59,12 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   module imports on Windows and an unnecessary macOS build-time Vulkan SDK
   requirement; the fixes preserve the Linux source routes. GNU x86-64 and
   musl x86-64 startup contracts, formatting and workflow lint passed.
-  Final GPU-enabled desktop realization, GNU ARM64 build and native target
+  GPU-enabled Windows and macOS cross builds succeeded on both architectures,
+  with correct executable formats/checksums and no mandatory vendor GPU
+  imports. Windows needed a Linux-only captured-route guard; ARM64 GNU
+  compilation exposed and resolved C-char signedness assumptions in CUDA/HIP.
+  Full-feature GNU compilation checks passed on x86-64 and ARM64.
+  Final combined release realization, Debian ARM64 ABI/build and native target
   startup remain open; direct Metal, non-Linux source-exact GPU routes and
   physical execution qualification are separate work. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution
