@@ -12,15 +12,26 @@ Repository naming follows the short canonical vocabulary in
 [TERMINOLOGY.md](../docs/TERMINOLOGY.md). New code must name the engineering
 concept rather than historical qualification shorthand.
 
-Cross-window continuation starts at [the canonical current handoff](../docs/CURRENT_HANDOFF.md).
-The current [30 Nov native-transfer recovery handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
+**Current user-priority continuation (3 Dec):** platform-and-release
+desktop cache/acquisition and authenticated local transport/product parity,
+then optional CUDA FlashAttention/FlashInfer availability/selection,
+dynamic musl Vulkan and existing GNU GPU service attachment, Gemma 4 last.
+Windows ARM64 excludes HIP/ROCm. The general independent lanes below remain
+intact; the live owning plans govern the actual pending work.
+
+Cross-window continuation starts at the [3 Dec comprehensive desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
+[exact continuation history and current open-work companion](../docs/DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md)
+and [next-agent prompt](../docs/NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md).
+The recovered APFS/acquisition implementation at 7318982e is intact;
+the exact-source Mac builds and isolated affected regressions passed.
+The older [CURRENT_HANDOFF](../docs/CURRENT_HANDOFF.md) is preserved.
+The prior [30 Nov native-transfer recovery handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
 [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md)
 and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md) cover
 accepted F1/F2/F3, MCP/native attachment, attached Web and signed transfer controls
 at 196f5e05, with the original historical/design map and all owning open work.
-Read that main body before older prompts. The [29 Nov pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
-retains the exact foundation and operational MCP history. Next native/UI work is
-broader TUI attachment and serialized UI attach-or-embed through existing owners.
+Read that prior main body for the original foundation and attachment contracts, after the new main handoff. The [29 Nov pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
+retains the exact foundation and operational MCP history. Broader TUI attachment and serialized UI attach-or-embed subsequently landed; see the live programmable-service checklist.
 The historical [comprehensive takeover through OA-7D](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
 §§0–13 and Appendix F preserve original architecture, chronology, accepted
 work and the recovered OA-7E work. The

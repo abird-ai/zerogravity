@@ -270,9 +270,11 @@ are supported by exact directory-entry spelling checks, not Unicode
 normalization or case folding of source identities. Local import remains
 same-volume. The existing release startup validator checks actual local
 cache publication and alias refusal on GNU/musl/Mac binaries. Linux
-regressions and the static musl smoke passed; native Mac execution and
-the refreshed optimized Mac distribution build remain to be qualified.
-Windows cache and desktop authenticated local attachment remain open.
+regressions and strict Clippy passed. Both refreshed optimized Mac
+distributions and the x86-64 static musl build from 7318982e realized;
+all three headers/checksums verified and the actual musl cache smoke passed.
+Native Mac APFS execution, Windows cache and authenticated desktop local
+attachment remain open.
 
 On an ordinary compatible GNU Linux build host:
 

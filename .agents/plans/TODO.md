@@ -5,7 +5,14 @@
 The historical queue narratives and P-level labels below preserve owner scopes, not a competing delivery order. UX-11D and the bounded programmable-service foundation are accepted. Ready parallel lanes now advance through their existing owners according to the full plan. Other icebox items and explicit holds are unchanged.
 
 Current source, tests, and this queue are authoritative; Git retains retired history.
-Cross-window entrypoint: [CURRENT_HANDOFF.md](../docs/CURRENT_HANDOFF.md).
+Cross-window entrypoint: [3 Dec desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
+[history and all owning open work](../docs/DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md),
+[next-agent prompt](../docs/NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md).
+The active user-priority platform-and-release item now governs this continuation:
+desktop product/transport, optional CUDA provider decoupling, dynamic musl
+Vulkan/GNU attachment, Gemma 4 last; Windows ARM64 no HIP. Recovered
+7318982e APFS acquisition, both optimized Mac builds, affected regressions
+and refreshed musl cache smoke passed. The broader original lanes remain.
 Full takeover context: [30 Nov native-transfer recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md). Signed transfer controls at 196f5e05 and serialized TUI/Web ownership at 04afb525 are accepted. Attached TUI Models/Devices, configured/cached loading and cache maintenance now pass the final isolated gate (3,123/0/127, 382 suites, 520.619s) and the actual cached CPU two-load PTY lifecycle. Attached Discover uses the same native owners for fixed-host browsing, pinned metadata and exact-observation source editing. The TUI also pages read-only host checkpoints and controls the exact live download with independent authority. Attached TUI acquisition, named profiles, one-shot profile runs, exact SDK run handles and portable host metadata are now qualified. Discover uses local Back history and explicit provider search. GGUF filename-tag selection extends original host acquisition without a new transfer or loading path; see the [live PS-M checklist](programmable-service/TODO.md#ps-m--sdk-hosted-mcp-and-native-attachment) for remaining consumers.
 The Phase 1 exit pack links the complete dated history, Phase 2.1
 UX-1 entry, original design and plan/open-work/Git inventories. The previous

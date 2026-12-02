@@ -1,5 +1,8 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
+> **Current continuation (3 Dec 2026):** Read the [comprehensive desktop portability and release handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md), its [history/open-work companion](DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md) and [next-agent prompt](NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md) first. The original document below is retained historical context; live plans and source remain authoritative.
+
+
 Read the [comprehensive native-transfer recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
 §§0–14 and appendices, then the [complete design/history/open-work companion](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md).
 Use the [30 Nov next-agent prompt](NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md).

@@ -36,9 +36,13 @@ independent of model and backend selection. Deliver in coherent batches:
   CLI check passed. Both Mac CPU/product checks and artifact unit-test
   linking passed; the release validator now exercises exact-name local
   publication and alias refusal on the actual GNU/musl/Mac binaries.
-  Linux musl smoke passed. Native Mac cache execution remains open until
-  the existing GitHub native-runner gate runs. Full optimized Mac release
-  rebuild remains open if interrupted at the turn boundary.
+  Recovered 7318982e without source changes on 3 Dec: isolated source,
+  cache and acquisition phases (including strict Clippy) and full default
+  CLI check passed. Both optimized Mac distributions and refreshed x86-64
+  static musl realized; all three headers/checksums verified, actual
+  static musl cache smoke passed. Native Mac filesystem execution remains
+  open until the existing GitHub native-runner gate runs. See the
+  [desktop portability handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md).
   Implemented shared foreground cancellation and native desktop cold memory
   observations; enabled serving in desktop release profiles. Linux existing
   CLI/process/serving shutdown and host-memory regressions plus strict Clippy
