@@ -36,7 +36,7 @@
       manifest = tomllib.loads((filtered / "Cargo.toml").read_text())
       assert "package" not in manifest and manifest["workspace"]["package"]["version"]
       members = set(manifest["workspace"]["members"])
-      assert members == {"crates/zerogravity-core", "crates/zerogravity-artifacts", "crates/zerogravity-cpu", "crates/zerogravity-model-qwen35", "crates/zerogravity-model-gemma4", "crates/zerogravity-model-bert", "crates/zerogravity-gpu", "crates/zerogravity-engine", "crates/zerogravity-serving", "crates/zerogravity", "crates/zerogravity-cli", "tools/gpu-qualify"}, members
+      assert members == {"crates/zerogravity-platform", "crates/zerogravity-core", "crates/zerogravity-artifacts", "crates/zerogravity-cpu", "crates/zerogravity-model-qwen35", "crates/zerogravity-model-gemma4", "crates/zerogravity-model-bert", "crates/zerogravity-gpu", "crates/zerogravity-engine", "crates/zerogravity-serving", "crates/zerogravity", "crates/zerogravity-cli", "tools/gpu-qualify"}, members
       workspace_source_files = 0
       for member in members:
           cargo_file = pathlib.Path(member) / "Cargo.toml"
@@ -56,9 +56,12 @@
       vendors = sorted(pathlib.Path(spec["path"]) for spec in manifest["patch"]["crates-io"].values())
       for relative in vendors:
           assert str(relative) in excluded, (relative, "vendor workspace member")
+      # Patched bindings consume the platform resolver during the dependency
+      # build, so this workspace member must also keep its real source.
+      for relative in [*vendors, pathlib.Path("crates/zerogravity-platform")]:
           assert (filtered / relative / "Cargo.toml").is_file(), relative
-          # Crane's dependency source may stub our own crates, never a
-          # patched dependency whose APIs other crates actually compile against.
+          # Crane's dependency source may stub other workspace crates, never
+          # a dependency whose APIs these patched crates actually compile against.
           expected = filtered / relative
           actual = dependency_source / relative
           expected_files = sorted(p.relative_to(expected) for p in expected.rglob("*") if p.is_file())

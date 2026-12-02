@@ -45,10 +45,12 @@ for a CPU-only development environment. The `gpu` shell additionally
 provides optional GPU benchmarking/compiler inputs. A bare
 `target/debug/zerogravity` or `cargo run` outside the native shell is an
 unwrapped executable and does not inherit the Nix package launcher.
-When GPU runtime binding is unavailable on NixOS, use the packaged
-launcher (`nix run .#`) or the default development shell before changing
-drivers or model files. The **model host**, not merely its attached frontend,
-needs that environment. To try a fresh host without stopping an existing one:
+The raw executable now discovers installed runtime paths itself; a native
+Nix package supplies a pinned compatible SDK closure. If an automatically
+discovered runtime has incompatible native dependencies, prefer the package
+(`nix run .#`) rather than adding unrelated library directories. The **model
+host**, not merely its attached frontend, needs compatible libraries.
+To try a fresh host without stopping an existing one:
 
 ```sh
 nix develop -c cargo run -- --offline tui --embedded

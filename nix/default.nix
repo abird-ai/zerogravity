@@ -118,6 +118,14 @@ in {
     })
     // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
       native-package = full.package;
+      native-runtime =
+        gpuPkgs.runCommand "zerogravity-native-runtime-check" {
+          nativeBuildInputs = [gpuPkgs.python3];
+        } ''
+          python3 ${sourceRoot}/scripts/check-native-runtime.py \
+            ${full.package} ${gpuRuntime.runtimeManifest} --version ${version}
+          touch "$out"
+        '';
     });
 
   devShells = forAllSystems (system:
