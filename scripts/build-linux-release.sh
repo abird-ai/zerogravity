@@ -12,21 +12,18 @@ case "$(uname -m)" in
     arch=x86_64
     target=x86_64-unknown-linux-gnu
     interpreter=/lib64/ld-linux-x86-64.so.2
-    features=(--features all)
     ;;
   aarch64)
     arch=aarch64
     target=aarch64-unknown-linux-gnu
     interpreter=/lib/ld-linux-aarch64.so.1
-    # ARM64 production GPU routes have not yet been physically qualified.
-    features=(--no-default-features --features "cpu,all-models,acquisition,serve,tui,web,mcp")
     ;;
   *) echo "Unsupported native Linux release architecture" >&2; exit 2 ;;
 esac
 test "$(getconf GNU_LIBC_VERSION | awk '{print $1}')" = glibc
 # Match the supported cudarc binding set; runtime installation is independent.
 export CUDARC_CUDA_VERSION="${CUDARC_CUDA_VERSION:-13040}"
-cargo build --locked --release --target "$target" -p zerogravity-cli --bin zerogravity "${features[@]}"
+cargo build --locked --release --target "$target" -p zerogravity-cli --bin zerogravity --no-default-features --features all
 binary="${CARGO_TARGET_DIR:-target}/$target/release/zerogravity"
 readelf -l "$binary" | grep -F "[Requesting program interpreter: $interpreter]"
 if readelf -d "$binary" | grep -Eq '\((RPATH|RUNPATH)\)|/nix/store/'; then
@@ -49,7 +46,7 @@ fi
 # compiled GPU backend even when the vendor runtime is not installed.
 # Validate before materializing the distribution asset.
 python3 -B scripts/check-cli-startup.py "$binary" \
-  --arch "$arch" --workspace "$repo/Cargo.toml"
+  --arch "$arch" --workspace "$repo/Cargo.toml" --gpu-backends cuda,rocm,vulkan
 mkdir -p "$output"
 asset="zerogravity-linux-$arch"
 install -m 0755 "$binary" "$output/$asset"

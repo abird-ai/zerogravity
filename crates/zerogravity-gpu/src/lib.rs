@@ -116,7 +116,7 @@ mod source_arithmetic;
 ))]
 mod source_attention;
 mod source_float;
-#[cfg(feature = "hip-source")]
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
 mod source_gdn;
 #[cfg(any(feature = "gemma-bf16-qualification", feature = "hip-source"))]
 mod source_rms;

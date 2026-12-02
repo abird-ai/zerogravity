@@ -48,8 +48,20 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   x86-64 GNU release built in isolated Debian 12 (glibc 2.36) with
   Rust 1.95.0; ELF ABI, SDK-free startup and installer checks passed
   (observed GLIBC_2.35, no mandatory GPU libraries or build-local RPATH).
-  ARM64 GNU and the wider portable/cross-platform realization remain
-  open; do not infer physical GNU GPU qualification. See DEVELOPMENT.md. Ordinary declared build dependency
+  The eight-asset release workflow now builds on main/PR/manual/tag runs
+  and requires matching native startup checks before publishing. All six
+  original CPU cross artifacts realized and passed their checksums. Expanded
+  target feature policy: both GNU Linux architectures select all production
+  features; Windows x86-64 selects CUDA/HIP/Vulkan, Windows ARM64 selects
+  CUDA/Vulkan (no vendor ARM64 Windows HIP SDK), both macOS architectures
+  select Vulkan portability. Static musl remains CPU-only. Cross builds exposed
+  missing Windows resource-compiler aliases, Linux-only source-resident
+  module imports on Windows and an unnecessary macOS build-time Vulkan SDK
+  requirement; the fixes preserve the Linux source routes. GNU x86-64 and
+  musl x86-64 startup contracts, formatting and workflow lint passed.
+  Final GPU-enabled desktop realization, GNU ARM64 build and native target
+  startup remain open; direct Metal, non-Linux source-exact GPU routes and
+  physical execution qualification are separate work. See DEVELOPMENT.md. Ordinary declared build dependency
   fetching is authorized under AGENTS.md; do not disable substitution
   or require new approval for cache misses. Keep locked/offline
   compilation, not unnecessarily offline Nix acquisition.

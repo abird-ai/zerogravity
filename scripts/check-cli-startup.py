@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Cold startup and compiled-backend contract for a Linux release asset.
+"""Cold startup and compiled-backend contract for a native release asset.
 
 This is separate from ELF ABI validation and physical GPU qualification.
 Absent vendor runtimes must be reported, not abort the entire executable.
 """
 import argparse
+import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -25,7 +27,7 @@ GPU_COMPONENTS = {
 }
 
 
-def validate_report(report, arch):
+def validate_report(report, gpu_backends):
     assert report["schema"] == "zerogravity.doctor.v1"
     assert report["status"] == "ok", report["status"]
     assert report["execution_qualified"] is False
@@ -36,13 +38,15 @@ def validate_report(report, arch):
     for backend, required in GPU_COMPONENTS.items():
         row = rows[backend]
         details = row["details"]
-        expected = arch == "x86_64"
-        assert details["compiled"] is expected, (arch, backend, details)
+        gpu_enabled = backend in gpu_backends
+        assert details["compiled"] is gpu_enabled, (backend, details)
         components = details["runtime_components"]
-        if not expected:
+        if not gpu_enabled:
             assert row["status"] == "unavailable", row
             assert not components and details["runtime_libraries_available"] is None, row
             continue
+        if backend == "rocm" and platform.system() != "Linux":
+            required = required - {"rocBLAS"}
         assert {item["name"] for item in components} == required, row
         for item in components:
             assert isinstance(item["available"], bool), item
@@ -60,8 +64,27 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--arch", choices=("x86_64", "aarch64"), required=True)
     parser.add_argument("--workspace", type=Path, required=True)
+    parser.add_argument("--gpu-backends", default="",
+                        help="comma-separated expected compiled GPU backends")
+    parser.add_argument("--verify-checksum", action="store_true",
+                        help="verify the downloaded binary's SHA-256 sidecar before execution")
     args = parser.parse_args()
+    gpu_backends = set(filter(None, args.gpu_backends.split(",")))
+    if not gpu_backends <= GPU_COMPONENTS.keys():
+        parser.error("unknown GPU backend")
     binary = args.binary.resolve(strict=True)
+    machine = platform.machine().lower()
+    native_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    assert native_arch == args.arch, (native_arch, args.arch)
+    if args.verify_checksum:
+        with binary.open("rb") as file:
+            digest = hashlib.file_digest(file, "sha256").hexdigest()
+        assert binary.with_name(binary.name + ".sha256").read_text().split() == [
+            digest, binary.name
+        ], f"invalid checksum: {binary.name}"
+        # GitHub artifact transport does not retain executable permissions.
+        if os.name != "nt" and not os.access(binary, os.X_OK):
+            binary.chmod(binary.stat().st_mode | 0o100)
     with args.workspace.open("rb") as file:
         version = tomllib.load(file)["workspace"]["package"]["version"]
     with tempfile.TemporaryDirectory(prefix="zg-release-startup-") as scratch:
@@ -85,7 +108,7 @@ def main():
         assert run("--version").strip() == f"zerogravity v{version}"
         assert "doctor" in run("--help")
         report = json.loads(run("--offline", "--interactive", "never", "doctor", "--format", "json"))
-        validate_report(report, args.arch)
+        validate_report(report, gpu_backends)
         assert not (root / "cache").exists(), "cold diagnostics created model cache"
     print(f"{binary.name}: {args.arch} compiled-backend and cold startup contract passed")
 

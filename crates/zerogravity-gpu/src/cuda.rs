@@ -11,7 +11,7 @@ pub(crate) mod bf16_gemm;
 #[cfg(all(feature = "cuda-native", target_os = "linux"))]
 pub(crate) mod bf16_rows;
 pub mod compiler;
-#[cfg(feature = "cuda-native")]
+#[cfg(all(feature = "cuda-native", target_os = "linux"))]
 pub mod gdn;
 #[cfg(feature = "cuda-native")]
 #[cfg_attr(not(feature = "cuda-native-qualification"), allow(dead_code))]

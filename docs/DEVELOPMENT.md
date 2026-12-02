@@ -195,7 +195,7 @@ but its LLVM dependency requires GLIBC_2.44, unavailable in the running
 glibc 2.42 process. Use a compatible native closure in that case; do not
 mix glibc versions or treat discovery as execution qualification.
 
-## Linux GNU releases and optional CPU cross-releases
+## Linux GNU and desktop releases
 
 The primary Linux assets retain the installer-compatible names, but use the
 native GNU ABI. CI builds them in Debian 12 (glibc 2.36), without vendor SDKs
@@ -220,13 +220,22 @@ GPU execution for this distribution artifact.
 | Asset | ABI / compiled scope |
 | --- | --- |
 | `zerogravity-linux-x86_64` | x86_64 GNU, full production features |
-| `zerogravity-linux-aarch64` | ARM64 GNU, CPU production features |
+| `zerogravity-linux-aarch64` | ARM64 GNU, full production features (CPU, CUDA, HIP, Vulkan) |
 | `zerogravity-linux-x86_64-musl` | x86_64 static musl, CPU text only |
 | `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU text only |
-| `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU text only |
-| `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU text only |
-| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU text |
-| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU text |
+| `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU/CUDA/HIP/Vulkan |
+| `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU/CUDA/Vulkan |
+| `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan |
+| `zerogravity-macos-aarch64` | ARM64 Apple, unsigned CPU/Vulkan |
+
+The table specifies release build features, not qualified execution routes.
+GPU libraries remain external to the release binaries. CUDA/HIP source-resident
+model-specific routes currently have Linux-only implementations; enabling the
+backend elsewhere does not remove those restrictions. AMD's Windows HIP SDK
+currently targets x86-64, not ARM64. macOS Vulkan uses an installed Vulkan
+loader and compatible Metal-backed portability driver; a direct Metal backend
+is future work. Static musl remains deliberately CPU-only rather than trying
+to load proprietary glibc SDKs into a static executable.
 
 On an ordinary compatible GNU Linux build host:
 
@@ -234,7 +243,7 @@ On an ordinary compatible GNU Linux build host:
 ./scripts/build-linux-release.sh dist
 ```
 
-The optional CPU cross-release set is defined in [nix/release.nix](../nix/release.nix)
+The portable musl and desktop cross-release set is defined in [nix/release.nix](../nix/release.nix)
 and materialized by [build-release-artifacts.sh](../scripts/build-release-artifacts.sh):
 
 ```sh
@@ -246,10 +255,19 @@ The Nix-native package is a different artifact with a compatible runtime closure
 not a portable ELF copied from the Nix store. On NixOS use `nix run .#zerogravity`
 or install the native package. A foreign GNU ELF may need a compatible ELF
 interpreter (for example nix-ld) before its own discovery code can execute.
-CI combines the GNU Linux builds and portable cross builds only after their
-individual gates, checks SHA-256 sidecars, and publishes only matching version
-tags without overwriting an existing release. Compilation and startup checks
-do not qualify physical GPU execution or platform signing.
+The [GitHub Actions workflow](../.github/workflows/build-binaries.yml)
+runs on pull requests, main pushes, manual dispatch and version tags.
+It builds both GNU Linux assets and all six portable cross assets using the
+existing Nix targets. The portable binaries are then run on matching
+x86-64/ARM64 Linux, Windows and macOS runners, checking their checksums,
+workspace version, compiled backends and cold startup. Linux GNU builds
+run the ABI, startup and installer checks in Debian 12; macOS runs the
+POSIX installer fixture and Windows validates the PowerShell installer.
+All eight binaries and their SHA-256 sidecars are required before publishing
+a matching version tag. Existing releases are not overwritten. Ordinary
+CI runs upload the portable set and both GNU artifacts without publishing.
+These checks do not establish physical GPU qualification, Authenticode
+signing or macOS notarization.
 
 ## Release installers
 

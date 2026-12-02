@@ -49,6 +49,7 @@
       libc = "msvcrt";
     };
     target = "x86_64-pc-windows-gnu";
+    gpuFeatures = ["cuda" "hip" "vulkan"];
   };
 
   # LLVM/MinGW UCRT supports the Rust Windows ARM64 gnullvm target.
@@ -62,7 +63,13 @@
   windowsAarch64 = mkTarget {
     inherit pkgs;
     target = "aarch64-pc-windows-gnullvm";
-    nativeBuildInputs = [llvmMingw];
+    gpuFeatures = ["cuda" "vulkan"];
+    nativeBuildInputs = [
+      llvmMingw
+      (pkgs.writeShellScriptBin "windres" ''
+        exec ${llvmMingw}/bin/aarch64-w64-mingw32-windres "$@"
+      '')
+    ];
     extraArgs = {
       CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER = "${llvmMingw}/bin/aarch64-w64-mingw32-clang";
       CC_aarch64_pc_windows_gnullvm = "${llvmMingw}/bin/aarch64-w64-mingw32-clang";
@@ -96,6 +103,7 @@
   in
     mkTarget {
       inherit pkgs target;
+      gpuFeatures = ["vulkan"];
       nativeBuildInputs = [
         pkgs.llvmPackages.clang-unwrapped
         pkgs.llvmPackages.lld
@@ -157,11 +165,11 @@
           cat > "$out/PLATFORMS.txt" <<'EOF'
       zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU only)
       zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU only)
-      zerogravity-windows-x86_64.exe: Windows x86_64 (GNU)
-      zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW)
-      zerogravity-macos-x86_64: macOS x86_64 (unsigned)
-      zerogravity-macos-aarch64: macOS ARM64 (unsigned)
-      All assets select the CPU/Qwen3.5 text frontend; GPU backends are not bundled.
+      zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
+      zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
+      zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan compiled)
+      zerogravity-macos-aarch64: macOS ARM64 (unsigned, CPU/Vulkan compiled)
+      GPU runtimes are external; compiled backends do not imply model/device support.
       Cross-compilation does not establish runtime or numerical qualification on a target.
       EOF
     '';

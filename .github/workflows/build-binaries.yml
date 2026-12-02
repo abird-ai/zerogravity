@@ -1,4 +1,4 @@
-name: Build, test, cross-compile and release
+name: Build binaries
 
 on:
   workflow_dispatch:
@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   quality:
-    name: Native CPU workspace quality gates (no GPU SDK)
+    name: Workspace quality gates
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -24,12 +24,11 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Nix
         uses: cachix/install-nix-action@v31
-      - name: CPU build, tests, clippy, formatting, source integrity and module evaluation
+      - name: Check workspace, Nix packages and module
         run: nix --extra-experimental-features "nix-command flakes" flake check --show-trace
 
   build:
-    name: Portable cross-release artifacts
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    name: Cross-compile portable and desktop binaries
     needs: quality
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -38,7 +37,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Install Nix
         uses: cachix/install-nix-action@v31
-      - name: Cross-compile optional portable CPU binaries (includes declared platform SDKs)
+      - name: Cross-compile portable Linux and desktop binaries
         run: nix --extra-experimental-features "nix-command flakes" build .#release-all --out-link result-release
       - name: Materialize checksummed release artifacts
         run: |
@@ -48,17 +47,6 @@ jobs:
             cd artifacts
             sha256sum -c ./*.sha256
           )
-      - name: Native Linux CPU CLI smoke and exact workspace version
-        run: |
-          set -euo pipefail
-          actual="$(./artifacts/zerogravity-linux-x86_64-musl --version)"
-          expected="zerogravity v$(cat artifacts/VERSION)"
-          test "$actual" = "$expected"
-          ./artifacts/zerogravity-linux-x86_64-musl --help
-          if ./artifacts/zerogravity-linux-x86_64-musl serve; then
-            echo "CLI must refuse the unimplemented serving API" >&2
-            exit 1
-          fi
       - name: Upload CI artifact set
         uses: actions/upload-artifact@v4
         with:
@@ -68,7 +56,6 @@ jobs:
 
   linux-gnu:
     name: Native Linux GNU release (${{ matrix.arch }})
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     needs: quality
     strategy:
       fail-fast: false
@@ -96,6 +83,9 @@ jobs:
       - name: Build and check GNU ABI and startup
         shell: bash
         run: bash scripts/build-linux-release.sh artifacts
+      - name: Check installer against GNU release
+        shell: bash
+        run: bash scripts/test-install.sh artifacts/zerogravity-linux-${{ matrix.arch }}
       - name: Upload validated native Linux artifact
         uses: actions/upload-artifact@v4
         with:
@@ -103,10 +93,73 @@ jobs:
           path: artifacts/
           if-no-files-found: error
 
+  native-platform-tests:
+    name: Validate portable binary (${{ matrix.asset }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            asset: zerogravity-linux-x86_64-musl
+            gpu-backends: ""
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            asset: zerogravity-linux-aarch64-musl
+            gpu-backends: ""
+          - runner: windows-2022
+            arch: x86_64
+            asset: zerogravity-windows-x86_64.exe
+            gpu-backends: "cuda,rocm,vulkan"
+          - runner: windows-11-arm
+            arch: aarch64
+            asset: zerogravity-windows-aarch64.exe
+            gpu-backends: "cuda,vulkan"
+          - runner: macos-15-intel
+            arch: x86_64
+            asset: zerogravity-macos-x86_64
+            gpu-backends: "vulkan"
+          - runner: macos-15
+            arch: aarch64
+            asset: zerogravity-macos-aarch64
+            gpu-backends: "vulkan"
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Download the actual release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: zerogravity-release-portable
+          path: artifacts
+      - name: Verify checksum, native architecture and cold startup
+        run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum
+      - name: Check POSIX installer against portable release
+        if: runner.os == 'macOS'
+        shell: bash
+        run: bash scripts/test-install.sh artifacts/${{ matrix.asset }}
+      - name: Validate PowerShell installer syntax
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path install.ps1).Path, [ref]$tokens, [ref]$errors
+          ) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | Format-List | Out-String | Write-Error
+            exit 1
+          }
+
   release:
     name: Publish a GitHub Release only for matching version tags
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, linux-gnu]
+    needs: [build, linux-gnu, native-platform-tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -127,21 +180,38 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match workspace version $expected" >&2
             exit 1
           fi
+          assets=(
+            zerogravity-linux-x86_64
+            zerogravity-linux-aarch64
+            zerogravity-linux-x86_64-musl
+            zerogravity-linux-aarch64-musl
+            zerogravity-windows-x86_64.exe
+            zerogravity-windows-aarch64.exe
+            zerogravity-macos-x86_64
+            zerogravity-macos-aarch64
+          )
           (
             cd artifacts
-            sha256sum -c ./*.sha256
+            for asset in "${assets[@]}"; do
+              test -f "$asset"
+              test -f "$asset.sha256"
+              # Bind each sidecar to exactly its corresponding release asset.
+              test "$(sha256sum "$asset")" = "$(cat "$asset.sha256")"
+            done
           )
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $GITHUB_REF_NAME already exists. Refusing to overwrite signed/versioned assets." >&2
             exit 1
           fi
-          test -f artifacts/zerogravity-linux-x86_64
-          test -f artifacts/zerogravity-linux-aarch64
           cat >> artifacts/PLATFORMS.txt <<'EOF'
           zerogravity-linux-x86_64: Linux x86_64 (glibc >= 2.36, CUDA/ROCm/Vulkan compiled; runtime SDK and driver external)
-          zerogravity-linux-aarch64: Linux ARM64 (glibc >= 2.36, CPU only)
+          zerogravity-linux-aarch64: Linux ARM64 (glibc >= 2.36, CUDA/ROCm/Vulkan compiled; runtime SDK and driver external)
           EOF
-          gh release create "$GITHUB_REF_NAME" artifacts/zerogravity-* artifacts/VERSION artifacts/PLATFORMS.txt \
+          files=(artifacts/VERSION artifacts/PLATFORMS.txt)
+          for asset in "${assets[@]}"; do
+            files+=("artifacts/$asset" "artifacts/$asset.sha256")
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
             --title "zerogravity $GITHUB_REF_NAME" \
-            --notes "Linux GNU x86_64 release with optional GPU runtimes discovered on the host; portable CPU artifacts are also available. Compiled features are not physical qualification."
+            --notes "Linux, Windows and macOS binaries for x86-64 and ARM64. GNU Linux includes CPU/CUDA/ROCm/Vulkan on both architectures. Windows and macOS include target-specific compiled GPU backends; static musl is CPU-only. See PLATFORMS.txt for scope. Compiled features and native startup do not establish physical GPU qualification."

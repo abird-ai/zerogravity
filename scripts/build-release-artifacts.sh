@@ -12,7 +12,7 @@ repo_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
 nix_args=(--extra-experimental-features "nix-command flakes")
-echo "Building the optional six CPU cross-release outputs via crane..."
+echo "Building six portable and desktop cross-release outputs via crane..."
 release_path="$(nix "${nix_args[@]}" build .#release-all --no-link --print-out-paths)"
 
 mkdir -p "$output_dir"
@@ -24,5 +24,5 @@ cp "$release_path"/VERSION "$release_path"/PLATFORMS.txt "$output_dir/"
   sha256sum -c ./*.sha256
 )
 
-printf '\nPortable CPU text outputs (standard Linux GNU artifacts are built separately):\n'
+printf '\nPortable and desktop outputs (standard Linux GNU artifacts are built separately):\n'
 ls -lh "$output_dir"
