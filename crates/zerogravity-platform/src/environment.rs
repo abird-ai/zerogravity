@@ -1,5 +1,5 @@
-//! Cold Linux runtime discovery. Paths are observations, not ABI or execution
-//! permits. No global environment mutation, library loads or GPU initialization.
+//! Cold Linux runtime discovery and immutable process-wide SDK selection.
+//! Paths are not ABI or execution permits. No environment mutation or GPU initialization.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,6 +8,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::OnceLock,
 };
 
 /// A packaged runtime may provide the exact split SDK closure. The same
@@ -20,6 +21,8 @@ pub struct RuntimeManifest {
     pub hip_root: Option<PathBuf>,
     pub hip_device_lib_path: Option<PathBuf>,
     #[serde(default)]
+    pub driver_libraries: Vec<PathBuf>,
+    #[serde(default)]
     pub cuda_libraries: Vec<PathBuf>,
     #[serde(default)]
     pub hip_libraries: Vec<PathBuf>,
@@ -27,8 +30,8 @@ pub struct RuntimeManifest {
     pub vulkan_libraries: Vec<PathBuf>,
 }
 
-/// Launch overlay, not a process-global loader hook. Applying it to Command
-/// preserves the caller's environment; an ELF loader reads its path at exec.
+/// Resolved SDK roots and library directories. The optional child-process
+/// overlay is independent of in-process native library resolution.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RuntimeEnvironment {
     pub cuda_root: Option<PathBuf>,
@@ -36,10 +39,124 @@ pub struct RuntimeEnvironment {
     pub hip_root: Option<PathBuf>,
     pub hip_device_lib_path: Option<PathBuf>,
     pub library_paths: Vec<PathBuf>,
+    pub driver_libraries: Vec<PathBuf>,
+    pub cuda_libraries: Vec<PathBuf>,
+    pub hip_libraries: Vec<PathBuf>,
+    pub vulkan_libraries: Vec<PathBuf>,
+    #[serde(skip)]
+    inherited_paths: Vec<PathBuf>,
+    #[serde(skip)]
+    explicit: bool,
     pub provenance: Vec<String>,
     pub issues: Vec<String>,
     #[serde(skip)]
     changes: BTreeMap<&'static str, OsString>,
+}
+
+/// Native libraries use process-wide handles and symbol caches. One selection
+/// is published on first GPU library lookup, or explicitly before that lookup.
+/// Runtime builders remain cold; no library is opened by configuration.
+static SELECTED: OnceLock<RuntimeEnvironment> = OnceLock::new();
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeSelectionError(String);
+impl std::fmt::Display for RuntimeSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for RuntimeSelectionError {}
+
+/// Explicit host configuration, not per-Runtime mutation. A process with
+/// initialized vendor bindings must not switch their SDK underneath them.
+pub fn configure_runtime(
+    manifest: RuntimeManifest,
+) -> Result<&'static RuntimeEnvironment, RuntimeSelectionError> {
+    manifest.validate()?;
+    let environment = RuntimeEnvironment::resolve(Some(manifest));
+    SELECTED.set(environment).map_err(|_| {
+        RuntimeSelectionError("GPU runtime selection is already established in this process".into())
+    })?;
+    Ok(SELECTED.get().expect("published runtime selection"))
+}
+
+/// Lazy default, shared by device probes, compiler resources and native loaders.
+pub fn selected_runtime() -> &'static RuntimeEnvironment {
+    SELECTED.get_or_init(RuntimeEnvironment::discover)
+}
+
+impl RuntimeManifest {
+    /// Explicit manifests may select a subset of backends. All supplied paths
+    /// must be absolute and present; no implicit correction of explicit input.
+    pub fn validate(&self) -> Result<(), RuntimeSelectionError> {
+        for (name, path, valid) in [
+            (
+                "CUDA root",
+                self.cuda_root.as_deref(),
+                valid_cuda as fn(&Path) -> bool,
+            ),
+            (
+                "CUDA CCCL include",
+                self.cuda_cccl_include.as_deref(),
+                valid_cccl,
+            ),
+            ("HIP root", self.hip_root.as_deref(), valid_hip),
+            (
+                "HIP device libraries",
+                self.hip_device_lib_path.as_deref(),
+                existing_dir,
+            ),
+        ] {
+            if let Some(path) = path
+                && !valid(path)
+            {
+                return Err(RuntimeSelectionError(format!(
+                    "{name} is invalid: {}",
+                    path.display()
+                )));
+            }
+        }
+        for dir in self
+            .driver_libraries
+            .iter()
+            .chain(&self.cuda_libraries)
+            .chain(&self.hip_libraries)
+            .chain(&self.vulkan_libraries)
+        {
+            if !existing_dir(dir) || is_stub(dir) {
+                return Err(RuntimeSelectionError(format!(
+                    "Invalid native library directory: {}",
+                    dir.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibraryFamily {
+    Driver,
+    Cuda,
+    Hip,
+    Vulkan,
+}
+
+fn is_stub(path: &Path) -> bool {
+    path.components().any(|part| part.as_os_str() == "stubs")
+        || path
+            .canonicalize()
+            .ok()
+            .is_some_and(|path| path.components().any(|part| part.as_os_str() == "stubs"))
+}
+
+/// Resolve the exact candidates consumed by the vendor loader. Never search
+/// the current directory or a toolkit's driver stubs. If a selected directory
+/// contains a candidate, don't silently switch to another installation on
+/// load failure. With no matching selected file, leave soname resolution to
+/// the operating system (including its configured linker cache).
+pub fn library_candidates(family: LibraryFamily, names: &[&str]) -> Vec<PathBuf> {
+    selected_runtime().candidates(family, names)
 }
 
 #[derive(Clone, Copy)]
@@ -68,7 +185,12 @@ fn existing_file(path: &Path) -> bool {
     absolute(path) && path.is_file()
 }
 fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
-    if existing_dir(&path) && !paths.contains(&path) {
+    if existing_dir(&path)
+        && let Ok(path) = path.canonicalize()
+        && !paths
+            .iter()
+            .any(|p| p == &path || p.canonicalize().ok().as_ref() == Some(&path))
+    {
         paths.push(path);
     }
 }
@@ -289,7 +411,7 @@ fn unique(paths: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     let paths: BTreeSet<_> = paths.into_iter().collect();
     (paths.len() == 1).then(|| paths.into_iter().next().unwrap())
 }
-fn nix_cuda(roots: &[PathBuf]) -> Option<RuntimeManifest> {
+fn nix_cuda(roots: &[PathBuf], preferred: Option<&Path>) -> Option<RuntimeManifest> {
     // Split Nix outputs use cuda<major.minor>-<component>. Match one complete
     // toolkit family; do not mix independently installed toolkit generations.
     let mut families: BTreeMap<&str, Vec<&PathBuf>> = BTreeMap::new();
@@ -312,6 +434,9 @@ fn nix_cuda(roots: &[PathBuf]) -> Option<RuntimeManifest> {
         ) else {
             continue;
         };
+        if preferred.is_some_and(|path| path.canonicalize().ok() != root.canonicalize().ok()) {
+            continue;
+        }
         let Some(cccl) = unique(
             group
                 .iter()
@@ -349,12 +474,15 @@ fn nix_cuda(roots: &[PathBuf]) -> Option<RuntimeManifest> {
     }
     (matches.len() == 1).then(|| matches.pop().unwrap())
 }
-fn nix_hip(roots: &[PathBuf]) -> Option<RuntimeManifest> {
+fn nix_hip(roots: &[PathBuf], preferred: Option<&Path>) -> Option<RuntimeManifest> {
     let mut matches = Vec::new();
     for root in roots {
         let Some(version) = nix_name(root).and_then(|name| name.strip_prefix("clr-")) else {
             continue;
         };
+        if preferred.is_some_and(|path| path.canonicalize().ok() != root.canonicalize().ok()) {
+            continue;
+        }
         if !valid_hip(root)
             || !has_lib(&root.join("lib"), &["libamdhip64.so"])
             || !has_lib(&root.join("lib"), &["libhiprtc.so"])
@@ -421,6 +549,10 @@ impl RuntimeEnvironment {
     /// Inspect the current Linux launch environment and locally installed SDKs.
     /// No GPU feature means no discovery work or process environment changes.
     pub fn discover() -> Self {
+        Self::resolve(None)
+    }
+
+    fn resolve(explicit: Option<RuntimeManifest>) -> Self {
         let backends = Backends::compiled();
         if !backends.cuda && !backends.hip && !backends.vulkan {
             return Self::default();
@@ -433,12 +565,30 @@ impl RuntimeEnvironment {
             result.library_paths.extend(env::split_paths(value));
         }
         let initial = result.library_paths.clone();
+        result.inherited_paths = initial
+            .iter()
+            .filter(|p| existing_dir(p) && !is_stub(p))
+            .cloned()
+            .collect();
+        result.explicit = explicit.is_some();
         let profiles = nix_profiles();
-        let packaged = manifest().unwrap_or_default();
-        let cuda_override = env_path("CUDA_PATH").or_else(|| env_path("CUDA_HOME"));
-        let hip_override = env_path("ROCM_PATH")
-            .or_else(|| env_path("HIP_PATH"))
-            .or_else(|| env_path("ROCM_HOME"));
+        let packaged = explicit.unwrap_or_else(|| manifest().unwrap_or_default());
+        let cuda_override = if result.explicit {
+            packaged.cuda_root.clone()
+        } else {
+            None
+        }
+        .or_else(|| env_path("CUDA_PATH").or_else(|| env_path("CUDA_HOME")));
+        let hip_override = if result.explicit {
+            packaged.hip_root.clone()
+        } else {
+            None
+        }
+        .or_else(|| {
+            env_path("ROCM_PATH")
+                .or_else(|| env_path("HIP_PATH"))
+                .or_else(|| env_path("ROCM_HOME"))
+        });
         if backends.cuda {
             result.cuda_root = cuda_override
                 .clone()
@@ -472,25 +622,30 @@ impl RuntimeEnvironment {
                 })
                 .or_else(|| versioned_roots(Path::new("/opt"), "rocm-", valid_hip));
         }
-        let mut nix = Vec::new();
-        // Nix package wrappers already provide all these resources. Only
-        // consult the active closure for missing automatic selections.
-        if !profiles.is_empty()
-            && ((backends.cuda && result.cuda_root.is_none())
-                || (backends.hip && result.hip_root.is_none())
-                || (backends.vulkan
-                    && packaged.vulkan_libraries.is_empty()
-                    && !result.library_paths.iter().any(|p| has_lib(p, VULKAN_LIBS))))
-        {
-            nix = nix_closure(&profiles);
-        }
-        let cuda = if backends.cuda && result.cuda_root.is_none() {
-            nix_cuda(&nix).unwrap_or_default()
+        let is_split = |root: Option<&Path>| {
+            root.is_none_or(|p| p.canonicalize().is_ok_and(|p| p.starts_with("/nix/store")))
+        };
+        let need_cuda = backends.cuda
+            && packaged.cuda_libraries.is_empty()
+            && is_split(result.cuda_root.as_deref());
+        let need_hip = backends.hip
+            && packaged.hip_libraries.is_empty()
+            && is_split(result.hip_root.as_deref());
+        let need_vulkan = backends.vulkan
+            && packaged.vulkan_libraries.is_empty()
+            && !result.library_paths.iter().any(|p| has_lib(p, VULKAN_LIBS));
+        let nix = if !profiles.is_empty() && (need_cuda || need_hip || need_vulkan) {
+            nix_closure(&profiles)
+        } else {
+            Vec::new()
+        };
+        let cuda = if need_cuda {
+            nix_cuda(&nix, result.cuda_root.as_deref()).unwrap_or_default()
         } else {
             RuntimeManifest::default()
         };
-        let hip = if backends.hip && result.hip_root.is_none() {
-            nix_hip(&nix).unwrap_or_default()
+        let hip = if need_hip {
+            nix_hip(&nix, result.hip_root.as_deref()).unwrap_or_default()
         } else {
             RuntimeManifest::default()
         };
@@ -504,27 +659,33 @@ impl RuntimeEnvironment {
         if backends.cuda {
             if let Some(root) = result.cuda_root.clone().filter(|p| valid_cuda(p)) {
                 let same_package = packaged.cuda_root.as_ref() == Some(&root);
-                result.cuda_cccl_include = env_path("ZEROGRAVITY_CUDA_CCCL_INCLUDE")
-                    .or_else(|| {
-                        same_package
-                            .then(|| packaged.cuda_cccl_include.clone())
-                            .flatten()
-                    })
-                    .or(cuda.cuda_cccl_include)
-                    .or_else(|| {
-                        valid_cccl(&root.join("include/cccl")).then(|| root.join("include/cccl"))
-                    });
+                result.cuda_cccl_include = if result.explicit {
+                    packaged.cuda_cccl_include.clone()
+                } else {
+                    None
+                }
+                .or_else(|| env_path("ZEROGRAVITY_CUDA_CCCL_INCLUDE"))
+                .or_else(|| {
+                    same_package
+                        .then(|| packaged.cuda_cccl_include.clone())
+                        .flatten()
+                })
+                .or(cuda.cuda_cccl_include)
+                .or_else(|| {
+                    valid_cccl(&root.join("include/cccl")).then(|| root.join("include/cccl"))
+                });
                 for dir in toolkit_libraries(&root, CUDA_LIBS)
                     .into_iter()
                     .chain(
                         same_package
-                            .then_some(packaged.cuda_libraries)
+                            .then_some(packaged.cuda_libraries.clone())
                             .into_iter()
                             .flatten(),
                     )
                     .chain(cuda.cuda_libraries)
                 {
-                    if has_lib(&dir, CUDA_LIBS) {
+                    if has_lib(&dir, CUDA_LIBS) && !is_stub(&dir) {
+                        push_unique(&mut result.cuda_libraries, dir.clone());
                         push_unique(&mut result.library_paths, dir);
                     }
                 }
@@ -542,28 +703,33 @@ impl RuntimeEnvironment {
         if backends.hip {
             if let Some(root) = result.hip_root.clone().filter(|p| valid_hip(p)) {
                 let same_package = packaged.hip_root.as_ref() == Some(&root);
-                result.hip_device_lib_path = env_path("HIP_DEVICE_LIB_PATH")
-                    .or_else(|| {
-                        same_package
-                            .then(|| packaged.hip_device_lib_path.clone())
-                            .flatten()
-                    })
-                    .or(hip.hip_device_lib_path)
-                    .or_else(|| {
-                        existing_dir(&root.join("amdgcn/bitcode"))
-                            .then(|| root.join("amdgcn/bitcode"))
-                    });
+                result.hip_device_lib_path = if result.explicit {
+                    packaged.hip_device_lib_path.clone()
+                } else {
+                    None
+                }
+                .or_else(|| env_path("HIP_DEVICE_LIB_PATH"))
+                .or_else(|| {
+                    same_package
+                        .then(|| packaged.hip_device_lib_path.clone())
+                        .flatten()
+                })
+                .or(hip.hip_device_lib_path)
+                .or_else(|| {
+                    existing_dir(&root.join("amdgcn/bitcode")).then(|| root.join("amdgcn/bitcode"))
+                });
                 for dir in toolkit_libraries(&root, HIP_LIBS)
                     .into_iter()
                     .chain(
                         same_package
-                            .then_some(packaged.hip_libraries)
+                            .then_some(packaged.hip_libraries.clone())
                             .into_iter()
                             .flatten(),
                     )
                     .chain(hip.hip_libraries)
                 {
-                    if has_lib(&dir, HIP_LIBS) {
+                    if has_lib(&dir, HIP_LIBS) && !is_stub(&dir) {
+                        push_unique(&mut result.hip_libraries, dir.clone());
                         push_unique(&mut result.library_paths, dir);
                     }
                 }
@@ -597,6 +763,19 @@ impl RuntimeEnvironment {
                 result.issues.push("HIP SDK headers not resolved (hip/hip_runtime.h); install ROCm or select HIP_PATH/ROCM_PATH.".into());
             }
         }
+        if result.explicit {
+            for (supplied, selected) in [
+                (&packaged.cuda_libraries, &mut result.cuda_libraries),
+                (&packaged.hip_libraries, &mut result.hip_libraries),
+            ] {
+                if !supplied.is_empty() {
+                    *selected = supplied.clone();
+                    for dir in supplied {
+                        push_unique(&mut result.library_paths, dir.clone());
+                    }
+                }
+            }
+        }
         if backends.vulkan {
             for dir in packaged
                 .vulkan_libraries
@@ -604,6 +783,7 @@ impl RuntimeEnvironment {
                 .chain(profiles.iter().map(|p| p.join("lib")))
             {
                 if has_lib(&dir, VULKAN_LIBS) {
+                    push_unique(&mut result.vulkan_libraries, dir.clone());
                     push_unique(&mut result.library_paths, dir);
                 }
             }
@@ -612,13 +792,21 @@ impl RuntimeEnvironment {
             if !result.library_paths.iter().any(|p| has_lib(p, VULKAN_LIBS))
                 && let Some(dir) = nix_vulkan(&nix)
             {
+                push_unique(&mut result.vulkan_libraries, dir.clone());
                 push_unique(&mut result.library_paths, dir);
             }
         }
         // Native driver directory belongs to the running system, not CUDA SDK
         // stubs. Add only the architecture-matching host graphics directory.
+        if result.explicit {
+            for dir in &packaged.driver_libraries {
+                push_unique(&mut result.driver_libraries, dir.clone());
+                push_unique(&mut result.library_paths, dir.clone());
+            }
+        }
         let driver = PathBuf::from("/run/opengl-driver/lib");
         if has_lib(&driver, DRIVER_LIBS) {
+            push_unique(&mut result.driver_libraries, driver.clone());
             push_unique(&mut result.library_paths, driver);
         }
         if result.library_paths != initial
@@ -629,7 +817,60 @@ impl RuntimeEnvironment {
         if !nix.is_empty() {
             result.provenance.push("Active Nix profile closure".into());
         }
+        for path in [
+            &mut result.cuda_root,
+            &mut result.cuda_cccl_include,
+            &mut result.hip_root,
+            &mut result.hip_device_lib_path,
+        ] {
+            if let Some(value) = path.as_mut()
+                && let Ok(canonical) = value.canonicalize()
+            {
+                *value = canonical;
+            }
+        }
         result
+    }
+
+    fn candidates(&self, family: LibraryFamily, names: &[&str]) -> Vec<PathBuf> {
+        // Only the known sonames supplied by backend adapters are accepted.
+        let names: Vec<_> = names
+            .iter()
+            .copied()
+            .filter(|name| {
+                let path = Path::new(name);
+                path.components().count() == 1
+                    && path.file_name() == Some(OsStr::new(name))
+                    && !name.is_empty()
+            })
+            .collect();
+        let selected = match family {
+            LibraryFamily::Driver => &self.driver_libraries,
+            LibraryFamily::Cuda => &self.cuda_libraries,
+            LibraryFamily::Hip => &self.hip_libraries,
+            LibraryFamily::Vulkan => &self.vulkan_libraries,
+        };
+        // An explicit manifest outranks inherited loader paths. Otherwise
+        // preserve the operator's LD_LIBRARY_PATH override, then discovered SDK.
+        let dirs: Vec<_> = if self.explicit {
+            selected.iter().chain(&self.inherited_paths).collect()
+        } else {
+            self.inherited_paths.iter().chain(selected).collect()
+        };
+        for dir in dirs {
+            if !existing_dir(dir) || is_stub(dir) {
+                continue;
+            }
+            let candidates: Vec<_> = names
+                .iter()
+                .map(|name| dir.join(name))
+                .filter(|path| existing_file(path) && !is_stub(path))
+                .collect();
+            if !candidates.is_empty() {
+                return candidates;
+            }
+        }
+        names.into_iter().map(PathBuf::from).collect()
     }
 
     fn set_default(&mut self, name: &'static str, path: &Path) {
@@ -692,9 +933,9 @@ mod tests {
             f.package("cuda13.5-cuda_nvrtc-13.5-lib", &["lib/libnvrtc.so.13"]),
             f.package("cuda12.9-libcublas-12.9-lib", &["lib/libcublas.so.12"]),
         ];
-        assert!(nix_cuda(&paths).is_none());
+        assert!(nix_cuda(&paths, None).is_none());
         paths.push(f.package("cuda13.5-libcublas-13.5-lib", &["lib/libcublas.so.13"]));
-        let manifest = nix_cuda(&paths).unwrap();
+        let manifest = nix_cuda(&paths, None).unwrap();
         assert_eq!(manifest.cuda_root, Some(paths[0].clone()));
         assert_eq!(
             manifest.cuda_cccl_include,
@@ -717,15 +958,55 @@ mod tests {
             ),
             f.package("rocblas-7.2.3", &["lib/librocblas.so.5"]),
         ];
-        assert!(nix_hip(&paths).is_none());
+        assert!(nix_hip(&paths, None).is_none());
         paths.push(f.package("rocblas-7.2.4", &["lib/librocblas.so.5"]));
-        let manifest = nix_hip(&paths).unwrap();
+        let manifest = nix_hip(&paths, None).unwrap();
         assert_eq!(manifest.hip_root, Some(paths[0].clone()));
         assert_eq!(
             manifest.hip_libraries,
             vec![paths[0].join("lib"), paths[2].join("lib")]
         );
     }
+    #[test]
+    fn selected_library_directory_wins_without_cross_backend_fallback() {
+        let f = Fixture::new();
+        let selected = f.package("selected", &["lib/libnvrtc.so.13"]);
+        let other = f.package("other", &["lib/libnvrtc.so.13"]);
+        let stub = f.package("stub", &["stubs/libcuda.so.1"]);
+        let env = RuntimeEnvironment {
+            explicit: true,
+            cuda_libraries: vec![selected.join("lib")],
+            hip_libraries: vec![other.join("lib")],
+            inherited_paths: vec![stub.join("stubs"), other.join("lib")],
+            ..Default::default()
+        };
+        assert_eq!(
+            env.candidates(LibraryFamily::Cuda, &["libnvrtc.so.13"]),
+            vec![selected.join("lib/libnvrtc.so.13")]
+        );
+        assert_eq!(
+            env.candidates(LibraryFamily::Vulkan, &["libvulkan.so.1"]),
+            vec![PathBuf::from("libvulkan.so.1")]
+        );
+        assert!(
+            env.candidates(LibraryFamily::Driver, &["libcuda.so.1"])
+                .iter()
+                .all(|p| !is_stub(p))
+        );
+        assert!(
+            env.candidates(LibraryFamily::Cuda, &["../unsafe.so"])
+                .is_empty()
+        );
+        assert!(
+            RuntimeManifest {
+                driver_libraries: vec![stub.join("stubs")],
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
     #[test]
     fn overlay_changes_child_environment_only() {
         let mut overlay = RuntimeEnvironment::default();

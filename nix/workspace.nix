@@ -1,6 +1,7 @@
 # CPU quality never selects the GPU/qualification workspace members or `all`.
 {lib}: let
   cpuPackages = [
+    "zerogravity-platform"
     "zerogravity-core"
     "zerogravity-artifacts"
     "zerogravity-cpu"

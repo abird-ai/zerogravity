@@ -6,7 +6,10 @@ pub mod compiler;
 mod compute;
 mod device;
 mod observation;
-pub use observation::{CudaDeviceMetadata, is_driver_available, is_nvrtc_available, observe_cuda_devices};
+pub use observation::{
+    CudaDeviceMetadata, driver_loader_error, is_driver_available, is_nvrtc_available,
+    nvrtc_loader_error, observe_cuda_devices,
+};
 #[cfg(all(
     feature = "owned-cublas-allocator",
     target_os = "linux",
@@ -27,12 +30,6 @@ mod runtime;
 pub use compiler::{CudaCompilationOptions, CudaCompiler, CudaRepresentation};
 pub use device::*;
 pub use owned_command::OwnedCudaQueue;
-#[cfg(all(feature = "flash-attn", target_os = "linux"))]
-pub use owned_command::{Bf16FlashAttention, Bf16FlashAttentionBindings};
-#[cfg(all(feature = "flashinfer", target_os = "linux"))]
-pub use owned_command::{
-    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FLASHINFER_DECODE_SCRATCH_BYTES,
-};
 #[cfg(target_os = "linux")]
 pub use owned_command::SourceWeightLayout;
 #[cfg(target_os = "linux")]
@@ -41,13 +38,18 @@ pub use owned_command::{
     Bf16GemmOperation, ObservedBf16Gemm, REFERENCE_BF16_GEMM_API,
     REFERENCE_BF16_GEMM_WORKSPACE_BYTES,
 };
+#[cfg(all(feature = "flash-attn", target_os = "linux"))]
+pub use owned_command::{Bf16FlashAttention, Bf16FlashAttentionBindings};
+#[cfg(all(feature = "flashinfer", target_os = "linux"))]
+pub use owned_command::{
+    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FLASHINFER_DECODE_SCRATCH_BYTES,
+};
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
 pub use owned_command::{
     Bf16VocabularyHead, CubinBinding, CubinIo, CubinKernelManifest, CubinLaunchAttributes,
     CubinParameter, CubinPointerFixup, CubinProvider, CubinWorkspaceClear, CubinWorkspaceView,
     OwnedCudaBinding, OwnedCudaEvent, OwnedCudaKernel, OwnedCudaModuleSet,
-    OwnedCudaTransferRetirement,
-    VerifiedCubin, VocabularyHeadSelection,
+    OwnedCudaTransferRetirement, VerifiedCubin, VocabularyHeadSelection,
 };
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
 pub use owned_command::{
@@ -69,34 +71,25 @@ pub mod install {
     }
 
     pub fn cccl_include_path() -> PathBuf {
+        #[cfg(target_os = "linux")]
+        if let Some(path) = &zerogravity_platform::selected_runtime().cuda_cccl_include {
+            return path.clone();
+        }
+        #[cfg(not(target_os = "linux"))]
         if let Some(path) = std::env::var_os("ZEROGRAVITY_CUDA_CCCL_INCLUDE") {
             return PathBuf::from(path);
         }
-        let mut path = include_path();
-        path.push("cccl");
-        path
+        include_path().join("cccl")
     }
 
     pub fn cuda_path() -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("CUDA_PATH")
-            .or_else(|| std::env::var_os("CUDA_HOME"))
+        #[cfg(target_os = "linux")]
+        return zerogravity_platform::selected_runtime().cuda_root.clone();
+
+        #[cfg(not(target_os = "linux"))]
+        if let Some(path) = std::env::var_os("CUDA_PATH").or_else(|| std::env::var_os("CUDA_HOME"))
         {
             return Some(PathBuf::from(path));
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            // If it is installed as part of the distribution
-            return if std::fs::exists("/usr/local/cuda").is_ok_and(|exists| exists) {
-                Some(PathBuf::from("/usr/local/cuda"))
-            } else if std::fs::exists("/opt/cuda").is_ok_and(|exists| exists) {
-                Some(PathBuf::from("/opt/cuda"))
-            } else if std::fs::exists("/usr/bin/nvcc").is_ok_and(|exists| exists) {
-                // Maybe the compiler was installed within the user path.
-                Some(PathBuf::from("/usr"))
-            } else {
-                None
-            };
         }
 
         #[cfg(target_os = "windows")]

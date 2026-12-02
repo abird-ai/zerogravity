@@ -3,7 +3,7 @@ use super::compiler_context::CompilerContextState;
 use super::compiler_limits::CudaCompilerContextPolicy;
 use super::program_lifetime::{ProgramGuard, ProgramResource};
 use super::*;
-use crate::install::{cccl_include_path, include_path};
+use crate::install::{cccl_include_path, cuda_path};
 
 struct NvrtcProgram {
     handle: cudarc::nvrtc::sys::nvrtcProgram,
@@ -63,6 +63,11 @@ impl CudaContext {
         source: &str,
     ) -> Result<NvrtcModule, CompilationError> {
         self.check_compiler()?;
+        if !crate::is_nvrtc_available() {
+            return Err(error(
+                "CUDA NVRTC library or required entrypoints unavailable; inspect the selected runtime SDK",
+            ));
+        }
         let arch = if self.arch.version >= 90 {
             format!("--gpu-architecture=sm_{}a", self.arch)
         } else {
@@ -73,25 +78,34 @@ impl CudaContext {
         let (include_path, cccl_include_path) = if let Some(context) = &self.compiler_context {
             context.include_paths()
         } else {
+            let root = cuda_path().ok_or_else(|| {
+                error("CUDA SDK headers unavailable; inspect the selected runtime SDK")
+            })?;
             let cccl = cccl_include_path();
-            (include_path(), cccl.exists().then_some(cccl))
+            (root.join("include"), cccl.exists().then_some(cccl))
         };
-        let include_option = format!("--include-path={}", include_path.to_str().unwrap());
-        let cccl_include_option = cccl_include_path
-            .as_ref()
-            .map(|path| format!("--include-path={}", path.to_str().unwrap()));
+        let include = |path: &std::path::Path| {
+            path.to_str()
+                .map(|path| format!("--include-path={path}"))
+                .ok_or_else(|| error("CUDA compiler include path is not UTF-8"))
+        };
+        let include_option = include(&include_path)?;
+        let cccl_include_option = cccl_include_path.as_deref().map(include).transpose()?;
         let mut options = vec![arch.as_str(), include_option.as_str(), "-lineinfo"];
         if let Some(option) = &cccl_include_option {
             options.push(option);
         }
 
-        let persistent = match (self.ptx_cache.is_some(), self.second_line_ptx_cache.is_some()) {
+        let persistent = match (
+            self.ptx_cache.is_some(),
+            self.second_line_ptx_cache.is_some(),
+        ) {
             (true, true) => true,
             (false, false) => false,
             _ => {
-                return Err(self.compiler_limit(
-                    "CUDA primary/second-line compilation persistence differs",
-                ))
+                return Err(
+                    self.compiler_limit("CUDA primary/second-line compilation persistence differs")
+                );
             }
         };
         let c_source = CString::new(source).map_err(|err| error(format!("CUDA source: {err}")))?;

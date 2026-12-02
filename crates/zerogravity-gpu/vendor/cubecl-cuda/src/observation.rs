@@ -20,6 +20,14 @@ pub fn is_nvrtc_available() -> bool {
     unsafe { cudarc::nvrtc::sys::is_culib_present() }
 }
 
+/// Captured loader failure, including transitive linker/ABI errors.
+pub fn driver_loader_error() -> Option<String> {
+    cudarc::driver::sys::loader_error().map(str::to_owned)
+}
+pub fn nvrtc_loader_error() -> Option<String> {
+    cudarc::nvrtc::sys::loader_error().map(str::to_owned)
+}
+
 pub fn observe_cuda_devices() -> Result<Vec<CudaDeviceMetadata>, String> {
     use cudarc::driver::{result, sys};
     if !is_driver_available() {

@@ -36,6 +36,8 @@ if grep -Eq 'zerogravity-(cli|gpu|model-qwen35|model-gemma4|artifacts|core) feat
   exit 1
 fi
 cargo check --locked --offline -p zerogravity-cli
+cargo test --locked --offline -p zerogravity --no-default-features \
+  --features cuda,hip,vulkan --test gpu_runtime_discovery
 cargo clippy --locked --offline -p zerogravity-cli --all-targets -- -D warnings
 
 printf 'Checking ordinary Qwen CUDA serving/refusal feature boundary...\n'

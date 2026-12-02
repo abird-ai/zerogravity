@@ -121,6 +121,7 @@ def layer(package):
     if package.startswith("zerogravity-model-"):
         return 3
     return {
+        "zerogravity-platform": 0,
         "zerogravity-core": 0,
         "zerogravity-artifacts": 1,
         "zerogravity-cpu": 2,

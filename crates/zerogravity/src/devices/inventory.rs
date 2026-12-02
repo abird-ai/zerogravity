@@ -227,7 +227,17 @@ pub fn discover() -> Result<Inventory> {
     }
     #[cfg(all(feature = "cuda", target_os = "linux"))]
     if let Ok(observations) = crate::gpu::observe_cuda_devices() {
-        let nvml = nvml_wrapper::Nvml::init().ok();
+        let nvml = zerogravity_platform::library_candidates(
+            zerogravity_platform::LibraryFamily::Driver,
+            &["libnvidia-ml.so.1"],
+        )
+        .into_iter()
+        .find_map(|path| {
+            nvml_wrapper::Nvml::builder()
+                .lib_path(path.as_os_str())
+                .init()
+                .ok()
+        });
         let mut seen = std::collections::BTreeSet::new();
         for view in observations {
             let pci = normalize_pci(&view.pci_bus_id)?;

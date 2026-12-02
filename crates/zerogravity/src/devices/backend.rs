@@ -7,6 +7,24 @@ pub enum GpuBackend {
     Hip,
 }
 
+/// A local native loader observation, not a physical execution qualification.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct RuntimeComponent {
+    pub name: &'static str,
+    pub available: bool,
+    pub diagnostic: Option<String>,
+}
+#[cfg(any(feature = "cuda", feature = "hip", feature = "vulkan"))]
+impl RuntimeComponent {
+    fn new(name: &'static str, diagnostic: Option<String>) -> Self {
+        Self {
+            name,
+            available: diagnostic.is_none(),
+            diagnostic,
+        }
+    }
+}
+
 impl GpuBackend {
     pub fn command(self) -> &'static str {
         match self {
@@ -44,29 +62,42 @@ impl GpuBackend {
 
     /// Named loader observations, kept separate from device and model qualification.
     pub fn runtime_components(self) -> Vec<(&'static str, bool)> {
+        self.runtime_component_diagnostics()
+            .into_iter()
+            .map(|component| (component.name, component.available))
+            .collect()
+    }
+
+    /// Preserves the original loader's failure, including incompatible glibc
+    /// or other transitive ABI dependencies.
+    pub fn runtime_component_diagnostics(self) -> Vec<RuntimeComponent> {
         match self {
             #[cfg(feature = "cuda")]
             Self::Cuda => vec![
-                ("CUDA driver", crate::gpu::cuda_driver_available()),
-                ("NVRTC", crate::gpu::cuda_nvrtc_available()),
+                RuntimeComponent::new("CUDA driver", crate::gpu::cuda_driver_error()),
+                RuntimeComponent::new("NVRTC", crate::gpu::cuda_nvrtc_error()),
             ],
             #[cfg(feature = "hip")]
             Self::Hip => {
-                let components = vec![(
+                let components = vec![RuntimeComponent::new(
                     "HIP runtime + RTC",
-                    crate::gpu::hip_runtime_libraries_available(),
+                    crate::gpu::hip_runtime_error(),
                 )];
                 #[cfg(target_os = "linux")]
                 let components = components
                     .into_iter()
-                    .chain([("rocBLAS", crate::gpu::rocblas_available())])
+                    .chain([RuntimeComponent::new(
+                        "rocBLAS",
+                        crate::gpu::rocblas_loader_error(),
+                    )])
                     .collect();
                 components
             }
             #[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
-            Self::VulkanAmd | Self::VulkanNvidia => {
-                vec![("Vulkan loader", crate::gpu::vulkan_loader_available())]
-            }
+            Self::VulkanAmd | Self::VulkanNvidia => vec![RuntimeComponent::new(
+                "Vulkan loader",
+                crate::gpu::vulkan_loader_error(),
+            )],
             #[allow(unreachable_patterns)]
             _ => Vec::new(),
         }

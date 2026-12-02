@@ -24,13 +24,17 @@ pub use backend::vulkan;
 /// Same loader entry point as wgpu-hal; no VkInstance or device is created.
 #[cfg(all(feature = "spirv", not(target_arch = "wasm32")))]
 pub fn is_vulkan_loader_available() -> bool {
+    vulkan_loader_error().is_none()
+}
+#[cfg(all(feature = "spirv", not(target_arch = "wasm32")))]
+pub fn vulkan_loader_error() -> Option<String> {
     // SAFETY: loads the system/SDK Vulkan library and entry points only.
     unsafe {
         #[cfg(target_env = "ohos")]
         let loaded = ash::Entry::load_from("libvulkan.so");
         #[cfg(not(target_env = "ohos"))]
         let loaded = ash::Entry::load();
-        loaded.is_ok()
+        loaded.err().map(|error| format!("{error:?}"))
     }
 }
 

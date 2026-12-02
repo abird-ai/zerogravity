@@ -234,17 +234,17 @@ zerogravity --config examples/pipelines/text-model.yaml pipeline inspect chat --
 
 ### GPU runtime discovery on Linux
 
-The native CLI resolves an immutable launch environment before backend initialization.
-Explicit `CUDA_PATH` / `CUDA_HOME`, `HIP_PATH` / `ROCM_PATH` and
-`LD_LIBRARY_PATH` retain precedence. A Nix package supplies its exact SDK
-closure via a runtime manifest. Without it, the resolver checks conventional
-toolkit paths (`/usr/local/cuda`, `/opt/cuda`, `/opt/rocm`, distribution
-headers, tools found on PATH), and activated Nix system/user package
-profiles. Nix discovery queries local active closures, never scans the whole
-store, and refuses to mix automatically selected CUDA/ROCm toolkit families.
-The existing system loader still resolves standard sonames and their transitive
-dependencies; discovered vendor directories supplement its search. CPU-only
-builds skip GPU discovery.
+The SDK and CLI use the same immutable process-wide runtime selection.
+Explicit SDK paths, packaged runtime manifests, standard system sonames,
+conventional toolkit roots, SDK tools on PATH and active Nix profiles are
+resolved locally. The CUDA, HIP, rocBLAS, Vulkan and NVML loaders consume
+absolute candidates when an installation is selected; otherwise the OS
+dynamic loader resolves the known sonames and transitive dependencies.
+Nix discovery queries active package closures, never scans the whole store.
+Selected CUDA/ROCm package families are not mixed automatically.
+The vendor bindings retain their native handles; no environment mutation,
+CLI re-execution, model load or GPU context is needed for discovery.
+CPU-only builds skip GPU discovery.
 
 For x86-64 GNU releases install a compatible NVIDIA driver plus CUDA toolkit
 with NVRTC and headers, or AMDGPU plus ROCm HIP runtime/RTC, rocBLAS, headers
@@ -260,11 +260,23 @@ zerogravity doctor
 zerogravity doctor --format json
 ```
 
-The SDK exposes `devices::RuntimeEnvironment::discover()` and
-`apply_to(&mut std::process::Command)` for preparing an inference child
-without altering the embedding process. In-process embedding still uses the
-process's existing dynamic-loader configuration; the SDK never re-executes
-its host.
+The embedded SDK defaults to lazy discovery on the first native lookup.
+To select a particular installation, a trusted host can call
+`devices::configure_runtime(RuntimeManifest { ... })` before that lookup.
+`devices::selected_runtime()` returns the shared immutable resolution.
+All Runtime/Service instances in the process use that selection; attempting
+to replace it after initialization returns an error. Vendor libraries have
+process-level symbol caches and may share contexts with other frameworks,
+so conflicting SDK versions require separate processes rather than per-runtime
+environment changes. `RuntimeEnvironment::discover()` and
+`apply_to(&mut std::process::Command)` remain available for explicit child
+process launches. A process restart is needed after changing installed runtimes.
+Doctor preserves native loader errors, including missing symbols and
+incompatible transitive glibc dependencies. An installed SDK built for a
+newer glibc cannot be safely loaded into an older host process: use a Nix
+package or host application built against a compatible runtime closure.
+Discovery and minimum entrypoint checks do not establish full ABI, numerical
+or device execution qualification.
 
 
 Doctor inspects selected configuration policy, declared local path metadata,

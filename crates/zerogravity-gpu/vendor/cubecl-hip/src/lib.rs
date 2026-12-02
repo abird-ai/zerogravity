@@ -29,6 +29,10 @@ pub fn is_runtime_available() -> bool {
     cubecl_hip_sys::is_available()
 }
 
+pub fn runtime_loader_error() -> Option<String> {
+    cubecl_hip_sys::loader_error().map(str::to_owned)
+}
+
 // HIP has no runtime on Apple platforms. Keep the compiler-only unit tests above
 // available there, but don't generate hundreds of tests that unconditionally
 // open device 0.
@@ -48,4 +52,7 @@ mod tests {
 #[cfg(target_os = "linux")]
 mod rocblas;
 #[cfg(target_os = "linux")]
-pub use rocblas::{ROCBLAS_WORKSPACE_BYTES, RocBlasGemm, RocBlasUnitLowerSolve, is_rocblas_available};
+pub use rocblas::{
+    ROCBLAS_WORKSPACE_BYTES, RocBlasGemm, RocBlasUnitLowerSolve, is_rocblas_available,
+    rocblas_loader_error,
+};

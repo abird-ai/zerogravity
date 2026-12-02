@@ -155,16 +155,22 @@ pub mod qualification;
 pub use attention_provider::{AttentionProvider, AttentionProviderPlan};
 #[cfg(feature = "cuda")]
 pub use cubecl::cuda::{
-    CudaDeviceMetadata, is_driver_available as cuda_driver_available,
-    is_nvrtc_available as cuda_nvrtc_available, observe_cuda_devices,
+    CudaDeviceMetadata, driver_loader_error as cuda_driver_error,
+    is_driver_available as cuda_driver_available, is_nvrtc_available as cuda_nvrtc_available,
+    nvrtc_loader_error as cuda_nvrtc_error, observe_cuda_devices,
 };
 #[cfg(feature = "hip")]
-pub use cubecl::hip::is_runtime_available as hip_runtime_libraries_available;
+pub use cubecl::hip::{
+    is_runtime_available as hip_runtime_libraries_available,
+    runtime_loader_error as hip_runtime_error,
+};
 #[cfg(all(feature = "vulkan", not(target_arch = "wasm32")))]
-pub use cubecl::wgpu::is_vulkan_loader_available as vulkan_loader_available;
+pub use cubecl::wgpu::{
+    is_vulkan_loader_available as vulkan_loader_available, vulkan_loader_error,
+};
 pub use cubecl::{Device, device::WgpuDeviceKind};
 #[cfg(all(feature = "hip", target_os = "linux"))]
-pub use cubecl_hip::is_rocblas_available as rocblas_available;
+pub use cubecl_hip::{is_rocblas_available as rocblas_available, rocblas_loader_error};
 #[cfg(all(
     feature = "cuda",
     any(feature = "qualification", feature = "cuda-native")

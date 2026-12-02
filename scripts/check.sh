@@ -22,7 +22,7 @@ bash scripts/check-gpu-feature-boundaries.sh
 # Explicit CPU owners keep optional GPU compilers and qualification tools out
 # of default CI. Cargo's --all-features would also enable diagnostic GPU paths.
 cpu_packages=(
-  -p zerogravity-core -p zerogravity-artifacts -p zerogravity-cpu
+  -p zerogravity-platform -p zerogravity-core -p zerogravity-artifacts -p zerogravity-cpu
   -p zerogravity-model-qwen35 -p zerogravity-model-gemma4 -p zerogravity-model-bert
   -p zerogravity-engine -p zerogravity-serving -p zerogravity -p zerogravity-cli
 )
@@ -39,7 +39,7 @@ metadata = json.loads(subprocess.check_output([
     "cargo", "metadata", "--locked", "--offline", "--no-deps", "--format-version", "1"
 ]))
 names = {p["id"]: p["name"] for p in metadata["packages"]}
-expected = {"zerogravity-core", "zerogravity-artifacts", "zerogravity-cpu", "zerogravity-model-qwen35", "zerogravity-model-gemma4", "zerogravity-model-bert", "zerogravity", "zerogravity-cli", "zerogravity-gpu", "zerogravity-gpu-qualify", "zerogravity-engine", "zerogravity-serving"}
+expected = {"zerogravity-platform", "zerogravity-core", "zerogravity-artifacts", "zerogravity-cpu", "zerogravity-model-qwen35", "zerogravity-model-gemma4", "zerogravity-model-bert", "zerogravity", "zerogravity-cli", "zerogravity-gpu", "zerogravity-gpu-qualify", "zerogravity-engine", "zerogravity-serving"}
 assert {names[m] for m in metadata["workspace_members"]} == expected
 assert {names[m] for m in metadata["workspace_default_members"]} == {"zerogravity", "zerogravity-cli"}
 for selected in ["cpu,model-qwen35,text", "cpu,model-qwen35,text,cache"]:

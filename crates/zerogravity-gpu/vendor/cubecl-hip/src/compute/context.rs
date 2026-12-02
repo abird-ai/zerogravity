@@ -16,6 +16,7 @@ use cubecl_core::{hash::StableHash, ir::DeviceProperties, prelude::*, server::Re
 use cubecl_cpp::formatter::format_cpp;
 use cubecl_environment::backtrace::BackTrace;
 use cubecl_environment::persistence::Store;
+#[cfg(not(target_os = "linux"))]
 use cubecl_hip_sys::get_hip_include_path;
 use cubecl_server::compiler::{
     CompilationCache, CompilationRecording, build_id_hash, compilation_store, store_compiled,
@@ -712,11 +713,17 @@ fn compile_to_binary(
         program
     };
 
-    let include_path = std::env::var("HIP_PATH")
-        .or_else(|_| std::env::var("ROCM_PATH"))
-        .map(|root| std::path::Path::new(&root).join("include").to_string_lossy().into_owned())
-        .map_or_else(|_| get_hip_include_path(), Ok)
-        .map_err(|err| CompilationError::Generic {
+    #[cfg(target_os = "linux")]
+    let include_path = zerogravity_platform::selected_runtime()
+        .hip_root
+        .as_ref()
+        .map(|root| root.join("include").to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "HIP SDK headers not resolved")
+        });
+    #[cfg(not(target_os = "linux"))]
+    let include_path = get_hip_include_path();
+    let include_path = include_path.map_err(|err| CompilationError::Generic {
         reason: format!("Unable to locate the HIP headers to compile against: {err}"),
         backtrace: BackTrace::capture(),
     })?;

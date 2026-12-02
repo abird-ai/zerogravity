@@ -181,10 +181,9 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 [[package]]
 name = "ash"
 version = "0.38.0+1.3.281"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
 dependencies = [
  "libloading 0.8.9",
+ "zerogravity-platform",
 ]
 
 [[package]]
@@ -1065,6 +1064,7 @@ dependencies = [
  "log",
  "serde",
  "sha2 0.10.9",
+ "zerogravity-platform",
 ]
 
 [[package]]
@@ -1122,17 +1122,17 @@ dependencies = [
  "log",
  "paste",
  "serde",
+ "zerogravity-platform",
 ]
 
 [[package]]
 name = "cubecl-hip-sys"
 version = "7.14.6085001"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ba92853ebdf935ce68fdf96e4631a121ab72ce078201371ce7ace26603597f6"
 dependencies = [
  "libc",
  "libloading 0.8.9",
  "regex",
+ "zerogravity-platform",
 ]
 
 [[package]]
@@ -1424,10 +1424,9 @@ dependencies = [
 [[package]]
 name = "cudarc"
 version = "0.19.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
 dependencies = [
  "libloading 0.9.0",
+ "zerogravity-platform",
 ]
 
 [[package]]
@@ -6410,6 +6409,7 @@ dependencies = [
  "zerogravity-model-bert",
  "zerogravity-model-gemma4",
  "zerogravity-model-qwen35",
+ "zerogravity-platform",
  "zerogravity-serving",
 ]
 
@@ -6560,6 +6560,14 @@ dependencies = [
  "zerogravity-artifacts",
  "zerogravity-core",
  "zerogravity-cpu",
+]
+
+[[package]]
+name = "zerogravity-platform"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

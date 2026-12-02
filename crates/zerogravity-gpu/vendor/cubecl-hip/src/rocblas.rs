@@ -8,10 +8,25 @@ use std::ffi::{c_int, c_void};
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
 /// Probe the same SONAME used by the provider, without creating a handle.
 pub fn is_rocblas_available() -> bool {
-    // SAFETY: opening the library is the only effect; no symbols are invoked.
-    unsafe { Library::new("librocblas.so.5") }.is_ok()
+    Provider::open().is_ok()
 }
 
+pub fn rocblas_loader_error() -> Option<String> {
+    Provider::open().err().map(|error| format!("{error:?}"))
+}
+fn open_library() -> Result<Library, ServerError> {
+    use zerogravity_platform::{LibraryFamily, library_candidates};
+    let mut errors = Vec::new();
+    for path in library_candidates(LibraryFamily::Hip, &["librocblas.so.5"]) {
+        // SAFETY: use the selected provider's published SONAME; the original
+        // owner retains the handle before invoking any of its symbols.
+        match unsafe { Library::new(&path) } {
+            Ok(library) => return Ok(library),
+            Err(error) => errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    Err(failure(format!("rocBLAS library: {}", errors.join("; "))))
+}
 
 /// Row-major dense matrix product. The backend performs the transposed
 /// column-major operation without copying either input.
@@ -228,33 +243,30 @@ impl Provider {
     pub(crate) fn open() -> Result<Self, ServerError> {
         // SAFETY: symbols have the published rocBLAS C ABI; retain the library
         // until the original actor has actually destroyed the handle.
-        unsafe {
-            let library = Library::new("librocblas.so.5")
-                .map_err(|e| failure(format!("rocBLAS library: {e}")))?;
-            fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, ServerError> {
-                unsafe { library.get::<T>(name) }
-                    .map(|s| *s)
-                    .map_err(|e| failure(format!("rocBLAS symbol: {e}")))
-            }
-            let api = Api {
-                destroy: symbol(&library, b"rocblas_destroy_handle\0")?,
-                stream: symbol(&library, b"rocblas_set_stream\0")?,
-                workspace: symbol(&library, b"rocblas_set_workspace\0")?,
-                gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
-                sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
-                strsm_batched: symbol(&library, b"rocblas_strsm_strided_batched\0")?,
-            };
-            let create = symbol(&library, b"rocblas_create_handle\0")?;
-            let pointer_mode = symbol(&library, b"rocblas_set_pointer_mode\0")?;
-            Ok(Self {
-                library: Some(library),
-                handle: 0,
-                api,
-                create,
-                pointer_mode,
-                unresolved: false,
-            })
+        let library = open_library()?;
+        fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, ServerError> {
+            unsafe { library.get::<T>(name) }
+                .map(|s| *s)
+                .map_err(|e| failure(format!("rocBLAS symbol: {e}")))
         }
+        let api = Api {
+            destroy: symbol(&library, b"rocblas_destroy_handle\0")?,
+            stream: symbol(&library, b"rocblas_set_stream\0")?,
+            workspace: symbol(&library, b"rocblas_set_workspace\0")?,
+            gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
+            sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
+            strsm_batched: symbol(&library, b"rocblas_strsm_strided_batched\0")?,
+        };
+        let create = symbol(&library, b"rocblas_create_handle\0")?;
+        let pointer_mode = symbol(&library, b"rocblas_set_pointer_mode\0")?;
+        Ok(Self {
+            library: Some(library),
+            handle: 0,
+            api,
+            create,
+            pointer_mode,
+            unresolved: false,
+        })
     }
     pub(crate) fn initialize(&mut self) -> Result<(), ServerError> {
         self.unresolved = true;

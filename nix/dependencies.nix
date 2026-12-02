@@ -7,7 +7,7 @@
   sourceRoot,
 }: args: let
   manifest = builtins.fromTOML (builtins.readFile (sourceRoot + "/Cargo.toml"));
-  patches = map (patch: patch.path) (builtins.filter (patch: patch ? path) (builtins.attrValues (manifest.patch.crates-io or {})));
+  patches = ["crates/zerogravity-platform"] ++ map (patch: patch.path) (builtins.filter (patch: patch ? path) (builtins.attrValues (manifest.patch.crates-io or {})));
   patched = lib.cleanSourceWith {
     inherit (args) src;
     name = "zerogravity-patched-dependencies";

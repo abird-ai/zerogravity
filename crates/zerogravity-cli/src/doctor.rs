@@ -196,7 +196,7 @@ fn source_paths(report: &mut Report, request: &Request) {
 fn hardware(report: &mut Report, request: Option<&Request>) {
     #[cfg(target_os = "linux")]
     {
-        let environment = devices::RuntimeEnvironment::discover();
+        let environment = devices::selected_runtime();
         let lines = environment
             .provenance
             .iter()
@@ -260,9 +260,9 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
         ),
     ] {
         let compiled = gpu.map_or(cfg!(feature = "cpu"), GpuBackend::compiled);
-        let components = gpu.map_or_else(Vec::new, GpuBackend::runtime_components);
-        let libraries =
-            (!components.is_empty()).then(|| components.iter().all(|(_, available)| *available));
+        let components = gpu.map_or_else(Vec::new, GpuBackend::runtime_component_diagnostics);
+        let libraries = (!components.is_empty())
+            .then(|| components.iter().all(|component| component.available));
         let candidates = inventory
             .devices
             .iter()
@@ -295,7 +295,7 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
             "runtime_binding_observed": observed,
             "runtime_libraries": library_names,
             "runtime_libraries_available": libraries,
-            "runtime_components": components.iter().map(|(name, available)| json!({"name": name, "available": available})).collect::<Vec<_>>(),
+            "runtime_components": components,
         }));
         if gpu.is_some() {
             report.lines([format!(
@@ -309,15 +309,12 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
             )]);
         }
         if !components.is_empty() {
-            report.lines(components.iter().map(|(name, available)| {
-                format!(
-                    "{name}: {}",
-                    if *available {
-                        "loadable"
-                    } else {
-                        "missing or incompatible"
-                    }
-                )
+            report.lines(components.iter().map(|component| {
+                if let Some(diagnostic) = &component.diagnostic {
+                    format!("{}: {}", component.name, diagnostic)
+                } else {
+                    format!("{}: loadable", component.name)
+                }
             }));
         }
         if !candidates.is_empty() {

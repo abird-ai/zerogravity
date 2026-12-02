@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/zerogravity-platform",
     "crates/zerogravity-core",
     "crates/zerogravity-artifacts",
     "crates/zerogravity-cpu",
@@ -15,6 +16,9 @@ members = [
 ]
 default-members = ["crates/zerogravity", "crates/zerogravity-cli"]
 exclude = [
+    "crates/zerogravity-gpu/vendor/ash",
+    "crates/zerogravity-gpu/vendor/cubecl-hip-sys",
+    "crates/zerogravity-gpu/vendor/cudarc",
     "crates/zerogravity-gpu/vendor/cubecl-common",
     "crates/zerogravity-gpu/vendor/cubecl-runtime",
     "crates/zerogravity-gpu/vendor/cubecl-ir",
@@ -31,6 +35,9 @@ resolver = "3"
 version = "0.1.0"
 
 [patch.crates-io]
+ash = { path = "crates/zerogravity-gpu/vendor/ash" }
+cubecl-hip-sys = { path = "crates/zerogravity-gpu/vendor/cubecl-hip-sys" }
+cudarc = { path = "crates/zerogravity-gpu/vendor/cudarc" }
 # Strict server request framing; see the vendor PATCHES.md.
 hyper = { path = "crates/zerogravity-serving/vendor/hyper" }
 # Strict complete HTTP multipart form termination.

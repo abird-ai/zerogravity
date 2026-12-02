@@ -4,11 +4,11 @@
 //! read-only CUDA/NVML metadata access. It creates no model, primary context,
 //! allocation, admission, listener or execution permit. Runtime builders stay cold.
 mod backend;
+pub use backend::{GpuBackend, RuntimeComponent};
 #[cfg(target_os = "linux")]
-mod environment;
-pub use backend::GpuBackend;
-#[cfg(target_os = "linux")]
-pub use environment::{RuntimeEnvironment, RuntimeManifest};
+pub use zerogravity_platform::{
+    RuntimeEnvironment, RuntimeManifest, RuntimeSelectionError, configure_runtime, selected_runtime,
+};
 #[cfg(target_os = "linux")]
 mod dev;
 mod inventory;
