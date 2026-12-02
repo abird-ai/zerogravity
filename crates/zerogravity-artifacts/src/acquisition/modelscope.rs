@@ -2,6 +2,7 @@
 //! relies on the official shallow-list protocol: any directory at its 3000-row
 //! silent-truncation boundary refuses. This is not local Git/Merkle verification.
 use super::{PullLimits, ResolvedFile, ResolvedPullPlan, http, huggingface, selection};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{
     CacheStore, DigestProvenance, Manifest, ManifestSource, SnapshotLease, TransferAdmission,
@@ -15,7 +16,7 @@ use serde::{
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
 const DIRECTORY_CAP: usize = 3000;
@@ -343,9 +344,9 @@ impl ModelScopeRequest {
             let count = entry.bytes().min(128) as usize;
             let mut prefix = [0u8; 128];
             let mut done = 0;
-            let file = lease.file(entry.path())?;
+            let mut file = positioned_reader(lease.file(entry.path())?)?;
             while done < count {
-                let read = file.read_at(&mut prefix[done..count], done as u64)?;
+                let read = file.read(&mut prefix[done..count])?;
                 check_cancel(cancel)?;
                 if read == 0 {
                     return Err(Error::Malformed(

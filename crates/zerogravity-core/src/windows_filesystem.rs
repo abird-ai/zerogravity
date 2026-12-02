@@ -1,0 +1,683 @@
+//! Windows handle-relative filesystem capabilities. No pathname recovery,
+//! implicit ACL repair, reparse traversal, or copy/delete rename emulation.
+
+mod security;
+pub use security::PrivateOwner;
+
+use std::{
+    ffi::{OsStr, OsString, c_void},
+    fs::{File, OpenOptions},
+    io,
+    mem::{offset_of, size_of},
+    os::windows::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle},
+    },
+    path::{Component, Components, Path, Prefix},
+    ptr::{null, null_mut},
+};
+use windows_sys::Wdk::{
+    Foundation::OBJECT_ATTRIBUTES,
+    Storage::FileSystem::*,
+    System::SystemServices::{
+        FILE_FS_DEVICE_INFORMATION, FILE_FS_SIZE_INFORMATION, FILE_REMOTE_DEVICE,
+    },
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Storage::FileSystem::*,
+    System::{
+        IO::{IO_STATUS_BLOCK, OVERLAPPED, OVERLAPPED_0, OVERLAPPED_0_0},
+        SystemServices::{FILE_PERSISTENT_ACLS, FILE_SUPPORTS_HARD_LINKS},
+    },
+};
+
+const SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+const FLAGS: u32 = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+const READ: u32 = FILE_GENERIC_READ | FILE_TRAVERSE;
+const META: u32 = READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+
+fn unsupported(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+fn status(value: NTSTATUS) -> io::Result<()> {
+    if value == STATUS_SUCCESS {
+        Ok(())
+    } else {
+        // SAFETY: pure conversion of an NT status code.
+        Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(value) } as i32,
+        ))
+    }
+}
+fn bool_result(value: windows_sys::core::BOOL) -> io::Result<()> {
+    if value != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+// Restrict the Win32 spelling surface without altering logical manifest bytes.
+// Native relative NT opens also bypass DOS device/path resolution.
+fn leaf(name: &OsStr) -> io::Result<Vec<u16>> {
+    let name = name
+        .to_str()
+        .ok_or_else(|| invalid("non-Unicode Windows entry name"))?;
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.ends_with(['.', ' '])
+        || name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+    {
+        return Err(invalid("invalid Windows filesystem leaf"));
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    }) {
+        return Err(invalid("reserved Windows filesystem leaf"));
+    }
+    let wide: Vec<_> = OsStr::new(name).encode_wide().collect();
+    if wide.len() > 255 {
+        return Err(invalid("Windows filesystem leaf exceeds bound"));
+    }
+    Ok(wide)
+}
+fn unicode(name: &mut [u16]) -> UNICODE_STRING {
+    let len = (name.len() * 2) as u16;
+    UNICODE_STRING {
+        Length: len,
+        MaximumLength: len,
+        Buffer: name.as_mut_ptr(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileInfo {
+    pub identity: (u64, u64),
+    pub bytes: u64,
+    pub allocated_bytes: u64,
+    pub links: u32,
+    pub directory: bool,
+    pub modified: i64,
+    pub changed: i64,
+}
+
+fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result<T> {
+    let mut value = T::default();
+    // SAFETY: the caller supplies the matching fixed-size native record.
+    bool_result(unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            class,
+            (&mut value as *mut T).cast(),
+            size_of::<T>() as u32,
+        )
+    })?;
+    Ok(value)
+}
+
+pub fn metadata(file: &File) -> io::Result<FileInfo> {
+    // SAFETY: a live handle; no path lookup.
+    if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
+        return Err(unsupported("Windows filesystem requires a disk file"));
+    }
+    let tag: FILE_ATTRIBUTE_TAG_INFO = query(file, FileAttributeTagInfo)?;
+    if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(invalid("Windows reparse point refused"));
+    }
+    let id: FILE_ID_INFO = query(file, FileIdInfo)?;
+    // NTFS IDs are 64 bits. Do not fold an unrelated 128-bit filesystem ID.
+    let bytes = id.FileId.Identifier;
+    let inode = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+    if id.VolumeSerialNumber == 0 || inode == 0 || bytes[8..] != [0; 8] {
+        return Err(unsupported(
+            "Windows filesystem requires a readable NTFS file identity",
+        ));
+    }
+    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
+    let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
+    if standard.DeletePending
+        || standard.NumberOfLinks == 0
+        || standard.EndOfFile < 0
+        || standard.AllocationSize < 0
+    {
+        return Err(invalid("Windows file is not a live bound object"));
+    }
+    Ok(FileInfo {
+        identity: (id.VolumeSerialNumber, inode),
+        bytes: standard.EndOfFile as u64,
+        allocated_bytes: standard.AllocationSize as u64,
+        links: standard.NumberOfLinks,
+        directory: standard.Directory,
+        modified: basic.LastWriteTime,
+        changed: basic.ChangeTime,
+    })
+}
+
+fn volume_query<T: Default>(file: &File, class: FS_INFORMATION_CLASS) -> io::Result<T> {
+    let mut value = T::default();
+    let mut ios = IO_STATUS_BLOCK::default();
+    // SAFETY: synchronous disk handle, exact native record and output status.
+    status(unsafe {
+        NtQueryVolumeInformationFile(
+            file.as_raw_handle(),
+            &mut ios,
+            (&mut value as *mut T).cast(),
+            size_of::<T>() as u32,
+            class,
+        )
+    })?;
+    if ios.Information < size_of::<T>() {
+        return Err(invalid("short Windows volume information"));
+    }
+    Ok(value)
+}
+
+/// Local NTFS with persistent ACLs and hardlinks. Returns its allocation unit.
+///
+/// # Safety
+/// The handle must have synchronous I/O mode (as returned by volume_root
+/// or open_child). Native queries must not pend past the stack status record.
+pub unsafe fn allocation_unit(file: &File) -> io::Result<u64> {
+    let device: FILE_FS_DEVICE_INFORMATION = volume_query(file, FileFsDeviceInformation)?;
+    if device.DeviceType != FILE_DEVICE_DISK || device.Characteristics & FILE_REMOTE_DEVICE != 0 {
+        return Err(unsupported("Windows filesystem requires a local disk"));
+    }
+    let mut name = [0u16; 32];
+    let mut flags = 0;
+    // SAFETY: live handle and bounded output storage; unused outputs are null.
+    bool_result(unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    })?;
+    if name[..5] != [78, 84, 70, 83, 0]
+        || flags & (FILE_PERSISTENT_ACLS | FILE_SUPPORTS_HARD_LINKS)
+            != (FILE_PERSISTENT_ACLS | FILE_SUPPORTS_HARD_LINKS)
+    {
+        return Err(unsupported(
+            "Windows filesystem requires local NTFS with ACLs and hardlinks",
+        ));
+    }
+    let size: FILE_FS_SIZE_INFORMATION = volume_query(file, FileFsSizeInformation)?;
+    let unit = u64::from(size.SectorsPerAllocationUnit) * u64::from(size.BytesPerSector);
+    if unit == 0 || !unit.is_power_of_two() {
+        return Err(unsupported(
+            "Windows filesystem has unknown allocation geometry",
+        ));
+    }
+    Ok(unit)
+}
+
+/// Open only the drive root by name. Every remaining path component must be
+/// opened relative to its held parent. UNC/device paths are not local NTFS.
+pub fn volume_root(path: &Path) -> io::Result<(File, Components<'_>)> {
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else {
+        return Err(invalid("Windows cache requires an absolute drive path"));
+    };
+    let drive = match prefix.kind() {
+        Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+        _ => return Err(unsupported("Windows cache requires a local drive path")),
+    };
+    if components.next() != Some(Component::RootDir) {
+        return Err(invalid("Windows cache requires an absolute drive path"));
+    }
+    let root = format!("{}:\\", char::from(drive));
+    let file = OpenOptions::new()
+        .read(true)
+        .access_mode(READ)
+        .share_mode(SHARE)
+        .custom_flags(FLAGS)
+        .open(root)?;
+    // SAFETY: OpenOptions above opens a synchronous directory handle.
+    unsafe { allocation_unit(&file)? };
+    if !metadata(&file)?.directory {
+        return Err(invalid("Windows drive root is not a directory"));
+    }
+    Ok((file, components))
+}
+
+fn reopen(file: &File, access: u32) -> io::Result<File> {
+    // SAFETY: ReOpenFile uses the exact existing file object, not a pathname.
+    let handle = unsafe { ReOpenFile(file.as_raw_handle(), access, SHARE, FLAGS) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: successful call returned one newly owned handle.
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+/// Independent synchronous cursor on the same held inode. Used for positioned
+/// readers; File::try_clone would share the Windows file pointer.
+pub fn reopen_reader(file: &File) -> io::Result<File> {
+    let reader = reopen(file, FILE_GENERIC_READ)?;
+    if metadata(&reader)?.identity != metadata(file)?.identity {
+        return Err(invalid("Windows reopened file identity changed"));
+    }
+    Ok(reader)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenKind {
+    Directory,
+    File,
+    Either,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    ReadWrite,
+    Metadata,
+    Delete,
+}
+
+impl Access {
+    fn mask(self) -> u32 {
+        match self {
+            Self::Read => READ,
+            Self::Write => FILE_GENERIC_WRITE | META,
+            Self::ReadWrite => READ | FILE_GENERIC_WRITE,
+            Self::Metadata => META,
+            Self::Delete => META | DELETE | FILE_WRITE_ATTRIBUTES,
+        }
+    }
+}
+
+/// Existing-object open is no-follow and exact-name checked. Creation is
+/// exclusive, unless the caller explicitly opens a stable lock inode.
+pub fn open_child(
+    parent: &File,
+    name: &OsStr,
+    kind: OpenKind,
+    access: Access,
+    create: Option<&PrivateOwner>,
+    open_or_create: bool,
+) -> io::Result<File> {
+    let mut wide = leaf(name)?;
+    let name = unicode(&mut wide);
+    let disposition = if create.is_some() {
+        if open_or_create {
+            FILE_OPEN_IF
+        } else {
+            FILE_CREATE
+        }
+    } else {
+        FILE_OPEN
+    };
+    let write_through =
+        if access == Access::Delete || (create.is_some() && kind == OpenKind::Directory) {
+            FILE_WRITE_THROUGH
+        } else {
+            0
+        };
+    let options = write_through
+        | FILE_SYNCHRONOUS_IO_NONALERT
+        | if create.is_some() {
+            match kind {
+                OpenKind::Directory => FILE_DIRECTORY_FILE,
+                OpenKind::File => FILE_NON_DIRECTORY_FILE,
+                OpenKind::Either => return Err(invalid("creation requires a file kind")),
+            }
+        } else {
+            FILE_OPEN_REPARSE_POINT
+        };
+    let open =
+        |descriptor: *const windows_sys::Win32::Security::SECURITY_DESCRIPTOR| -> io::Result<File> {
+            let attributes = OBJECT_ATTRIBUTES {
+                Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+                RootDirectory: parent.as_raw_handle(),
+                ObjectName: &name,
+                Attributes: OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE,
+                SecurityDescriptor: descriptor,
+                SecurityQualityOfService: null(),
+            };
+            let mut ios = IO_STATUS_BLOCK::default();
+            let mut handle = null_mut();
+            // SAFETY: synchronous relative open of a single checked leaf. All
+            // referenced storage remains live through the call.
+            status(unsafe {
+                NtCreateFile(
+                    &mut handle,
+                    access.mask(),
+                    &attributes,
+                    &mut ios,
+                    null(),
+                    FILE_ATTRIBUTE_NORMAL,
+                    SHARE,
+                    disposition,
+                    options,
+                    null(),
+                    0,
+                )
+            })?;
+            // SAFETY: NtCreateFile transferred one owned handle.
+            Ok(unsafe { File::from_raw_handle(handle) })
+        };
+    let file = match create {
+        Some(owner) => owner.with_descriptor(open)?,
+        None => open(null())?,
+    };
+    let info = metadata(&file)?;
+    if (kind == OpenKind::Directory && !info.directory)
+        || (kind == OpenKind::File && info.directory)
+    {
+        return Err(invalid("Windows filesystem entry kind mismatch"));
+    }
+    // Long-name directory record (not a short DOS name, folded lookup, or
+    // normalized handle pathname) binds the exact name to the opened inode.
+    let expected = OsString::from_wide(&wide);
+    let mut entries = Entries::new(parent, Some(wide))?;
+    let mut found = false;
+    for entry in &mut entries {
+        let entry = entry?;
+        if entry.name == expected && entry.inode == info.identity.1 {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err(invalid(
+            "Windows filesystem entry spelling or identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+#[derive(Debug)]
+pub struct Entry {
+    pub name: OsString,
+    pub inode: u64,
+}
+/// Bounded native directory stream, with an independent enumeration cursor.
+pub struct Entries {
+    directory: File,
+    filter: Option<Vec<u16>>,
+    buffer: Box<[u64]>,
+    used: usize,
+    offset: usize,
+    first: bool,
+    done: bool,
+}
+impl Entries {
+    pub fn read(directory: &File) -> io::Result<Self> {
+        Self::new(directory, None)
+    }
+
+    fn new(directory: &File, filter: Option<Vec<u16>>) -> io::Result<Self> {
+        let reopened = reopen(directory, READ)?;
+        if metadata(&reopened)?.identity != metadata(directory)?.identity {
+            return Err(invalid("Windows directory capability changed"));
+        }
+        let words = if filter.is_some() { 128 } else { 8192 };
+        Ok(Self {
+            directory: reopened,
+            filter,
+            buffer: vec![0; words].into_boxed_slice(),
+            used: 0,
+            offset: 0,
+            first: true,
+            done: false,
+        })
+    }
+    fn refill(&mut self) -> io::Result<bool> {
+        let mut ios = IO_STATUS_BLOCK::default();
+        let mut name = self.filter.as_deref_mut().map(unicode);
+        // SAFETY: synchronous directory handle, aligned bounded buffer and
+        // optional live filter. The cursor is private to this reopened handle.
+        let result = unsafe {
+            NtQueryDirectoryFile(
+                self.directory.as_raw_handle(),
+                null_mut(),
+                None,
+                null(),
+                &mut ios,
+                self.buffer.as_mut_ptr().cast(),
+                size_of_val(self.buffer.as_ref()) as u32,
+                FileIdBothDirectoryInformation,
+                false,
+                name.as_mut().map_or(null(), |n| n),
+                self.first,
+            )
+        };
+        self.first = false;
+        if matches!(result, STATUS_NO_MORE_FILES | STATUS_NO_SUCH_FILE) {
+            return Ok(false);
+        }
+        status(result)?;
+        self.used = ios.Information;
+        self.offset = 0;
+        if self.used == 0 || self.used > size_of_val(self.buffer.as_ref()) {
+            return Err(invalid("invalid Windows directory batch length"));
+        }
+        Ok(true)
+    }
+    fn next_entry(&mut self) -> io::Result<Option<Entry>> {
+        if self.offset == self.used && !self.refill()? {
+            return Ok(None);
+        }
+        const HEADER: usize = offset_of!(FILE_ID_BOTH_DIR_INFORMATION, FileName);
+        let remaining = self.used - self.offset;
+        if remaining < HEADER
+            || !self.offset.is_multiple_of(8)
+            || self.offset + size_of::<FILE_ID_BOTH_DIR_INFORMATION>()
+                > size_of_val(self.buffer.as_ref())
+        {
+            return Err(invalid("invalid Windows directory entry header"));
+        }
+        // SAFETY: aligned record header within initialized buffer; the
+        // variable name is read only after checking its byte extent.
+        let record = unsafe {
+            &*self
+                .buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(self.offset)
+                .cast::<FILE_ID_BOTH_DIR_INFORMATION>()
+        };
+        let bytes = record.FileNameLength as usize;
+        let next = record.NextEntryOffset as usize;
+        let extent = if next == 0 { remaining } else { next };
+        if bytes == 0
+            || !bytes.is_multiple_of(2)
+            || bytes > 510
+            || extent > remaining
+            || HEADER + bytes > extent
+        {
+            return Err(invalid("invalid Windows directory name extent"));
+        }
+        let pointer = unsafe {
+            self.buffer
+                .as_ptr()
+                .cast::<u8>()
+                .add(self.offset + HEADER)
+                .cast::<u16>()
+        };
+        let name = OsString::from_wide(unsafe { std::slice::from_raw_parts(pointer, bytes / 2) });
+        let inode = record.FileId as u64;
+        self.offset += extent;
+        Ok(Some(Entry { name, inode }))
+    }
+}
+impl Iterator for Entries {
+    type Item = io::Result<Entry>;
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        match self.next_entry() {
+            Ok(Some(entry)) => Some(Ok(entry)),
+            Ok(None) => {
+                self.done = true;
+                None
+            }
+            Err(error) => {
+                self.done = true;
+                Some(Err(error))
+            }
+        }
+    }
+}
+
+/// A cooperative byte-range pin outside the representable cache extent.
+/// No unlock is issued on wrapper drop; kernel handle lifetime owns the pin.
+/// # Safety
+/// The file must be opened for synchronous I/O; an overlapped operation
+/// could retain the stack OVERLAPPED after this call returns.
+pub unsafe fn try_lock(file: &File, exclusive: bool) -> io::Result<bool> {
+    let mut offset = OVERLAPPED {
+        Anonymous: OVERLAPPED_0 {
+            Anonymous: OVERLAPPED_0_0 {
+                Offset: u32::MAX - 1,
+                OffsetHigh: i32::MAX as u32,
+            },
+        },
+        ..Default::default()
+    };
+    // SAFETY: synchronous file and live OVERLAPPED specifying one byte.
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            LOCKFILE_FAIL_IMMEDIATELY
+                | if exclusive {
+                    LOCKFILE_EXCLUSIVE_LOCK
+                } else {
+                    0
+                },
+            0,
+            1,
+            0,
+            &mut offset,
+        )
+    } != 0
+    {
+        return Ok(true);
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == Some(ERROR_LOCK_VIOLATION as i32) {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+pub fn sync_directory(directory: &File) -> io::Result<()> {
+    // Normal metadata+storage flush. Do not pretend unsupported directory
+    // durability succeeded, and do not require a privileged volume flush.
+    let writable = reopen(directory, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
+    if metadata(&writable)?.identity != metadata(directory)?.identity {
+        return Err(invalid("Windows directory flush binding changed"));
+    }
+    writable.sync_all()
+}
+
+/// Handle-relative no-replace hardlink or native atomic rename. The caller
+/// has already opened and checked the exact source name and parent.
+///
+/// # Safety
+/// The source must be a synchronous handle to the exact checked name,
+/// opened with mutation access. No overlapped NT request may escape.
+pub unsafe fn link_or_rename(
+    source: &File,
+    parent: &File,
+    name: &OsStr,
+    rename: bool,
+    replace: bool,
+) -> io::Result<()> {
+    let wide = leaf(name)?;
+    if replace && !rename {
+        return Err(invalid("hardlink replacement is unsupported"));
+    }
+    // Both native records have the same header layout and variable UTF-16
+    // leaf. Their first union is zero for no-replace.
+    const HEADER: usize = offset_of!(FILE_RENAME_INFORMATION, FileName);
+    const _: () = assert!(HEADER == offset_of!(FILE_LINK_INFORMATION, FileName));
+    let mut storage = [0u64; 72];
+    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+    let class = if rename {
+        if replace {
+            FileRenameInformationEx
+        } else {
+            FileRenameInformation
+        }
+    } else {
+        FileLinkInformation
+    };
+    // SAFETY: aligned, zeroed storage large enough for the native header and
+    // checked leaf. The kernel only consumes the initialized length.
+    unsafe {
+        (*info).Anonymous.Flags = if replace {
+            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
+        } else {
+            0
+        };
+        (*info).RootDirectory = parent.as_raw_handle();
+        (*info).FileNameLength = (wide.len() * 2) as u32;
+        std::ptr::copy_nonoverlapping(
+            wide.as_ptr(),
+            storage.as_mut_ptr().cast::<u8>().add(HEADER).cast::<u16>(),
+            wide.len(),
+        );
+        let mut ios = IO_STATUS_BLOCK::default();
+        status(NtSetInformationFile(
+            source.as_raw_handle(),
+            &mut ios,
+            info.cast::<c_void>(),
+            (HEADER + wide.len() * 2).max(size_of::<FILE_RENAME_INFORMATION>()) as u32,
+            class,
+        ))
+    }
+}
+
+/// Remove this exact opened name using NTFS POSIX-style disposition. Other
+/// hardlinks are retained; close the supplied handle before reporting removal.
+///
+/// # Safety
+/// The file must be a synchronous handle to the exact checked name,
+/// opened with mutation access.
+pub unsafe fn unlink(file: File) -> io::Result<()> {
+    let info = FILE_DISPOSITION_INFORMATION_EX {
+        Flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
+    };
+    let mut ios = IO_STATUS_BLOCK::default();
+    // SAFETY: owned synchronous handle with DELETE access and exact record.
+    status(unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut ios,
+            (&info as *const FILE_DISPOSITION_INFORMATION_EX).cast(),
+            size_of::<FILE_DISPOSITION_INFORMATION_EX>() as u32,
+            FileDispositionInformationEx,
+        )
+    })?;
+    drop(file);
+    Ok(())
+}

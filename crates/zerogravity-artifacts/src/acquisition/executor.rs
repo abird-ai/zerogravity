@@ -826,16 +826,16 @@ impl<T: HttpTransport> Read for RetryReader<'_, T> {
 /// their full cache verification. This is not another hash/source issuer and
 /// does not make arbitrary same-UID inode writes immutable.
 pub(super) fn reject_cached_pointers(lease: &SnapshotLease, cancel: &AtomicBool) -> Result<()> {
-    use std::os::unix::fs::FileExt;
+    use crate::artifact::positioned_reader;
     for entry in lease.manifest().entries() {
         super::http::check_cancel(cancel)?;
         let mut prefix = [0u8; 128];
         let count = entry.bytes().min(prefix.len() as u64) as usize;
-        let file = lease.file(entry.path())?;
+        let mut file = positioned_reader(lease.file(entry.path())?)?;
         let mut position = 0;
         while position < count {
             super::http::check_cancel(cancel)?;
-            let read = file.read_at(&mut prefix[position..count], position as u64)?;
+            let read = file.read(&mut prefix[position..count])?;
             super::http::check_cancel(cancel)?;
             if read == 0 {
                 return Err(Error::Malformed(

@@ -3,6 +3,7 @@
 //! No SDK, ambient credentials, region discovery, write or archive restore.
 use super::http::{self, HttpRequest, HttpResponse, HttpTarget, HttpTransport};
 use super::{PullLimits, ResolvedFile, ResolvedPullPlan, ResponseBinding};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{
     CacheStore, DigestProvenance, FileRole, ManifestSource, SnapshotLease, TransferAdmission,
@@ -14,7 +15,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
 #[path = "s3_xml.rs"]
@@ -795,9 +796,7 @@ impl S3ObjectPin {
         let mut prefix = [0u8; 128];
         let count = self.bytes.min(128) as usize;
         http::check_cancel(cancel)?;
-        lease
-            .file(&self.request.path)?
-            .read_exact_at(&mut prefix[..count], 0)?;
+        positioned_reader(lease.file(&self.request.path)?)?.read_exact(&mut prefix[..count])?;
         http::check_cancel(cancel)?;
         super::executor::reject_pointer(&prefix[..count])?;
         Ok(lease)

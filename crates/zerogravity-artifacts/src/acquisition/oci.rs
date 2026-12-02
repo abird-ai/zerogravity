@@ -2,6 +2,7 @@
 //! This is acquisition, never container execution or generic registry parity.
 use super::http::{HttpAccept, HttpOptions, HttpRequest, HttpTransport, HttpsClient};
 use super::{PullLimits, ResolvedFile, ResolvedPullPlan, http};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{
     CacheStore, DigestProvenance, FileRole, Manifest, ManifestSource, SnapshotLease,
@@ -12,7 +13,7 @@ use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
 
@@ -329,9 +330,7 @@ impl OciRequest {
         Manifest::from_json(&manifest.canonical_bytes()?, &limits.cache)?;
         let mut prefix = [0u8; 128];
         let count = entry.bytes().min(prefix.len() as u64) as usize;
-        lease
-            .file(&self.logical_path)?
-            .read_exact_at(&mut prefix[..count], 0)?;
+        positioned_reader(lease.file(&self.logical_path)?)?.read_exact(&mut prefix[..count])?;
         check_cancel(cancel)?;
         super::executor::reject_pointer(&prefix[..count])?;
         Ok(lease)

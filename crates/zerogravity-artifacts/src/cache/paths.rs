@@ -1,16 +1,28 @@
-//! POSIX directory capabilities and cooperative stable-inode advisory locks.
+//! Native directory capabilities and cooperative stable-inode advisory locks.
 //! No pathname reopening, source issuer, cache quota or publication authority.
+#[cfg(unix)]
 use crate::cache::fs::{self, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use crate::{Error, Result};
 #[cfg(target_os = "linux")]
 use rustix::fs::StatxFlags;
+#[cfg(windows)]
+use std::ffi::OsStr;
+#[cfg(unix)]
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
+#[cfg(unix)]
 use std::os::fd::{AsFd, BorrowedFd};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
+#[cfg(windows)]
+mod windows;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
+pub(crate) use windows::stamp;
+#[cfg(windows)]
+use windows::*;
 
 const MAX_INVENTORY_PATH_BYTES: usize = 8 * 1024 * 1024;
 
@@ -34,10 +46,12 @@ pub(crate) fn is_by_name_auxiliary(name: &str) -> bool {
 
 /// Native stat device/inode identity in the same representation as MetadataExt.
 #[allow(clippy::unnecessary_cast)]
+#[cfg(unix)]
 pub(crate) fn stat_identity(stat: &fs::Stat) -> (u64, u64) {
     (stat.st_dev as u64, stat.st_ino as u64)
 }
 
+#[cfg(unix)]
 fn os<T>(result: rustix::io::Result<T>) -> Result<T> {
     result.map_err(|error| std::io::Error::from(error).into())
 }
@@ -58,6 +72,7 @@ pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
     Ok(stat.stx_mnt_id)
 }
 
+#[cfg(unix)]
 pub(crate) fn require_mount(file: &File, expected: u64) -> Result<()> {
     if mount_id(file.as_fd())? != expected {
         return Err(Error::Unsupported(
@@ -127,9 +142,11 @@ pub fn resolve_root(
     Ok(home.join(".cache/abird/zerogravity/models"))
 }
 
+#[cfg(unix)]
 fn dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
+#[cfg(unix)]
 fn private_dir(file: &File) -> Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_dir()
@@ -145,6 +162,7 @@ fn private_dir(file: &File) -> Result<()> {
     macos::require_private(file)?;
     Ok(())
 }
+#[cfg(unix)]
 fn private_file(file: &File) -> Result<()> {
     let metadata = file.metadata()?;
     if !metadata.is_file()
@@ -160,6 +178,7 @@ fn private_file(file: &File) -> Result<()> {
     macos::require_private(file)?;
     Ok(())
 }
+#[cfg(unix)]
 fn child_dir(parent: &File, name: &OsStr, create: bool) -> Result<File> {
     match fs::openat(parent, name, dir_flags(), Mode::empty()) {
         Ok(fd) => Ok(File::from(fd)),
@@ -180,6 +199,145 @@ fn child_dir(parent: &File, name: &OsStr, create: bool) -> Result<File> {
         }
         Err(error) => Err(std::io::Error::from(error).into()),
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PayloadAccess {
+    Read,
+    CreateWrite,
+    CreateReadWrite,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub identity: (u64, u64),
+    pub bytes: u64,
+    pub modified: (i64, i64),
+    pub changed: (i64, i64),
+}
+
+#[cfg(unix)]
+pub(crate) fn stamp(file: &File) -> Result<FileStamp> {
+    let m = file.metadata()?;
+    Ok(FileStamp {
+        identity: (m.dev(), m.ino()),
+        bytes: m.len(),
+        modified: (m.mtime(), m.mtime_nsec()),
+        changed: (m.ctime(), m.ctime_nsec()),
+    })
+}
+
+#[cfg(unix)]
+fn volume_root(path: &Path) -> Result<(File, std::path::Components<'_>)> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir) {
+        return Err(Error::Malformed("cache directory must be absolute".into()));
+    }
+    Ok((
+        File::from(os(fs::open("/", dir_flags(), Mode::empty()))?),
+        components,
+    ))
+}
+
+#[cfg(unix)]
+fn duplicate_dir(file: &File) -> Result<File> {
+    Ok(File::from(os(fs::openat(
+        file,
+        ".",
+        dir_flags(),
+        Mode::empty(),
+    ))?))
+}
+
+#[cfg(unix)]
+fn sync_directory(file: &File) -> Result<()> {
+    Ok(file.sync_all()?)
+}
+
+#[cfg(unix)]
+fn try_lock(file: &File, exclusive: bool) -> Result<bool> {
+    match fs::flock(
+        file,
+        if exclusive {
+            FlockOperation::NonBlockingLockExclusive
+        } else {
+            FlockOperation::NonBlockingLockShared
+        },
+    ) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => Ok(false),
+        Err(error) => Err(std::io::Error::from(error).into()),
+    }
+}
+
+#[cfg(unix)]
+fn open_lock(parent: &File, name: &str, create: bool) -> Result<File> {
+    let access = if create {
+        OFlags::RDWR | OFlags::CREATE
+    } else {
+        OFlags::RDONLY
+    };
+    Ok(File::from(os(fs::openat(
+        parent,
+        name,
+        access | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    ))?))
+}
+
+#[cfg(unix)]
+fn lock_bound(parent: &File, name: &str, file: &File) -> Result<()> {
+    file_bound(parent, name, file)?;
+    let metadata = file.metadata()?;
+    if metadata.mode() & 0o777 != 0o600 || metadata.nlink() != 1 {
+        return Err(Error::State("cache lock inode binding changed".into()));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn entries(directory: &File) -> Result<impl Iterator<Item = Result<(String, u64)>>> {
+    Ok(os(fs::Dir::read_from(directory))?.map(|entry| {
+        let entry = os(entry)?;
+        let name = entry
+            .file_name()
+            .to_str()
+            .map_err(|_| Error::Malformed("non-UTF8 cache entry".into()))?
+            .to_owned();
+        Ok((name, 0))
+    }))
+}
+
+#[cfg(unix)]
+fn inspect_entry(directory: &File, name: &str, _: u64) -> Result<(File, bool)> {
+    let before = os(rustix::fs::statat(
+        directory,
+        name,
+        AtFlags::SYMLINK_NOFOLLOW,
+    ))?;
+    let kind = FileType::from_raw_mode(before.st_mode);
+    let flags = match kind {
+        FileType::Directory => dir_flags(),
+        FileType::RegularFile => {
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK
+        }
+        _ => {
+            return Err(Error::State(
+                "symlink/special cache inventory entry refused".into(),
+            ));
+        }
+    };
+    // Inventory enumerated the exact name; use one raw open, not a second scan.
+    let file = File::from(os(rustix::fs::openat(
+        directory,
+        name,
+        flags,
+        Mode::empty(),
+    ))?);
+    if stamp(&file)?.identity != stat_identity(&before) {
+        return Err(Error::State("cache entry changed during inventory".into()));
+    }
+    Ok((file, kind == FileType::Directory))
 }
 
 /// An opened root inode is the authority. Concurrent renaming/rebinding of its
@@ -203,10 +361,9 @@ impl RootDir {
         if !path.is_absolute() {
             return Err(Error::Malformed("cache directory must be absolute".into()));
         }
-        let mut file = File::from(os(fs::open("/", dir_flags(), Mode::empty()))?);
-        for component in path.components() {
+        let (mut file, components) = volume_root(path)?;
+        for component in components {
             match component {
-                Component::RootDir => {}
                 Component::Normal(name) => file = child_dir(&file, name, create)?,
                 _ => {
                     return Err(Error::Malformed(
@@ -216,28 +373,32 @@ impl RootDir {
             }
         }
         private_dir(&file)?;
-        let metadata = file.metadata()?;
         Ok(Self {
-            identity: (metadata.dev(), metadata.ino()),
+            identity: stamp(&file)?.identity,
             file,
         })
     }
+    #[cfg(unix)]
     pub(crate) fn as_fd(&self) -> BorrowedFd<'_> {
         self.file.as_fd()
+    }
+    pub(crate) fn allocation_profile(&self) -> Result<(u64, u64)> {
+        allocation_profile(&self.file)
+    }
+    pub(crate) fn sync_dir(&self, path: &str) -> Result<()> {
+        if path.is_empty() {
+            sync_directory(&self.file)
+        } else {
+            sync_directory(&self.open_dir(path, false)?)
+        }
     }
     pub(crate) fn identity(&self) -> (u64, u64) {
         self.identity
     }
     pub(crate) fn open_dir(&self, path: &str, create: bool) -> Result<File> {
         private_dir(&self.file)?;
-        let mut directory = File::from(os(fs::openat(
-            self.as_fd(),
-            ".",
-            dir_flags(),
-            Mode::empty(),
-        ))?);
-        let metadata = directory.metadata()?;
-        if (metadata.dev(), metadata.ino()) != self.identity() {
+        let mut directory = duplicate_dir(&self.file)?;
+        if stamp(&directory)?.identity != self.identity() {
             return Err(Error::State(
                 "cache root capability identity changed".into(),
             ));
@@ -259,6 +420,36 @@ impl RootDir {
         let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
         Ok((self.open_dir(parent, create)?, leaf.to_owned()))
     }
+    pub(crate) fn payload(&self, path: &str, access: PayloadAccess) -> Result<File> {
+        #[cfg(unix)]
+        {
+            let flags = match access {
+                PayloadAccess::Read => OFlags::RDONLY,
+                PayloadAccess::CreateWrite => OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+                PayloadAccess::CreateReadWrite => OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
+            };
+            self.open_file(path, flags, Mode::RUSR | Mode::WUSR)
+        }
+        #[cfg(windows)]
+        {
+            let (parent, name) = self.parent_dir(path, !matches!(access, PayloadAccess::Read))?;
+            let file = open_payload(&parent, &name, access)?;
+            pin_payload(&parent, &name, file)
+        }
+    }
+
+    pub(crate) fn unlink(&self, path: &str, directory: bool) -> Result<()> {
+        let (parent, leaf) = self.parent_dir(path, false)?;
+        unlink(&parent, &leaf, directory)
+    }
+
+    pub(crate) fn publish(&self, from: &str, to: &str, rename: bool, replace: bool) -> Result<()> {
+        let (source, a) = self.parent_dir(from, false)?;
+        let (target, b) = self.parent_dir(to, true)?;
+        publish(&source, &a, &target, &b, rename, replace)
+    }
+
+    #[cfg(unix)]
     pub(crate) fn open_file(&self, path: &str, flags: OFlags, mode: Mode) -> Result<File> {
         if flags.intersects(
             OFlags::WRONLY | OFlags::RDWR | OFlags::TRUNC | OFlags::APPEND | OFlags::CREATE,
@@ -277,21 +468,13 @@ impl RootDir {
             flags | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             mode,
         ))?);
-        private_file(&file)?;
-        match fs::flock(&file, FlockOperation::NonBlockingLockShared) {
-            Ok(()) => {}
-            Err(rustix::io::Errno::WOULDBLOCK) => {
-                return Err(Error::State("cache file is being retired".into()));
-            }
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        }
-        file_bound(&parent, &name, &file)?;
-        Ok(file)
+        pin_payload(&parent, &name, file)
     }
 
     /// Probe using a separate open description, never upgrading or unlocking a
     /// reader's shared description. Drop closes this description; an escaped
     /// dup/try_clone of a reader continues to prevent this exclusive lock.
+    #[cfg(unix)]
     pub(crate) fn try_exclusive_file(
         &self,
         path: &str,
@@ -315,6 +498,21 @@ impl RootDir {
         file_bound(&parent, &name, &file)?;
         Ok(Some(file))
     }
+    /// Do not silently select a canonical bare name over unsupported human state.
+    #[cfg(windows)]
+    pub(crate) fn has_human_state(&self) -> Result<bool> {
+        for (index, entry) in entries(&self.file)?.enumerate() {
+            if index >= super::store::MAX_NODES {
+                return Err(Error::Limit("cache root entry limit".into()));
+            }
+            let (name, _) = entry?;
+            if is_by_name_auxiliary(&name.to_ascii_lowercase()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Strict bounded no-follow inventory includes the root and all empty
     /// directories. Symlinks are rejected everywhere. This is used while
     /// establishing cache trust, before any derived human projection may be
@@ -341,21 +539,12 @@ impl RootDir {
         let mut pending = vec![(String::new(), root)];
         let mut path_bytes = 1usize;
         while let Some((prefix, directory)) = pending.pop() {
-            for entry in os(fs::Dir::read_from(&directory))? {
-                let entry = os(entry)?;
-                let name = entry
-                    .file_name()
-                    .to_str()
-                    .map_err(|_| Error::Malformed("non-UTF8 cache entry".into()))?;
+            for entry in entries(&directory)? {
+                let (name, enumerated_id) = entry?;
+                let name = name.as_str();
                 if name == "." || name == ".." {
                     continue;
                 }
-                let before = os(rustix::fs::statat(
-                    &directory,
-                    name,
-                    AtFlags::SYMLINK_NOFOLLOW,
-                ))?;
-                let kind = FileType::from_raw_mode(before.st_mode);
                 if skip_by_name && prefix.is_empty() && is_by_name_auxiliary(name) {
                     // Human projection state is intentionally outside canonical
                     // cache authority. Never follow or inspect its descendants.
@@ -376,30 +565,8 @@ impl RootDir {
                     format!("{prefix}/{name}")
                 };
                 validate_relative_path(&path)?;
-                let file = match kind {
-                    FileType::Directory => File::from(os(rustix::fs::openat(
-                        &directory,
-                        name,
-                        dir_flags(),
-                        Mode::empty(),
-                    ))?),
-                    FileType::RegularFile => File::from(os(rustix::fs::openat(
-                        &directory,
-                        name,
-                        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                        Mode::empty(),
-                    ))?),
-                    _ => {
-                        return Err(Error::State(
-                            "symlink/special cache inventory entry refused".into(),
-                        ));
-                    }
-                };
-                let metadata = file.metadata()?;
-                if (metadata.dev(), metadata.ino()) != stat_identity(&before) {
-                    return Err(Error::State("cache entry changed during inventory".into()));
-                }
-                if kind == FileType::Directory {
+                let (file, is_directory) = inspect_entry(&directory, name, enumerated_id)?;
+                if is_directory {
                     private_dir(&file)?;
                     nodes.push(node(path.clone(), &file)?);
                     pending.push((path, file));
@@ -420,24 +587,12 @@ impl RootDir {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<CacheLock> {
-        self.lock_mode(
-            name,
-            timeout,
-            cancel,
-            FlockOperation::NonBlockingLockExclusive,
-            true,
-        )
+        self.lock_mode(name, timeout, cancel, true, true)
     }
 
     /// Observation only. Never bootstrap directories or lock inodes.
     pub(crate) fn lock_existing(&self, name: &str, cancel: &AtomicBool) -> Result<CacheLock> {
-        self.lock_mode(
-            name,
-            Duration::ZERO,
-            cancel,
-            FlockOperation::NonBlockingLockExclusive,
-            false,
-        )
+        self.lock_mode(name, Duration::ZERO, cancel, true, false)
     }
 
     pub(crate) fn lock_shared(
@@ -446,13 +601,7 @@ impl RootDir {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<CacheLock> {
-        self.lock_mode(
-            name,
-            timeout,
-            cancel,
-            FlockOperation::NonBlockingLockShared,
-            true,
-        )
+        self.lock_mode(name, timeout, cancel, false, true)
     }
 
     fn lock_mode(
@@ -460,7 +609,7 @@ impl RootDir {
         name: &str,
         timeout: Duration,
         cancel: &AtomicBool,
-        operation: FlockOperation,
+        exclusive: bool,
         create: bool,
     ) -> Result<CacheLock> {
         if name.is_empty()
@@ -476,17 +625,7 @@ impl RootDir {
             return Err(Error::State("cache lock wait canceled".into()));
         }
         let parent = self.open_dir("locks", create)?;
-        let access = if create {
-            OFlags::RDWR | OFlags::CREATE
-        } else {
-            OFlags::RDONLY
-        };
-        let file = File::from(os(fs::openat(
-            &parent,
-            name,
-            access | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-            Mode::RUSR | Mode::WUSR,
-        ))?);
+        let file = open_lock(&parent, name, create)?;
         let lock = CacheLock {
             parent,
             file,
@@ -500,13 +639,9 @@ impl RootDir {
                 return Err(Error::State("cache lock wait canceled".into()));
             }
             lock.ensure_bound()?;
-            match fs::flock(&lock.file, operation) {
-                Ok(()) => {
-                    lock.ensure_bound()?;
-                    return Ok(lock);
-                }
-                Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
-                Err(error) => return Err(std::io::Error::from(error).into()),
+            if try_lock(&lock.file, exclusive)? {
+                lock.ensure_bound()?;
+                return Ok(lock);
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -517,6 +652,7 @@ impl RootDir {
     }
 }
 
+#[cfg(unix)]
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Acquire) {
         return Err(Error::State("cache descriptor operation canceled".into()));
@@ -524,6 +660,61 @@ fn check_cancel(cancel: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
+fn pin_payload(parent: &File, name: &str, file: File) -> Result<File> {
+    private_file(&file)?;
+    if !try_lock(&file, false)? {
+        return Err(Error::State("cache file is being retired".into()));
+    }
+    file_bound(parent, name, &file)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn allocation_profile(file: &File) -> Result<(u64, u64)> {
+    let stat = os(rustix::fs::fstatvfs(file))?;
+    Ok((stat.f_bsize, stat.f_frsize))
+}
+
+#[cfg(unix)]
+fn unlink(parent: &File, leaf: &str, directory: bool) -> Result<()> {
+    os(fs::unlinkat(
+        parent,
+        leaf,
+        if directory {
+            AtFlags::REMOVEDIR
+        } else {
+            AtFlags::empty()
+        },
+    ))
+}
+
+#[cfg(unix)]
+fn publish(
+    source: &File,
+    a: &str,
+    target: &File,
+    b: &str,
+    rename: bool,
+    replace: bool,
+) -> Result<()> {
+    if rename {
+        os(fs::renameat_with(
+            source,
+            a,
+            target,
+            b,
+            if replace {
+                fs::RenameFlags::empty()
+            } else {
+                fs::RenameFlags::NOREPLACE
+            },
+        ))
+    } else {
+        os(fs::linkat(source, a, target, b, AtFlags::empty()))
+    }
+}
+
+#[cfg(unix)]
 fn file_bound(parent: &File, name: &str, file: &File) -> Result<()> {
     private_dir(parent)?;
     private_file(file)?;
@@ -546,6 +737,7 @@ fn reserve_path_bytes(total: &mut usize, length: usize) -> Result<()> {
         .ok_or_else(|| Error::Limit("cache inventory aggregate path bytes".into()))?;
     Ok(())
 }
+#[cfg(unix)]
 fn node(path: String, file: &File) -> Result<CacheNode> {
     let metadata = file.metadata()?;
     Ok(CacheNode {
@@ -570,26 +762,11 @@ pub(crate) struct CacheLock {
 }
 impl CacheLock {
     pub(crate) fn ensure_bound(&self) -> Result<()> {
-        private_dir(&self.parent)?;
-        private_file(&self.file)?;
-        let metadata = self.file.metadata()?;
-        let named = os(fs::statat(
-            &self.parent,
-            self.name.as_str(),
-            AtFlags::SYMLINK_NOFOLLOW,
-        ))?;
-        if metadata.mode() & 0o777 != 0o600
-            || metadata.nlink() != 1
-            || stat_identity(&named) != (metadata.dev(), metadata.ino())
-            || FileType::from_raw_mode(named.st_mode) != FileType::RegularFile
-        {
-            return Err(Error::State("cache lock inode binding changed".into()));
-        }
-        Ok(())
+        lock_bound(&self.parent, &self.name, &self.file)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Write;

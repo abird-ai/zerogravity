@@ -26,6 +26,8 @@ pub mod source;
 pub mod state;
 pub mod targets;
 pub mod task;
+#[cfg(all(windows, feature = "windows-filesystem"))]
+pub mod windows_filesystem;
 
 use std::fmt;
 use std::io;

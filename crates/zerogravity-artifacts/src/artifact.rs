@@ -93,6 +93,18 @@ impl Seek for PositionedFile<'_> {
     }
 }
 
+// Windows seek_read changes the shared handle offset. Reopen the held
+// inode once for an independent cursor, retaining the original pin.
+#[cfg(all(feature = "cache", windows))]
+pub(crate) fn positioned_reader(file: &File) -> Result<File> {
+    Ok(zerogravity_core::windows_filesystem::reopen_reader(file)?)
+}
+
+#[cfg(all(feature = "cache", unix))]
+pub(crate) fn positioned_reader(file: &File) -> Result<impl Read + Seek + '_> {
+    Ok(PositionedFile::new(file))
+}
+
 fn read_owned_bytes(reader: &mut impl Read, expected: u64, maximum: u64) -> Result<Vec<u8>> {
     if expected > maximum {
         return Err(Error::Limit(
@@ -116,7 +128,10 @@ fn read_owned_bytes(reader: &mut impl Read, expected: u64, maximum: u64) -> Resu
     Ok(source)
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 fn verify_owned_bytes(source: &[u8], expected_sha256: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     if format!("{:x}", Sha256::digest(source)) != expected_sha256 {
@@ -127,7 +142,10 @@ fn verify_owned_bytes(source: &[u8], expected_sha256: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "cache",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub(crate) fn copy_verified_file(
     file: &File,
     expected_bytes: u64,
@@ -141,7 +159,7 @@ pub(crate) fn copy_verified_file(
             "cache source type or length changed".into(),
         ));
     }
-    let source = read_owned_bytes(&mut PositionedFile::new(file), expected_bytes, maximum)?;
+    let source = read_owned_bytes(&mut positioned_reader(file)?, expected_bytes, maximum)?;
     verify_owned_bytes(&source, expected_sha256)?;
     Ok(source)
 }
@@ -268,7 +286,7 @@ impl Artifact {
         #[cfg(unix)]
         let mut reader = PositionedFile::new(&self.file);
         #[cfg(not(unix))]
-        let mut reader = &mut self.file;
+        let reader = &mut self.file;
         reader.seek(SeekFrom::Start(tensor.byte_offset))?;
         reader.read_exact(&mut bytes)?;
         dequantize(tensor.kind, &bytes, count)

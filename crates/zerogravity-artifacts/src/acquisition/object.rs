@@ -1,6 +1,7 @@
 //! One explicitly authorized HTTPS object. The supplied size and raw digest
 //! bind data, not remote membership, model closure or executable readiness.
 use super::{PullLimits, ResolvedFile, ResolvedPullPlan, http};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{
     CacheStore, DigestProvenance, FileRole, Manifest, ManifestSource, SnapshotLease,
@@ -9,7 +10,7 @@ use crate::cache::{
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest};
@@ -286,9 +287,7 @@ pub(super) fn open_cached_object(
     Manifest::from_json(&manifest.canonical_bytes()?, &limits.cache)?;
     let mut prefix = [0u8; 128];
     let count = expected.bytes.min(prefix.len() as u64) as usize;
-    lease
-        .file(expected.path)?
-        .read_exact_at(&mut prefix[..count], 0)?;
+    positioned_reader(lease.file(expected.path)?)?.read_exact(&mut prefix[..count])?;
     check_cancel(cancel)?;
     super::executor::reject_pointer(&prefix[..count])?;
     Ok(lease)
@@ -348,7 +347,7 @@ fn parse_object_locator(value: &str, cached: bool) -> Result<Url> {
     http::parse_url(value, diagnostic_http)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::cache::{CacheOptions, CommitOutcome, ManifestEntry};

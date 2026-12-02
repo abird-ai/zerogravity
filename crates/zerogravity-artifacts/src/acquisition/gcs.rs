@@ -8,6 +8,7 @@
 
 use super::http::{HttpAccept, HttpRequest, HttpResponse, HttpTransport, check_cancel};
 use super::{DigestProvenance, PullLimits, ResolvedFile, ResolvedPullPlan, ResponseBinding};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{CacheStore, FileRole, ManifestSource, SnapshotLease, TransferAdmission};
 use crate::{Error, Result};
@@ -16,7 +17,7 @@ use serde::de::{IgnoredAny, SeqAccess, Visitor};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use url::Url;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
@@ -444,19 +445,21 @@ impl GcsObjectPin {
                 "GCS cached object contract mismatch".into(),
             ));
         }
-        let file = lease.file(entry.path())?;
-        let mut prefix = [0u8; 128];
-        let mut read = 0;
-        while read < prefix.len() {
-            check_cancel(cancel)?;
-            let count = file.read_at(&mut prefix[read..], read as u64)?;
-            check_cancel(cancel)?;
-            if count == 0 {
-                break;
+        {
+            let mut file = positioned_reader(lease.file(entry.path())?)?;
+            let mut prefix = [0u8; 128];
+            let mut read = 0;
+            while read < prefix.len() {
+                check_cancel(cancel)?;
+                let count = file.read(&mut prefix[read..])?;
+                check_cancel(cancel)?;
+                if count == 0 {
+                    break;
+                }
+                read += count;
             }
-            read += count;
+            super::executor::reject_pointer(&prefix[..read])?;
         }
-        super::executor::reject_pointer(&prefix[..read])?;
         Ok(lease)
     }
 }

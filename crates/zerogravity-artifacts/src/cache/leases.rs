@@ -1,9 +1,15 @@
-use super::{FileRole, Manifest, ManifestEntry, TransferAdmission};
+#[cfg(unix)]
+use super::{FileRole, TransferAdmission};
+use super::{Manifest, ManifestEntry};
+#[cfg(unix)]
 use crate::SourceWeights;
-use crate::artifact::{Artifact, copy_verified_file};
+#[cfg(unix)]
+use crate::artifact::Artifact;
+use crate::artifact::copy_verified_file;
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::fs::File;
+#[cfg(unix)]
 use std::path::Path;
 
 /// Pins exact opened, read-only object descriptors and their verified manifest.
@@ -65,6 +71,7 @@ impl SnapshotLease {
     /// Retain this lease while hashing and reparsing the actual owned source
     /// copy from its original opened descriptor. The logical filename supplies
     /// the checked format hint; a digest-named blob path is never reopened.
+    #[cfg(unix)]
     pub fn source_weights(
         &self,
         logical_path: &str,
@@ -84,6 +91,7 @@ impl SnapshotLease {
     }
 
     /// Complete single-file source from the same manifest-bound descriptor.
+    #[cfg(unix)]
     pub fn single_safetensors(
         &self,
         logical_path: &str,

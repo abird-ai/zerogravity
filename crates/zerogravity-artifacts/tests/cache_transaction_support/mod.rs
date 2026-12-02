@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, FileExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +32,10 @@ impl Fixture {
             "zerogravity-cache-test-{}-{serial}",
             std::process::id()
         ));
+        #[cfg(unix)]
         fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        #[cfg(windows)]
+        fs::create_dir(&base).unwrap();
         Self {
             root: base.join("cache"),
             base,
@@ -136,11 +140,22 @@ pub fn durable(outcome: CommitOutcome) -> String {
 pub fn file_bytes(file: &File) -> Vec<u8> {
     let length = usize::try_from(file.metadata().unwrap().len()).unwrap();
     let mut bytes = vec![0; length];
-    let mut done = 0;
-    while done < bytes.len() {
-        let count = file.read_at(&mut bytes[done..], done as u64).unwrap();
-        assert!(count != 0, "file became truncated while checking the lease");
-        done += count;
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        zerogravity_core::windows_filesystem::reopen_reader(file)
+            .unwrap()
+            .read_exact(&mut bytes)
+            .unwrap();
+    }
+    #[cfg(unix)]
+    {
+        let mut done = 0;
+        while done < bytes.len() {
+            let count = file.read_at(&mut bytes[done..], done as u64).unwrap();
+            assert!(count != 0, "file became truncated while checking the lease");
+            done += count;
+        }
     }
     bytes
 }

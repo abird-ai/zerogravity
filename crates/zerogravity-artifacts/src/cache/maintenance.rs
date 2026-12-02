@@ -5,6 +5,7 @@
 
 use super::super::{ReclaimMode, ReclaimOutcome, ReclaimReport};
 use super::*;
+use rustix::fs::AtFlags;
 
 const GRAPH_BYTES: usize = 64 * 1024 * 1024;
 // A rename adds one retirement-directory entry before the old directory can

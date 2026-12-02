@@ -151,30 +151,20 @@ impl CacheMetadata {
         &self.path
     }
     pub(super) fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
-        let mut file = self.root.open_file(path, OFlags::RDONLY, Mode::empty())?;
-        let before = file.metadata()?;
-        if before.len() > limit as u64 {
+        let mut file = self.root.payload(path, PayloadAccess::Read)?;
+        let before = stamp(&file)?;
+        if before.bytes > limit as u64 {
             return Err(Error::Limit("cache selection metadata bytes".into()));
         }
-        let mut raw = Vec::with_capacity(before.len() as usize);
+        let mut raw = Vec::with_capacity(before.bytes as usize);
         (&mut file).take(limit as u64 + 1).read_to_end(&mut raw)?;
-        let after = file.metadata()?;
-        let stamp = |m: &std::fs::Metadata| {
-            (
-                m.dev(),
-                m.ino(),
-                m.len(),
-                m.mtime(),
-                m.mtime_nsec(),
-                m.ctime(),
-                m.ctime_nsec(),
-            )
-        };
-        if raw.len() as u64 != before.len() || stamp(&before) != stamp(&after) {
+        let after = stamp(&file)?;
+        if raw.len() as u64 != before.bytes || before != after {
             return Err(Error::State("cache selection metadata changed".into()));
         }
         Ok(raw)
     }
+    #[cfg(unix)]
     pub(super) fn directory_absent(&self, path: &str) -> Result<bool> {
         match self.root.open_dir(path, false) {
             Ok(_) => Ok(false),
@@ -234,6 +224,24 @@ impl CacheMetadata {
             ));
         }
         self.snapshot(&reference.snapshot).map(Some)
+    }
+
+    #[cfg(windows)]
+    fn human_reference_optional(&self, _: &str) -> Result<Option<SnapshotMetadata>> {
+        if self.root.has_human_state()? {
+            return Err(Error::Unsupported(
+                "Windows human-name state is not supported; use an exact reference or digest"
+                    .into(),
+            ));
+        }
+        Ok(None)
+    }
+
+    #[cfg(windows)]
+    fn human_reference(&self, _: &str) -> Result<SnapshotMetadata> {
+        Err(Error::Unsupported(
+            "Windows human-name selection is not supported".into(),
+        ))
     }
 
     /// A bare name may denote either existing durable claim. If both are
@@ -333,12 +341,11 @@ impl CacheMetadata {
             .iter()
             .find(|e| e.path() == path && e.role() == FileRole::Weights)
             .ok_or_else(|| Error::Malformed("cache weights role/path".into()))?;
-        let file = self.root.open_file(
+        let file = self.root.payload(
             &format!("snapshots/{}/files/{path}", snapshot.digest),
-            OFlags::RDONLY,
-            Mode::empty(),
+            PayloadAccess::Read,
         )?;
-        if file.metadata()?.len() != entry.bytes() {
+        if stamp(&file)?.bytes != entry.bytes() {
             return Err(Error::Malformed("cache weights length changed".into()));
         }
         Ok(crate::artifact::Artifact::from_file(file, Path::new(path))?.info)
@@ -355,8 +362,8 @@ impl CacheMetadata {
             Err(error) => return Err(error),
         };
         let policy = self.policy()?;
-        let stat = rustix::fs::fstatvfs(self.root.as_fd()).map_err(io)?;
-        let filesystem = checked_filesystem(stat.f_bsize, stat.f_frsize)?;
+        let (block, fragment) = self.root.allocation_profile()?;
+        let filesystem = checked_filesystem(block, fragment)?;
         if policy != Policy::expected(policy.disk_limit_bytes, filesystem) {
             return Err(Error::State(
                 "cache policy differs from persistent root policy".into(),

@@ -3,13 +3,14 @@
 //! Credentials/SAS remain in the original HTTP owner, not these source pins.
 use super::http::{AzureRequestKind, HttpRequest, HttpTarget, HttpTransport, check_cancel};
 use super::{DigestProvenance, PullLimits, ResolvedFile, ResolvedPullPlan, ResponseBinding};
+use crate::artifact::positioned_reader;
 use crate::cache::paths::{validate_digest, validate_relative_path};
 use crate::cache::{CacheStore, FileRole, ManifestSource, SnapshotLease, TransferAdmission};
 use crate::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::os::unix::fs::FileExt;
+use std::io::Read;
 use std::sync::atomic::AtomicBool;
 use url::Url;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, GlobalResourceLease};
@@ -899,19 +900,21 @@ impl AzureObjectPin {
         {
             return Err(Error::Malformed("Azure cached contract mismatch".into()));
         }
-        let file = lease.file(entry.path())?;
-        let mut prefix = [0u8; 128];
-        let mut done = 0;
-        while done < prefix.len() {
-            check_cancel(cancel)?;
-            let read = file.read_at(&mut prefix[done..], done as u64)?;
-            check_cancel(cancel)?;
-            if read == 0 {
-                break;
+        {
+            let mut file = positioned_reader(lease.file(entry.path())?)?;
+            let mut prefix = [0u8; 128];
+            let mut done = 0;
+            while done < prefix.len() {
+                check_cancel(cancel)?;
+                let read = file.read(&mut prefix[done..])?;
+                check_cancel(cancel)?;
+                if read == 0 {
+                    break;
+                }
+                done += read;
             }
-            done += read;
+            super::executor::reject_pointer(&prefix[..done])?;
         }
-        super::executor::reject_pointer(&prefix[..done])?;
         Ok(lease)
     }
 }

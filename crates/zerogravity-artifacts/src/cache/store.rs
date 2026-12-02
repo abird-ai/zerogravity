@@ -1,20 +1,21 @@
 use super::paths::{
-    CacheLock, CacheNode, RootDir, resolve_root, validate_digest, validate_relative_path,
+    CacheLock, CacheNode, PayloadAccess, RootDir, resolve_root, stamp, validate_digest,
+    validate_relative_path,
 };
 use super::{
-    ByNameEntry, ByNameKind, ByNameUpdate, ByteLength, CacheOptions, CommitOutcome,
-    DigestProvenance, DiskUsage, FileRole, FilesystemProfile, Manifest, ManifestEntry,
-    ManifestSource, PublishedSnapshot, SnapshotDescriptorLease, SnapshotLease, TransferAdmission,
+    ByteLength, CacheOptions, CommitOutcome, DigestProvenance, DiskUsage, FileRole,
+    FilesystemProfile, Manifest, ManifestEntry, ManifestSource, PublishedSnapshot,
+    SnapshotDescriptorLease, SnapshotLease, TransferAdmission,
 };
 #[cfg(feature = "diagnostic-cache")]
 use super::{CacheHook, CacheMoment, CacheOperation, CachePoint};
 use crate::{Error, Result};
-use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,7 +24,10 @@ use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, Glo
 
 #[path = "store/metadata.rs"]
 mod metadata;
+#[cfg(unix)]
+use super::{ByNameEntry, ByNameKind, ByNameUpdate};
 pub use metadata::{CacheMetadata, SnapshotMetadata};
+#[cfg(unix)]
 #[path = "by_name.rs"]
 mod by_name;
 
@@ -43,6 +47,7 @@ const ROOT_DIRECTORIES: &[&str] = &[
 #[path = "partials.rs"]
 mod partials;
 pub use partials::{DiscoveredObject, PartialObject, PartialSummary};
+#[cfg(unix)]
 #[path = "maintenance.rs"]
 mod maintenance;
 
@@ -295,6 +300,7 @@ fn account_usage(
     })
 }
 
+#[cfg(unix)]
 fn io(error: rustix::io::Errno) -> Error {
     Error::Io(error.into())
 }
@@ -350,8 +356,8 @@ fn verify_opened_file(
     mut after_chunk: impl FnMut(&File, u64) -> Result<()>,
 ) -> Result<File> {
     check_cancel(cancel)?;
-    let before = file.metadata()?;
-    if before.len() != bytes {
+    let before = stamp(&file)?;
+    if before.bytes != bytes {
         return Err(Error::Malformed("cache object length mismatch".into()));
     }
     let mut hasher = Sha256::new();
@@ -377,14 +383,12 @@ fn verify_opened_file(
         return Err(Error::Malformed("cache object grew while verifying".into()));
     }
     check_cancel(cancel)?;
-    let after = file.metadata()?;
+    let after = stamp(&file)?;
     let actual = format!("{:x}", hasher.finalize());
     check_cancel(cancel)?;
-    if before.dev() != after.dev()
-        || before.ino() != after.ino()
-        || before.len() != after.len()
-        || before.mtime() != after.mtime()
-        || before.mtime_nsec() != after.mtime_nsec()
+    if before.identity != after.identity
+        || before.bytes != after.bytes
+        || before.modified != after.modified
         || actual != expected
     {
         return Err(Error::Malformed(
@@ -460,10 +464,13 @@ impl CacheStore {
 
     fn open_inner(options: CacheOptions, create: bool) -> Result<Self> {
         Self::validate_options(&options)?;
+        let home = std::env::var_os("HOME");
+        #[cfg(windows)]
+        let home = home.or_else(|| std::env::var_os("USERPROFILE"));
         let path = resolve_root(
             options.root.as_deref(),
             std::env::var_os("XDG_CACHE_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+            home.as_deref(),
         )?;
         let root = RootDir::open(&path, create)?;
         Self::initialize_root(options, root, create)
@@ -485,14 +492,15 @@ impl CacheStore {
 
     /// The explicit local importer proves disjointness using this same opened
     /// capability before allowing initialization. Never reopen its pathname.
+    #[cfg(unix)]
     pub(super) fn initialize_import_root(options: CacheOptions, root: RootDir) -> Result<Self> {
         Self::initialize_root(options, root, true)
     }
 
     fn initialize_root(options: CacheOptions, root: RootDir, create: bool) -> Result<Self> {
         Self::validate_options(&options)?;
-        let stat = rustix::fs::fstatvfs(root.as_fd()).map_err(io)?;
-        let filesystem = checked_filesystem(stat.f_bsize, stat.f_frsize)?;
+        let (block, fragment) = root.allocation_profile()?;
+        let filesystem = checked_filesystem(block, fragment)?;
         for name in ROOT_DIRECTORIES {
             root.open_dir(name, create)?;
         }
@@ -629,6 +637,7 @@ impl CacheStore {
             .map(Some)
     }
 
+    #[cfg(unix)]
     fn require_protected_root(&self) -> Result<()> {
         if !self.inner.protected {
             return Err(Error::Unsupported(
@@ -638,6 +647,7 @@ impl CacheStore {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn try_maintenance_activity(&self, cancel: &AtomicBool) -> Result<Option<CacheLock>> {
         match self.inner.root.lock("activity", Duration::ZERO, cancel) {
             Ok(guard) => Ok(Some(guard)),
@@ -647,10 +657,7 @@ impl CacheStore {
     }
 
     fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>> {
-        let file = self
-            .inner
-            .root
-            .open_file(path, OFlags::RDONLY, Mode::empty())?;
+        let file = self.inner.root.payload(path, PayloadAccess::Read)?;
         let mut bytes = Vec::new();
         file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         if bytes.len() > limit {
@@ -660,61 +667,26 @@ impl CacheStore {
     }
 
     fn write_new(&self, path: &str, bytes: &[u8]) -> Result<()> {
-        let mut file = self.inner.root.open_file(
-            path,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mut file = self.inner.root.payload(path, PayloadAccess::CreateWrite)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         Ok(())
     }
 
     fn sync_dir(&self, path: &str) -> Result<()> {
-        if path.is_empty() {
-            rustix::fs::fsync(self.inner.root.as_fd()).map_err(io)?;
-            return Ok(());
-        }
-        self.inner.root.open_dir(path, false)?.sync_all()?;
-        Ok(())
+        self.inner.root.sync_dir(path)
     }
 
     fn unlink(&self, path: &str, directory: bool) -> Result<()> {
-        let (parent, leaf) = self.inner.root.parent_dir(path, false)?;
-        crate::cache::fs::unlinkat(
-            &parent,
-            leaf.as_str(),
-            if directory {
-                AtFlags::REMOVEDIR
-            } else {
-                AtFlags::empty()
-            },
-        )
-        .map_err(io)
+        self.inner.root.unlink(path, directory)
     }
 
     fn link(&self, from: &str, to: &str) -> Result<()> {
-        let (source, a) = self.inner.root.parent_dir(from, false)?;
-        let (target, b) = self.inner.root.parent_dir(to, true)?;
-        crate::cache::fs::linkat(&source, a.as_str(), &target, b.as_str(), AtFlags::empty())
-            .map_err(io)
+        self.inner.root.publish(from, to, false, false)
     }
 
     fn rename(&self, from: &str, to: &str, replace: bool) -> Result<()> {
-        let (source, a) = self.inner.root.parent_dir(from, false)?;
-        let (target, b) = self.inner.root.parent_dir(to, true)?;
-        crate::cache::fs::renameat_with(
-            &source,
-            a.as_str(),
-            &target,
-            b.as_str(),
-            if replace {
-                RenameFlags::empty()
-            } else {
-                RenameFlags::NOREPLACE
-            },
-        )
-        .map_err(io)
+        self.inner.root.publish(from, to, true, replace)
     }
 
     fn verify_file_cancellable(
@@ -725,10 +697,7 @@ impl CacheStore {
         cancel: &AtomicBool,
     ) -> Result<File> {
         check_cancel(cancel)?;
-        let file = self
-            .inner
-            .root
-            .open_file(path, OFlags::RDONLY, Mode::empty())?;
+        let file = self.inner.root.payload(path, PayloadAccess::Read)?;
         verify_opened_file(file, expected, bytes, cancel, |_, _| Ok(()))
     }
 
@@ -740,11 +709,8 @@ impl CacheStore {
         cancel: &AtomicBool,
     ) -> Result<(File, u64)> {
         check_cancel(cancel)?;
-        let file = self
-            .inner
-            .root
-            .open_file(path, OFlags::RDONLY, Mode::empty())?;
-        let bytes = file.metadata()?.len();
+        let file = self.inner.root.payload(path, PayloadAccess::Read)?;
+        let bytes = stamp(&file)?.bytes;
         if bytes > length.maximum() || length.exact().is_some_and(|exact| bytes != exact) {
             return Err(Error::Malformed(
                 "cache object length bound mismatch".into(),
@@ -1035,10 +1001,9 @@ impl CacheStore {
                 |plan| plan.known_objects,
             ),
         };
-        let mut reservation_file = self.inner.root.open_file(
+        let mut reservation_file = self.inner.root.payload(
             &format!("staging/{attempt}/reservation.json"),
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
+            PayloadAccess::CreateWrite,
         )?;
         reservation_file.write_all(
             &serde_json::to_vec(&record).map_err(|e| Error::Malformed(e.to_string()))?,
@@ -1120,12 +1085,11 @@ impl CacheStore {
         let mut files = BTreeMap::new();
         for entry in manifest.entries() {
             check_cancel(cancel)?;
-            let file = self.inner.root.open_file(
+            let file = self.inner.root.payload(
                 &format!("snapshots/{digest}/files/{}", entry.path()),
-                OFlags::RDONLY,
-                Mode::empty(),
+                PayloadAccess::Read,
             )?;
-            if file.metadata()?.len() != entry.bytes() {
+            if stamp(&file)?.bytes != entry.bytes() {
                 return Err(Error::Malformed("snapshot object length mismatch".into()));
             }
             files.insert(entry.path().to_string(), file);
@@ -1194,10 +1158,9 @@ impl CacheStore {
         let mut files = BTreeMap::new();
         for entry in manifest.entries() {
             check_cancel(cancel)?;
-            let file = self.inner.root.open_file(
+            let file = self.inner.root.payload(
                 &format!("snapshots/{digest}/files/{}", entry.path()),
-                OFlags::RDONLY,
-                Mode::empty(),
+                PayloadAccess::Read,
             )?;
             let before = progress.bytes_read;
             let file =
@@ -1324,11 +1287,11 @@ impl CacheTransaction {
             }
         }
         let temporary = self.stage(&format!("object-{ordinal}"));
-        let mut target = self.store.inner.root.open_file(
-            &temporary,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mut target = self
+            .store
+            .inner
+            .root
+            .payload(&temporary, PayloadAccess::CreateWrite)?;
         let mut remaining = length.maximum();
         let mut ended = false;
         let mut hasher = Sha256::new();
@@ -1401,7 +1364,7 @@ impl CacheTransaction {
             .iter()
             .position(|entry| entry.path() == logical_path)
             .ok_or_else(|| Error::Malformed("object not in resolved cache manifest".into()))?;
-        if bytes > self.manifest.entries()[ordinal].bytes() || target.metadata()?.len() != bytes {
+        if bytes > self.manifest.entries()[ordinal].bytes() || stamp(target)?.bytes != bytes {
             return Err(Error::Malformed(
                 "staged actual length exceeds bound or file length".into(),
             ));
@@ -1506,11 +1469,11 @@ impl CacheTransaction {
         }
         let manifest_bytes = self.manifest.canonical_bytes()?;
         let stage_manifest = self.stage("manifest.json");
-        let mut file = self.store.inner.root.open_file(
-            &stage_manifest,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mut file = self
+            .store
+            .inner
+            .root
+            .payload(&stage_manifest, PayloadAccess::CreateWrite)?;
         file.write_all(&manifest_bytes)?;
         #[cfg(feature = "diagnostic-cache")]
         self.store
@@ -1549,14 +1512,12 @@ impl CacheTransaction {
                 CacheMoment::After,
                 Some(ordinal),
             )?;
-            let linked =
-                self.store
-                    .inner
-                    .root
-                    .open_file(&destination, OFlags::RDONLY, Mode::empty())?;
-            if (source.metadata()?.dev(), source.metadata()?.ino())
-                != (linked.metadata()?.dev(), linked.metadata()?.ino())
-            {
+            let linked = self
+                .store
+                .inner
+                .root
+                .payload(&destination, PayloadAccess::Read)?;
+            if stamp(&source)?.identity != stamp(&linked)?.identity {
                 return Err(Error::State(
                     "blob binding changed while preparing snapshot".into(),
                 ));
@@ -1611,6 +1572,7 @@ impl CacheTransaction {
         // finish the automatic name if this process exits after snapshot
         // durability but before the human projection update. Failure to prepare
         // this convenience marker must never block canonical publication.
+        #[cfg(unix)]
         let _ = self.store.prepare_by_name_pending_locked(&self.digest);
 
         let manifest_target = format!("manifests/{}.json", self.digest);
@@ -1684,11 +1646,11 @@ impl CacheTransaction {
         };
         if let Some(path) = reference_path {
             let temporary = self.stage("reference.json");
-            let mut file = self.store.inner.root.open_file(
-                &temporary,
-                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-                Mode::RUSR | Mode::WUSR,
-            )?;
+            let mut file = self
+                .store
+                .inner
+                .root
+                .payload(&temporary, PayloadAccess::CreateWrite)?;
             file.write_all(reference_bytes.as_deref().expect("paired reference bytes"))?;
             #[cfg(feature = "diagnostic-cache")]
             self.store
@@ -1780,12 +1742,18 @@ impl CacheTransaction {
                 });
             }
         }
+        #[cfg(unix)]
         match self
             .store
             .publish_by_name_locked(&self.manifest, &self.digest)
         {
             Ok(name) => published.by_name.push(name),
             Err(error) => published.by_name_warning = Some(error.to_string()),
+        }
+        #[cfg(windows)]
+        {
+            published.by_name_warning =
+                Some("Windows human-name publication is not supported".into());
         }
         // Reservation is released by exact-owned staging cleanup. Installed
         // unreferenced snapshots/blobs remain in the next inventory charge.
@@ -1894,10 +1862,9 @@ impl DiscoveredTransaction {
             .verified
             .get(logical_path)
             .ok_or_else(|| Error::State("object not verified".into()))?;
-        let mut file = self.inner.store.inner.root.open_file(
+        let mut file = self.inner.store.inner.root.payload(
             &format!("blobs/sha256/{}", entry.digest()),
-            OFlags::RDONLY,
-            Mode::empty(),
+            PayloadAccess::Read,
         )?;
         let count = output
             .len()
@@ -1987,7 +1954,7 @@ impl Drop for CacheTransaction {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

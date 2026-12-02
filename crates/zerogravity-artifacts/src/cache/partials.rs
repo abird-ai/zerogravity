@@ -4,7 +4,7 @@
 //! and are not reclaimed by this protocol.
 
 use super::*;
-use std::os::unix::fs::FileExt;
+use crate::artifact::positioned_reader;
 
 const PARTIAL_SCHEMA: &str = "zerogravity.cache.partial.v1";
 pub(super) const PARTIAL_LIMIT: usize = 4096;
@@ -250,11 +250,12 @@ impl DiscoveredTransaction {
             None
         };
         let temporary = self.inner.stage(&format!("object-{ordinal}"));
-        let mut target = self.inner.store.inner.root.open_file(
-            &temporary,
-            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mut target = self
+            .inner
+            .store
+            .inner
+            .root
+            .payload(&temporary, PayloadAccess::CreateReadWrite)?;
         let mut hasher = Sha256::new();
         let mut resumed = 0;
         let mut validator = None;
@@ -262,11 +263,11 @@ impl DiscoveredTransaction {
             let record = &saved.record;
             let file = &mut saved.file;
             let owner = &saved.owner;
-            let before = file.metadata()?;
-            if before.dev() != record.device
-                || before.ino() != record.inode
-                || before.len() < record.bytes
-                || before.len() > total
+            let before = stamp(file)?;
+            if before.identity.0 != record.device
+                || before.identity.1 != record.inode
+                || before.bytes < record.bytes
+                || before.bytes > total
             {
                 return Err(Error::Malformed("partial inode or length changed".into()));
             }
@@ -289,12 +290,10 @@ impl DiscoveredTransaction {
                 target.write_all(&self.inner.buffer[..read])?;
                 remaining -= read as u64;
             }
-            let after = file.metadata()?;
-            if before.dev() != after.dev()
-                || before.ino() != after.ino()
-                || before.len() != after.len()
-                || before.mtime() != after.mtime()
-                || before.mtime_nsec() != after.mtime_nsec()
+            let after = stamp(file)?;
+            if before.identity != after.identity
+                || before.bytes != after.bytes
+                || before.modified != after.modified
                 || format!("{:x}", hasher.clone().finalize()) != record.sha256
             {
                 return Err(Error::Malformed("saved partial prefix changed".into()));
@@ -377,10 +376,9 @@ fn recover_candidate(
         {
             continue;
         }
-        let file = store.inner.root.open_file(
+        let file = store.inner.root.payload(
             &format!("staging/{}/object-{}", parts[1], record.ordinal),
-            OFlags::RDONLY,
-            Mode::empty(),
+            PayloadAccess::Read,
         )?;
         selected = Some(RecoveredPartial {
             record,
@@ -417,10 +415,11 @@ impl PartialObject<'_> {
                 "paused prefix lacks a complete checkpoint".into(),
             ));
         }
-        let before = self.target.metadata()?;
-        if before.len() != self.bytes {
+        let before = stamp(&self.target)?;
+        if before.bytes != self.bytes {
             return Err(Error::Malformed("paused prefix extent changed".into()));
         }
+        let mut reader = positioned_reader(&self.target)?;
         let mut offset = 0;
         let mut digest = Sha256::new();
         while offset < self.bytes {
@@ -429,7 +428,7 @@ impl PartialObject<'_> {
             let count = buffer
                 .len()
                 .min((self.bytes - offset).min(usize::MAX as u64) as usize);
-            let read = self.target.read_at(&mut buffer[..count], offset)?;
+            let read = reader.read(&mut buffer[..count])?;
             if read == 0 {
                 return Err(Error::Malformed("paused prefix truncated".into()));
             }
@@ -437,14 +436,11 @@ impl PartialObject<'_> {
             offset += read as u64;
         }
         self.ensure_owner()?;
-        let after = self.target.metadata()?;
-        if before.dev() != after.dev()
-            || before.ino() != after.ino()
-            || before.len() != after.len()
-            || before.mtime() != after.mtime()
-            || before.mtime_nsec() != after.mtime_nsec()
-            || before.ctime() != after.ctime()
-            || before.ctime_nsec() != after.ctime_nsec()
+        let after = stamp(&self.target)?;
+        if before.identity != after.identity
+            || before.bytes != after.bytes
+            || before.modified != after.modified
+            || before.changed != after.changed
             || digest.finalize() != self.hasher.clone().finalize()
         {
             return Err(Error::Malformed("paused prefix changed".into()));
@@ -492,7 +488,7 @@ impl PartialObject<'_> {
             return Err(Error::Limit("partial inspection prefix bound".into()));
         }
         let count = output.len().min(self.bytes.min(usize::MAX as u64) as usize);
-        self.target.read_exact_at(&mut output[..count], 0)?;
+        positioned_reader(&self.target)?.read_exact(&mut output[..count])?;
         Ok(count)
     }
 
@@ -579,7 +575,7 @@ impl PartialObject<'_> {
             CacheMoment::After,
             Some(self.ordinal),
         )?;
-        let metadata = self.target.metadata()?;
+        let metadata = stamp(&self.target)?;
         let record = PartialRecord {
             schema: PARTIAL_SCHEMA.into(),
             key: self.key.clone(),
@@ -588,8 +584,8 @@ impl PartialObject<'_> {
             bytes: self.bytes,
             sha256: format!("{:x}", self.hasher.clone().finalize()),
             validator: validator.clone(),
-            device: metadata.dev(),
-            inode: metadata.ino(),
+            device: metadata.identity.0,
+            inode: metadata.identity.1,
         };
         let encoded = serde_json::to_vec(&record)
             .map_err(|_| Error::Malformed("partial checkpoint encoding failed".into()))?;
@@ -610,11 +606,10 @@ impl PartialObject<'_> {
             .inner
             .retained_partials
             .insert(self.ordinal);
-        let mut file = store.inner.root.open_file(
-            &temporary,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
-            Mode::RUSR | Mode::WUSR,
-        )?;
+        let mut file = store
+            .inner
+            .root
+            .payload(&temporary, PayloadAccess::CreateWrite)?;
         file.write_all(&encoded)?;
         #[cfg(feature = "diagnostic-cache")]
         store.point(

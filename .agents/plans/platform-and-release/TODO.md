@@ -86,6 +86,30 @@ independent of model and backend selection. Deliver in coherent batches:
   Native Mac execution (including ACLs, runtime-directory discovery,
   cancellation and APFS semantics) is still unqualified; Windows cache,
   transport/MCP hosting and full product releases remain the next scope.
+  3 Dec continuation: both optimized Mac product distributions from
+  f73afd0c realized; SHA256 and Mach-O architecture/header checks passed.
+  Windows canonical artifact cache and acquisition now share the original
+  transaction, quota, snapshot, ref, partial and provider owners through
+  static platform operations. Core Windows filesystem primitives use
+  relative NT handles, exact-name/identity checks, private owner SID/DACL,
+  local NTFS admission, byte-range locks, independent reader handles and
+  native namespace mutations. Existing POSIX behavior retained. No new
+  dependency versions. Final x86-64 GNU and ARM64 gnullvm cache/acquisition
+  diagnostic library and cache_windows test cross-checks passed; x86-64
+  canonical fixture linked before final FFI safety refinements. Linux
+  source/cache/acquisition validation phases passed. Wine rejected the
+  emulated filesystem at local-disk admission; neither Windows behavioral
+  fixture passed there. Do not relax local NTFS or security requirements.
+  Native Windows qualification remains required: run the reused canonical
+  publication/ref/retained-lease test and exact-name/private-root fixture
+  via cargo test --locked -p zerogravity-artifacts --no-default-features
+  --features cache --test cache_windows on actual local NTFS.
+  Windows by-name exchange, local HF reparse import, reclamation and
+  source/model bridge remain gated; facade/CLI release enablement and
+  native pipe attachment/MCP hosting are pending. No native runtime or
+  full desktop parity claim. Resume native qualification and integration
+  before enabling the common product profile. Full assembled gate remains
+  open; no model, benchmark or GPU launch in this continuation.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;

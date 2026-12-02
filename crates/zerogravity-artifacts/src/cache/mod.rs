@@ -8,6 +8,7 @@
 //! Read-only descriptors do not protect against a malicious same-UID writer;
 //! the later model-loader bridge must verify the bytes of its owned copy.
 
+#[cfg(unix)]
 pub mod import_hf;
 // Exact logical entry spelling on normalization-insensitive filesystems.
 #[cfg(target_os = "linux")]
