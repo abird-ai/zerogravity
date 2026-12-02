@@ -120,6 +120,56 @@ files; local untracked changes are not automatically part of a Git flake source.
 Local Cargo success does not establish a Nix, cross-target or installed-service
 pass.
 
+### Native runtime validation
+
+On x86-64 Linux, validate the installed GPU package and its exact SDK closure:
+
+```sh
+nix build .#checks.x86_64-linux.native-runtime
+nix build .#checks.x86_64-linux.source-integrity
+```
+
+The native-runtime check runs both the installed launcher and its underlying
+ELF after removing SDK and dynamic-loader environment overrides. It checks
+actual CUDA NVRTC, HIP/HIPRTC, rocBLAS and Vulkan loading against the packaged
+manifest. It does not require a physical GPU or claim device execution
+qualification. A missing host NVIDIA driver is allowed in this hardware-free
+check.
+
+For a physical ROCm smoke test, use the full native package's underlying ELF
+on a qualified AMD execution host with an already approved, cached original
+Qwen3.5-0.8B snapshot. Run the existing isolation harness; on a connector
+whose outer sandbox shares networking, add the private child namespace as
+described in AGENTS.md.
+
+```sh
+nix build .#zerogravity
+bin="$(realpath result)/bin/.zerogravity-wrapped"
+python3 scripts/native-gpu.py --require-private-network -- \
+  env -u ZEROGRAVITY_RUNTIME_MANIFEST -u CUDA_PATH -u CUDA_HOME \
+      -u ROCM_HOME -u ROCM_PATH -u HIP_PATH -u HIP_DEVICE_LIB_PATH \
+      -u ZEROGRAVITY_CUDA_CCCL_INCLUDE -u LD_LIBRARY_PATH \
+      "$bin" --offline --interactive never --progress never \
+      run-rocm qwen3.5-0.8b --prompt hello --max-tokens 2 --context 512
+```
+
+Repeat with `--numerical native` and `--max-tokens 4` for the qualified
+native numerical route. Check process success and GPU resource retirement.
+Do not implicitly acquire missing model files.
+
+Recovery checkpoint (2026-12-02): the package built from `d77d45d5`
+(CUDA 12.9 / ROCm 7.2.3) passed the wrapper and direct-ELF runtime checks
+on L5; `e2ee3a3f` adds the passing native-runtime and source-integrity
+flake gates. The exact package ELF was transferred to X2 and verified by
+SHA-256. With no SDK environment overrides, both ordinary source-numerical
+(2 generated tokens) and native-numerical (4 generated tokens) Qwen3.5-0.8B
+runs succeeded on PCI `0000:c6:00.0`, context 512, 9 prompt tokens.
+Observed VRAM returned to within 172 KiB of the pre-run baseline. This is
+bounded physical ROCm evidence, not a comprehensive numerical,
+CUDA execution, release-runner or full workspace-gate qualification.
+The newer host SDK closure is a separate installation and may require
+a newer glibc than the running process provides.
+
 ## Linux GNU releases and optional CPU cross-releases
 
 The primary Linux assets retain the installer-compatible names, but use the
