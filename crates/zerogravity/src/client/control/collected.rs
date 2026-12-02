@@ -14,7 +14,10 @@ enum CollectedBackend {
         grants: Grants,
         handle: RunHandle,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Attached(Box<crate::native::CollectedRun>),
 }
 
@@ -31,7 +34,10 @@ impl ControlClient {
                     handle,
                 }
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Backend::Attached { connection, .. } => {
                 CollectedBackend::Attached(Box::new(connection.start_run(request).await?))
             }
@@ -45,7 +51,10 @@ impl ControlRunHandle {
     pub fn reference(&self) -> &RunRef {
         match &self.0 {
             CollectedBackend::Direct { reference, .. } => reference,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             CollectedBackend::Attached(handle) => handle.reference(),
         }
     }
@@ -55,7 +64,10 @@ impl ControlRunHandle {
     pub async fn cancel(&mut self) -> Result<bool> {
         match &mut self.0 {
             CollectedBackend::Direct { handle, .. } => Ok(handle.cancel_control().request()),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             CollectedBackend::Attached(handle) => handle.cancel().await.map_err(Into::into),
         }
     }
@@ -68,7 +80,10 @@ impl ControlRunHandle {
                 .await
                 .map(|result| RunOutput::from(&result))
                 .map_err(|error| ControlError::Native(grants.error(error.into(), None))),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             CollectedBackend::Attached(handle) => handle.result().await.map_err(Into::into),
         }
     }

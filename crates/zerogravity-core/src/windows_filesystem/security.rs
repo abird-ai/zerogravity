@@ -6,13 +6,13 @@ use std::{
     fs::File,
     io,
     mem::{offset_of, size_of},
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle},
     ptr::null_mut,
 };
 use windows_sys::Win32::{
     Foundation::*,
     Security::{
-        Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
+        Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SE_KERNEL_OBJECT, SE_OBJECT_TYPE},
         *,
     },
     Storage::FileSystem::FILE_ALL_ACCESS,
@@ -22,7 +22,7 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrivateOwner {
     sid: [u32; 17],
 }
@@ -81,6 +81,12 @@ impl PrivateOwner {
     fn sid(&self) -> PSID {
         self.sid.as_ptr().cast_mut().cast()
     }
+    /// Binary SID for naming an object in this user's scope. A name alone
+    /// never authenticates the object; verify the handle after opening it.
+    pub fn sid_bytes(&self) -> &[u8] {
+        // SAFETY: CopySid initialized a valid SID in this aligned, owned buffer.
+        unsafe { std::slice::from_raw_parts(self.sid().cast(), GetLengthSid(self.sid()) as usize) }
+    }
     pub fn with_descriptor<T>(
         &self,
         call: impl FnOnce(*const SECURITY_DESCRIPTOR) -> io::Result<T>,
@@ -129,6 +135,19 @@ impl PrivateOwner {
     /// Refuse null/unprotected DACLs, other owners and any grant to another
     /// principal. This checks the actual object, never its path or mode bits.
     pub fn require_private(&self, file: &File) -> io::Result<()> {
+        self.require_private_object(file.as_handle(), SE_FILE_OBJECT)
+    }
+
+    /// Check the owner and DACL on the held end of a named pipe.
+    pub fn require_private_pipe(&self, pipe: BorrowedHandle<'_>) -> io::Result<()> {
+        self.require_private_object(pipe, SE_KERNEL_OBJECT)
+    }
+
+    fn require_private_object(
+        &self,
+        handle: BorrowedHandle<'_>,
+        object_type: SE_OBJECT_TYPE,
+    ) -> io::Result<()> {
         let mut owner = null_mut();
         let mut acl = null_mut();
         let mut descriptor = LocalSecurity(null_mut());
@@ -142,8 +161,8 @@ impl PrivateOwner {
         // descriptor allocation. All inspection completes before LocalFree.
         unsafe {
             let result = GetSecurityInfo(
-                file.as_raw_handle(),
-                SE_FILE_OBJECT,
+                handle.as_raw_handle(),
+                object_type,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 &mut owner,
                 null_mut(),

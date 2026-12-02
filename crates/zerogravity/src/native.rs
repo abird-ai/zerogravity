@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, io, time::Duration};
 
 mod connection;
+#[cfg_attr(windows, path = "native/endpoint/windows.rs")]
 mod endpoint;
 mod events;
 mod run_capability;

@@ -1204,7 +1204,10 @@ mod tests {
         service.shutdown_blocking().unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn repository_request_and_exact_metadata_decode_without_execution_features() {
         let command = Command::Management {
@@ -2329,7 +2332,10 @@ mod tests {
         service.shutdown_blocking().unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn listener_wire_preserves_exact_identities_without_execution_features() {
         for command in listener_commands() {

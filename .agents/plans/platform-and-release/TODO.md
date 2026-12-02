@@ -112,8 +112,9 @@ independent of model and backend selection. Deliver in coherent batches:
   open; no model, benchmark or GPU launch in this continuation.
   Windows canonical cache publication is now wired through the SDK, CLI
   and verified source bridge (see Windows cache integration below).
-  Next: native NTFS and Mac runner execution, authenticated Windows
-  local attachment and desktop MCP/UI hosting. Keep the common Windows
+  Windows source builds now have authenticated local SDK attachment and a
+  foreground daemon (below). Next: joined Windows MCP stdio and attached
+  TUI/Web, native Windows and Mac runner execution. Keep the common Windows
   release profile gated on these routes. Windows local HF import,
   by-name exchange and reclamation are still unsupported.
 - [ ] Separate optional CUDA attention provider compilation, runtime
@@ -216,7 +217,26 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows ARM64 standalone linkage
+### Windows native SDK and daemon
+
+- [x] Share the HTTP/SSE and typed control owners over local-only, SID-scoped
+  Windows pipes. Validate the protected owner-only DACL on actual handles.
+  First-instance creation and a single-instance reservation preserve exclusive
+  ownership through Service cleanup. No PID lookup, TCP or embedding fallback.
+- Windows x64 and ARM64 strict SDK/CLI cross-checks passed (native-only and
+  CPU/Qwen/product). Linux control/native/process regressions passed. Wine x64
+  passed the SDK private-pipe refusal and full reservation/attach/retire case;
+  the actual daemon served fixed grants and settings, but did not join on
+  targeted Ctrl-Break. An independent Win32 process-group probe also received
+  no handler callback under Wine. Do not infer native console qualification.
+- Release CI runs the Windows SDK and process lifetime fixtures on both
+  architectures and Darwin peer tests on both Macs. Native results unobserved.
+  Keep Windows product release gated; MCP stdio and attached UI remain open.
+- The full isolated gate passed source, default CLI compilation/Clippy and
+  both GPU discovery tests. Stopped in the GPU phase while building the
+  Qwen CUDA serving tests at the turn limit; no full-gate pass.
+
+### 04e4697f — Windows ARM64 standalone linkage
 
 - [x] Link the MinGW unwinder into the optimized ARM64 executable. Verified
   the distribution checksum, ARM64 PE header and imports: only Windows

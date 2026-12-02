@@ -16,7 +16,10 @@ impl CancellationSignals {
             feature = "acquisition",
             any(target_os = "linux", target_os = "macos", windows)
         ),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        all(
+            any(target_os = "linux", target_os = "macos", windows),
+            feature = "native"
+        )
     ))]
     pub(super) fn register(cancel: Arc<AtomicBool>) -> io::Result<Self> {
         Self::register_inner(cancel, false)

@@ -246,7 +246,10 @@ mod tests {
             panic!("download metadata")
         };
         assert_eq!(decoded, view);
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "native",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             let encoded = crate::wire::encode(&original).unwrap();
             assert_eq!(encoded["value"]["reference"]["id"], "9007199254740993");

@@ -19,7 +19,10 @@ enum RunBackend {
         adapter: std::sync::Arc<AdapterClient>,
         stream: RunStream,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     Attached(crate::native::RunStream),
 }
 impl ControlClient {
@@ -38,7 +41,10 @@ impl ControlClient {
                     },
                 )
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             Backend::Attached { connection, .. } => {
                 let stream = connection.run(request).await?;
                 (stream.reference().clone(), RunBackend::Attached(stream))
@@ -80,7 +86,10 @@ impl ControlRunStream {
                         }
                     })
                 }),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(
+                feature = "native",
+                any(target_os = "linux", target_os = "macos", windows)
+            ))]
             RunBackend::Attached(stream) => stream.next().await.map_err(Into::into),
         };
         match event {

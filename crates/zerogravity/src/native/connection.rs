@@ -19,7 +19,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Low-level owned native control connection, pinned to the observed live Service.
 /// Clones share no transport queue or result store; each request authenticates its
-/// actual Unix peer and carries this original namespace. No failure embeds a Service.
+/// actual local peer and carries this original namespace. No failure embeds a Service.
 #[derive(Clone, Debug)]
 pub struct Connection {
     endpoint: Endpoint,

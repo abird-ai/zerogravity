@@ -46,6 +46,12 @@ pub(super) fn launch(
     selection: Option<(&str, &str)>,
     offline: bool,
 ) -> Result<()> {
+    #[cfg(all(windows, feature = "native"))]
+    if args != ["--embedded"] && (!args.is_empty() || output::launch_interaction()?) {
+        return Err(zerogravity::Error::Unsupported(
+            crate::process_host::WINDOWS_UI_POLICY.into(),
+        ));
+    }
     if !output::launch_interaction()? {
         output::usage();
         return Ok(());

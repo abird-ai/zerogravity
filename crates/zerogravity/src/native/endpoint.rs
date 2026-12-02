@@ -15,6 +15,16 @@ use tokio::net::{UnixListener, UnixStream};
 #[cfg(target_os = "macos")]
 mod macos;
 
+pub(super) type ClientStream = UnixStream;
+pub(super) type ServerStream = UnixStream;
+
+pub(super) struct Listener(UnixListener);
+impl Listener {
+    pub(super) async fn accept(&mut self) -> std::io::Result<ServerStream> {
+        self.0.accept().await.map(|(stream, _)| stream)
+    }
+}
+
 /// One explicitly published local native host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
@@ -118,7 +128,7 @@ impl Endpoint {
     }
 
     /// Connect only after checking the private path; authenticate the actual peer.
-    pub(super) async fn connect(&self) -> Result<UnixStream, Error> {
+    pub(super) async fn connect(&self) -> Result<ClientStream, Error> {
         let directory = self.directory()?;
         let before = socket_stat(&directory, self.name(), true)?;
         let socket = connect_socket(&directory, self.name())
@@ -239,7 +249,7 @@ impl BoundEndpoint {
             _lock: self.lock.clone(),
         }
     }
-    pub(super) fn take_listener(&mut self) -> Result<UnixListener, Error> {
+    pub(super) fn take_listener(&mut self) -> Result<Listener, Error> {
         self.endpoint.verify_directory(&self.directory)?;
         private_directory(&self.directory)?;
         private_lock(&self.lock)?;
@@ -249,6 +259,7 @@ impl BoundEndpoint {
         }
         self.listener
             .take()
+            .map(Listener)
             .ok_or(Error::Protocol("endpoint_already_consumed"))
     }
     pub(super) fn cleanup(&mut self) -> Result<(), Error> {
@@ -277,7 +288,7 @@ impl Drop for BoundEndpoint {
     }
 }
 
-pub(super) fn authenticate(socket: &UnixStream) -> Result<(), Error> {
+pub(super) fn authenticate(socket: &ServerStream) -> Result<(), Error> {
     let peer = socket.peer_cred().map_err(io_error)?;
     if peer.uid() != rustix::process::geteuid().as_raw() {
         return Err(Error::Protocol("unauthorized_peer"));

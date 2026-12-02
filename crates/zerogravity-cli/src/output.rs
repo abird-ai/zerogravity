@@ -165,9 +165,13 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                 "USAGE: zerogravity {command} [--connect PATH | --embedded | --endpoint PATH | --instance NAME]"
             );
             println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
+            #[cfg(all(windows, feature = "native"))]
+            println!("{}", crate::process_host::WINDOWS_UI_POLICY);
+            #[cfg(not(all(windows, feature = "native")))]
             println!(
-                "Linux/macOS native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Other builds embed locally."
+                "Linux/macOS native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Builds without native attachment embed locally."
             );
+            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
             println!(
                 "--embedded creates a private owner without endpoint discovery. --connect only attaches. Host creation flags refuse an existing Service; new endpoints observe by default, with additional remote authority selected by --allow."
             );

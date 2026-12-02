@@ -3,6 +3,7 @@
 use super::{
     Connection, EVENT_IDLE_TIMEOUT, Endpoint, Error, HOST, MAX_EVENT_BYTES, MAX_RESPONSE_BYTES,
     connection::{http_error, remote_error},
+    endpoint::ClientStream,
     wire,
 };
 use crate::client::{MAX_OBSERVATION_PAGE, ObservationCursor};
@@ -23,9 +24,9 @@ use std::{
     task::{Context, Poll, ready},
     time::Duration,
 };
-use tokio::net::UnixStream;
 
-type Driver = http1::Connection<TokioIo<crate::transport::BoundedIo<UnixStream, ()>>, Full<Bytes>>;
+type Driver =
+    http1::Connection<TokioIo<crate::transport::BoundedIo<ClientStream, ()>>, Full<Bytes>>;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Independent bounded control pages from the original Service ring.

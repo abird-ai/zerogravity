@@ -430,7 +430,10 @@ mod tests {
             panic!("capabilities")
         };
         assert!(!caps.acquisition_quant);
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(
+            feature = "native",
+            any(target_os = "linux", target_os = "macos", windows)
+        ))]
         {
             let mut legacy = crate::wire::encode(&caps).unwrap();
             legacy.as_object_mut().unwrap().remove("acquisition_quant");
@@ -497,7 +500,10 @@ mod tests {
         service.shutdown_blocking().unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn acquisition_wire_is_portable_and_preserves_exact_sizes_and_selection() {
         let files = AcquisitionRequest::Files {

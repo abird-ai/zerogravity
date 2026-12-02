@@ -27,17 +27,26 @@ pub mod control;
 pub mod loading;
 #[cfg(feature = "mcp")]
 pub mod mcp;
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 pub mod native;
 pub mod service;
 #[cfg(any(
     feature = "mcp",
-    all(feature = "native", any(target_os = "linux", target_os = "macos"))
+    all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    )
 ))]
 mod transport;
 #[cfg(any(
     feature = "mcp",
-    all(feature = "native", any(target_os = "linux", target_os = "macos"))
+    all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    )
 ))]
 mod wire;
 pub use client::{Client, ModelHandle, ModelReference, RunHandle, RunResult};

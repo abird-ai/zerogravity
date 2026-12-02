@@ -1,6 +1,6 @@
 //! Run a saved SDK `ModelReference` on the existing default host. No local backend.
 //! `attached_run MODEL_REF_JSON PROMPT MAX_TOKENS [--start]` prints the complete native result.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     use zerogravity::{Client, ModelReference};
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() -> Result<(), &'static str> {
-    Err("native attachment requires Linux")
+    Err("native attachment requires Linux, macOS or Windows")
 }

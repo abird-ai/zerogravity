@@ -19,8 +19,9 @@ control APIs. Inspecting a manifest does not verify its payloads or make it
 runnable. With `model-qwen35`, `prepare::PreparedQwen::from_cache` binds GGUF,
 config and tokenizer entries to verified leases and applies the normal source
 and model checks. CPU route selection and admission remain separate. By-name
-mutation, reclamation, local HF cache import and native control attachment
-are not Windows capabilities.
+mutation, reclamation and local HF cache import are not Windows capabilities.
+The optional `native` feature uses authenticated local named pipes on Windows
+with the same control, observation and foreground run protocol as on Unix.
 
 API integration tests and the existing diagnostic examples live here. Their
 checkpoint fixtures retain workspace-root coordinates, independent of Cargo's

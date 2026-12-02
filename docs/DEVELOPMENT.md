@@ -288,9 +288,14 @@ create it. `XDG_CACHE_HOME` takes precedence over the home fallback
 
 Windows release profiles still omit acquisition and authenticated native
 hosting. Source builds with `acquisition` expose explicit pulls, not
-Windows by-name exchange, local HF import or snapshot reclamation.
-The native Windows runner checks both the release binary and canonical
-publication, retained readers and SDK verification fixtures on NTFS.
+Windows by-name exchange, local HF import or snapshot reclamation. With
+`native`, the SDK and daemon share the existing HTTP/SSE protocol over
+local-only named pipes. The kernel checks the protected user-only DACL on
+open; both sides inspect their held pipe handle. The daemon retains its
+exclusive reservation through Service shutdown. No TCP or PID-based fallback.
+Windows MCP stdio and attached UI hosting remain open. The Windows runner
+checks the release binary, NTFS publication/retained readers and native
+pipe authorization, control and joined process shutdown.
 Cross-linking and Wine do not establish native filesystem qualification.
 
 On an ordinary compatible GNU Linux build host:

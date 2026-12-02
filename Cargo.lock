@@ -6403,6 +6403,7 @@ dependencies = [
  "sse-stream",
  "tokio",
  "tokio-util",
+ "windows-sys 0.61.2",
  "zerogravity-artifacts",
  "zerogravity-core",
  "zerogravity-cpu",

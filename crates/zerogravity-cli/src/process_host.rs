@@ -11,17 +11,36 @@ mod ui;
     any(target_os = "linux", target_os = "macos")
 ))]
 pub(crate) use ui::{UiClient, UiOptions, run_ui};
+#[cfg(all(windows, feature = "native"))]
+pub(crate) const WINDOWS_UI_POLICY: &str = "Windows native UI attachment and automatic embedding are unavailable. Pass --embedded for a private Service, or connect an SDK client to daemon.";
+
+const MCP_UNAVAILABLE: &str = if cfg!(windows) {
+    "MCP stdio is unavailable on Windows: inherited stdio cannot yet be cancelled and joined. Use daemon with a native SDK client."
+} else {
+    "MCP process hosting requires the mcp feature"
+};
+
 pub(crate) fn help(mcp: bool) {
     if mcp {
         println!(
             "USAGE: zerogravity mcp --stdio [--connect PATH | --embedded | --endpoint PATH | --instance NAME]"
         );
+        if cfg!(windows) {
+            println!("{MCP_UNAVAILABLE}");
+            return;
+        }
         println!(
-            "Default: authenticate the selected native host, or reserve its endpoint before creating a Service."
+            "Default: authenticate the selected native host, or reserve its endpoint before creating a Service. Requires Linux or macOS and the mcp feature."
         );
     } else {
         println!("USAGE: zerogravity daemon [--endpoint PATH | --instance NAME]");
-        println!("Foreground native control owner; SIGINT/SIGTERM joins Service cleanup.");
+        if cfg!(windows) {
+            println!(
+                "Foreground native named-pipe owner. Use --instance NAME or the SDK's local pipe path. Ctrl-C or Ctrl-Break requests joined shutdown."
+            );
+        } else {
+            println!("Foreground native control owner; SIGINT/SIGTERM joins Service cleanup.");
+        }
     }
     println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
     println!(
@@ -31,7 +50,7 @@ pub(crate) fn help(mcp: bool) {
         "Observation is enabled by default. Host creation options refuse attachment to an existing host."
     );
     println!(
-        "No model is loaded or acquired during bootstrap. Native modes require Linux or macOS and the native feature; MCP also requires mcp."
+        "No model is loaded or acquired during bootstrap. Daemon hosting requires Linux, macOS or Windows and the native feature."
     );
 }
 
@@ -41,7 +60,14 @@ pub(crate) fn run(
     selection: Option<(&'static str, String)>,
     offline: bool,
 ) -> zerogravity::Result<()> {
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    if mcp && cfg!(windows) {
+        // Refuse before discovery, Service construction, or touching inherited handles.
+        return Err(zerogravity::Error::Unsupported(MCP_UNAVAILABLE.into()));
+    }
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     {
         crate::output::operational::start(crate::output::operational::Mode::Service);
         let options = host::Options::parse(mcp, args, selection, offline)?;
@@ -50,16 +76,22 @@ pub(crate) fn run(
             .build()?;
         runtime.block_on(host::run(options))
     }
-    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    )))]
     {
         let _ = (mcp, args, selection, offline);
         Err(zerogravity::Error::Unsupported(
-            "native process hosting requires Linux or macOS and the native feature".into(),
+            "native process hosting requires Linux, macOS or Windows and the native feature".into(),
         ))
     }
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 mod host {
     use std::{
         io,
@@ -89,7 +121,7 @@ mod host {
     pub(super) struct Options {
         mcp: bool,
         attach: bool,
-        #[cfg(any(feature = "tui", feature = "web"))]
+        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
         ui: bool,
         endpoint: Option<PathBuf>,
         instance: Option<String>,
@@ -108,7 +140,7 @@ mod host {
         ) -> Result<Self> {
             Self::parse_mode(mcp, false, args, selection, offline)
         }
-        #[cfg(any(feature = "tui", feature = "web"))]
+        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
         pub(super) fn parse_ui(
             args: Vec<String>,
             selection: Option<(&'static str, String)>,
@@ -124,14 +156,12 @@ mod host {
             offline: bool,
         ) -> Result<Self> {
             if mcp && !cfg!(feature = "mcp") {
-                return Err(Error::Unsupported(
-                    "MCP process hosting requires the mcp feature".into(),
-                ));
+                return Err(Error::Unsupported(super::MCP_UNAVAILABLE.into()));
             }
             let mut value = Self {
                 mcp,
                 attach: mcp || ui,
-                #[cfg(any(feature = "tui", feature = "web"))]
+                #[cfg(all(unix, any(feature = "tui", feature = "web")))]
                 ui,
                 endpoint: None,
                 instance: None,
@@ -316,12 +346,9 @@ mod host {
             crate::config_cli::read_selected_document(selection)?;
             let context = ManagementContext {
                 configuration: Some(target),
-                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(feature = "cache")]
                 cache_root: Some(zerogravity::cache::paths::process_root(None)?),
-                #[cfg(not(all(
-                    feature = "cache",
-                    any(target_os = "linux", target_os = "macos")
-                )))]
+                #[cfg(not(feature = "cache"))]
                 cache_root: None,
             };
             #[cfg(feature = "acquisition")]
@@ -350,7 +377,7 @@ mod host {
                 None
             };
             let builder = Service::builder().operational(crate::output::operational::service_log());
-            #[cfg(any(feature = "tui", feature = "web"))]
+            #[cfg(all(unix, any(feature = "tui", feature = "web")))]
             let builder = if options.ui {
                 builder.runtime_builder(crate::control_host::runtime_builder())
             } else {
@@ -399,7 +426,7 @@ mod host {
             }
             Ok((owner, adapter))
         }
-        #[cfg(any(feature = "tui", feature = "web"))]
+        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
         pub(super) fn client(&self) -> zerogravity::client::Client {
             self.service.as_ref().expect("created Service").client()
         }
@@ -465,34 +492,13 @@ mod host {
             return Ok(());
         };
         let bound = match bootstrap {
-            Bootstrap::Attached(attached) => {
-                #[cfg(feature = "mcp")]
-                {
-                    return session(attached, None, &cancel).await;
-                }
-                #[cfg(not(feature = "mcp"))]
-                {
-                    let _ = attached;
-                    return Err(bad("MCP feature required"));
-                }
-            }
+            Bootstrap::Attached(attached) => return session(attached, None, &cancel).await,
             Bootstrap::Reserved(bound) => Some(bound),
             Bootstrap::Embedded => None,
         };
         let (mut owner, adapter) = Owner::create(&options, bound).await?;
-        #[cfg(feature = "mcp")]
-        let control = ControlClient::from(adapter);
-        #[cfg(not(feature = "mcp"))]
-        let _ = adapter;
         let result = if options.mcp {
-            #[cfg(feature = "mcp")]
-            {
-                session(control, Some(&mut owner), &cancel).await
-            }
-            #[cfg(not(feature = "mcp"))]
-            {
-                Err(bad("MCP feature required"))
-            }
+            session(adapter.into(), Some(&mut owner), &cancel).await
         } else {
             tokio::select! {
                 result = owner.stopped() => result.and_then(|()| Err(failure("native host stopped unexpectedly"))),
@@ -509,7 +515,12 @@ mod host {
         }
     }
 
-    #[cfg(feature = "mcp")]
+    #[cfg(not(all(feature = "mcp", unix)))]
+    async fn session(_: ControlClient, _: Option<&mut Owner>, _: &AtomicBool) -> Result<()> {
+        Err(Error::Unsupported(super::MCP_UNAVAILABLE.into()))
+    }
+
+    #[cfg(all(feature = "mcp", unix))]
     async fn session(
         control: ControlClient,
         mut owner: Option<&mut Owner>,

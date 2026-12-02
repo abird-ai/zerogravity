@@ -693,7 +693,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn portable_source_inventory_preserves_metadata_without_execution_features() {
         let original = QueryResult::SourceInventory(SourceInventory {
@@ -728,7 +731,10 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn search_facts_are_an_optional_response_extension_with_exact_counts() {
         // Older hosts omit `search`. Older readers of SourceEntry ignore
@@ -1088,7 +1094,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn portable_partial_inventory_preserves_duplicate_records_and_full_width_sizes() {
         let original = QueryResult::PartialInventory(PartialPage {
@@ -1360,7 +1369,10 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     #[test]
     fn portable_device_observations_preserve_exact_wide_wire_values_without_execution_features() {
         let original = QueryResult::DeviceInventory(DeviceInventory {

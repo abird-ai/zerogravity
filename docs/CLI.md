@@ -328,6 +328,14 @@ busy owner, authentication failure or incompatible protocol is an error.
 These errors never create a second Runtime. Builds without native attachment
 retain local embedding and accept `--embedded` explicitly.
 
+On Windows, source builds with `native` can host `zerogravity daemon
+--instance workstation`. An SDK client on the same machine and user account
+can connect with `Endpoint::for_instance("workstation")`. Use 1–48 lowercase
+ASCII letters, digits, hyphens or underscores for the instance name. An
+explicit endpoint must be the exact local pipe path reported by the daemon.
+Ctrl-C or Ctrl-Break requests joined shutdown. Windows TUI/Web native builds
+still require `--embedded`; MCP stdio hosting is not enabled.
+
 `--config`, `--profile`, `--offline` and `--allow` apply only to a newly created
 host; they refuse an existing host. A new UI retains its original local controls,
 while its published native endpoint grants observation by default. Use `--allow`

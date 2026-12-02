@@ -18,7 +18,7 @@ mcp = ["schema", "dep:rmcp", "dep:tokio", "dep:tokio-util"]
 # Explicit private loopback HTTP host; ordinary MCP/SDK builds stay independent.
 mcp-http = ["mcp", "rmcp/transport-streamable-http-server", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:tokio-util", "tokio/net"]
 # Authenticated native control attachment, independent of MCP.
-native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio-util", "dep:tokio", "tokio/net", "dep:rustix", "rustix/process", "rustix/std", "dep:libc", "dep:mio", "zerogravity-core/darwin-filesystem", "dep:sse-stream", "dep:async-stream"]
+native = ["schema", "dep:bytes", "dep:http", "dep:http-body", "dep:http-body-util", "dep:hyper", "hyper/client", "dep:hyper-util", "dep:tokio-util", "dep:tokio", "tokio/net", "dep:rustix", "rustix/process", "rustix/std", "dep:libc", "dep:mio", "zerogravity-core/darwin-filesystem", "zerogravity-core/windows-filesystem", "dep:windows-sys", "dep:sse-stream", "dep:async-stream"]
 # Backends are system capabilities. Optional models contribute their own
 # implementations only when both the model and backend are selected.
 cpu = ["dep:zerogravity-cpu", "dep:futures-lite", "zerogravity-model-qwen35?/cpu"]
@@ -136,6 +136,13 @@ rustix = { version = "=1.1.5", default-features = false, features = ["fs"], opti
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = { version = "0.2", optional = true }
 mio = { version = "1", features = ["net", "os-poll"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+] }
 
 [[example]]
 name = "diagnose_ffn"

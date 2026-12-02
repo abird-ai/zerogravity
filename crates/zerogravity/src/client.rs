@@ -124,15 +124,21 @@ impl Client {
     }
     /// Connect to an existing Service. The returned owned control view has no
     /// borrowed Runtime or shutdown authority. Failure never starts a host.
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub async fn connect(
         endpoint: &crate::native::Endpoint,
     ) -> std::result::Result<ControlClient, crate::native::Error> {
         ControlClient::connect(endpoint).await
     }
-    /// Connect to the existing default host under `$XDG_RUNTIME_DIR` without
-    /// creating directories, acquiring a host lock, or falling back to embed.
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    /// Connect to the existing default local endpoint without creating a host
+    /// or its runtime directory, acquiring ownership, or falling back to embed.
+    #[cfg(all(
+        feature = "native",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub async fn connect_local() -> std::result::Result<ControlClient, crate::native::Error> {
         Self::connect(&crate::native::Endpoint::existing_default()?).await
     }

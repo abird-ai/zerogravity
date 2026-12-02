@@ -163,7 +163,12 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash scripts/test-install.sh artifacts/${{ matrix.asset }}
-      - name: Exercise canonical cache transactions on local NTFS
+      - name: Exercise Darwin peer and endpoint lifetimes
+        if: runner.os == 'macOS'
+        run: |
+          cargo fetch --locked
+          cargo test --locked --offline --no-default-features -p zerogravity --features native --test native --test process
+      - name: Exercise local NTFS transactions and native endpoint ownership
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -175,8 +180,8 @@ jobs:
           cargo fetch --locked --target $env:NATIVE_TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
-            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/acquisition `
-            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object
+            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/acquisition,zerogravity-cli/native `
+            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test process
       - name: Validate PowerShell installer syntax
         if: runner.os == 'Windows'
         shell: pwsh

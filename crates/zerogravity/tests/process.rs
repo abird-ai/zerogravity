@@ -1,9 +1,13 @@
 //! Delayed native publication keeps the original lock through Service cleanup.
-#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#![cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 
 #[path = "support/process.rs"]
 mod support;
 
+#[cfg(unix)]
 use std::os::unix::{
     fs::{MetadataExt, PermissionsExt},
     net::UnixListener,
@@ -49,6 +53,7 @@ async fn reserved_endpoint_keeps_one_owner_until_service_cleanup_finishes() {
         .unwrap();
     host.request_shutdown();
     bounded(host.stopped()).await.unwrap();
+    #[cfg(unix)]
     assert!(!fixture.endpoint.path().exists());
     assert!(!client.inspect().unwrap().runtime.status.closed);
     assert!(matches!(
@@ -60,9 +65,35 @@ async fn reserved_endpoint_keeps_one_owner_until_service_cleanup_finishes() {
     assert!(client.inspect().unwrap().runtime.status.closed);
     drop(ownership);
     drop(bounded(fixture.endpoint.bind()).await.unwrap());
-    assert!(!fixture.endpoint.path().exists());
+    assert!(
+        bounded(ControlClient::connect(&fixture.endpoint))
+            .await
+            .is_err()
+    );
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn attach_refuses_a_pipe_without_the_private_descriptor() {
+    use tokio::net::windows::named_pipe::ServerOptions;
+    let fixture = Fixture::new();
+    // The canonical name is not a credential: the default pipe ACL is not
+    // our protected DACL. Refuse before any discovery request is written.
+    let _foreign = ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(fixture.endpoint.path())
+        .unwrap();
+    assert!(matches!(
+        bounded(ControlClient::connect(&fixture.endpoint)).await,
+        Err(Error::Io {
+            kind: std::io::ErrorKind::PermissionDenied,
+            ..
+        })
+    ));
+    assert!(fixture.endpoint.bind().await.is_err());
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn stale_reservation_reclaims_safely_and_delayed_publication_refuses_replacement() {
     let fixture = Fixture::new();

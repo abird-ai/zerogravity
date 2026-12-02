@@ -356,12 +356,20 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
             match flag {
                 "--embedded" if argument == "--embedded" && !embedded => embedded = true,
                 "--connect" | "--endpoint" | "--instance" | "--allow" => {
-                    return Err(Error::Unsupported(
-                        "UI attachment requires Linux or macOS and the native feature".into(),
-                    ));
+                    #[cfg(all(windows, feature = "native"))]
+                    let message = crate::process_host::WINDOWS_UI_POLICY;
+                    #[cfg(not(all(windows, feature = "native")))]
+                    let message = "UI attachment requires Linux or macOS and the native feature";
+                    return Err(Error::Unsupported(message.into()));
                 }
                 _ => browser_args.push(argument.clone()),
             }
+        }
+        #[cfg(all(windows, feature = "native"))]
+        if !embedded {
+            return Err(Error::Unsupported(
+                crate::process_host::WINDOWS_UI_POLICY.into(),
+            ));
         }
         let address = listen(&browser_args)?;
         let document = Selection::new(Document::new(selection, offline)?);

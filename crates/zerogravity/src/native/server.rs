@@ -1,8 +1,8 @@
-//! Bounded HTTP/1 host over an authenticated private Unix endpoint.
+//! Bounded HTTP/1 host over an authenticated local endpoint.
 use super::{
     Endpoint, Error, HOST, Info, MAX_BODY_BYTES, MAX_CONNECTIONS, MAX_REQUESTS, MAX_RESPONSE_BYTES,
     Reply, Request as NativeRequest,
-    endpoint::{BoundEndpoint, EndpointOwnership, authenticate},
+    endpoint::{BoundEndpoint, EndpointOwnership, Listener, ServerStream, authenticate},
     io_error, wire,
 };
 use crate::{
@@ -24,7 +24,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    net::{UnixListener, UnixStream},
     sync::{OwnedSemaphorePermit, RwLock, Semaphore, TryAcquireError},
     task::{JoinHandle, JoinSet},
 };
@@ -154,7 +153,7 @@ struct Host {
 }
 
 async fn serve(
-    listener: UnixListener,
+    mut listener: Listener,
     mut bound: BoundEndpoint,
     host: Arc<Host>,
     stop: CancellationToken,
@@ -169,7 +168,7 @@ async fn serve(
             }
             accepted = listener.accept(), if connections.len() < MAX_CONNECTIONS => {
                 match accepted {
-                    Ok((socket, _)) => { connections.spawn(connection(socket, host.clone(), stop.clone())); }
+                    Ok(stream) => { connections.spawn(connection(stream, host.clone(), stop.clone())); }
                     Err(error) => break Err(io_error(error)),
                 }
             }
@@ -194,9 +193,9 @@ async fn serve(
     result.and(cleanup)
 }
 
-async fn connection(socket: UnixStream, host: Arc<Host>, stop: CancellationToken) {
+async fn connection(stream: ServerStream, host: Arc<Host>, stop: CancellationToken) {
     // Peer credentials precede HTTP parsing, body collection and native dispatch.
-    if authenticate(&socket).is_err() {
+    if authenticate(&stream).is_err() {
         return;
     }
     let lease = Arc::new(OnceLock::new());
@@ -206,7 +205,7 @@ async fn connection(socket: UnixStream, host: Arc<Host>, stop: CancellationToken
         let lease = service_lease.clone();
         async move { Ok::<_, Infallible>(handle(host, lease, request).await) }
     });
-    let socket = crate::transport::BoundedIo::new(socket, WRITE_TIMEOUT, ());
+    let io = crate::transport::BoundedIo::new(stream, WRITE_TIMEOUT, ());
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
@@ -214,7 +213,7 @@ async fn connection(socket: UnixStream, host: Arc<Host>, stop: CancellationToken
         .max_headers(MAX_HEADERS)
         .max_buf_size(MAX_HEADER_BYTES)
         .keep_alive(false);
-    let connection = builder.serve_connection(TokioIo::new(socket), service);
+    let connection = builder.serve_connection(TokioIo::new(io), service);
     tokio::pin!(connection);
     tokio::select! {
         biased;

@@ -1,12 +1,20 @@
 //! Actual foreground owners and stdio peers; isolated settings, no model sources.
-#![cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#![cfg(all(
+    feature = "native",
+    any(target_os = "linux", target_os = "macos", windows)
+))]
 
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(all(unix, feature = "mcp"))]
+use serde_json::json;
+#[cfg(all(unix, feature = "mcp"))]
+use std::io::Read;
+#[cfg(all(unix, feature = "mcp"))]
+use std::io::Write;
 use std::{
-    fs::{File, Permissions},
-    io::{BufRead, BufReader, Read, Write},
-    os::unix::{fs::PermissionsExt, net::UnixStream},
-    path::{Path, PathBuf},
+    fs::File,
+    io::{BufRead, BufReader},
+    path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -15,6 +23,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+use zerogravity::native::{Connection, Endpoint};
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -22,13 +33,14 @@ struct Fixture {
     root: PathBuf,
     endpoint: PathBuf,
     config: PathBuf,
+    runtime: tokio::runtime::Runtime,
 }
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         #[cfg(target_os = "macos")]
         let base = PathBuf::from("/private/tmp");
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let base = std::env::temp_dir();
         let root = base.join(format!(
             "zg-cli-process-{}-{}",
@@ -36,6 +48,7 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&root).unwrap();
+        #[cfg(unix)]
         std::fs::set_permissions(&root, Permissions::from_mode(0o700)).unwrap();
         let config = root.join("config.yaml");
         std::fs::write(
@@ -46,11 +59,21 @@ impl Fixture {
             ),
         )
         .unwrap();
+        #[cfg(unix)]
         let endpoint = root.join("service.sock");
+        #[cfg(windows)]
+        let endpoint = Endpoint::for_instance(root.file_name().unwrap().to_str().unwrap())
+            .unwrap()
+            .path()
+            .to_owned();
         Self {
             root,
             endpoint,
             config,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap(),
         }
     }
 
@@ -63,7 +86,26 @@ impl Fixture {
         let stderr = self
             .root
             .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zerogravity"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            use windows_sys::Win32::System::{
+                Console::{AllocConsole, GetConsoleProcessList},
+                Threading::CREATE_NEW_PROCESS_GROUP,
+            };
+            // A redirected test runner need not already share a console. Scope
+            // every generated CTRL_BREAK to the intended child group, never 0.
+            static CONSOLE: std::sync::Once = std::sync::Once::new();
+            CONSOLE.call_once(|| unsafe {
+                let mut pid = 0;
+                if GetConsoleProcessList(&mut pid, 1) == 0 {
+                    assert_ne!(AllocConsole(), 0, "{}", std::io::Error::last_os_error());
+                }
+            });
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+        let mut child = command
             .args(args)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -103,16 +145,23 @@ impl Fixture {
             reader,
             stdout_hold,
             stderr,
-            #[cfg(feature = "mcp")]
+            #[cfg(all(unix, feature = "mcp"))]
             next_id: 1,
         }
     }
 
     fn daemon(&self) -> Process {
+        #[cfg(windows)]
+        let (flag, selector) = (
+            "--instance",
+            self.root.file_name().unwrap().to_str().unwrap(),
+        );
+        #[cfg(unix)]
+        let (flag, selector) = ("--endpoint", self.endpoint.to_str().unwrap());
         self.spawn(&[
             "daemon",
-            "--endpoint",
-            self.endpoint.to_str().unwrap(),
+            flag,
+            selector,
             "--config",
             self.config.to_str().unwrap(),
             "--allow",
@@ -120,24 +169,29 @@ impl Fixture {
         ])
     }
 
-    fn ready(&self, child: &mut Process) -> Value {
-        let deadline = Instant::now() + LIMIT;
-        loop {
-            if let Ok((200, info)) = http(&self.endpoint, None) {
-                return info;
+    fn bounded<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(async {
+            tokio::time::timeout(LIMIT, future)
+                .await
+                .expect("native exchange deadline")
+        })
+    }
+
+    fn ready(&self, child: &mut Process) -> Connection {
+        let endpoint = Endpoint::new(&self.endpoint).unwrap();
+        self.bounded(async {
+            loop {
+                match Connection::connect(&endpoint).await {
+                    Ok(connection) => return connection,
+                    Err(error) => assert!(
+                        child.child.try_wait().unwrap().is_none(),
+                        "owner exited: {error}; {}",
+                        child.errors()
+                    ),
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            assert!(
-                child.child.try_wait().unwrap().is_none(),
-                "owner exited: {}",
-                child.errors()
-            );
-            assert!(
-                Instant::now() < deadline,
-                "native readiness: {}",
-                child.errors()
-            );
-            thread::sleep(Duration::from_millis(5));
-        }
+        })
     }
 }
 impl Drop for Fixture {
@@ -153,7 +207,7 @@ struct Process {
     reader: Option<thread::JoinHandle<()>>,
     stdout_hold: Option<ChildStdout>,
     stderr: PathBuf,
-    #[cfg(feature = "mcp")]
+    #[cfg(all(unix, feature = "mcp"))]
     next_id: u64,
 }
 impl Process {
@@ -179,7 +233,7 @@ impl Process {
         }
     }
 
-    #[cfg(feature = "mcp")]
+    #[cfg(all(unix, feature = "mcp"))]
     fn close(&mut self) {
         self.input.take();
         assert!(
@@ -190,6 +244,18 @@ impl Process {
     }
 
     fn signal(&mut self) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+            // SAFETY: this child is the leader of its own console process group.
+            assert_ne!(
+                unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) },
+                0,
+                "{}",
+                std::io::Error::last_os_error()
+            );
+        }
+        #[cfg(unix)]
         assert!(
             Command::new("python3")
                 .args([
@@ -210,7 +276,7 @@ impl Process {
         );
     }
 
-    #[cfg(feature = "mcp")]
+    #[cfg(all(unix, feature = "mcp"))]
     fn rpc(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -238,7 +304,7 @@ impl Process {
         }
     }
 
-    #[cfg(feature = "mcp")]
+    #[cfg(all(unix, feature = "mcp"))]
     fn service_id(&mut self) -> Result<Value, String> {
         self.rpc("tools/list", json!({}))?;
         let capabilities = self.rpc("tools/call", json!({"name":"capabilities","arguments":{}}))?;
@@ -258,73 +324,52 @@ impl Drop for Process {
     }
 }
 
-fn http(endpoint: &Path, request: Option<(&str, Value)>) -> Result<(u16, Value), String> {
-    let mut stream = UnixStream::connect(endpoint).map_err(|error| error.to_string())?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
-    let (method, route, body) = match request {
-        Some((route, body)) => ("POST", route, serde_json::to_vec(&body).unwrap()),
-        None => ("GET", "/zg/v1/info", Vec::new()),
-    };
-    write!(stream, "{method} {route} HTTP/1.1\r\nHost: zerogravity.local\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
-    stream.write_all(&body).unwrap();
-    let mut bytes = Vec::new();
-    stream
-        .read_to_end(&mut bytes)
-        .map_err(|error| error.to_string())?;
-    let end = bytes
-        .windows(4)
-        .position(|bytes| bytes == b"\r\n\r\n")
-        .ok_or("HTTP headers")?;
-    let head = std::str::from_utf8(&bytes[..end]).unwrap();
-    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-    let value = serde_json::from_slice(&bytes[end + 4..]).map_err(|error| error.to_string())?;
-    Ok((status, value))
-}
-
 #[test]
 fn daemon_settings_attachment_and_joined_signal_shutdown() {
     let fixture = Fixture::new();
     let mut daemon = fixture.daemon();
-    let info = fixture.ready(&mut daemon);
-    assert!(info["service_id"].is_string());
-    let context = json!({"service_id":info["service_id"]});
-    let (status, accepted) = http(&fixture.endpoint, Some(("/zg/v1/commands", json!({
-        "context":context, "request":{"kind":"management","command":{"kind":"read_settings"}},
-    })))).unwrap();
-    assert_eq!(status, 202, "{accepted}");
-    assert_eq!(accepted["result"]["kind"], "accepted");
-    let id = accepted["result"]["value"].clone();
-    let deadline = Instant::now() + LIMIT;
-    loop {
-        let (status, operation) = http(
-            &fixture.endpoint,
-            Some((
-                "/zg/v1/queries",
-                json!({
-                    "context":context, "request":{"kind":"operation","id":id},
-                }),
-            )),
-        )
-        .unwrap();
-        assert_eq!(status, 200, "{operation}");
-        let state = &operation["result"]["value"]["state"];
-        if state["kind"] == "management_succeeded" {
-            assert!(state.to_string().contains("PRIVATE_PROCESS_SETTINGS"));
-            break;
+    use zerogravity::client::adapter::{
+        Command, CommandResult, Grants, ManagementCommand, ManagementOutcome, Query, QueryResult,
+        TaskOperationState,
+    };
+    let connection = fixture.ready(&mut daemon);
+    let original = &connection.info().service_id;
+    let endpoint = connection.endpoint();
+    // A duplicate must lose endpoint admission before reading host configuration.
+    let mut duplicate = fixture.spawn(&[
+        "daemon",
+        "--endpoint",
+        fixture.endpoint.to_str().unwrap(),
+        "--config",
+        fixture.root.join("missing.yaml").to_str().unwrap(),
+    ]);
+    assert!(!duplicate.wait().success());
+    assert!(
+        duplicate.errors().contains("endpoint_busy"),
+        "{}",
+        duplicate.errors()
+    );
+    fixture.bounded(async {
+        let QueryResult::Capabilities(caps) = connection.query_typed(Query::Capabilities).await.unwrap() else { panic!("expected capabilities") };
+        assert_eq!(caps.grants, Grants { observe: true, manage_settings: true, private_details: true, ..Default::default() });
+        let QueryResult::ControlSnapshot(snapshot) = connection.query_typed(Query::ControlSnapshot {}).await.unwrap() else { panic!("expected control snapshot") };
+        assert_eq!(&snapshot.service_id.to_string(), original);
+        assert!(snapshot.runtime.models.is_empty());
+        assert!(matches!(connection.command_typed(Command::Management { command: ManagementCommand::ReadSources }).await, Err(zerogravity::native::Error::Remote(error)) if error.status == 403));
+        let CommandResult::Accepted(id) = connection.command_typed(Command::Management { command: ManagementCommand::ReadSettings }).await.unwrap() else { panic!("expected acceptance") };
+        loop {
+            let QueryResult::Operation(operation) = connection.query_typed(Query::Operation { id }).await.unwrap() else { panic!("expected original operation") };
+            match operation.state {
+                TaskOperationState::ManagementSucceeded(ManagementOutcome::Settings { exists: true, contents: Some(text) }) => {
+                    assert!(text.contains("PRIVATE_PROCESS_SETTINGS"));
+                    break;
+                }
+                TaskOperationState::Queued | TaskOperationState::Running => tokio::time::sleep(Duration::from_millis(5)).await,
+                other => panic!("unexpected settings outcome: {other:?}"),
+            }
         }
-        assert!(
-            matches!(state["kind"].as_str(), Some("queued" | "running")),
-            "{operation}"
-        );
-        assert!(Instant::now() < deadline);
-        thread::sleep(Duration::from_millis(5));
-    }
-    #[cfg(feature = "mcp")]
+    });
+    #[cfg(all(unix, feature = "mcp"))]
     {
         let mut peer = fixture.spawn(&[
             "mcp",
@@ -332,29 +377,35 @@ fn daemon_settings_attachment_and_joined_signal_shutdown() {
             "--connect",
             fixture.endpoint.to_str().unwrap(),
         ]);
-        assert_eq!(peer.service_id().unwrap(), info["service_id"]);
+        assert_eq!(peer.service_id().unwrap().as_str(), Some(original.as_str()));
         peer.close();
-        assert_eq!(
-            http(&fixture.endpoint, None).unwrap().1["service_id"],
-            info["service_id"]
-        );
+        assert_eq!(&fixture.ready(&mut daemon).info().service_id, original);
     }
+    // Shutdown must not depend on an attached observer dropping its pipe/socket.
+    let observer = fixture.bounded(async {
+        connection
+            .events(connection.observation_start().await.unwrap())
+            .await
+            .unwrap()
+    });
     daemon.signal();
+    observer.close();
+    assert!(fixture.bounded(Connection::connect(endpoint)).is_err());
+    #[cfg(unix)]
     assert!(!fixture.endpoint.exists());
     assert!(
         daemon.output.try_iter().next().is_none(),
         "daemon stdout must remain empty"
     );
     let mut restarted = fixture.daemon();
-    assert_ne!(
-        fixture.ready(&mut restarted)["service_id"],
-        info["service_id"]
-    );
+    assert_ne!(&fixture.ready(&mut restarted).info().service_id, original);
     restarted.signal();
+    assert!(fixture.bounded(Connection::connect(endpoint)).is_err());
+    #[cfg(unix)]
     assert!(!fixture.endpoint.exists());
 }
 
-#[cfg(feature = "mcp")]
+#[cfg(all(unix, feature = "mcp"))]
 #[test]
 fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() {
     let fixture = Fixture::new();
@@ -368,7 +419,13 @@ fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() 
     let mut second = fixture.spawn(&args);
     let first_id = first.service_id();
     let second_id = second.service_id();
-    let info = http(&fixture.endpoint, None).unwrap().1;
+    let endpoint = Endpoint::new(&fixture.endpoint).unwrap();
+    let info = json!(
+        fixture
+            .bounded(Connection::connect(&endpoint))
+            .unwrap()
+            .info()
+    );
     assert!(first_id.is_ok() || second_id.is_ok());
     for (peer, result) in [(&mut first, first_id), (&mut second, second_id)] {
         match result {
@@ -398,12 +455,18 @@ fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() 
         attached.errors()
     );
     assert_eq!(
-        http(&fixture.endpoint, None).unwrap().1["service_id"],
-        info["service_id"]
+        fixture.ready(owner).info().service_id,
+        info["service_id"].as_str().unwrap()
     );
     owner.close();
-    assert!(!fixture.endpoint.exists());
+    assert!(fixture.bounded(Connection::connect(&endpoint)).is_err());
+    #[cfg(unix)]
+    refuse_foreign_sockets(&fixture, &args, info);
+}
 
+#[cfg(all(feature = "mcp", unix))]
+fn refuse_foreign_sockets(fixture: &Fixture, args: &[&str], info: Value) {
+    assert!(!fixture.endpoint.exists());
     // A live foreign listener and unsafe permissions never become owned hosts.
     use std::os::unix::{fs::MetadataExt, net::UnixListener};
     for (status, mut response, expected) in [
@@ -434,7 +497,7 @@ fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() 
             write!(stream, "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
             stream.write_all(&body).unwrap();
         });
-        let mut peer = fixture.spawn(&args);
+        let mut peer = fixture.spawn(args);
         assert!(!peer.wait().success());
         assert!(peer.errors().contains(expected), "{}", peer.errors());
         assert!(!peer.errors().contains("native control ready"));
@@ -444,7 +507,7 @@ fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() 
     }
     let listener = UnixListener::bind(&fixture.endpoint).unwrap();
     std::fs::set_permissions(&fixture.endpoint, Permissions::from_mode(0o666)).unwrap();
-    let mut peer = fixture.spawn(&args);
+    let mut peer = fixture.spawn(args);
     assert!(!peer.wait().success());
     assert!(
         peer.errors().contains("unsafe_endpoint_socket"),
@@ -455,13 +518,14 @@ fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() 
     drop(listener);
 }
 
-#[cfg(feature = "mcp")]
+#[cfg(all(unix, feature = "mcp"))]
 #[test]
 fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
     {
         let fixture = Fixture::new();
         let mut peer = fixture.spawn(&["mcp", "--stdio", "--embedded"]);
         assert!(peer.service_id().unwrap().is_string());
+        #[cfg(unix)]
         assert!(!fixture.endpoint.exists());
         peer.close();
         assert!(!peer.errors().contains("native control ready"));
@@ -474,14 +538,24 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
             "--endpoint",
             fixture.endpoint.to_str().unwrap(),
         ]);
-        let info = fixture.ready(&mut peer);
+        let connection = fixture.ready(&mut peer);
         if initialized {
-            assert_eq!(peer.service_id().unwrap(), info["service_id"]);
+            assert_eq!(
+                peer.service_id().unwrap().as_str(),
+                Some(connection.info().service_id.as_str())
+            );
         }
         peer.signal();
+        assert!(
+            fixture
+                .bounded(Connection::connect(connection.endpoint()))
+                .is_err()
+        );
+        #[cfg(unix)]
         assert!(!fixture.endpoint.exists());
     }
 
+    #[cfg(unix)]
     {
         use std::os::unix::{fs::MetadataExt, net::UnixListener};
         let fixture = Fixture::new();
