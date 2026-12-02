@@ -211,7 +211,7 @@ fn hardware(report: &mut Report, request: Option<&Request>) {
                 "unprobed"
             },
             "Local SDK and dynamic-loader paths; not an execution qualification",
-            serde_json::to_value(&environment).unwrap_or(Value::Null),
+            serde_json::to_value(environment).unwrap_or(Value::Null),
         );
         report.lines(lines);
     }
