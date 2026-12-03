@@ -1,4 +1,5 @@
 """Actual attached TUI PTY; the Rust test owns the original native Service."""
+import atexit
 import codecs
 import fcntl
 import json
@@ -22,9 +23,23 @@ stalled = len(sys.argv) > 5 and sys.argv[5] == "--stalled"
 learned = json.loads(Path(sys.argv[5]).read_text()) if len(sys.argv) > 5 and not stalled else None
 
 
+term_requested = False
+interruptible = True
+
+
 def interrupted(_signal, _frame):
-    # Let active Terminal contexts terminate and join their TUI children.
-    raise SystemExit("PTY driver interrupted")
+    global term_requested
+    if not term_requested:
+        term_requested = True
+        if interruptible:
+            raise SystemExit("PTY driver interrupted")
+
+
+def resume_interrupts():
+    global interruptible
+    interruptible = True
+    if term_requested:
+        raise SystemExit("PTY driver interrupted")
 
 
 signal.signal(signal.SIGTERM, interrupted)
@@ -193,6 +208,9 @@ class Screen:
 
 class Terminal:
     def __init__(self, selector, *, at=None):
+        global interruptible
+        # Defer the driver's TERM without changing the child's inherited signal mask.
+        interruptible = False
         self.master, self.slave = pty.openpty()
         self.width = 150
         self.screen = Screen(self.width, 40)
@@ -215,6 +233,8 @@ class Terminal:
             stdin=self.slave, stdout=self.slave, stderr=self.slave,
             start_new_session=True,
         )
+        # Covers interruption at the with-statement boundary, before __exit__ runs.
+        atexit.register(self.reap)
         self.pending = bytearray()
         self.transcript = bytearray()
         self.waiting = b"startup"
@@ -283,12 +303,10 @@ class Terminal:
             assert b"\x1b[?1006l" in self.transcript
 
     def __enter__(self):
+        resume_interrupts()
         return self
 
-    def __exit__(self, error, *_):
-        if error is not None:
-            print(f"PTY failure waiting for {self.waiting!r}:\n{self.screen.text()}\n"
-                  f"Raw tail: {self.transcript[-1024:]!r}", file=sys.stderr, flush=True)
+    def reap(self):
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -296,8 +314,23 @@ class Terminal:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
                 self.proc.wait()
-        os.close(self.slave)
-        os.close(self.master)
+
+    def __exit__(self, error, *_):
+        global interruptible
+        interruptible = False
+        try:
+            if error is not None:
+                print(f"PTY failure waiting for {self.waiting!r}:\n{self.screen.text()}\n"
+                      f"Raw tail: {self.transcript[-1024:]!r}", file=sys.stderr, flush=True)
+        finally:
+            try:
+                self.reap()
+                atexit.unregister(self.reap)
+            finally:
+                os.close(self.slave)
+                os.close(self.master)
+        if error is None:
+            resume_interrupts()
 
 
 def step(value, wait=True):

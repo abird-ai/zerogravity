@@ -140,6 +140,9 @@ independent of model and backend selection. Deliver in coherent batches:
   queue adapters. Loader and product integration landed in `9c887ad0`.
   All isolated workspace phases passed. The attached cache/checkpoint PTY
   fixtures now wait for actual modal dismissal, not a visible page behind it.
+  The PTY driver defers cancellation until it owns the child and finishes
+  reaping it. Interruption during spawn, assertion cleanup and repeated TERM
+  no longer leaves a detached TUI; the original assertion remains visible.
 - [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
   and status reporting, or a separately specified and qualified contract.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
