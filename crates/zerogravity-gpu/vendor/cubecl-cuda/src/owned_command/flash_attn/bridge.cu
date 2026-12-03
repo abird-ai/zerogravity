@@ -25,7 +25,7 @@ static cudaError_t check_fa2_kernel(const cudaDeviceProp& device) {
              ? cudaSuccess : cudaErrorNotSupported;
 }
 
-ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v2(void) {
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v3(void) {
   CUdevice current;
   auto context_status = cuCtxGetDevice(&current);  // Never select or create a context.
   if (context_status != CUDA_SUCCESS) return (int)context_status;
@@ -42,7 +42,7 @@ ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v2(void) {
              ? check_fa2_kernel<Large>(device) : check_fa2_kernel<Small>(device);
 }
 
-ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v2(
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v3(
     void* q, void* k, void* v, void* out, void* lse, uint32_t* status,
     int rows, int base, int capacity, int q_heads, int kv_heads,
     float scale, cudaStream_t stream) {

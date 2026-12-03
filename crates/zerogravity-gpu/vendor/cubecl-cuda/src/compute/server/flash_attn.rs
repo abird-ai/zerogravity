@@ -25,18 +25,19 @@ type Launch = unsafe extern "C" fn(
 pub struct FlashAttentionLibrary(ProviderLibrary<Launch, unsafe extern "C" fn() -> i32>);
 
 impl FlashAttentionLibrary {
-    /// Load both v2 entry points from one absolute library path, without probing a device.
+    /// Load both v3 entry points from one absolute library path, without probing a device.
     ///
     /// # Safety
     /// The caller must trust the library and its dependencies, including their initializers and
-    /// finalizers. The entry points must implement the v2 C ABI; the compatibility probe must
-    /// return synchronously without launching work or replacing the current CUDA context.
+    /// finalizers. The v3 launch contract requires visible raw-score fault reporting, rounded
+    /// denominator carry and NaN denominator propagation. The compatibility probe must return
+    /// synchronously without launching work or replacing the current CUDA context.
     pub unsafe fn load(path: &Path) -> Result<Self, ServerError> {
         unsafe {
             ProviderLibrary::load(
                 path,
-                c"zg_fa2_bf16_hdim256_causal_v2",
-                c"zg_fa2_bf16_hdim256_causal_compatible_v2",
+                c"zg_fa2_bf16_hdim256_causal_v3",
+                c"zg_fa2_bf16_hdim256_causal_compatible_v3",
             )
         }
         .map(Self)

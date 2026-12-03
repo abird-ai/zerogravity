@@ -25,18 +25,6 @@ pub struct SourceMetadata {
     pub hidden_width: usize,
 }
 
-/// Operator-selected native code for this diagnostic, never taken from the model or evidence.
-#[derive(Clone, Copy)]
-pub struct Fa2Prefill<'a>(&'a Path);
-impl<'a> Fa2Prefill<'a> {
-    /// # Safety
-    /// The path and its dependencies must remain trusted through retirement. The DSO must
-    /// implement the FA2 v2 ABI, including its synchronous, context-preserving probe.
-    pub unsafe fn trusted(path: &'a Path) -> Self {
-        Self(path)
-    }
-}
-
 pub struct Model {
     plan: QwenForwardPlan,
     profile: QwenForwardGeometry,
@@ -44,6 +32,7 @@ pub struct Model {
     metadata: SourceMetadata,
 }
 impl Model {
+    #[allow(clippy::too_many_arguments)]
     pub async fn load(
         device: crate::gpu::Device,
         hf_directory: &Path,
@@ -51,30 +40,6 @@ impl Model {
         host_mib: usize,
         provider_capacity_bytes: usize,
         device_capacity_bytes: u64,
-        cancelled: Option<&AtomicBool>,
-    ) -> Result<Arc<Self>> {
-        Self::load_with_prefill(
-            device,
-            hf_directory,
-            context_capacity_tokens,
-            host_mib,
-            provider_capacity_bytes,
-            device_capacity_bytes,
-            None,
-            cancelled,
-        )
-        .await
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn load_with_prefill(
-        device: crate::gpu::Device,
-        hf_directory: &Path,
-        context_capacity_tokens: usize,
-        host_mib: usize,
-        provider_capacity_bytes: usize,
-        device_capacity_bytes: u64,
-        fa2_prefill: Option<Fa2Prefill<'_>>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Arc<Self>> {
         let host = forward_source::host_admission_mib(
@@ -97,33 +62,15 @@ impl Model {
                 "Qwen forward candidate plan/source/profile differs".into(),
             ));
         }
-        let source = seal.source().clone();
-        let forward = plan.plan().clone();
-        let resident = if let Some(Fa2Prefill(path)) = fa2_prefill {
-            // SAFETY: the qualifier obtained this path from its trusted operator.
-            unsafe {
-                ResidentModel::load_cuda_forward_fa2_candidate(
-                    device,
-                    source,
-                    forward,
-                    provider_capacity_bytes,
-                    device_capacity_bytes,
-                    path,
-                    cancelled,
-                )
-            }
-            .await?
-        } else {
-            ResidentModel::load_cuda_forward(
-                device,
-                source,
-                forward,
-                provider_capacity_bytes,
-                device_capacity_bytes,
-                cancelled,
-            )
-            .await?
-        };
+        let resident = ResidentModel::load_cuda_forward(
+            device,
+            seal.source().clone(),
+            plan.plan().clone(),
+            provider_capacity_bytes,
+            device_capacity_bytes,
+            cancelled,
+        )
+        .await?;
         Ok(Arc::new(Self {
             plan,
             profile,

@@ -126,18 +126,20 @@ The host can request a provider by absolute path: `ZEROGRAVITY_FLASH_ATTN_LIBRAR
 for single-request prefill, `ZEROGRAVITY_FLASHINFER_LIBRARY` for single-request
 decode. These paths and their dependencies are trusted native code, not model or
 request options. Unset means built-in, with no optional library or scratch.
-Explicit requests must meet the model plan’s numerical contract. The SM86
-reference profile still refuses both in production. The patched FA2 v2
-prefill with built-in decode matched the original Qwen3.5-0.8B reference
-logits and all 42 committed state domains at frontiers 47–50 on SM86.
-To compare a trusted build, pass its absolute path through
-`ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY` to the isolated Qwen qualification
-script (`scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh`); leave the
-production provider variables unset. This does not select FA2 in `run` or
-`serve`. FlashInfer decode still rounds softmax weights differently.
-Neither production request falls back. The standalone FA2 loader requires the v2 ABI:
-its launch updates the caller’s status word for nonfinite, causally visible
-QK scores. Rebuild v1 libraries with the command above. FlashInfer stays on v1.
+On the Linux SM86 reference route, `run` and `serve` can use FA2 for
+single-request prefill. Decode and cohort operations remain built-in.
+The FA2 loader requires **v3**: rebuild older libraries with the command
+above. Earlier v2 builds shared a signature but could return incorrect
+BF16 results or lose a numerical fault. v3 preserves visible QK faults,
+carried-sum rounding and NaN normalization. The resident output check
+reports nonfinite results on the same status word.
+
+The corrected kernel matched the original Qwen3.5-0.8B logits and all 42
+committed state domains at frontiers 47–50 with built-in decode on SM86.
+Use `scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh --help` for the
+isolated reference comparison. FlashInfer remains on v1: the SM86 profile
+refuses it because its decode softmax rounds differently. Invalid paths,
+stale symbols and incompatible providers fail at load; no silent fallback.
 
 ## Nix development and native checks
 

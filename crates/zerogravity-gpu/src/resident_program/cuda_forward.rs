@@ -466,28 +466,7 @@ impl CudaForwardAdmission {
     pub(crate) fn analyze(
         plan: Arc<zerogravity_core::accelerator::program::ForwardPlan>,
     ) -> Result<Self> {
-        Self::from_layout(layout::CudaForwardLayout::analyze(
-            plan,
-            attention_plan::CudaAttentionPlan::configured,
-        )?)
-    }
-
-    #[cfg(all(
-        feature = "cuda-native-qualification",
-        feature = "cuda-flash-attn",
-        target_os = "linux"
-    ))]
-    pub(crate) fn fa2_candidate(
-        plan: Arc<zerogravity_core::accelerator::program::ForwardPlan>,
-        path: &std::path::Path,
-    ) -> Result<Self> {
-        Self::from_layout(layout::CudaForwardLayout::analyze(
-            plan,
-            |plan, geometry| attention_plan::CudaAttentionPlan::fa2_candidate(plan, geometry, path),
-        )?)
-    }
-
-    fn from_layout(layout: Arc<layout::CudaForwardLayout>) -> Result<Self> {
+        let layout = layout::CudaForwardLayout::analyze(plan)?;
         let state_reserve_bytes = layout
             .preflight()
             .prior_state_bytes

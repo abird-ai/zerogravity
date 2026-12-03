@@ -156,9 +156,9 @@ independent of model and backend selection. Deliver in coherent batches:
   without a raw fault. The real resident `enqueue_fa2` and its output check
   flagged both on the original status word; the same charged queue passed
   the visible/masked and row-96 arithmetic controls and joined retirement.
-  Source/architecture, cold-plan pricing/refusal and the complete GPU and
-  CPU phases passed. The resumed workspace gate stopped during `sdk` when
-  free disk on L5 fell below 24 GiB; `sdk` and later phases remain open.
+  Source/architecture, cold-plan pricing/refusal and CPU passed. The
+  disk-limited workspace gate resumed at `sdk` and passed through `tooling`;
+  final source and GPU phases passed on the production v3 changes.
 - [x] Preserve a NaN softmax denominator; only zero selects inverse one.
   Finite Q/K and zero V at rows 64, base 64, capacity 512 produced 14,336
   false zeros in FA2. The corrected DSO matched all 131,072 builtin words,
@@ -172,10 +172,23 @@ independent of model and backend selection. Deliver in coherent batches:
   Full logits and all 42 committed state domains matched the authenticated
   reference exactly at frontiers 47–50, with actual autoregressive feedback
   and builtin decode. Shutdown joined; the GPU was idle again afterward.
-- [ ] Finish the assembled gate and exercise explicit FA2 production routing
-  on the original Service before accepting it; keep unset/cohort/decode
-  built-in. No speed claim from qualification. FlashInfer decode still
-  differs from the reference BF16 softmax-weight rounding.
+- [x] Use the ordinary cold selector for explicit FA2 prefill on the SM86
+  reference route; remove the qualification-only loader. Rebuild providers
+  for v3 so earlier incompatible v2 libraries fail before launch. All four
+  kernel machine-code sections and embedded PTX entries matched the qualified
+  corrected v2 build. The optimized CLI refused v2 and ran v3: one
+  original-queue probe, six actual 47-row prefill calls, three output tokens.
+  Unset, decode and cohort paths remain built-in.
+  Matched original Qwen3.5-0.8B HTTP servers (C1, context 512, same PCI GPU
+  and memory caps) returned identical 47+3 and 94+3 IDs/usage, no prefix
+  hits, and joined shutdown. In two opposite-order pairs (7 warmed requests
+  per arm), median time to first token in ms, built-in/FA2: 40.4/38.0,
+  then 52.5/54.2. No consistent latency win or matched vLLM run.
+- [ ] Resolve FlashInfer decode arithmetic or qualify a distinct numerical
+  contract; explicit decode stays refused. Its SIMT decoder visits keys in
+  ascending groups and uses FP32 weights for PV, unlike the descending
+  64-key BF16-MMA route. A BF16 weight cast alone does not align the
+  running maximum or the reductions. Check visible raw-score faults too.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated

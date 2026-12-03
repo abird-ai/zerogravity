@@ -16,7 +16,7 @@ mkdir -p -- "$out/licenses"
 build=$(mktemp -d -- "${TMPDIR:-/tmp}/zg-cuda-attn.XXXXXX")
 map=$build/exports.map
 trap 'rm -f -- "$build"/*; rmdir -- "$build"' EXIT
-printf '{ global: zg_fa2_*_v2; zg_flashinfer_*_v1; local: *; };\n' > "$map"
+printf '{ global: zg_fa2_*_v3; zg_flashinfer_*_v1; local: *; };\n' > "$map"
 
 : "${ZEROGRAVITY_CUDART_LIB:?CUDA runtime library directory required}"
 common=(-std=c++17 -O3 --use_fast_math --expt-relaxed-constexpr --shared --cudart shared
@@ -37,8 +37,9 @@ if [[ $provider != flashinfer ]]; then
   # Copy only the patched headers and their quoted-include chain; keep Nix inputs immutable.
   headers=$src/csrc/flash_attn/src
   install -m644 -- "$headers"/{flash_fwd_hdim256_bf16_causal_sm80.cu,flash_fwd_launch_template.h,flash_fwd_kernel.h,flash.h,softmax.h} "$build/"
+  # v3 requires the corrected reference patch, including NaN denominator propagation.
   patch --batch --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -d "$build" -p1 \
-    < "$bridges/flash_attn/reference-v2.patch"
+    < "$bridges/flash_attn/reference.patch"
   "$nvcc" "${common[@]}" -lineinfo \
     -DFLASHATTENTION_DISABLE_BACKWARD -DFLASHATTENTION_DISABLE_DROPOUT \
     -DFLASHATTENTION_DISABLE_ALIBI -DFLASHATTENTION_DISABLE_SOFTCAP \

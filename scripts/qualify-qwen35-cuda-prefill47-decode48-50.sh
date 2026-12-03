@@ -10,7 +10,7 @@ repo="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$repo"
 
 usage() {
-  cat >&2 <<'USAGE'
+  cat <<'USAGE'
 Usage (capture + compare, or preflight):
   ZG_QWEN35_MODEL_DIR=/abs/approved-qwen35-0.8b \
   ZG_QWEN35_CUDA_KERNEL_DIR=/abs/current-or-legacy-native-bundle \
@@ -31,23 +31,24 @@ Default run and --preflight-only require a fresh evidence path.
 --preflight-only is deliberately structural/environment-only; source, kernel
 and provider byte authentication remains owned by the Rust phase loaders.
 --compare-existing requires the digest emitted by the original phase-1 process.
-For an explicit FA2 v2 prefill candidate with built-in decode, set
-ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY=/abs/trusted/libzg_flash_attn_fa2.so.
-This option belongs to the qualification process, not product selection.
+Phase 2 uses product selection: builtin by default, or FA2 v3 prefill with
+ZEROGRAVITY_FLASH_ATTN_LIBRARY=/abs/trusted/libzg_flash_attn_fa2.so. Decode
+stays builtin. ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY is a script-only alias;
+never set it together with a product provider variable.
 Legacy bundles are checked read-only during preflight and copied only for the
 normal phase-1 run into an ephemeral private directory that is removed afterward.
 USAGE
-  exit 2
 }
 
 case $# in
   0) mode=run ;;
   1) mode=$1 ;;
-  *) usage ;;
+  *) usage >&2; exit 2 ;;
 esac
 case "$mode" in
+  -h|--help) usage; exit 0 ;;
   run|--preflight-only|--compare-existing) ;;
-  *) usage ;;
+  *) usage >&2; exit 2 ;;
 esac
 
 require_absolute() {
@@ -58,6 +59,25 @@ require_absolute() {
   fi
   printf '%s\n' "$value"
 }
+
+# Keep provider selection out of the reference process and the preparatory build.
+if [[ -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY && ( -v ZEROGRAVITY_FLASH_ATTN_LIBRARY || -v ZEROGRAVITY_FLASHINFER_LIBRARY ) ]]; then
+  printf 'Conflicting FA2 qualification alias and product provider configuration\n' >&2
+  exit 2
+fi
+if [[ -v ZEROGRAVITY_FLASHINFER_LIBRARY ]]; then
+  printf 'FlashInfer decode is not qualified for the SM86 reference profile\n' >&2
+  exit 2
+fi
+phase2_env=()
+prefill=builtin
+if [[ -v ZEROGRAVITY_FLASH_ATTN_LIBRARY || -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY ]]; then
+  path=${ZEROGRAVITY_FLASH_ATTN_LIBRARY-${ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY-}}
+  require_absolute 'FA2 library path' "$path" >/dev/null
+  phase2_env=("ZEROGRAVITY_FLASH_ATTN_LIBRARY=$path")
+  prefill=fa2-v3
+fi
+unset ZEROGRAVITY_FLASH_ATTN_LIBRARY ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY
 
 model_dir="$(require_absolute ZG_QWEN35_MODEL_DIR "$(printenv ZG_QWEN35_MODEL_DIR || true)")"
 evidence="$(require_absolute ZG_QWEN35_FORWARD_PARITY_EVIDENCE "$(printenv ZG_QWEN35_FORWARD_PARITY_EVIDENCE || true)")"
@@ -207,12 +227,10 @@ compare=(cargo test --locked --offline --release --no-default-features
 "${compare[@]}" --no-run
 require_idle_gpu
 phase2_status=0
-phase2_output=$("${compare[@]}" forward_prefill47_decode48_to50_compare_reference_evidence \
+phase2_output=$(env "${phase2_env[@]}" "${compare[@]}" forward_prefill47_decode48_to50_compare_reference_evidence \
   -- --ignored --exact --nocapture 2>&1) || phase2_status=$?
 printf '%s\n' "$phase2_output"
 (( phase2_status == 0 )) || exit "$phase2_status"
-prefill=configured
-if [[ -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY ]]; then prefill=fa2-v2; fi
 receipt="QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps=4 prefill=$prefill exact=true autoregressive_feedback=true two_process=true evidence_sha256=${expected_evidence_sha,,}"
 if [[ $(grep -Fc -- "$receipt" <<<"$phase2_output") != 1 ]]; then
   printf 'Expected one completed phase-2 comparison against the requested digest\n' >&2

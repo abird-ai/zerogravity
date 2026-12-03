@@ -39,36 +39,6 @@ impl CudaAttentionPlan {
         .for_profile(plan.numerical_profile())
     }
 
-    #[cfg(all(
-        feature = "cuda-native-qualification",
-        feature = "cuda-flash-attn",
-        target_os = "linux"
-    ))]
-    pub(super) fn fa2_candidate(
-        plan: &ForwardPlan,
-        geometry: Geometry,
-        path: &std::path::Path,
-    ) -> Result<Self> {
-        if plan.numerical_profile() != NumericalProfile::CudaSm86Bf16ReferenceV1 {
-            return Err(Error::Unsupported(
-                "FA2 candidate requires the CUDA SM86 reference profile".into(),
-            ));
-        }
-        for key in [FA2, FLASHINFER] {
-            if std::env::var_os(key).is_some() {
-                return Err(Error::Unsupported(format!(
-                    "{key}: unset for explicit FA2 qualification"
-                )));
-            }
-        }
-        Self::from_paths(
-            plan.prefix_capacity(),
-            geometry,
-            Some(path.to_owned()),
-            None,
-        )
-    }
-
     fn from_paths(
         _capacity: usize,
         _geometry: Geometry,
@@ -129,14 +99,10 @@ impl CudaAttentionPlan {
     // Device compatibility and finite-output parity alone do not qualify a numerical profile.
     fn for_profile(self, _profile: NumericalProfile) -> Result<Self> {
         #[cfg(feature = "cuda-flash-attn")]
-        if self.fa2.is_some() {
-            let reason = match _profile {
-                NumericalProfile::CudaSm86Bf16ReferenceV1 => {
-                    "FA2 prefill not qualified for exact reference arithmetic"
-                }
-                _ => "FA2 not qualified for this profile",
-            };
-            return Err(Error::Unsupported(format!("{FA2}: {_profile:?}: {reason}")));
+        if self.fa2.is_some() && _profile != NumericalProfile::CudaSm86Bf16ReferenceV1 {
+            return Err(Error::Unsupported(format!(
+                "{FA2}: {_profile:?}: FA2 prefill not qualified for this profile"
+            )));
         }
         #[cfg(feature = "cuda-flashinfer")]
         if self.flashinfer.is_some() {
@@ -168,7 +134,7 @@ impl CudaAttentionPlan {
     }
 
     pub(super) fn check(&self, _service: &ResidentService) -> Result<CheckedAttentionLibraries> {
-        // SAFETY: paths come from trusted process config or the explicit unsafe qualification API.
+        // SAFETY: these absolute paths are trusted process configuration, never request input.
         // The operator trusts the providers, their dependencies, initializers and versioned ABIs.
         Ok(CheckedAttentionLibraries {
             #[cfg(feature = "cuda-flash-attn")]
@@ -216,29 +182,41 @@ mod tests {
                 .workspace_bytes(),
             0
         );
-        assert!(CudaAttentionPlan::from_paths(512, g, None, Some("bridge.so".into())).is_err());
+        let relative = || Some(PathBuf::from("bridge.so"));
+        assert!(CudaAttentionPlan::from_paths(512, g, relative(), None).is_err());
+        assert!(CudaAttentionPlan::from_paths(512, g, None, relative()).is_err());
     }
 
     #[cfg(all(feature = "cuda-flash-attn", feature = "cuda-flashinfer"))]
     #[test]
-    fn adapter_workspace_is_phase_specific_but_exact_profile_refuses_both() {
-        let g = Geometry::qwen35_2b();
+    fn adapter_workspace_is_phase_specific_and_only_sm86_fa2_is_admitted() {
+        let g = Geometry {
+            query_heads: 12,
+            kv_heads: 3,
+            ..Geometry::qwen35_2b()
+        };
+        let exact = NumericalProfile::CudaSm86Bf16ReferenceV1;
         let adapters = |fa2, fi| CudaAttentionPlan::from_paths(512, g, fa2, fi).unwrap();
         let path = || Some(PathBuf::from("/configured/provider.so"));
         let lse = MAX_ROWS * g.query_heads * size_of::<f32>();
         let short = CudaAttentionPlan::from_paths(1, g, path(), None).unwrap();
         assert_eq!(short.workspace_bytes(), g.query_heads * size_of::<f32>());
+        let fa2 = adapters(path(), None);
+        assert!(matches!(
+            fa2.clone()
+                .for_profile(NumericalProfile::TorchCpuAvx2Bf16MixedV1),
+            Err(Error::Unsupported(_))
+        ));
+        assert_eq!(fa2.for_profile(exact).unwrap().workspace_bytes(), lse);
+        let invalid = Geometry { kv_heads: 5, ..g };
+        assert!(CudaAttentionPlan::from_paths(512, invalid, path(), None).is_err());
         // Two 256-token chunks, each with BF16 heads and one F32 LSE per head.
         let decode = 2 * g.query_heads * (g.head_width * 2 + 4);
-        for (fa2, fi, bytes) in [
-            (path(), None, lse),
-            (None, path(), decode),
-            (path(), path(), lse + decode),
-        ] {
-            let plan = adapters(fa2, fi);
+        for (fa2, bytes) in [(None, decode), (path(), lse + decode)] {
+            let plan = adapters(fa2, path());
             assert_eq!(plan.workspace_bytes(), bytes);
             assert!(matches!(
-                plan.for_profile(NumericalProfile::CudaSm86Bf16ReferenceV1),
+                plan.for_profile(exact),
                 Err(Error::Unsupported(_))
             ));
         }

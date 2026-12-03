@@ -18,16 +18,16 @@ use zerogravity_core::{
 };
 
 #[test]
-#[ignore = "requires NVIDIA CUDA and an explicitly configured FA2 v2 library"]
+#[ignore = "requires NVIDIA CUDA and an explicitly configured FA2 v3 library"]
 fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
     const CAP: usize = 128;
     const QH: usize = 8;
     const KH: usize = 2;
     let path = PathBuf::from(
-        std::env::var_os("ZEROGRAVITY_FLASH_ATTN_LIBRARY").expect("set the trusted FA2 v2 path"),
+        std::env::var_os("ZEROGRAVITY_FLASH_ATTN_LIBRARY").expect("set the trusted FA2 v3 path"),
     );
-    assert!(path.is_absolute(), "FA2 v2 path must be absolute");
-    // SAFETY: the operator explicitly supplies the trusted v2 DSO for this ignored test.
+    assert!(path.is_absolute(), "FA2 v3 path must be absolute");
+    // SAFETY: the operator explicitly supplies the trusted v3 DSO for this ignored test.
     let library = unsafe { FlashAttentionLibrary::load(&path) }.unwrap();
     let diagnostic = CudaDiagnostic::new("fa2-causal-status")?;
     let service = diagnostic.service.clone();
