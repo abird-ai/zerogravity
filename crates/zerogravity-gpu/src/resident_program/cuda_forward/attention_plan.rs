@@ -39,6 +39,36 @@ impl CudaAttentionPlan {
         .for_profile(plan.numerical_profile())
     }
 
+    #[cfg(all(
+        feature = "cuda-native-qualification",
+        feature = "cuda-flash-attn",
+        target_os = "linux"
+    ))]
+    pub(super) fn fa2_candidate(
+        plan: &ForwardPlan,
+        geometry: Geometry,
+        path: &std::path::Path,
+    ) -> Result<Self> {
+        if plan.numerical_profile() != NumericalProfile::CudaSm86Bf16ReferenceV1 {
+            return Err(Error::Unsupported(
+                "FA2 candidate requires the CUDA SM86 reference profile".into(),
+            ));
+        }
+        for key in [FA2, FLASHINFER] {
+            if std::env::var_os(key).is_some() {
+                return Err(Error::Unsupported(format!(
+                    "{key}: unset for explicit FA2 qualification"
+                )));
+            }
+        }
+        Self::from_paths(
+            plan.prefix_capacity(),
+            geometry,
+            Some(path.to_owned()),
+            None,
+        )
+    }
+
     fn from_paths(
         _capacity: usize,
         _geometry: Geometry,
@@ -138,7 +168,7 @@ impl CudaAttentionPlan {
     }
 
     pub(super) fn check(&self, _service: &ResidentService) -> Result<CheckedAttentionLibraries> {
-        // SAFETY: these absolute paths are trusted process configuration, never request input.
+        // SAFETY: paths come from trusted process config or the explicit unsafe qualification API.
         // The operator trusts the providers, their dependencies, initializers and versioned ABIs.
         Ok(CheckedAttentionLibraries {
             #[cfg(feature = "cuda-flash-attn")]

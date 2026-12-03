@@ -127,9 +127,15 @@ for single-request prefill, `ZEROGRAVITY_FLASHINFER_LIBRARY` for single-request
 decode. These paths and their dependencies are trusted native code, not model or
 request options. Unset means built-in, with no optional library or scratch.
 Explicit requests must meet the model plan’s numerical contract. The SM86
-reference profile still refuses both: FA2 has not passed full logits/state
-qualification, and FlashInfer decode rounds softmax weights differently.
-Neither request falls back. The standalone FA2 loader requires the v2 ABI:
+reference profile still refuses both in production. The patched FA2 v2
+prefill with built-in decode matched the original Qwen3.5-0.8B reference
+logits and all 42 committed state domains at frontiers 47–50 on SM86.
+To compare a trusted build, pass its absolute path through
+`ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY` to the isolated Qwen qualification
+script (`scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh`); leave the
+production provider variables unset. This does not select FA2 in `run` or
+`serve`. FlashInfer decode still rounds softmax weights differently.
+Neither production request falls back. The standalone FA2 loader requires the v2 ABI:
 its launch updates the caller’s status word for nonfinite, causally visible
 QK scores. Rebuild v1 libraries with the command above. FlashInfer stays on v1.
 

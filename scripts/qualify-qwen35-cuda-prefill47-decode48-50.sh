@@ -31,6 +31,9 @@ Default run and --preflight-only require a fresh evidence path.
 --preflight-only is deliberately structural/environment-only; source, kernel
 and provider byte authentication remains owned by the Rust phase loaders.
 --compare-existing requires the digest emitted by the original phase-1 process.
+For an explicit FA2 v2 prefill candidate with built-in decode, set
+ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY=/abs/trusted/libzg_flash_attn_fa2.so.
+This option belongs to the qualification process, not product selection.
 Legacy bundles are checked read-only during preflight and copied only for the
 normal phase-1 run into an ephemeral private directory that is removed afterward.
 USAGE
@@ -199,7 +202,22 @@ else
 fi
 
 printf '\n== phase 2/2: fresh forward process -> exact evidence comparison ==\n'
-cargo test --locked --offline --release --no-default-features   -p zerogravity --features qwen35-cuda-qualification   --test qwen35_cuda   forward_prefill47_decode48_to50_compare_reference_evidence   -- --ignored --exact --nocapture
+compare=(cargo test --locked --offline --release --no-default-features
+  -p zerogravity --features qwen35-cuda-qualification --test qwen35_cuda)
+"${compare[@]}" --no-run
+require_idle_gpu
+phase2_status=0
+phase2_output=$("${compare[@]}" forward_prefill47_decode48_to50_compare_reference_evidence \
+  -- --ignored --exact --nocapture 2>&1) || phase2_status=$?
+printf '%s\n' "$phase2_output"
+(( phase2_status == 0 )) || exit "$phase2_status"
+prefill=configured
+if [[ -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY ]]; then prefill=fa2-v2; fi
+receipt="QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps=4 prefill=$prefill exact=true autoregressive_feedback=true two_process=true evidence_sha256=${expected_evidence_sha,,}"
+if [[ $(grep -Fc -- "$receipt" <<<"$phase2_output") != 1 ]]; then
+  printf 'Expected one completed phase-2 comparison against the requested digest\n' >&2
+  exit 2
+fi
 
 require_idle_gpu
 printf '\nQWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_SERIAL_PASS evidence=%s expected_sha256=%s\n'   "$evidence" "$ZG_QWEN35_FORWARD_PARITY_EXPECTED_SHA256"

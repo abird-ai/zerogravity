@@ -543,9 +543,14 @@ fn forward_prefill47_decode48_to50_compare_reference_evidence() -> Result<()> {
         .and_then(|value| qwen35_cuda::forward_parity::parse_evidence_sha256(&value))?;
     let device =
         zerogravity::gpu::Device::cuda(0).map_err(|e| fail(format!("actual CUDA device: {e}")))?;
+    let path = std::env::var_os("ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY").map(PathBuf::from);
+    // SAFETY: explicit operator configuration for this ignored native-code comparison.
+    let fa2 = path
+        .as_deref()
+        .map(|p| unsafe { qwen35_cuda::forward_candidate::Fa2Prefill::trusted(p) });
     let receipt = block_on(
         qwen35_cuda::forward_parity::compare_current_source_prefill47_decode48_to50_evidence(
-            device, &source, &evidence, expected, None,
+            device, &source, &evidence, expected, fa2, None,
         ),
     )?;
     receipt.require_exact()?;
@@ -554,8 +559,13 @@ fn forward_prefill47_decode48_to50_compare_reference_evidence() -> Result<()> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    let prefill = if fa2.is_some() {
+        "fa2-v2"
+    } else {
+        "configured"
+    };
     println!(
-        "QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps={} exact=true autoregressive_feedback=true two_process=true evidence_sha256={digest}",
+        "QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps={} prefill={prefill} exact=true autoregressive_feedback=true two_process=true evidence_sha256={digest}",
         receipt.parity.steps.len()
     );
     Ok(())

@@ -90,10 +90,16 @@ pub(super) struct CudaForwardLayout {
     resident_weights: bool,
 }
 impl CudaForwardLayout {
-    pub(super) fn analyze(plan: Arc<ForwardPlan>) -> Result<Arc<Self>> {
+    pub(super) fn analyze(
+        plan: Arc<ForwardPlan>,
+        attention_plan: impl FnOnce(
+            &ForwardPlan,
+            crate::cuda::text_forward::Geometry,
+        ) -> Result<CudaAttentionPlan>,
+    ) -> Result<Arc<Self>> {
         require_plan_shape(&plan)?;
         let (geometry, groups) = super::geometry::derive(&plan)?;
-        let attention = CudaAttentionPlan::configured(&plan, geometry)?;
+        let attention = attention_plan(&plan, geometry)?;
         let value_layouts = plan
             .values()
             .iter()

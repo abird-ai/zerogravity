@@ -165,10 +165,17 @@ independent of model and backend selection. Deliver in coherent batches:
   including NaNs in the final seven rows. The real resident enqueue plus
   output certificate preserved the seeded status and raised `0x2`; LSE is
   not a fault proxy.
-- [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
-  and status reporting, or a separately specified and qualified contract.
-  Do not lift the cold hold on operator samples: compare full logits and
-  state using the original SM86 numerical profile and an eligible idle GPU.
+- [x] Original Qwen3.5-0.8B SM86 comparison: configured FA2 v2 through the
+  qualification entry point only. On an idle L5 RTX 3060 the corrected DSO
+  (`4f44a7b4…19dfd`) executed one cold probe and six prefill enqueues on the
+  original actor/stream (47 rows, base 0, capacity 512, 8 Q / 2 KV heads).
+  Full logits and all 42 committed state domains matched the authenticated
+  reference exactly at frontiers 47–50, with actual autoregressive feedback
+  and builtin decode. Shutdown joined; the GPU was idle again afterward.
+- [ ] Finish the assembled gate and exercise explicit FA2 production routing
+  on the original Service before accepting it; keep unset/cohort/decode
+  built-in. No speed claim from qualification. FlashInfer decode still
+  differs from the reference BF16 softmax-weight rounding.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated

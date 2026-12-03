@@ -177,6 +177,7 @@ pub async fn compare_current_source_prefill47_decode48_to50_evidence(
     hf_directory: &Path,
     evidence_path: &Path,
     expected_evidence_sha256: [u8; 32],
+    fa2_prefill: Option<forward_candidate::Fa2Prefill<'_>>,
     cancelled: Option<&AtomicBool>,
 ) -> Result<ForwardEvidenceReceipt> {
     const MIB: usize = 1024 * 1024;
@@ -192,13 +193,14 @@ pub async fn compare_current_source_prefill47_decode48_to50_evidence(
 
     // Evidence does not choose plan/context/provider. Source and 512-token
     // qualification geometry are independently authenticated here.
-    let model = forward_candidate::Model::load(
+    let model = forward_candidate::Model::load_with_prefill(
         device,
         hf_directory,
         CURRENT_PARITY_CAPACITY,
         super::HOST_MIB,
         super::PROVIDER_MIB * MIB,
         (super::DEVICE_MIB * MIB) as u64,
+        fa2_prefill,
         cancelled,
     )
     .await?;

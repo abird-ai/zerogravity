@@ -834,10 +834,61 @@ impl ResidentModel {
         device_cap: u64,
         cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Arc<Self>> {
-        Self::load_cuda_forward_roots(
+        Self::load_cuda_forward_pair(
             device,
             source,
             cuda_forward::CudaForwardAdmission::analyze(plan)?,
+            provider_cap,
+            device_cap,
+            cancelled,
+        )
+        .await
+    }
+
+    /// Qualify an explicit FA2 prefill library with built-in decode. Both provider env vars must be unset.
+    ///
+    /// # Safety
+    /// The caller must trust the absolute library path and its dependencies, including their
+    /// initializers/finalizers and v2 ABI. Its probe must return synchronously without launching
+    /// work or replacing the current CUDA context.
+    #[cfg(all(
+        feature = "cuda-native-qualification",
+        feature = "cuda-flash-attn",
+        target_os = "linux"
+    ))]
+    pub async unsafe fn load_cuda_forward_fa2_candidate(
+        device: Device,
+        source: VerifiedTensorSource,
+        plan: Arc<ForwardPlan>,
+        provider_cap: usize,
+        device_cap: u64,
+        path: &std::path::Path,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Arc<Self>> {
+        Self::load_cuda_forward_pair(
+            device,
+            source,
+            cuda_forward::CudaForwardAdmission::fa2_candidate(plan, path)?,
+            provider_cap,
+            device_cap,
+            cancelled,
+        )
+        .await
+    }
+
+    #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+    async fn load_cuda_forward_pair(
+        device: Device,
+        source: VerifiedTensorSource,
+        admission: cuda_forward::CudaForwardAdmission,
+        provider_cap: usize,
+        device_cap: u64,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<Arc<Self>> {
+        Self::load_cuda_forward_roots(
+            device,
+            source,
+            admission,
             provider_cap,
             device_cap,
             2,
