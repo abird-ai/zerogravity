@@ -433,7 +433,7 @@ impl CacheStore {
             return Ok(ReclaimOutcome::Busy);
         };
         activity.ensure_bound()?;
-        let publication = self.lock("publication", cancel)?;
+        let publication = self.publication_lock(cancel)?;
         publication.ensure_bound()?;
         let initial_usage = self.usage_locked()?;
         let before = initial_usage.used_bytes;

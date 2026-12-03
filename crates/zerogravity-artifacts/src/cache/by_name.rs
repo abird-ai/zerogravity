@@ -1089,7 +1089,7 @@ impl CacheStore {
     }
 
     pub fn list_by_name(&self) -> Result<Vec<ByNameEntry>> {
-        let publication = self.lock("publication", &AtomicBool::new(false))?;
+        let publication = self.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         self.ensure_state_locked()?;
         self.state_entries_locked()
@@ -1101,7 +1101,7 @@ impl CacheStore {
         snapshot: &str,
         replace: bool,
     ) -> Result<ByNameUpdate> {
-        let publication = self.lock("publication", &AtomicBool::new(false))?;
+        let publication = self.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         self.ensure_state_locked()?;
         self.snapshot_manifest_optional_locked(snapshot)?
@@ -1186,7 +1186,7 @@ impl CacheStore {
     }
 
     pub fn remove_by_name_alias(&self, alias: &str) -> Result<ByNameUpdate> {
-        let publication = self.lock("publication", &AtomicBool::new(false))?;
+        let publication = self.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         self.ensure_state_locked()?;
         let name = normalize_alias(alias)?;
@@ -1231,7 +1231,7 @@ impl CacheStore {
     /// snapshots, provenance, or model payloads. Callers must present their own
     /// explicit destructive-intent UX before invoking it.
     pub fn reset_by_name(&self) -> Result<Vec<ByNameEntry>> {
-        let publication = self.lock("publication", &AtomicBool::new(false))?;
+        let publication = self.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         for path in [
             NEXT_DIR,
@@ -1249,7 +1249,7 @@ impl CacheStore {
     }
 
     pub fn refresh_by_name(&self) -> Result<Vec<ByNameEntry>> {
-        let publication = self.lock("publication", &AtomicBool::new(false))?;
+        let publication = self.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         self.ensure_state_locked()?;
         self.mark_dirty_locked(DirtyMode::Reconcile)?;

@@ -356,7 +356,10 @@ impl CacheMetadata {
     /// This is an observation, not a reservation or filesystem-free guarantee.
     pub fn observe_usage(&self) -> Result<Option<DiskUsage>> {
         let cancel = AtomicBool::new(false);
-        let publication = match self.root.lock_existing("publication", &cancel) {
+        let publication = match self
+            .root
+            .lock_existing("publication", Duration::ZERO, &cancel)
+        {
             Ok(lock) => lock,
             Err(Error::Limit(_)) => return Ok(None),
             Err(error) => return Err(error),
@@ -377,7 +380,7 @@ impl CacheMetadata {
             &self.root,
             &self.limits,
             policy.disk_limit_bytes,
-            |name| self.root.lock_existing(name, &cancel),
+            |name| self.root.lock_existing(name, Duration::ZERO, &cancel),
             |path, limit| self.read(path, limit),
         )?;
         publication.ensure_bound()?;

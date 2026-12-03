@@ -520,7 +520,32 @@ impl CacheStore {
             hook: None,
         };
         let cancel = AtomicBool::new(false);
-        let lock = result.lock("publication", &cancel)?;
+        let lock = match result.publication_lock(&cancel) {
+            Ok(lock) => lock,
+            Err(Error::Io(error)) if create && error.kind() == std::io::ErrorKind::NotFound => {
+                // Only a policy-less initializer may bootstrap publication.
+                // Racing fresh initializers still open the same stable inode.
+                match result
+                    .inner
+                    .root
+                    .payload("policy.json", PayloadAccess::Read)
+                {
+                    Err(Error::Io(policy_error))
+                        if policy_error.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        result.inner.root.lock(
+                            "publication",
+                            result.inner.options.lock_timeout,
+                            &cancel,
+                        )?
+                    }
+                    // A concurrent initializer may have published the policy.
+                    Ok(_) => result.publication_lock(&cancel)?,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
         let mut expected = Policy::expected(result.inner.options.disk_limit_bytes, filesystem);
         let protected = match result.read("policy.json", CONTROL_LIMIT) {
             Ok(bytes) => {
@@ -539,6 +564,7 @@ impl CacheStore {
                 }
                 if protected {
                     result.inner.root.open_dir("retirement", false)?;
+                    result.inner.root.require_lock("activity")?;
                 }
                 protected
             }
@@ -631,6 +657,12 @@ impl CacheStore {
             .lock(name, self.inner.options.lock_timeout, cancel)
     }
 
+    fn publication_lock(&self, cancel: &AtomicBool) -> Result<CacheLock> {
+        self.inner
+            .root
+            .lock_existing("publication", self.inner.options.lock_timeout, cancel)
+    }
+
     fn activity(&self, cancel: &AtomicBool) -> Result<Option<CacheLock>> {
         check_cancel(cancel)?;
         if !self.inner.protected {
@@ -654,7 +686,11 @@ impl CacheStore {
 
     #[cfg(unix)]
     fn try_maintenance_activity(&self, cancel: &AtomicBool) -> Result<Option<CacheLock>> {
-        match self.inner.root.lock("activity", Duration::ZERO, cancel) {
+        match self
+            .inner
+            .root
+            .lock_existing("activity", Duration::ZERO, cancel)
+        {
             Ok(guard) => Ok(Some(guard)),
             Err(Error::Limit(_)) => Ok(None),
             Err(error) => Err(error),
@@ -735,7 +771,7 @@ impl CacheStore {
             |name| {
                 self.inner
                     .root
-                    .lock(name, Duration::ZERO, &AtomicBool::new(false))
+                    .lock_existing(name, Duration::ZERO, &AtomicBool::new(false))
             },
             |path, limit| self.read(path, limit),
         )
@@ -752,7 +788,7 @@ impl CacheStore {
     }
 
     pub fn usage(&self) -> Result<DiskUsage> {
-        let lock = self.lock("publication", &AtomicBool::new(false))?;
+        let lock = self.publication_lock(&AtomicBool::new(false))?;
         lock.ensure_bound()?;
         self.usage_locked()
     }
@@ -760,7 +796,7 @@ impl CacheStore {
     /// Bounded offline listing of complete immutable snapshots. This does not
     /// confer model readiness or authenticate a cached first-seen upstream.
     pub fn list_snapshots(&self) -> Result<Vec<String>> {
-        let lock = self.lock("publication", &AtomicBool::new(false))?;
+        let lock = self.publication_lock(&AtomicBool::new(false))?;
         lock.ensure_bound()?;
         let mut result = Vec::new();
         for node in self.inner.root.walk_canonical_tree(MAX_NODES)? {
@@ -975,7 +1011,7 @@ impl CacheStore {
                 .checked_mul(3)
                 .ok_or_else(|| Error::Limit("cache metadata peak overflow".into()))?,
         )?;
-        let quota = self.lock("publication", &cancel)?;
+        let quota = self.publication_lock(&cancel)?;
         quota.ensure_bound()?;
         let usage = self.usage_locked()?;
         if add(add(usage.used_bytes, usage.reserved_bytes)?, peak)? > usage.limit_bytes {
@@ -1553,7 +1589,7 @@ impl CacheTransaction {
                 None,
             )?;
         }
-        let quota = self.store.lock("publication", &self.cancel)?;
+        let quota = self.store.publication_lock(&self.cancel)?;
         quota.ensure_bound()?;
         self.ensure_owner()?;
         if self.store.inner.protected {
@@ -1931,7 +1967,7 @@ impl Drop for CacheTransaction {
         }
         // Best-effort cleanup ONLY this unique owned attempt. A failed unlink
         // leaves counted orphans; never infer released bytes from Drop alone.
-        let Ok(_quota) = self.store.lock("publication", &AtomicBool::new(false)) else {
+        let Ok(_quota) = self.store.publication_lock(&AtomicBool::new(false)) else {
             return;
         };
         if self

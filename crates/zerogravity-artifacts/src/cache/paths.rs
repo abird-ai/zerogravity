@@ -602,9 +602,19 @@ impl RootDir {
         self.lock_mode(name, timeout, cancel, true, true)
     }
 
-    /// Observation only. Never bootstrap directories or lock inodes.
-    pub(crate) fn lock_existing(&self, name: &str, cancel: &AtomicBool) -> Result<CacheLock> {
-        self.lock_mode(name, Duration::ZERO, cancel, true, false)
+    /// Never bootstrap directories or lock inodes.
+    pub(crate) fn lock_existing(
+        &self,
+        name: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<CacheLock> {
+        self.lock_mode(name, timeout, cancel, true, false)
+    }
+
+    /// Validate a stable inode without acquiring activity under publication.
+    pub(crate) fn require_lock(&self, name: &str) -> Result<()> {
+        self.open_lock(name, false)?.ensure_bound()
     }
 
     pub(crate) fn lock_shared(
@@ -613,7 +623,26 @@ impl RootDir {
         timeout: Duration,
         cancel: &AtomicBool,
     ) -> Result<CacheLock> {
-        self.lock_mode(name, timeout, cancel, false, true)
+        self.lock_mode(name, timeout, cancel, false, false)
+    }
+
+    fn open_lock(&self, name: &str, create: bool) -> Result<CacheLock> {
+        if name.is_empty()
+            || name.len() > 128
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+            || matches!(name, "." | "..")
+        {
+            return Err(Error::Malformed("invalid cache lock key".into()));
+        }
+        let parent = self.open_dir("locks", create)?;
+        let file = open_lock(&parent, name, create)?;
+        Ok(CacheLock {
+            parent,
+            file,
+            name: name.into(),
+        })
     }
 
     fn lock_mode(
@@ -624,25 +653,10 @@ impl RootDir {
         exclusive: bool,
         create: bool,
     ) -> Result<CacheLock> {
-        if name.is_empty()
-            || name.len() > 128
-            || !name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
-            || matches!(name, "." | "..")
-        {
-            return Err(Error::Malformed("invalid cache lock key".into()));
-        }
         if cancel.load(Ordering::Acquire) {
             return Err(Error::State("cache lock wait canceled".into()));
         }
-        let parent = self.open_dir("locks", create)?;
-        let file = open_lock(&parent, name, create)?;
-        let lock = CacheLock {
-            parent,
-            file,
-            name: name.into(),
-        };
+        let lock = self.open_lock(name, create)?;
         let deadline = Instant::now()
             .checked_add(timeout)
             .ok_or_else(|| Error::Limit("cache lock deadline overflow".into()))?;
@@ -918,6 +932,7 @@ mod tests {
         let fixture = Fixture::new();
         let root = RootDir::open(&fixture.0, false).unwrap();
         let cancel = AtomicBool::new(false);
+        drop(root.lock("activity", Duration::ZERO, &cancel).unwrap());
         let first = root
             .lock_shared("activity", Duration::ZERO, &cancel)
             .unwrap();

@@ -51,10 +51,25 @@ fn existing_opener_never_creates_or_adopts_missing_roots_and_policies() {
 }
 
 #[test]
-fn existing_opener_does_not_recreate_required_or_protected_directories() {
+fn existing_opener_does_not_recreate_required_directories_or_stable_locks() {
     let fixture = Fixture::new();
-    drop(fixture.open());
+    let store = fixture.open();
     let policy = fs::read(fixture.root.join("policy.json")).unwrap();
+    for name in ["publication", "activity"] {
+        let path = fixture.root.join("locks").join(name);
+        let saved = fixture.root.join("saved-lock");
+        fs::rename(&path, &saved).unwrap();
+        assert_not_found(CacheStore::open_existing(options(&fixture.root)));
+        assert_not_found(CacheStore::open_if_present(options(&fixture.root)));
+        assert_not_found(CacheStore::open(options(&fixture.root)));
+        if name == "publication" {
+            assert_not_found(store.usage());
+        } else {
+            assert_not_found(store.open_snapshot(&"0".repeat(64)));
+        }
+        assert!(!path.exists());
+        fs::rename(saved, path).unwrap();
+    }
     fs::remove_dir(fixture.root.join("retirement")).unwrap();
     assert_not_found(CacheStore::open_existing(options(&fixture.root)));
     assert!(!fixture.root.join("retirement").exists());

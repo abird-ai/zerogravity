@@ -328,7 +328,7 @@ fn recover_candidate(
     total: u64,
 ) -> Result<Option<RecoveredPartial>> {
     let store = &transaction.store;
-    let publication = store.lock("publication", &transaction.cancel)?;
+    let publication = store.publication_lock(&transaction.cancel)?;
     publication.ensure_bound()?;
     let mut selected: Option<RecoveredPartial> = None;
     for node in store.inner.root.walk_canonical_tree(MAX_NODES)? {
@@ -592,7 +592,7 @@ impl PartialObject<'_> {
         if encoded.len() > PARTIAL_LIMIT {
             return Err(Error::Limit("partial checkpoint metadata bound".into()));
         }
-        let publication = store.lock("publication", &AtomicBool::new(false))?;
+        let publication = store.publication_lock(&AtomicBool::new(false))?;
         publication.ensure_bound()?;
         let temporary = self
             .transaction
@@ -728,7 +728,7 @@ impl PartialObject<'_> {
             .contains(&self.ordinal)
         {
             let store = &self.transaction.inner.store;
-            let publication = store.lock("publication", &self.transaction.inner.cancel)?;
+            let publication = store.publication_lock(&self.transaction.inner.cancel)?;
             publication.ensure_bound()?;
             store.unlink(
                 &self

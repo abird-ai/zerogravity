@@ -312,7 +312,16 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows foreground run cancellation
+### Preserve established cache locks
+
+- Existing caches no longer recreate missing publication, protected activity
+  or issued reservation locks. Fresh initializers still converge on the same
+  lock; legacy v1 reads do not acquire a v2 activity lock. The Linux descriptor
+  regression covers both missing locks, live readers, concurrent initialization
+  and legacy publication. Windows x64/ARM64 strict artifact cross-checks passed;
+  native NTFS qualification remains open.
+
+### e8f91249 — Windows foreground run cancellation
 
 - Ordinary CPU `run` uses one cancellation flag for redirected input, model
   loading, generation and interactive reads. A blocked reader is interrupted
