@@ -103,10 +103,29 @@ servers exited and released the GPU. An earlier pair during compilation
 favored K32 (64.55 vs 57.51 tok/s). No new vLLM run. Keep K32 for one
 row and retain K64 for its existing eight-row use.
 
+### Host submission: keep the 32-task queue
+
 Five gaps in each traced K32 decode step accounted for 2.82 ms of GPU
-idle time before the host even entered the next kernel launch. All five
-fall on boundaries of the 32-task device queue. Test host submission with
-kernels fixed before tuning the projections further.
+idle time before the host entered the next kernel launch. All five fell
+on boundaries of the 32-task device queue. Reducing the batch size to
+eight in a diagnostic build made first-token delivery faster, but
+**reduced throughput in both run orders** on the same C1 47+16 workload:
+
+| Tasks per batch | Output tok/s | First token (ms) | Inter-token interval (ms) |
+| --- | ---: | ---: | ---: |
+| 32 (production) | 68.13 | 31.45 | 13.39 |
+| 8 | 65.79 | 29.98 | 14.12 |
+
+All 96 timed responses matched; all four servers retired. Separate
+traces showed identical kernels, grids and order, with 7.97 vs 7.92 ms
+of kernel execution per decode step. **Time between kernels increased
+from 3.90 to 5.63 ms.** Keep the shared queue unchanged; this was not a
+model batch-size change or a new vLLM comparison.
+
+Next test the producer rather than the queue: CUDA forward rebuilds the
+GDN workspace layout and stage plan separately for convolution and
+recurrence in every layer. Reuse the immutable layout and plan for a
+call, while keeping each layer's bindings and state independent.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

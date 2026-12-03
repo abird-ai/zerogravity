@@ -894,7 +894,12 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### Single-row CUDA segmented projections
+### CUDA device queue batch size
+
+- Keep the 32-task device queue. Batches of eight hurt C1 throughput and
+  inter-token latency with unchanged kernels; [comparison and next target](../../docs/CURRENT_BASELINE.md#host-submission-keep-the-32-task-queue).
+
+### 111f88e6 — single-row CUDA segmented projections
 
 - Keep the single-row K32 selector and both shared kernel implementations.
   K64 reduced device time but not C1 serving latency; [comparison](../../docs/CURRENT_BASELINE.md#single-row-segmented-projections-keep-k32).
