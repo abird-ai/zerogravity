@@ -652,7 +652,7 @@ fn partitions_bind_only_their_own_operands_and_keep_state_alias_guards() -> Resu
             );
         }
         for partition in [Convolution, Recurrent] {
-            let range = plan.partition_range(partition)?;
+            let range = plan.partition_range(partition);
             let mut handles = BTreeMap::new();
             for binding in plan.schedule[range.clone()]
                 .iter()
@@ -745,10 +745,10 @@ fn mathematical_conv_and_recurrent_partitions_cover_each_schedule_once() -> Resu
             vec![Decode, Gated],
         ),
     ] {
-        assert_eq!(plan.partition_kinds(Convolution)?, expected_conv);
-        assert_eq!(plan.partition_kinds(Recurrent)?, expected_recurrent);
-        let mut joined = plan.partition_kinds(Convolution)?;
-        joined.extend(plan.partition_kinds(Recurrent)?);
+        assert_eq!(plan.partition_kinds(Convolution), expected_conv);
+        assert_eq!(plan.partition_kinds(Recurrent), expected_recurrent);
+        let mut joined = plan.partition_kinds(Convolution);
+        joined.extend(plan.partition_kinds(Recurrent));
         assert_eq!(joined, kinds(&plan));
     }
     Ok(())

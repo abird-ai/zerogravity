@@ -1005,6 +1005,8 @@ pub struct GdnRuntimePlan {
     controls: Vec<GdnRuntimeControl>,
     stages: Vec<GdnRuntimeStage>,
     schedule: Vec<GdnRuntimeScheduleStep>,
+    #[cfg(any(test, feature = "cuda-cublas"))]
+    partition_split: usize,
     initial_state: GdnRuntimeInitialState,
     final_state: GdnRuntimeFinalState,
 }
@@ -1150,6 +1152,13 @@ impl GdnRuntimePlan {
         let initial_state = runtime_initial_state(slot, geometry);
         let final_state = runtime_final_state(slot, geometry);
         let schedule = build_schedule(phase, geometry, slot, &stages, &workspace)?;
+        #[cfg(any(test, feature = "cuda-cublas"))]
+        let partition_split = schedule
+            .iter()
+            .position(|step| step.kind == GdnRuntimeScheduleKind::Conv)
+            .map(|conv| conv + 1)
+            .filter(|&split| split < schedule.len())
+            .ok_or_else(|| Error::State("GDN runtime schedule partition boundary absent".into()))?;
         let result = Self {
             config,
             slot,
@@ -1158,6 +1167,8 @@ impl GdnRuntimePlan {
             controls,
             stages,
             schedule,
+            #[cfg(any(test, feature = "cuda-cublas"))]
+            partition_split,
             initial_state,
             final_state,
         };
@@ -1166,13 +1177,13 @@ impl GdnRuntimePlan {
         let result = {
             let mut result = result;
             if result.geometry.mode == GdnRuntimeMode::Prefill {
-                let split = result.partition_split()?;
-                for (partition, steps) in [&result.schedule[..split], &result.schedule[split..]]
-                    .into_iter()
-                    .enumerate()
-                {
+                for partition in [
+                    GdnRuntimePartition::Convolution,
+                    GdnRuntimePartition::Recurrent,
+                ] {
+                    let steps = &result.schedule[result.partition_range(partition)];
                     for control in &mut result.controls {
-                        control.partitions[partition] = steps
+                        control.partitions[partition as usize] = steps
                             .iter()
                             .flat_map(|step| &step.abi_bindings)
                             .any(|binding| binding.role == control.role);
@@ -1220,44 +1231,22 @@ impl GdnRuntimePlan {
     }
 
     #[cfg(any(test, feature = "cuda-cublas"))]
-    fn partition_range(&self, partition: GdnRuntimePartition) -> Result<std::ops::Range<usize>> {
-        self.require_schedule()?;
-        let split = self.partition_split()?;
-        Ok(match partition {
-            GdnRuntimePartition::Convolution => 0..split,
-            GdnRuntimePartition::Recurrent => split..self.schedule.len(),
-        })
-    }
-
-    #[cfg(any(test, feature = "cuda-cublas"))]
-    fn partition_split(&self) -> Result<usize> {
-        let conv = self
-            .schedule
-            .iter()
-            .position(|step| step.kind == GdnRuntimeScheduleKind::Conv)
-            .ok_or_else(|| {
-                Error::State("GDN runtime convolution schedule boundary absent".into())
-            })?;
-        let split = conv
-            .checked_add(1)
-            .ok_or_else(|| Error::Limit("GDN runtime partition boundary overflow".into()))?;
-        if split >= self.schedule.len() {
-            return Err(Error::State(
-                "GDN runtime recurrent schedule partition absent".into(),
-            ));
+    fn partition_range(&self, partition: GdnRuntimePartition) -> std::ops::Range<usize> {
+        match partition {
+            GdnRuntimePartition::Convolution => 0..self.partition_split,
+            GdnRuntimePartition::Recurrent => self.partition_split..self.schedule.len(),
         }
-        Ok(split)
     }
 
     #[cfg(test)]
     pub(crate) fn partition_kinds(
         &self,
         partition: GdnRuntimePartition,
-    ) -> Result<Vec<GdnRuntimeScheduleKind>> {
-        Ok(self.schedule[self.partition_range(partition)?]
+    ) -> Vec<GdnRuntimeScheduleKind> {
+        self.schedule[self.partition_range(partition)]
             .iter()
             .map(|step| step.kind)
-            .collect())
+            .collect()
     }
     pub fn convolution_state(&self) -> GdnRuntimeStateView {
         GdnRuntimeStateView {
@@ -1305,7 +1294,6 @@ impl GdnRuntimePlan {
         range: std::ops::Range<usize>,
         compiled_abi: bool,
     ) -> Result<Vec<Vec<cubecl::server::Handle>>> {
-        self.require_schedule()?;
         let schedule = self
             .schedule
             .get(range)
@@ -1422,7 +1410,7 @@ impl GdnRuntimePlan {
         handles: &BTreeMap<GdnRuntimeBuffer, cubecl::server::Handle>,
         partition: GdnRuntimePartition,
     ) -> Result<GdnRuntimeLaunchSchedule> {
-        let range = self.partition_range(partition)?;
+        let range = self.partition_range(partition);
         let handles = self.bind_schedule_range_handles_with(handles, range.clone(), true)?;
         let launches = self.schedule[range]
             .iter()

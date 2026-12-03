@@ -559,6 +559,34 @@ vLLM’s Python resource tracker warned of one semaphore at each shutdown.
 The first attempt exceeded the Unix socket path limit before vLLM readiness;
 only the complete short-path rerun contributes to the comparison.
 
+### Validate the immutable GDN schedule at preparation
+
+Mixed 2B C8, same SM86 and partition-scoped uploads. Moving schedule
+validation out of partition lookup and handle binding removed two full
+schedule walks per partition; it did not change kernel selection or order.
+Prior → candidate median output tok/s: **216.43 → 217.69** for simultaneous
+arrivals, **125.71 → 125.33** for the 60 ms stagger. Neither pattern improved
+consistently in both run orders. All 448 warmup and timed requests matched
+singleton IDs, text, usage and finish; all four servers retired. Keep the
+simpler validation boundary, not a claim of faster serving.
+
+Fresh matched C8: **217.69 native vs 316.73 vLLM 0.33.0 output tok/s**
+(68.7%). Median per-wave first-token latency was 88.50 vs 81.42 ms;
+inter-token interval was 28.90 vs 17.00 ms. Both providers matched all
+80 timed and 32 warmup responses. All four processes exited 0, closed
+their listeners and returned the GPU to 41 MiB. vLLM force-stopped its
+engine child and warned about a semaphore. Serving used CPUs 0–7;
+compilation ran on other cores of the same host. This is the mixed 2B
+workload only, not general CUDA parity.
+
+The existing partition-scoped CUPTI trace narrows the next target: across
+14 warmed B8 **decode** steps (two full-width waves, excluding prefill),
+kernels occupied 24.16 ms of the 29.89 ms step. The shared B8 lane-strided
+BF16 projection accounted for 8.67 ms: 4.64 ms across 24 MLP gate/up
+projections, 3.49 ms in the vocabulary head and 0.54 ms in attention
+projections. Separately, 4.07 ms elapsed before the next driver call.
+These are native traced times, not a predicted gain.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

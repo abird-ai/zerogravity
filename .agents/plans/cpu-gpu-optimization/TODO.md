@@ -31,10 +31,9 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] A/B validating the immutable GDN schedule once at preparation instead
-  of again in both partition lookup and handle binding. Keep actual per-call
-  extent, alias, slot and state-owner checks; compare mixed 2B C8 against
-  partition-scoped uploads.
+- [ ] A/B the shared eight-row BF16 projection on original 2B decode (MLP
+  gate/up 4.64 ms, vocab 3.49 ms per traced step). Preserve arithmetic and
+  status semantics; use the existing state check and mixed C8 vLLM workload.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +898,16 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA private prefill control uploads
+### Validate immutable CUDA GDN schedules at preparation
+
+- Retain the convolution/recurrent split on the unbound plan. Each bind still
+  checks actual handle presence, physical extents and distinct state owners.
+  On the RTX 3060, ragged 2B B8 and 0.8B B2 matched singleton IDs, score bits,
+  all 42 state domains and full-logit continuation. Paged 0.8B cancellation,
+  discard and boundary restore passed; the device retired after each run.
+- [Matched serving results](../../docs/CURRENT_BASELINE.md#validate-the-immutable-gdn-schedule-at-preparation): no consistent throughput gain.
+
+### ec5abaa8 — CUDA private prefill control uploads
 
 - Partition membership comes from the prepared ABI. Private prefill writes
   each lane’s shared query starts twice, but not its unused control buffers.
