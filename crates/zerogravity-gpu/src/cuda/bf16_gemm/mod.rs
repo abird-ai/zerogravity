@@ -822,8 +822,8 @@ impl Bf16Gemm {
             }
         } else if ordered_rows64 {
             match (ordered_rows64_k64, certified) {
-                (true, true) => "bf16_gemm_ordered_rows64_k64_certified",
-                (true, false) => "bf16_gemm_ordered_rows64_k64",
+                (true, true) => "bf16_gemm_ordered_rows64_k64_ldmatrix_certified",
+                (true, false) => "bf16_gemm_ordered_rows64_k64_ldmatrix",
                 (false, true) => "bf16_gemm_ordered_rows64_certified",
                 (false, false) => "bf16_gemm_ordered_rows64",
             }

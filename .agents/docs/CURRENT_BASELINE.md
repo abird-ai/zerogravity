@@ -329,6 +329,32 @@ Matched 2B C8 47+16 during the workspace build: **150.76 / 329.34 tok/s**
 text, usage and finish. Both servers released the GPU; vLLM force-stopped
 its engine child and warned about a semaphore on exit.
 
+### CUDA ordered prefill: warp matrix loads
+
+On 2B C8, loading the staged BF16 fragments with `ldmatrix` rather than
+per-lane word loads reduced **47+1 median first-token latency from 142.6 to
+140.7 ms and from 144.9 to 139.5 ms** in opposite run orders. An earlier
+scalar-only run without compilation measured 137.9 ms. In a candidate
+trace, the same 66 wide projections took 53.1/53.3 ms versus the previous
+54.3/55.1 ms; both short waves used eight lanes, with no dropped records.
+The MMA order, global reads and output rounding are unchanged.
+
+47+16 throughput was 145.66 → 219.13 and 215.17 → 217.23 output tok/s.
+Compilation overlapped the pairs, and one long control wave split into
+smaller cohorts and took over 3 seconds to first token. All waves are
+included. After the gate, a candidate-first repeat with other host work
+active again lowered 47+1 latency (153.0 → 147.5 ms), but **47+16 fell
+from 185.68 to 158.31 tok/s**. Only the candidate split cohorts in that
+pair. Across the three pairs all 288 timed responses matched IDs, text,
+usage and finish; all six servers retired. Select matrix loads for wide
+ordered K64 prefill, not as a decode or long-request throughput win.
+
+Matched 2B C8 47+16 during compilation: **213.05 vs 337.00 output tok/s**
+(built-in vs vLLM 0.33.0, **63.2%**). Median first token was 139.69 vs
+111.92 ms. All 48 timed responses matched; native used full eight-row
+cohorts throughout timing. Both endpoints closed and the GPU returned to
+41 MiB; vLLM force-stopped its engine child and warned about a semaphore.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

@@ -78,7 +78,28 @@ __device__ __forceinline__ void mma_fragment(
         : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
 }
 
-template<int BN>
+// Match pack()'s MMA register order; X[rows, inner] already supplies column-major B.
+__device__ __forceinline__ void matrix_fragment_a(
+    const unsigned short* tile, unsigned lane, unsigned stride,
+    unsigned& a0, unsigned& a1, unsigned& a2, unsigned& a3) {
+    const auto* p = tile + (lane % 16) * stride + (lane / 16) * 8;
+    const unsigned address = static_cast<unsigned>(__cvta_generic_to_shared(p));
+    asm volatile(
+        "ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+        : "=r"(a0), "=r"(a1), "=r"(a2), "=r"(a3) : "r"(address) : "memory");
+}
+__device__ __forceinline__ void matrix_fragment_b(
+    const unsigned short* tile, unsigned lane, unsigned stride,
+    unsigned& b0, unsigned& b1) {
+    // Repeat valid addresses in lanes 16..31; x2 consumes lanes 0..15.
+    const auto* p = tile + (lane % 8) * stride + ((lane / 8) % 2) * 8;
+    const unsigned address = static_cast<unsigned>(__cvta_generic_to_shared(p));
+    asm volatile(
+        "ldmatrix.sync.aligned.m8n8.x2.shared.b16 {%0,%1}, [%2];"
+        : "=r"(b0), "=r"(b1) : "r"(address) : "memory");
+}
+
+template<int BN, bool MATRIX_LOADS = false>
 __device__ __forceinline__ void gemm_ordered_k64_body(
     const unsigned short* w, const unsigned short* x, unsigned short* y,
     unsigned* status, GemmShape s, unsigned short* shared) {
@@ -103,13 +124,23 @@ __device__ __forceinline__ void gemm_ordered_k64_body(
         }
         #pragma unroll
         for (unsigned kk = 0; kk < 64; kk += 16) {
-            const auto* a = sw + (warp * 16 + row) * STRIDE + kk + pair;
-            const unsigned a0 = pack(a), a1 = pack(a + 8 * STRIDE);
-            const unsigned a2 = pack(a + 8), a3 = pack(a + 8 * STRIDE + 8);
+            unsigned a0, a1, a2, a3;
+            if (MATRIX_LOADS) {
+                matrix_fragment_a(sw + warp * 16 * STRIDE + kk, lane, STRIDE, a0, a1, a2, a3);
+            } else {
+                const auto* a = sw + (warp * 16 + row) * STRIDE + kk + pair;
+                a0 = pack(a); a1 = pack(a + 8 * STRIDE);
+                a2 = pack(a + 8); a3 = pack(a + 8 * STRIDE + 8);
+            }
             #pragma unroll
             for (unsigned j = 0; j < FRAGMENTS; ++j) {
-                const auto* b = sx + (j * 8 + row) * STRIDE + kk + pair;
-                const unsigned b0 = pack(b), b1 = pack(b + 8);
+                unsigned b0, b1;
+                if (MATRIX_LOADS) {
+                    matrix_fragment_b(sx + j * 8 * STRIDE + kk, lane, STRIDE, b0, b1);
+                } else {
+                    const auto* b = sx + (j * 8 + row) * STRIDE + kk + pair;
+                    b0 = pack(b); b1 = pack(b + 8);
+                }
                 mma_fragment(d[j], a0, a1, a2, a3, b0, b1);
             }
         }

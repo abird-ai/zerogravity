@@ -31,10 +31,10 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] A/B warp matrix fragment loads (`ldmatrix`) on the 64-row ordered
-  prefill tile. The 66 projections still take 54–55 ms on 2B C8 47+1.
-  Keep ordered MMA, bounds and status; decide on warmed 47+1 latency and
-  47+16 serving, not instruction count. Leave narrow/decode tiles unchanged.
+- [ ] Check independent native CUDA decode lanes at unequal frontiers on the
+  original 2B/0.8B sources. The current state differential uses identical
+  prompts at one frontier, so a lane swap could pass. Reuse that differential
+  with distinct lanes and singleton continuations before more decode tuning.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +899,18 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA ordered prefill: K64 staging
+### CUDA ordered prefill: warp matrix loads
+
+- Use warp fragment loads only on the wide ordered K64 tile. Keep the scalar
+  load template, guarded staging, accumulation order and status path. No new
+  allocator, runtime option or fixture. [2B C8 A/B and vLLM](../../docs/CURRENT_BASELINE.md#cuda-ordered-prefill-warp-matrix-loads).
+- Guarded ordered GEMM passed, including both displaced and aligned 65×65
+  edges. Original 2B (8×47) and 0.8B (8×48) matched singleton token, score
+  and all 42 state domains at prefill and two decode steps, then all logits
+  at singleton continuation. Both models retired. The complete isolated
+  workspace gate passed.
+
+### c3d702e8 — CUDA ordered prefill: K64 staging
 
 - Reuse the ordered K64 body on 64-row tiles with whole K64 blocks.
   Preserve the K32 tail path, output stride, finite status and launch owner.
