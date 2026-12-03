@@ -16,9 +16,8 @@ fn bad(message: &'static str) -> Error {
     Error::Malformed(message.into())
 }
 
-// Model commands read the selected UI document before reaching the cache.
-// A normal Windows console need not have a POSIX HOME variable.
-fn config_home() -> Option<std::ffi::OsString> {
+// Preserve explicit HOME, even if invalid; Windows consoles may omit it.
+pub(crate) fn process_home() -> Option<std::ffi::OsString> {
     let home = std::env::var_os("HOME");
     #[cfg(windows)]
     let home = home.or_else(|| std::env::home_dir().map(PathBuf::into_os_string));
@@ -30,7 +29,7 @@ fn path(selection: DocumentSelection<'_>) -> Result<PathBuf> {
         selection,
         &std::env::current_dir()?,
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        config_home().as_deref(),
+        process_home().as_deref(),
     )?
     .ok_or_else(|| bad("configuration selection required"))
 }
@@ -122,7 +121,7 @@ pub(super) fn read_selected_document(
         selection,
         &std::env::current_dir()?,
         std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        config_home().as_deref(),
+        process_home().as_deref(),
     )
 }
 

@@ -222,7 +222,9 @@ zerogravity --profile laptop run ./model.gguf "Hello"
 
 Default configuration lives under
 `$XDG_CONFIG_HOME/abird/zerogravity/config.yaml` (fallback
-`$HOME/.config/abird/zerogravity/config.yaml`).
+`$HOME/.config/abird/zerogravity/config.yaml`). On Windows, if `HOME` is
+unset, the CLI uses the Windows user profile directory as home for both
+configuration and session logs. Absolute XDG overrides still take precedence.
 Named profiles are separate documents, not inherited overlays. Explicit
 `--config FILE` or `--profile NAME` selects the document. CLI overrides
 take precedence over selected configuration and built-in defaults.

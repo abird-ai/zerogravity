@@ -340,6 +340,14 @@ independent of model and backend selection. Deliver in coherent batches:
   initial 274,452,480 bytes. This qualifies x86-64 serving, not ARM64 GPU
   execution, full-logit parity or throughput.
 
+### Windows profile discovery
+
+- `run`, model-aware `device inspect`, canonical `serve`, and session logs
+  now use the same Windows home fallback as `config` and `profile`. With
+  `HOME` and XDG overrides unset, the Wine x64 CLI read the selected user
+  profile for both run and serve; the Web log landed under its `.local/state`.
+  Windows ARM64 cross-check passed. Native Windows qualification remains open.
+
 ### Windows embedded UI acquisition
 
 - Local TUI and Web owners use the existing Service for repository selection,

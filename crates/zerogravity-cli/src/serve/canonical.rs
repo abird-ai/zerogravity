@@ -226,7 +226,7 @@ impl Invocation {
             },
             &cwd,
             std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-            std::env::var_os("HOME").as_deref(),
+            crate::config_cli::process_home().as_deref(),
         )
         .map_err(core)?;
         let document = if selection == DocumentSelection::Default {
@@ -234,7 +234,7 @@ impl Invocation {
                 selection,
                 &cwd,
                 std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-                std::env::var_os("HOME").as_deref(),
+                crate::config_cli::process_home().as_deref(),
             )
             .map_err(core)?
         } else if let Some(path) = selected {

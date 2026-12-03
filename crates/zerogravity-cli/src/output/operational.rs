@@ -79,7 +79,7 @@ fn state_root() -> io::Result<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .or_else(|| {
-            std::env::var_os("HOME")
+            crate::config_cli::process_home()
                 .map(PathBuf::from)
                 .filter(|path| path.is_absolute())
                 .map(|path| path.join(".local/state"))

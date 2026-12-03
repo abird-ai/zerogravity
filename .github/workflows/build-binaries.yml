@@ -219,7 +219,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
-            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test process --test ui_attach
+            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test config_cli --test process --test ui_attach
       - name: Validate PowerShell installer syntax
         if: runner.os == 'Windows'
         shell: pwsh

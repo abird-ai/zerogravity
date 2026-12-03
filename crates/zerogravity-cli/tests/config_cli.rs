@@ -3,6 +3,37 @@ use std::{
     process::{Command, Output},
 };
 
+#[cfg(all(windows, feature = "serve"))]
+#[test]
+fn windows_user_profile_is_shared_by_config_run_and_serve() {
+    let path = std::env::temp_dir().join(format!("zg-windows-profile-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let root = Root(path);
+    assert!(root.0.is_absolute());
+    let file = root.0.join(".config/abird/zerogravity/config.yaml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        file,
+        "schema: zerogravity.pipeline.v2\nwindows_profile_regression: true\n",
+    )
+    .unwrap();
+    for command in ["run", "serve"] {
+        let output = binary(&root.0)
+            .env_remove("HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("USERPROFILE", &root.0)
+            .args(["--offline", "--interactive", "never", command])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{command}: {stderr}");
+        assert!(
+            stderr.contains("invalid typed pipeline YAML schema"),
+            "{command}: {stderr}"
+        );
+    }
+}
+
 struct Root(PathBuf);
 impl Drop for Root {
     fn drop(&mut self) {
@@ -49,7 +80,7 @@ fn config_profile_lifecycle_is_cold_and_refuses_invalid_edits() {
     let root = Root(std::env::temp_dir().join(format!("zg-config-cli-{}", std::process::id())));
     std::fs::create_dir(&root.0).unwrap();
     let root = &root.0;
-    let base = root.join("config/abird/zerogravity");
+    let base = root.join("config").join("abird/zerogravity");
     let file = base.join("config.yaml");
     assert_eq!(
         value(root, &["config", "get", "ui.color", "--format=json"])["origin"],

@@ -66,7 +66,7 @@ pub(super) fn run(
         parsed,
         &std::env::current_dir()?,
         std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
+        crate::config_cli::process_home(),
     )?;
     if format == crate::args::Format::Json && !request.diagnostics.dry_run {
         return Err(bad(
@@ -149,7 +149,7 @@ pub(super) fn device_inspect(
             },
             &std::env::current_dir()?,
             std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
+            crate::config_cli::process_home(),
         )?;
         // This check is read-only even if an active profile requests audit output.
         request.diagnostics.audit_logits_jsonl = None;
