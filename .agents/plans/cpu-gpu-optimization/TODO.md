@@ -31,11 +31,10 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] A/B device-side zero initialization for fresh CUDA session roots.
-  The 2B C8 47+1 trace shows 202.1 MiB of root-sized H2D copies per wave.
-  Start with `RuntimeWordTransport::zero` on eligible planes. Keep the original
-  lease, Write event and completion/quarantine; retain the host upload fallback.
-  Compare first-token latency and throughput on 47+16.
+- [ ] A/B the existing `gemm_ordered_k64_body` on 64-row ordered prefill
+  tiles with whole K64 blocks. In the two 2B C8 47+1 traces, 66 ordered
+  projections took 63–67 ms, the largest kernel cost. Preserve the MMA sequence;
+  use matched 47+1 and 47+16 serving to decide, not isolated kernel time.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -900,7 +899,18 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA decode RMS across independent rows
+### CUDA session root initialization
+
+- Reuse the checked word-zero kernel for aligned fresh root planes up to
+  8 MiB on prepared CUDA models. Keep the original initialization Write,
+  sync and quarantine path; other planes still upload host zeros. No new
+  selector, budget increase or change to checkpoint data.
+- 0.8B pooled contiguous and paged roots matched all 42 state domains after
+  prefill/decode at widths 2/4/8; paged cancel/discard/restore passed. 2B B8
+  matched singleton state and full-vocabulary continuation; all models retired.
+  The full isolated workspace gate passed. [2B A/B and matched C8 serving](../../docs/CURRENT_BASELINE.md#cuda-session-root-initialization).
+
+### 16a0ada8 — CUDA decode RMS across independent rows
 
 - Launch the packed rows together using the original one-token reduction
   class for RMS and residual RMS. Reuse the stateless primitives; no change

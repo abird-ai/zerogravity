@@ -271,6 +271,35 @@ recurrent and KV root sizes (32.5 ms on the device). The pooled initializer
 uploads host zeroes. A device-side zero fill is worth comparing under the
 same initialization event and ownership rules.
 
+### CUDA session root initialization
+
+On the RTX 3060, initializing eligible fresh root planes on the GPU cut
+2B C8 median first-token latency by **25%** in both run orders. Eight
+47+1 requests went from 194/201 ms to 148/150 ms. On 47+16, throughput
+rose **200.60 → 215.56** and **195.98 → 212.42 output tok/s** (+7.5% and
++8.4%); inter-token timing stayed within 1.1%. Three warmed waves per
+workload per arm, concurrent compilation. All 192 timed responses matched
+IDs, text, usage and finish. All four servers released the GPU.
+
+CUPTI confirmed the mechanism: each 2B 47+1 wave dropped from 646 H2D
+copies (202.7 MiB) to 262 (0.57 MiB), with 384 additional device zero
+launches. The remaining H2D copies took 0.32 ms; none of the activity
+records were dropped. The saving is at session start, not during decode.
+
+Matched 47+16, eight concurrent requests, built-in CUDA vs vLLM 0.33.0:
+
+| Qwen3.5 | Output tok/s | Built-in / vLLM | First token (ms) | Inter-token interval (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| 0.8B | 323.58 / 643.61 | 50.3% | 81.68 / 79.64 | 20.62 / 7.79 |
+| 2B | 209.98 / 332.51 | 63.2% | 155.76 / 116.75 | 29.69 / 17.52 |
+
+2B overlapped compilation. The 0.8B pair was repeated after the workspace
+gate: its first, heavily contended pair measured 102.70 / 398.86 tok/s;
+built-in repeat waves were 123.23, 324.34 and 323.58. The table uses the
+median, not the fastest wave. All 48 timed responses in each pair matched
+IDs, text, usage and finish. Both providers exited 0 and released the GPU;
+vLLM force-stopped its engine child during teardown.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

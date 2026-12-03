@@ -228,7 +228,7 @@ impl ResidentInitialization<'_> {
                 "CUDA forward source matrix packed byte coverage incomplete".into(),
             ));
         }
-        self.uploaded.insert(lease.id());
+        self.pending_writes.insert(lease.id());
 
         Ok(Arc::new(BoundSourceMatrices {
             owner,

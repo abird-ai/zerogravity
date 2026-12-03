@@ -673,7 +673,7 @@ where
     let mut init = model.service.begin_initialization(0)?;
     retain(&mut init)?;
     for lease in &vector_leases {
-        init.upload_zeroed_into(lease)?;
+        init.zero_root_plane(lease)?;
     }
     drop(init.complete_sync().await?);
     slot.finish()?;
@@ -742,7 +742,7 @@ where
         let mut init = model.service.begin_initialization(0)?;
         retain(&mut init)?;
         for lease in &leases {
-            init.upload_zeroed_into(lease)?;
+            init.zero_root_plane(lease)?;
         }
         drop(init.complete_sync().await?);
         slot.finish()?;

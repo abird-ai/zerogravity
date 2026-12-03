@@ -276,7 +276,7 @@ impl ResidentInitialization<'_> {
             drop(retired);
         }
         owner.require_complete()?;
-        self.uploaded.insert(owner.lease.id());
+        self.pending_writes.insert(owner.lease.id());
         Ok(Attempt::Complete(PendingResidentMatrix { owner }))
     }
 }

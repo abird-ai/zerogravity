@@ -1449,7 +1449,7 @@ impl ResidentModel {
             retain(&mut initialization)?;
             for r in &self.states {
                 let mut allocate = |layout: ResidentBufferLayout| {
-                    initialization.upload_zeroed(layout.bytes()?, BufferRole::RecurrentState)
+                    initialization.allocate_zeroed_root(layout.bytes()?)
                 };
                 output.push(make_domain(r, &mut allocate)?);
             }

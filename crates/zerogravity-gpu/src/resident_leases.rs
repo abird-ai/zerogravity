@@ -204,6 +204,9 @@ pub(crate) struct ResidentService {
     source: SourceIdentity,
     owner: ResourceOwner,
     generation: u64,
+    #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+    cuda_root_zeros:
+        std::sync::OnceLock<BTreeMap<usize, crate::cuda::word_transport::RuntimeWordTransport>>,
     uploaded_value_bytes: AtomicU64,
     cap: usize,
     retained_forever: AtomicBool,
@@ -366,6 +369,31 @@ impl ResidentService {
             .map_err(|e| Error::State(format!("original compiler usage: {e}")))?
             .ok_or_else(|| Error::State("CUDA compiler observation usage absent".into()))?;
         Ok((host, device, usage))
+    }
+    /// Cold, inside the original compiler preparation. Retain only kernels for
+    /// whole planes whose actual source extent fits a single word dispatch.
+    #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+    pub(crate) fn prepare_cuda_root_zeros(
+        &self,
+        planes: impl Iterator<Item = Result<usize>>,
+    ) -> Result<()> {
+        use crate::cuda::word_transport::{MAX_RUNTIME_WORD_TRANSPORT_WORDS, RuntimeWordTransport};
+        let mut zeros = BTreeMap::new();
+        for bytes in planes {
+            let bytes = bytes?;
+            let words = bytes / 4;
+            if bytes.is_multiple_of(4)
+                && (1..=MAX_RUNTIME_WORD_TRANSPORT_WORDS).contains(&words)
+                && let std::collections::btree_map::Entry::Vacant(entry) = zeros.entry(bytes)
+            {
+                let zero = RuntimeWordTransport::zero(bytes, 1, words, words)?;
+                zero.kernel.prepare_code(self.pinned_cuda_queue()?)?;
+                entry.insert(zero);
+            }
+        }
+        self.cuda_root_zeros
+            .set(zeros)
+            .map_err(|_| Error::State("CUDA root zero transport already prepared".into()))
     }
     pub(crate) fn physical_owner(&self) -> &Arc<ResidentPhysical> {
         &self.physical
@@ -614,7 +642,7 @@ impl ResidentService {
             expected_root,
             events: Vec::new(),
             leases: Vec::new(),
-            uploaded: BTreeSet::new(),
+            pending_writes: BTreeSet::new(),
             #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
             source_uploads: Vec::new(),
             #[cfg(all(
@@ -1645,7 +1673,7 @@ pub(crate) struct ResidentInitialization<'a> {
     expected_root: u64,
     events: Vec<DeviceEventId>,
     leases: Vec<ResidentLease>,
-    uploaded: BTreeSet<BufferLeaseId>,
+    pending_writes: BTreeSet<BufferLeaseId>,
     #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
     source_uploads: Vec<Arc<source_upload::UploadOwner>>,
     #[cfg(all(
@@ -1722,6 +1750,36 @@ impl ResidentInitialization<'_> {
         self.leases.push(lease.clone());
         Ok(lease)
     }
+    pub(crate) fn allocate_zeroed_root(&mut self, bytes: usize) -> Result<ResidentLease> {
+        #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+        if self.service.cuda_root_zeros.get().is_some() {
+            let lease = self.allocate_empty(bytes, BufferRole::RecurrentState)?;
+            self.zero_root_plane(&lease)?;
+            return Ok(lease);
+        }
+        self.upload_zeroed(bytes, BufferRole::RecurrentState)
+    }
+
+    pub(crate) fn zero_root_plane(&mut self, lease: &ResidentLease) -> Result<()> {
+        if lease.role() != BufferRole::RecurrentState {
+            return Err(Error::State("resident root plane role differs".into()));
+        }
+        #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+        if let Some(zero) = self
+            .service
+            .cuda_root_zeros
+            .get()
+            .and_then(|zeros| zeros.get(&lease.bytes()))
+            && lease.0.handle().offset_start.unwrap_or(0).is_multiple_of(4)
+        {
+            return self.write_initializing(lease, |service| {
+                zero.kernel
+                    .launch(service.client(), zero.grid, &[lease.handle()])
+            });
+        }
+        self.upload_zeroed_into(lease)
+    }
+
     /// Move zeroes directly; backend staging needs no caller slice clone.
     pub(crate) fn upload_zeroed(
         &mut self,
@@ -1734,7 +1792,7 @@ impl ResidentInitialization<'_> {
     }
     /// Fresh leases retain their allocation Write; pooled leases register one.
     pub(crate) fn upload_zeroed_into(&mut self, lease: &ResidentLease) -> Result<()> {
-        self.write_initializing(lease, || Bytes::from_bytes_vec(vec![0u8; lease.bytes()]))
+        self.upload_initializing(lease, || Bytes::from_bytes_vec(vec![0u8; lease.bytes()]))
     }
 
     /// One admitted owned payload, moved into the existing H2D path. The
@@ -1754,17 +1812,31 @@ impl ResidentInitialization<'_> {
                 "resident initialization upload extent differs".into(),
             ));
         }
-        self.write_initializing(lease, || Bytes::from_bytes_vec(bytes))
+        self.upload_initializing(lease, || Bytes::from_bytes_vec(bytes))
+    }
+
+    fn upload_initializing(
+        &mut self,
+        lease: &ResidentLease,
+        data: impl FnOnce() -> Bytes,
+    ) -> Result<()> {
+        self.write_initializing(lease, |service| {
+            service.client.write(&lease.handle(), data());
+            service
+                .uploaded_value_bytes
+                .fetch_add(lease.bytes() as u64, Ordering::AcqRel);
+            Ok(())
+        })
     }
 
     fn write_initializing(
         &mut self,
         lease: &ResidentLease,
-        data: impl FnOnce() -> Bytes,
+        enqueue: impl FnOnce(&ResidentService) -> Result<()>,
     ) -> Result<()> {
         self.service.ensure_usable()?;
         self.service.check_lease(lease)?;
-        if lease.is_initialized() || self.uploaded.contains(&lease.id()) {
+        if lease.is_initialized() || self.pending_writes.contains(&lease.id()) {
             return Err(Error::State(
                 "resident initialization destination already written".into(),
             ));
@@ -1788,12 +1860,9 @@ impl ResidentInitialization<'_> {
             self.events.push(event);
             self.leases.push(lease.clone());
         }
-        // Both the exact event and destination owner precede allocation/H2D.
-        self.service.client.write(&lease.handle(), data());
-        self.service
-            .uploaded_value_bytes
-            .fetch_add(lease.bytes() as u64, Ordering::AcqRel);
-        self.uploaded.insert(lease.id());
+        // The exact event and destination owner precede either physical write.
+        enqueue(self.service)?;
+        self.pending_writes.insert(lease.id());
         Ok(())
     }
     pub fn upload_bytes(&mut self, bytes: &[u8], role: BufferRole) -> Result<ResidentLease> {
@@ -1804,7 +1873,7 @@ impl ResidentInitialization<'_> {
         self.service
             .uploaded_value_bytes
             .fetch_add(bytes.len() as u64, Ordering::AcqRel);
-        self.uploaded.insert(lease.id());
+        self.pending_writes.insert(lease.id());
         Ok(lease)
     }
     pub async fn complete_sync(mut self) -> Result<ResidentReady> {
@@ -1847,7 +1916,7 @@ impl ResidentInitialization<'_> {
             .ok_or_else(|| Error::State("resident preparation guard absent".into()))?
             .complete()?;
         for lease in &self.leases {
-            if self.uploaded.contains(&lease.id()) {
+            if self.pending_writes.contains(&lease.id()) {
                 let run = lease
                     .0
                     .workspace

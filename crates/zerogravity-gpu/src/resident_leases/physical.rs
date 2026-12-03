@@ -399,6 +399,8 @@ impl ResidentPhysical {
             owner,
             generation: namespace,
             admission,
+            #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+            cuda_root_zeros: std::sync::OnceLock::new(),
             uploaded_value_bytes: AtomicU64::new(0),
             cap,
             retained_forever: AtomicBool::new(false),

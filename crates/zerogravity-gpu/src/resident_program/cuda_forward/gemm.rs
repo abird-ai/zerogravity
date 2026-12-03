@@ -49,7 +49,7 @@ impl CudaForwardGemm {
         service: Arc<ResidentService>,
         source: &VerifiedTensorSource,
         cohort_width: usize,
-        geometry: crate::cuda::text_forward::Geometry,
+        layout: &super::layout::CudaForwardLayout,
     ) -> Result<Arc<Self>> {
         service.ensure_usable()?;
         if !matches!(cohort_width, 0 | 4 | 8) {
@@ -60,6 +60,13 @@ impl CudaForwardGemm {
         let context = service.admit_cuda_compiler_context(source)?;
         let preparation =
             context.begin_preparation(service.budget(), source, vec![service.clone()])?;
+        service.prepare_cuda_root_zeros(
+            layout
+                .states()
+                .iter()
+                .map(|state| state.plane_layout()?.1.bytes()),
+        )?;
+        let geometry = layout.geometry();
         // Arithmetic entry families only; geometry and reduction spans are scalar data.
         for rows in [8, 32] {
             for reduction in [

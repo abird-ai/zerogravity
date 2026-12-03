@@ -18,7 +18,7 @@ impl ResidentInitialization<'_> {
             || self.events.is_empty()
             || lease.role() != BufferRole::ImmutableWeights
             || lease.is_initialized()
-            || !self.uploaded.contains(&lease.id())
+            || !self.pending_writes.contains(&lease.id())
             || self
                 .leases
                 .iter()

@@ -251,7 +251,7 @@ impl ResidentInitialization<'_> {
             .client()
             .write(&lease.handle(), owner.bytes.clone());
         self.service.record_value_upload(bytes);
-        self.uploaded.insert(lease.id());
+        self.pending_writes.insert(lease.id());
         Ok((lease, binding))
     }
 }

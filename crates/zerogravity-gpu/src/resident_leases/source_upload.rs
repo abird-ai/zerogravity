@@ -575,7 +575,7 @@ impl ResidentInitialization<'_> {
             drop(window);
         }
         owner.require_complete()?;
-        self.uploaded.insert(owner.lease.id());
+        self.pending_writes.insert(owner.lease.id());
         Ok(TiedUploadAttempt::Complete(PendingTiedWeight { owner }))
     }
 }

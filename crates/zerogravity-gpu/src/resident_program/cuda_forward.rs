@@ -648,12 +648,7 @@ pub(crate) async fn prepare_program(
         return Err(Error::State("CUDA forward preparation cancelled".into()));
     }
     let libraries = admission.layout.attention().check(&service)?;
-    let gemm = CudaForwardGemm::prepare(
-        service.clone(),
-        &source,
-        cohort_width,
-        admission.layout.geometry(),
-    )?;
+    let gemm = CudaForwardGemm::prepare(service.clone(), &source, cohort_width, &admission.layout)?;
     service
         .client()
         .memory_cleanup()
