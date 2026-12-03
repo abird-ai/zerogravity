@@ -1814,36 +1814,21 @@ fn build_schedule(
             GdnRuntimeScheduleKind::CopyQkvPrefix,
             workspace,
         )?);
-        result.push(build_copy_step(
-            phase,
-            slot,
-            GdnRuntimeScheduleKind::PackZ,
-            workspace,
-        )?);
-    } else {
-        if geometry.rows > 1 {
-            result.push(build_copy_step(
-                phase,
-                slot,
-                GdnRuntimeScheduleKind::PackA,
-                workspace,
-            )?);
-            result.push(build_copy_step(
-                phase,
-                slot,
-                GdnRuntimeScheduleKind::PackB,
-                workspace,
-            )?);
-        }
-        result.push(build_copy_step(
-            phase,
-            slot,
-            GdnRuntimeScheduleKind::PackZ,
-            workspace,
-        )?);
     }
+    result.push(build_copy_step(
+        phase,
+        slot,
+        GdnRuntimeScheduleKind::PackZ,
+        workspace,
+    )?);
     for stage in stages {
         match stage.identity.kind {
+            GdnRuntimeStageKind::Prep if geometry.rows > 1 => {
+                // Shared coefficient scratch must be filled in the consuming lane's partition.
+                for kind in [GdnRuntimeScheduleKind::PackA, GdnRuntimeScheduleKind::PackB] {
+                    result.push(build_copy_step(phase, slot, kind, workspace)?);
+                }
+            }
             GdnRuntimeStageKind::Solve => result.push(build_copy_step(
                 phase,
                 slot,
@@ -1880,13 +1865,11 @@ fn expected_schedule_kinds(geometry: GdnRuntimeGeometry) -> Vec<GdnRuntimeSchedu
     if geometry.mode == GdnRuntimeMode::CachedDecode {
         return vec![CopyQkvPrefix, PackZ, Conv, Decode, Gated];
     }
-    let mut kinds = Vec::new();
+    let mut kinds = vec![PackZ, Conv];
     if geometry.rows > 1 {
         kinds.extend([PackA, PackB]);
     }
     kinds.extend([
-        PackZ,
-        Conv,
         Prep,
         Cumsum,
         Kkt,

@@ -31,10 +31,8 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Check independent native CUDA decode lanes at unequal frontiers on the
-  original 2B/0.8B sources. The current state differential uses identical
-  prompts at one frontier, so a lane swap could pass. Reuse that differential
-  with distinct lanes and singleton continuations before more decode tuning.
+- [ ] Finish the assembled workspace gate on the mixed-prefill correction
+  before resuming CUDA performance tuning.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +897,21 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA ordered prefill: warp matrix loads
+### CUDA ragged prefill: keep coefficients with the consuming lane
+
+- Pack GDN A/B immediately before recurrence. Ragged prefill runs every
+  lane's convolution first; packing there let later lanes overwrite earlier
+  coefficients in shared scratch. Same kernels, launch count and storage.
+- RTX 3060, original 2B: for eight distinct 2–58-token prompts, native C8
+  went from 5/8 to 8/8 exact against both singleton CUDA and vLLM C8
+  (IDs, text, usage and finish). Eight eight-row batches, no prefix hits;
+  all endpoints closed and the GPU returned to 41 MiB. Not a speed test.
+- Original 2B (46/47 tokens) and 0.8B (48/49): eight distinct lanes matched
+  their singleton token, score bits and all 42 state domains at prefill and
+  two fused decode steps, then all 248,320 logits and state at the next
+  singleton step. Both models shut down.
+
+### 170ad9b1 — CUDA ordered prefill: warp matrix loads
 
 - Use warp fragment loads only on the wide ordered K64 tile. Keep the scalar
   load template, guarded staging, accumulation order and status path. No new

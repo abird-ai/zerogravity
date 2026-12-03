@@ -1863,6 +1863,28 @@ mod cuda_paged_tests {
             read
         }
 
+        // Compare every state bit without retaining width × steps complete host roots.
+        async fn state_hashes(
+            session: &ResidentTextSession,
+        ) -> std::collections::BTreeMap<crate::accelerator::program::StateSlot, [u8; 32]> {
+            use sha2::{Digest, Sha256};
+
+            let state = session.snapshot().unwrap().read_domains().await.unwrap();
+            assert_eq!(state.len(), 42);
+            let hashes: std::collections::BTreeMap<_, _> = state
+                .iter()
+                .map(|(slot, words)| {
+                    let mut hash = Sha256::new();
+                    for word in words {
+                        hash.update(word.to_bits().to_le_bytes());
+                    }
+                    (*slot, hash.finalize().into())
+                })
+                .collect();
+            assert_eq!(hashes.len(), 42);
+            hashes
+        }
+
         let width: usize = std::env::var("ZG_QWEN_COHORT_WIDTH")
             .map(|s| s.parse().expect("cohort width"))
             .unwrap_or(8);
@@ -1873,17 +1895,21 @@ mod cuda_paged_tests {
             .map(|s| s.parse().expect("prompt token count"))
             .unwrap_or(47);
         assert!(matches!(prompt_tokens, 47 | 48));
-        let mut prompt = String::from(
-            "<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: 1, 2, 3, 4, 5, 6, 7, 8,<|im_end|>\n<|im_start|>assistant\n",
-        );
-        if prompt_tokens == 48 {
-            prompt.push('9');
-        }
-        let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
-        assert_eq!(ids.len(), prompt_tokens);
-        let prefill = plan
-            .bind_invocation(InvocationPhase::Prefill, 0, ids.into(), true)
-            .unwrap();
+        let prefills: Vec<_> = (0..width)
+            .map(|row| {
+                let digit = row + 1;
+                let prompt = format!(
+                    "<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: 1, 2, 3, 4, 5, 6, 7, {digit},<|im_end|>\n<|im_start|>assistant\n{digit},"
+                );
+                let mut ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
+                assert_eq!(ids.len(), 49);
+                // Stay on the same side of the 48-row projection boundary.
+                let rows = if prompt_tokens == 47 { 47 - row % 2 } else { 48 + row % 2 };
+                ids.truncate(rows);
+                plan.bind_invocation(InvocationPhase::Prefill, 0, ids.into(), true)
+                    .unwrap()
+            })
+            .collect();
         let decode = |base, id| {
             plan.bind_invocation(InvocationPhase::Decode, base, Arc::from([id]), true)
                 .unwrap()
@@ -1902,92 +1928,107 @@ mod cuda_paged_tests {
         ))
         .unwrap();
         let compare = async {
-            // Identical prompts: one independent sequential trajectory serves every lane.
-            let mut reference = model.session().await.unwrap();
-            let mut call = prefill.clone();
-            let mut expected = Vec::new();
-            for _ in 0..4 {
-                let full = singleton(&mut reference, &call).await;
-                assert_eq!(full.logits.len(), 248_320);
-                let (id, max) = crate::numerics::greedy_finite(&full.logits).unwrap();
-                let domains = reference.snapshot().unwrap().read_domains().await.unwrap();
-                expected.push(((id, max.to_bits()), full, domains));
-                call = decode(call.frontier(), id);
+            let mut expected = Vec::with_capacity(width);
+            for prefill in &prefills {
+                let mut reference = model.session().await.unwrap();
+                let mut call = prefill.clone();
+                let mut steps = Vec::with_capacity(4);
+                for step in 0..4 {
+                    let full = singleton(&mut reference, &call).await;
+                    assert_eq!(full.logits.len(), 248_320);
+                    let (id, max) = crate::numerics::greedy_finite(&full.logits).unwrap();
+                    steps.push((
+                        (id, max.to_bits()),
+                        state_hashes(&reference).await,
+                        (step == 3).then(|| full.logits.clone()),
+                    ));
+                    call = decode(call.frontier(), id);
+                }
+                expected.push(steps);
             }
-            drop(reference);
+            for (row, steps) in expected.iter().enumerate() {
+                assert!(
+                    expected[..row].iter().all(|other| other[0].1 != steps[0].1),
+                    "singleton prefill state does not distinguish row {row}"
+                );
+            }
 
-            let mut lanes = Vec::with_capacity(width);
-            for _ in 0..width {
-                lanes.push(model.session().await.unwrap());
+            let mut sessions = Vec::with_capacity(width);
+            for _ in &prefills {
+                sessions.push(model.session().await.unwrap());
             }
-            let inputs: Vec<_> = lanes
+            let inputs: Vec<_> = sessions
                 .iter()
-                .map(|lane| (lane, prefill.bound_invocation()))
+                .zip(&prefills)
+                .map(|(lane, call)| (lane, call.bound_invocation()))
                 .collect();
             let ResidentTextCohortPreparation::Ready(pending) = model
                 .prepare_prefill_cohort_admitted(&inputs)
                 .await
                 .unwrap()
             else {
-                panic!("B{width} prefill to frontier {prompt_tokens} refused")
+                panic!("B{width} mixed-length prefill refused")
             };
             assert!(pending.fused_dispatches() > 0, "no fused prefill");
             let reads = pending
-                .commit(&mut lanes.iter_mut().collect::<Vec<_>>())
+                .commit(&mut sessions.iter_mut().collect::<Vec<_>>())
                 .unwrap();
             assert_eq!(reads.len(), width);
-            let mut packets: Vec<_> = reads
+            let mut lanes: Vec<_> = sessions
                 .into_iter()
-                .map(|read| read.device_token.as_ref().unwrap().clone())
+                .zip(reads)
+                .enumerate()
+                .map(|(row, (lane, read))| (row, lane, read.device_token.as_ref().unwrap().clone()))
                 .collect();
-            for (step, (packet, _, domains)) in expected[..3].iter().enumerate() {
-                let frontier = prefill.frontier() + step;
-                if step != 0 {
-                    let calls: Vec<_> =
-                        packets.iter().map(|p| decode(frontier - 1, p.id)).collect();
+            for step in 0..4 {
+                if (1..=2).contains(&step) {
+                    let calls: Vec<_> = lanes
+                        .iter()
+                        .map(|(row, _, token)| {
+                            decode(prefills[*row].frontier() + step - 1, token.id)
+                        })
+                        .collect();
                     let inputs: Vec<_> = lanes
                         .iter()
                         .zip(&calls)
-                        .zip(&packets)
-                        .map(|((lane, call), token)| (lane, call.bound_invocation(), token))
+                        .map(|((_, lane, token), call)| (lane, call.bound_invocation(), token))
                         .collect();
                     let ResidentTextCohortPreparation::Ready(pending) = model
                         .prepare_greedy_decode_cohort_admitted(&inputs)
                         .await
                         .unwrap()
                     else {
-                        panic!("B{width} decode to frontier {frontier} refused")
+                        panic!("B{width} mixed-frontier decode step {step} refused")
                     };
                     assert!(pending.fused_dispatches() > 0, "no fused decode");
                     let reads = pending
-                        .commit(&mut lanes.iter_mut().collect::<Vec<_>>())
+                        .commit(
+                            &mut lanes
+                                .iter_mut()
+                                .map(|(_, lane, _)| lane)
+                                .collect::<Vec<_>>(),
+                        )
                         .unwrap();
                     assert_eq!(reads.len(), width);
-                    packets = reads
-                        .iter()
-                        .map(|read| read.device_token.as_ref().unwrap().clone())
-                        .collect();
+                    for ((_, _, packet), read) in lanes.iter_mut().zip(reads) {
+                        *packet = read.device_token.as_ref().unwrap().clone();
+                    }
                 }
-                for (row, (lane, actual)) in lanes.iter().zip(&packets).enumerate() {
-                    let label = format!("B{width} row{row} frontier{frontier}");
+                for (row, lane, packet) in &mut lanes {
+                    let frontier = prefills[*row].frontier() + step;
+                    let label = format!("B{width} row{row} step{step} frontier{frontier}");
+                    let (token, domains, logits) = &expected[*row][step];
+                    if let Some(logits) = logits {
+                        let read = singleton(lane, &decode(frontier - 1, packet.id)).await;
+                        exact_words(logits, &read.logits, &label);
+                    } else {
+                        assert_eq!(*token, (packet.id, packet.max_bits), "{label} token/max");
+                    }
                     assert_eq!(lane.binding().frontier(), frontier as u64, "{label}");
-                    assert_eq!(*packet, (actual.id, actual.max_bits), "{label} token/max");
-                    let state = lane.snapshot().unwrap().read_domains().await.unwrap();
-                    exact_domains(domains, &state, &label);
+                    for (slot, digest) in state_hashes(lane).await {
+                        assert_eq!(domains.get(&slot), Some(&digest), "{label} {slot:?}");
+                    }
                 }
-            }
-            // CUDA cohort readout is compact; inspect the next singleton's entire vocabulary.
-            let (_, full, domains) = &expected[3];
-            for (row, (lane, packet)) in lanes.iter_mut().zip(packets).enumerate() {
-                let call = decode(lane.binding().frontier() as usize, packet.id);
-                let label = format!(
-                    "B{width} row{row} singleton continuation frontier{}",
-                    call.frontier()
-                );
-                let read = singleton(lane, &call).await;
-                exact_words(&full.logits, &read.logits, &label);
-                let state = lane.snapshot().unwrap().read_domains().await.unwrap();
-                exact_domains(domains, &state, &label);
             }
         };
         // Retire the real owner on a numerical mismatch before failing the test.

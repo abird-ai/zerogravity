@@ -391,10 +391,10 @@ fn schedules_include_every_copy_in_dependency_order_with_exact_access() -> Resul
     assert_eq!(
         kinds(&first),
         [
-            PackA,
-            PackB,
             PackZ,
             Conv,
+            PackA,
+            PackB,
             Prep,
             Cumsum,
             Kkt,
@@ -707,8 +707,10 @@ fn mathematical_conv_and_recurrent_partitions_cover_each_schedule_once() -> Resu
         ),
         (
             GdnRuntimePlan::prefill_chunk(config, slot, 7, 64, true)?,
-            vec![PackA, PackB, PackZ, Conv],
+            vec![PackZ, Conv],
             vec![
+                PackA,
+                PackB,
                 Prep,
                 Cumsum,
                 Kkt,
