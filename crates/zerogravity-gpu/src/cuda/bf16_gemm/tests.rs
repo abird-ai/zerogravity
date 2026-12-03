@@ -120,7 +120,55 @@ fn output_alias_is_refused_but_disjoint_views_and_shared_reads_are_valid() -> Re
 #[test]
 #[ignore = "isolated SM86 driver-only GEMM numerical/guard/retirement qualification"]
 fn tensor_core_gemm_on_nvidia() -> Result<()> {
-    futures_lite::future::block_on(physical_gemm(false))
+    const CHILD: &str = "ZG_BF16_GEMM_COHORT";
+    const DONE: &str = "BF16_GEMM_COHORT_PASS";
+    const COHORTS: [&str; 5] = [
+        "ordered",
+        "interleaved-pair",
+        "rounded-segments",
+        "lane-strided",
+        "lane-blocked",
+    ];
+    if let Some(cohort) = std::env::var_os(CHILD) {
+        let cohort = cohort
+            .to_str()
+            .filter(|cohort| COHORTS.contains(cohort))
+            .ok_or_else(|| Error::State("invalid BF16 GEMM cohort".into()))?;
+        futures_lite::future::block_on(physical_gemm(synthetic_cases(cohort)))?;
+        println!("{DONE} {cohort}");
+        return Ok(());
+    }
+
+    // Fresh finite compiler context per family; related variants reuse code.
+    let executable = std::env::current_exe()
+        .map_err(|error| Error::State(format!("GEMM test executable: {error}")))?;
+    let mut failed = 0usize;
+    for cohort in COHORTS {
+        let output = std::process::Command::new(&executable)
+            .args([
+                "--exact",
+                "cuda::bf16_gemm::tests::tensor_core_gemm_on_nvidia",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD, cohort)
+            .output()
+            .map_err(|error| Error::State(format!("GEMM cohort {cohort} launch: {error}")))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        print!("{stdout}");
+        eprint!("{stderr}");
+        let done = format!("{DONE} {cohort}");
+        if !output.status.success() || !stdout.lines().any(|line| line == done) {
+            eprintln!("GEMM cohort {cohort} failed: {}", output.status);
+            failed += 1;
+        }
+    }
+    if failed != 0 {
+        return Err(Error::State(format!("GEMM failed in {failed} cohorts")));
+    }
+    Ok(())
 }
 
 #[cfg(all(feature = "qualification", feature = "cuda-cublas"))]
@@ -718,7 +766,7 @@ fn batch_rows_preserve_single_row_reduction_exactly() -> Result<()> {
 }
 
 #[cfg(all(feature = "qualification", feature = "cuda-cublas"))]
-async fn physical_gemm(reference: bool) -> Result<()> {
+async fn physical_gemm(cases: Vec<TestCase>) -> Result<()> {
     use zerogravity_core::{
         device_events::{BufferRole, DeviceAccess},
         resource_arbiter::{AllocationClass, AllocationRequest},
@@ -727,11 +775,6 @@ async fn physical_gemm(reference: bool) -> Result<()> {
     let service = diagnostic.service.clone();
     let compiler = diagnostic.compiler.clone();
     let queue = service.pinned_cuda_queue()?.clone();
-    let cases = if reference {
-        reference_cases()?
-    } else {
-        synthetic_cases()
-    };
     let mut failed = 0usize;
     for TestCase {
         columns,
@@ -863,7 +906,7 @@ struct TestCase {
     reduction: Bf16GemmReduction,
 }
 #[cfg(all(feature = "qualification", feature = "cuda-cublas"))]
-fn synthetic_cases() -> Vec<TestCase> {
+fn synthetic_cases(cohort: &str) -> Vec<TestCase> {
     let mut cases = Vec::new();
     let shapes = [
         (1, 1, 1),
@@ -901,6 +944,16 @@ fn synthetic_cases() -> Vec<TestCase> {
             },
             Bf16GemmReduction::LaneBlocked { lanes: 4, terms: 7 },
         ] {
+            let family = match reduction {
+                Bf16GemmReduction::Ordered => "ordered",
+                Bf16GemmReduction::InterleavedPair { .. } => "interleaved-pair",
+                Bf16GemmReduction::RoundedSegments { .. } => "rounded-segments",
+                Bf16GemmReduction::LaneStrided { .. } => "lane-strided",
+                Bf16GemmReduction::LaneBlocked { .. } => "lane-blocked",
+            };
+            if family != cohort {
+                continue;
+            }
             for offset in [0usize, 4] {
                 // Signed binary fractions: every multiply and FP32 sum is exact.
                 // Non-identity matrices exercise all MMA lanes, tiles and K stages.
@@ -984,7 +1037,7 @@ fn synthetic_cases() -> Vec<TestCase> {
 #[test]
 #[ignore = "isolated driver-only GEMM versus independently captured authenticated operands"]
 fn captured_projection_gemm_on_nvidia() -> Result<()> {
-    futures_lite::future::block_on(physical_gemm(true))
+    futures_lite::future::block_on(physical_gemm(reference_cases()?))
 }
 
 #[cfg(all(feature = "qualification", feature = "cuda-cublas"))]
