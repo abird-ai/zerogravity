@@ -355,6 +355,39 @@ Matched 2B C8 47+16 during compilation: **213.05 vs 337.00 output tok/s**
 cohorts throughout timing. Both endpoints closed and the GPU returned to
 41 MiB; vLLM force-stopped its engine child and warned about a semaphore.
 
+### Mixed prompts: Qwen3.5-2B CUDA at C8
+
+On `82dbd8b1`, the two servers ran the same eight distinct prompts (2–58
+input tokens, eight output tokens each) on the RTX 3060, without prefix
+reuse. Process order: native, vLLM 0.33.0, vLLM, native. Each process ran
+two full warmup waves, then five timed waves. All timed waves are included.
+
+| Provider | Output tok/s¹ | First token (ms)² | Token interval (ms)² | Exact timed responses³ |
+| --- | ---: | ---: | ---: | ---: |
+| Built-in CUDA | 205.63 | 113.22 | 28.11 | 78/80 |
+| vLLM | 322.76 | 79.14 | 16.74 | 80/80 |
+
+¹ Median of ten wave rates. ² Pooled client medians (80 requests, 560
+intervals per provider). ³ IDs, text, usage and finish vs singleton CUDA.
+First-wave native TTFT was 1.55 s in both processes, versus 90/93 ms on
+vLLM. These are first-use times after readiness with disk caches retained,
+not isolated compiler timings.
+
+**Not a parity-qualified speed comparison.** All eight full-width native
+timed waves matched. In both split waves the 14-token prompt diverged at
+output six. Its per-token widths were `2,8,8,8,8,2,2,2`. A 21-token prompt
+with the same width sequence diverged at output eight during warmup. Usage
+and finish still matched. All four servers exited 0 and returned the GPU
+to 41 MiB with no compute owner.
+
+In a separate longer vLLM run, the 14-token prompt also varied once (at
+output three, not six). That run stopped on the mismatch at timed wave 26
+and retired cleanly. The reference variation does not explain the native
+deviation from its own singleton. Fixed-width controls isolate the native
+problem: each of two distinct pairs returned one wrong completion in eight
+consecutive two-row steps. A four-row control returned all eight exact in
+16 four-row steps. Changing widths is not required to reproduce it.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

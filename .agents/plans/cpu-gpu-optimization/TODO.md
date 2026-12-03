@@ -31,9 +31,13 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Measure warmed mixed-request 2B C8 serving against vLLM before
-  selecting another optimization. Separate first-use compilation from
-  steady-state decode; keep per-request IDs, usage and retirement matched.
+- [ ] Fix two-row CUDA GDN decode state isolation before more tuning.
+  The cohort visits convolution for both lanes before recurrence for either.
+  Both use scalar slot 1; `values.is_none()` incorrectly enables paired
+  singleton import/deferred export. Keep the paired singleton and grouped
+  transports; select independent state transport for interleaved lanes.
+  Reuse the singleton state/continuation comparison at width two and rerun
+  the two mixed HTTP pairs, then the warmed C8 comparison.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -897,6 +901,10 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 - [ ] Resolve applicable SYK-011..016 source/derived-quality/LLVM/SLO/pressure/steering choices from the [specialization reference](../../research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md) before that slice; proposed SYK-002..010 are not frozen user approvals. Preserve negative candidates and the default disabled steering policy.
 
 ## Committed
+
+### Mixed-prompt CUDA serving baseline
+
+- [Warmed original 2B C8 vs vLLM](../../docs/CURRENT_BASELINE.md#mixed-prompts-qwen35-2b-cuda-at-c8): 205.63 vs 322.76 output tok/s, but only 78/80 timed native responses matched singleton. Both failing requests returned to width two. Two fixed-width pairs reproduced without any regrouping; the four-row control matched. No kernel or selector change.
 
 ### 82dbd8b1 — CUDA ragged prefill: keep coefficients with the consuming lane
 
