@@ -17,6 +17,15 @@ backend-specific work stays in its existing owning plans.
 
 ## Committed
 
+### Unix endpoint lock retirement
+
+- The original process explicitly unlocks at its last endpoint owner. A
+  descriptor inherited across fork no longer delays rebind until exec.
+  Retaining `EndpointOwnership` still excludes another host after unlink.
+- The duplicate-descriptor regression, existing process ownership tests and
+  three parallel Web attachment runs passed on Linux. This reproduces the
+  lock lifetime issue, not the exact cause of the earlier `endpoint_busy`.
+
 ### `d8b55472` — Programmable stack design and developer README
 
 Documentation batch; no runtime implementation in this commit.

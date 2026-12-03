@@ -162,7 +162,11 @@ impl Endpoint {
             Err(rustix::io::Errno::WOULDBLOCK) => return Err(Error::Protocol("endpoint_busy")),
             Err(error) => return Err(io_error(error.into())),
         }
-        bound_file(&directory, &lock_name, &lock)?;
+        let lock = EndpointLock {
+            file: lock,
+            owner: std::process::id(),
+        };
+        bound_file(&directory, &lock_name, &lock.file)?;
         self.verify_directory(&directory)?;
         match fs::statat(&directory, self.name(), AtFlags::SYMLINK_NOFOLLOW) {
             Ok(_) => {
@@ -184,7 +188,7 @@ impl Endpoint {
                     Ok(Err(error)) => return Err(io_error(error)),
                     Err(_) => return Err(Error::Protocol("endpoint_unresponsive")),
                 }
-                bound_file(&directory, &lock_name, &lock)?;
+                bound_file(&directory, &lock_name, &lock.file)?;
                 self.verify_directory(&directory)?;
                 match socket_stat(&directory, self.name(), true) {
                     Ok(current) if current == original => {
@@ -227,7 +231,7 @@ impl Endpoint {
         listener.set_nonblocking(true).map_err(io_error)?;
         bound.listener = Some(UnixListener::from_std(listener).map_err(io_error)?);
         self.verify_directory(&bound.directory)?;
-        bound_file(&bound.directory, &bound.lock_name, &bound.lock)?;
+        bound_file(&bound.directory, &bound.lock_name, &bound.lock.file)?;
         bound.verify_socket()?;
         os(fs::renameat_with(
             &bound.directory,
@@ -247,15 +251,29 @@ impl Endpoint {
 pub struct BoundEndpoint {
     endpoint: Endpoint,
     directory: File,
-    lock: Arc<File>,
+    lock: Arc<EndpointLock>,
     lock_name: OsString,
     listener: Option<UnixListener>,
     socket: Option<(u64, u64)>,
 }
+struct EndpointLock {
+    file: File,
+    owner: u32,
+}
+impl Drop for EndpointLock {
+    fn drop(&mut self) {
+        // A forked child can retain this open file description until exec.
+        // Release at the original host's last owner, not the kernel's last close.
+        if std::process::id() == self.owner {
+            let _ = fs::flock(&self.file, FlockOperation::Unlock);
+        }
+    }
+}
+
 /// Retains exclusive endpoint ownership independently of listener/task lifetime.
 /// Hold this through application cleanup after a failed host startup.
 pub struct EndpointOwnership {
-    _lock: Arc<File>,
+    _lock: Arc<EndpointLock>,
 }
 impl BoundEndpoint {
     pub fn endpoint(&self) -> &Endpoint {
@@ -275,8 +293,8 @@ impl BoundEndpoint {
     pub(super) fn take_listener(&mut self) -> Result<Listener, Error> {
         self.endpoint.verify_directory(&self.directory)?;
         private_directory(&self.directory)?;
-        private_lock(&self.lock)?;
-        bound_file(&self.directory, &self.lock_name, &self.lock)?;
+        private_lock(&self.lock.file)?;
+        bound_file(&self.directory, &self.lock_name, &self.lock.file)?;
         self.verify_socket()?;
         self.listener
             .take()
@@ -496,4 +514,36 @@ fn bind_socket(
 
 fn os<T>(result: rustix::io::Result<T>) -> Result<T, Error> {
     result.map_err(|error| io_error(error.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[tokio::test]
+    async fn inherited_descriptor_does_not_extend_joined_endpoint_ownership() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("zg-lock-{:x}", getrandom::u64().unwrap()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&root)
+            .unwrap();
+        let endpoint = Endpoint::new(root.join("host")).unwrap();
+        let bound = endpoint.bind().await.unwrap();
+        // dup and fork retain the same kernel open file description.
+        let inherited = bound.lock.file.try_clone().unwrap();
+        let ownership = bound.ownership();
+        drop(bound);
+        assert!(matches!(
+            endpoint.bind().await,
+            Err(Error::Protocol("endpoint_busy"))
+        ));
+        drop(ownership);
+        drop(endpoint.bind().await.unwrap());
+        drop(inherited);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
