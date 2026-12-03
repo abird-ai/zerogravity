@@ -1,13 +1,13 @@
 //! Native action ticket and presentation metadata. The shared host owns the
 //! actual worker, cancellation, output and terminal result.
 use super::{library::Key, settings};
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(super) use crate::control_host::work::{AttachedProfile, DiscoveryResult, SourceEdit};
 pub(super) use crate::control_host::work::{Completed, Owner, Prompt, Request, Response};
 pub(super) use crate::control_host::{Document, combine};
 
 /// Only the initiating UI context may consume a source editor result.
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(super) enum SourceJob {
     Read,
     Save(super::view::Form),
@@ -33,11 +33,11 @@ pub(super) struct Job {
     pub retry: Option<settings::Action>,
     // Only this explicit repository action may turn its pinned listing into a picker.
     pub repository_download: Option<(Key, super::library::DownloadFormat)>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub sources: Option<SourceJob>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub acquisition: Option<super::acquisition::Ticket>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub profile: Option<super::profiles::Ticket>,
 }
 impl Job {
@@ -54,11 +54,11 @@ impl Job {
             detail_key: request.detail_key(),
             retry,
             repository_download: None,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             sources: None,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             acquisition: None,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             profile: None,
         }
     }

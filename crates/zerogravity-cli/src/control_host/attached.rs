@@ -1506,7 +1506,7 @@ fn validate_repository_result(
     }
     let mut paths = std::collections::BTreeSet::new();
     for file in &result.files {
-        validate_repository_path(&file.path)?;
+        zerogravity::artifacts::validate_relative_path(&file.path)?;
         if !paths.insert(&file.path)
             || file.role.len() > zerogravity::client::adapter::MAX_MANAGEMENT_TEXT_BYTES
             || file.role.chars().any(char::is_control)
@@ -1527,27 +1527,4 @@ fn validate_repository_result(
         return Err(invalid());
     }
     Ok(())
-}
-fn validate_repository_path(path: &str) -> zerogravity::Result<()> {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
-    {
-        zerogravity::cache::paths::validate_relative_path(path)
-    }
-    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
-    {
-        // Same logical path policy for portable metadata-only clients.
-        let parts = path.split('/').collect::<Vec<_>>();
-        if path.is_empty()
-            || path.len() > 4096
-            || path.contains('\\')
-            || path.chars().any(char::is_control)
-            || parts.len() > 64
-            || parts
-                .iter()
-                .any(|part| part.is_empty() || matches!(*part, "." | "..") || part.len() > 255)
-        {
-            return Err(Error::Malformed("Invalid repository-relative path".into()));
-        }
-        Ok(())
-    }
 }

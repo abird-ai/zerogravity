@@ -1,5 +1,5 @@
 //! Terminal state is scoped to the foreground client, even on error or
-//! unwind. Crossterm handles keys/resizes; external Unix signals request exit.
+//! unwind. Crossterm handles input; process signals request exit.
 use crossterm::{
     cursor::Show,
     event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
@@ -19,17 +19,17 @@ impl Session {
     pub fn enter(mouse: bool) -> Result<Self> {
         enable_raw_mode()?;
         if let Err(error) = execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste) {
-            let _ = restore();
+            let _ = restore(false);
             return Err(error.into());
         }
         if mouse && let Err(error) = execute!(stdout(), EnableMouseCapture) {
-            let _ = restore();
+            let _ = restore(true);
             return Err(error.into());
         }
         let terminal = match Terminal::new(CrosstermBackend::new(stdout())) {
             Ok(terminal) => terminal,
             Err(error) => {
-                let _ = restore();
+                let _ = restore(mouse);
                 return Err(error.into());
             }
         };
@@ -54,7 +54,7 @@ impl Session {
         Ok(())
     }
     pub fn restore(&mut self) -> Result<()> {
-        restore()?;
+        restore(self.mouse)?;
         self.active = false;
         Ok(())
     }
@@ -62,20 +62,20 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.active {
-            let _ = restore();
+            let _ = restore(self.mouse);
         }
     }
 }
-fn restore() -> io::Result<()> {
+fn restore(mouse: bool) -> io::Result<()> {
+    // Windows mouse capture saves the console input mode *after* entering raw mode.
+    let capture = if mouse {
+        execute!(stdout(), DisableMouseCapture)
+    } else {
+        Ok(())
+    };
+    let screen = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
     let raw = disable_raw_mode();
-    let screen = execute!(
-        stdout(),
-        DisableMouseCapture,
-        DisableBracketedPaste,
-        LeaveAlternateScreen,
-        Show
-    );
-    raw.and(screen)
+    capture.and(screen).and(raw)
 }
 
 pub(super) use crate::control_host::Stop;

@@ -1,6 +1,6 @@
 //! Presentation-only model/device rows and a single coalesced read worker.
 //! Selection is an exact observed identity, not a cache lease or admission.
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 mod attached;
 mod download;
 use super::{
@@ -41,7 +41,7 @@ pub(super) enum Key {
     #[cfg_attr(
         not(any(
             all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            all(any(target_os = "linux", target_os = "macos"), feature = "native")
+            native_host
         )),
         allow(
             dead_code,
@@ -57,7 +57,7 @@ pub(super) enum Key {
     #[cfg_attr(
         not(any(
             all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            all(any(target_os = "linux", target_os = "macos"), feature = "native")
+            native_host
         )),
         allow(
             dead_code,
@@ -81,7 +81,7 @@ pub(super) enum Key {
     Partial(String),
     /// Absolute position in a fresh attached checkpoint sample, never a selector.
     #[cfg_attr(
-        not(all(feature = "native", any(target_os = "linux", target_os = "macos"))),
+        not(native_host),
         allow(dead_code, reason = "attached checkpoint inventory is optional")
     )]
     PartialObservation(usize),
@@ -90,7 +90,7 @@ pub(super) enum Key {
     Setting(String),
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 impl Key {
     /// Cheap attached-Discover hint only: no request allocation, recipe lookup,
     /// consent or policy grant. Readiness and connection grants are separate.
@@ -232,9 +232,9 @@ struct Models {
     warning: Option<String>,
 }
 enum Observation {
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     Attached(attached::Read),
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     Cancelled,
     Models(Models),
     Devices(Vec<Row>),
@@ -247,9 +247,9 @@ struct Reader {
     // Only embedded observations carry a client-local editor target.
     target: Option<Target>,
     thread: Option<JoinHandle<Result<Observation>>>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     key: Option<attached::ReadKey>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 impl Reader {
@@ -271,14 +271,14 @@ impl Reader {
             kind,
             target: Some(target),
             thread: Some(worker),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             key: None,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             cancel: None,
         })
     }
     fn cancel(&self) {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if let Some(cancel) = &self.cancel {
             cancel.store(true, std::sync::atomic::Ordering::Release);
         }
@@ -342,7 +342,7 @@ pub(super) struct Library {
     pub detail: Option<(Key, String)>,
     reader: Option<Reader>,
     pending: Option<Kind>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     remote: Option<attached::State>,
 }
 
@@ -359,7 +359,7 @@ impl Library {
         library.configured_sources = sources;
         library
     }
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub fn unavailable(editor: Target) -> Self {
         let mut library = Self::empty(editor);
         let notice = "Unavailable in attached TUI; host inventory and documents stay with the original Service";
@@ -402,7 +402,7 @@ impl Library {
             detail: None,
             reader: None,
             pending: None,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             remote: None,
         }
     }
@@ -410,7 +410,7 @@ impl Library {
 impl Library {
     /// Prefill only from the actual visible attached selection. This copies
     /// metadata, never reads local roots, resolves a recipe or grants consent.
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub fn acquisition_seed(&self) -> Option<zerogravity::client::adapter::AcquisitionRequest> {
         use crate::control_host::work::acquisition_grammar;
         use zerogravity::client::adapter::AcquisitionRequest;
@@ -480,14 +480,14 @@ impl Library {
         use crate::control_host::work::DiscoveryResult;
         #[cfg(not(any(
             all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            all(any(target_os = "linux", target_os = "macos"), feature = "native")
+            native_host
         )))]
         let _ = download;
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         let attached = self.remote.is_some();
-        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(native_host))]
         let attached = false;
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if attached {
             if self.shelf != Shelf::Catalog || !self.remote_ready(Kind::Models) {
                 return;
@@ -495,7 +495,7 @@ impl Library {
             self.discovery_changed();
         }
         let rows = match result {
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             DiscoveryResult::Sources { .. } => return,
             DiscoveryResult::Page {
                 source,
@@ -530,12 +530,9 @@ impl Library {
                     } else {
                         Key::Local(e.locator.clone())
                     };
-                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(native_host)]
                     let can_seed = attached && key.can_seed_acquisition();
-                    #[cfg(not(all(
-                        feature = "native",
-                        any(target_os = "linux", target_os = "macos")
-                    )))]
+                    #[cfg(not(native_host))]
                     let can_seed = false;
                     let mut details = repository_details(&e);
                     if !remote {
@@ -605,7 +602,7 @@ impl Library {
             }
             #[cfg(any(
                 all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-                all(any(target_os = "linux", target_os = "macos"), feature = "native")
+                native_host
             ))]
             DiscoveryResult::Repository { result } => {
                 if self.source_list.is_none() {
@@ -626,7 +623,11 @@ impl Library {
                 if let Some(format) = download {
                     download::append_choices(&mut rows, &result, format);
                 } else {
-                    #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
+                    #[cfg(all(
+                        feature = "model-qwen35",
+                        feature = "acquisition",
+                        any(target_os = "linux", target_os = "macos")
+                    ))]
                     if !attached
                         && let Some(target) = &result.curated
                         && !result.payload_hold
@@ -648,15 +649,9 @@ impl Library {
                             path: file.path.clone(),
                             held: result.payload_hold,
                         };
-                        #[cfg(all(
-                            feature = "native",
-                            any(target_os = "linux", target_os = "macos")
-                        ))]
+                        #[cfg(native_host)]
                         let can_seed = attached && key.can_seed_acquisition();
-                        #[cfg(not(all(
-                            feature = "native",
-                            any(target_os = "linux", target_os = "macos")
-                        )))]
+                        #[cfg(not(native_host))]
                         let can_seed = false;
                         let mut details = vec![
                             format!("Role: {}", file.role),
@@ -769,7 +764,7 @@ impl Library {
         }
         self.discovery_repository = None;
         self.detail = None;
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         self.discovery_changed();
         true
     }
@@ -781,7 +776,7 @@ impl Library {
 
     /// Only a structural route refusal, never a cached capacity grant.
     pub fn source_refusal(&self, digest: &str) -> Option<&'static str> {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if let Some(remote) = &self.remote {
             if !remote.models_ready
                 || !self
@@ -830,7 +825,7 @@ impl Library {
         self.execution_choices.clone()
     }
     pub fn set_editor(&mut self, target: Target) {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if self.remote.is_some() {
             // A client path must never become attached editor authority.
             self.clear_host_profile();
@@ -844,7 +839,7 @@ impl Library {
         self.raw = false;
     }
     pub fn invalidate_config(&mut self) {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if self.remote.is_some() {
             self.clear_host_profile();
             return;
@@ -904,7 +899,7 @@ impl Library {
         {
             return Some("Refreshing observations…");
         }
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if kind == Kind::Models
             && self.shelf == Shelf::Partial
             && let Some(state) = &self.remote
@@ -921,7 +916,7 @@ impl Library {
     /// Coalesce observation invalidation; never queue an effect or open a
     /// second cache owner. Only one read worker exists regardless of refreshes.
     pub fn request(&mut self, runtime: &Runtime, kind: Kind) {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if self.remote.is_some() {
             self.request_attached(kind, false);
             return;
@@ -963,7 +958,7 @@ impl Library {
         }
         let mut reader = self.reader.take().expect("finished observation");
         let result = reader.join();
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if let Some(key) = &reader.key
             && !self
                 .remote
@@ -973,11 +968,11 @@ impl Library {
             return true;
         }
         match result {
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Ok(Observation::Attached(result)) => self.publish_attached(result),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Ok(Observation::Cancelled) => {}
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Err(_) if reader.key.is_some() => self.fail_attached(reader.kind),
             Ok(Observation::Models(models)) => {
                 self.execution_choices = if models.execution_choices.is_empty() {
@@ -1022,7 +1017,7 @@ impl Library {
         if let Some(mut reader) = self.reader.take() {
             reader.cancel();
             let observation = reader.joined()?;
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             if reader.key.is_some() {
                 return Ok(());
             }
@@ -1073,7 +1068,7 @@ fn repository_details(entry: &zerogravity::discovery::Entry) -> Vec<String> {
 
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(any(target_os = "linux", target_os = "macos"), feature = "native")
+    native_host
 ))]
 fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
     let missing = files.iter().filter(|file| file.bytes.is_none()).count();
@@ -1109,7 +1104,7 @@ fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
 
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(any(target_os = "linux", target_os = "macos"), feature = "native")
+    native_host
 ))]
 fn remember_listing(rows: &mut Rows, result: &zerogravity::discovery::Repository, summary: &str) {
     let Some((base, pin)) = result.locator.rsplit_once('@') else {
@@ -1397,7 +1392,7 @@ mod tests {
     }
     #[cfg(any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     ))]
     #[test]
     fn back_restores_filtered_results_selection_and_opaque_next_cursor() {
@@ -1443,7 +1438,7 @@ mod tests {
     }
     #[cfg(any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     ))]
     #[test]
     fn inspected_listing_counts_only_reported_files_and_stays_with_its_repository() {

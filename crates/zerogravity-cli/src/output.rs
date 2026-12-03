@@ -12,15 +12,7 @@ pub(crate) use presentation::{document_color, launch_interaction};
 pub(crate) use presentation::{install_document, reporter};
 
 /// Wildcard addresses are bindings, not usable client destinations.
-#[cfg(any(
-    feature = "serve",
-    feature = "tui",
-    all(
-        feature = "web",
-        feature = "native",
-        any(target_os = "linux", target_os = "macos")
-    )
-))]
+#[cfg(any(feature = "serve", feature = "tui", all(feature = "web", native_host)))]
 pub(crate) fn inference_endpoint(address: std::net::SocketAddr) -> String {
     if address.ip().is_unspecified() {
         format!(
@@ -165,13 +157,12 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                 "USAGE: zerogravity {command} [--connect PATH | --embedded | --endpoint PATH | --instance NAME]"
             );
             println!("Host creation: [--config FILE | --profile NAME] [--offline] [--allow LIST]");
-            #[cfg(all(windows, feature = "native"))]
-            println!("{}", crate::process_host::WINDOWS_UI_POLICY);
-            #[cfg(not(all(windows, feature = "native")))]
             println!(
-                "Linux/macOS native builds attach to the selected native host, or reserve its endpoint before embedding when absence is verified. Builds without native attachment embed locally."
+                "Native builds on Linux, macOS and Windows attach to the selected host, or reserve its endpoint before embedding when absence is verified. Builds without native attachment embed locally."
             );
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(windows, native_host))]
+            println!("Use --instance NAME or the SDK’s local named-pipe path.");
+            #[cfg(native_host)]
             println!(
                 "--embedded creates a private owner without endpoint discovery. --connect only attaches. Host creation flags refuse an existing Service; new endpoints observe by default, with additional remote authority selected by --allow."
             );

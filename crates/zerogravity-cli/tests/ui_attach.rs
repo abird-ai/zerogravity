@@ -1,17 +1,16 @@
 //! UI bootstrap chooses one native owner before presentation or local policy IO.
-#![cfg(all(feature = "web", feature = "native", target_os = "linux"))]
+#![cfg(all(feature = "web", feature = "native", any(target_os = "linux", windows)))]
+
+#[path = "support/foreground.rs"]
+mod foreground;
 
 use serde_json::{Value, json};
 use std::{
-    fs::{File, Permissions},
+    fs::File,
     io::{BufRead, BufReader, Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
-    os::unix::{
-        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
+    net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver},
@@ -19,6 +18,17 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{
+    fs::Permissions,
+    net::TcpListener,
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+};
+
+use zerogravity::native::{Connection, Endpoint};
 
 const LIMIT: Duration = Duration::from_secs(10);
 const LOCAL_SETTINGS: &[u8] = b"INVALID_CLIENT_LOCAL_YAML: [\n";
@@ -44,13 +54,21 @@ impl Fixture {
         let runtime = root.join("runtime");
         for directory in [&root, &host, &client, &runtime] {
             std::fs::create_dir(directory).unwrap();
+            #[cfg(unix)]
             std::fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
         }
         let local_config = client.join("config/abird/zerogravity/config.yaml");
         std::fs::create_dir_all(local_config.parent().unwrap()).unwrap();
         std::fs::write(&local_config, LOCAL_SETTINGS).unwrap();
+        #[cfg(unix)]
+        let endpoint = root.join("service.sock");
+        #[cfg(windows)]
+        let endpoint = Endpoint::for_instance(root.file_name().unwrap().to_str().unwrap())
+            .unwrap()
+            .path()
+            .to_owned();
         Self {
-            endpoint: root.join("service.sock"),
+            endpoint,
             root,
             host,
             client,
@@ -68,7 +86,7 @@ impl Fixture {
         let stderr = self
             .root
             .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_zerogravity"))
+        let mut child = foreground::command()
             .args(args)
             .current_dir(home)
             .env("HOME", home)
@@ -77,7 +95,6 @@ impl Fixture {
             .env("XDG_CACHE_HOME", home.join("cache"))
             .env("XDG_STATE_HOME", home.join("state"))
             .env("XDG_RUNTIME_DIR", runtime)
-            .env("PYTHONDONTWRITEBYTECODE", "1")
             .env("ZEROGRAVITY_LOG_FILE", stderr.with_extension("jsonl"))
             .env("ZEROGRAVITY_LOG_FORMAT", "jsonl")
             .env("ZEROGRAVITY_LOG_LEVEL", "info")
@@ -103,6 +120,7 @@ impl Fixture {
         }
     }
 
+    #[cfg(unix)]
     fn daemon(&self) -> Process {
         self.spawn(
             &self.host,
@@ -113,7 +131,7 @@ impl Fixture {
     fn ready(&self, process: &mut Process, endpoint: &Path) -> Value {
         let deadline = Instant::now() + LIMIT;
         loop {
-            if let Ok((200, info)) = native(endpoint) {
+            if let Ok(info) = native(endpoint) {
                 return info;
             }
             assert!(
@@ -171,7 +189,7 @@ impl Process {
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 if let Some(reader) = self.reader.take() {
-                    reader.join().unwrap();
+                    foreground::join_reader(reader, deadline).expect("UI stdout");
                 }
                 return status;
             }
@@ -185,18 +203,7 @@ impl Process {
     }
 
     fn signal(&mut self) {
-        assert!(
-            Command::new("python3")
-                .args([
-                    "-B",
-                    "-c",
-                    "import os,signal,sys; os.kill(int(sys.argv[1]),signal.SIGTERM)",
-                    &self.child.id().to_string(),
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
+        foreground::interrupt(&mut self.child);
         // Keep stdin open; owner shutdown cannot depend on peer EOF.
         assert!(self.wait().success(), "{}", self.errors());
     }
@@ -220,6 +227,7 @@ impl Process {
         }
     }
 
+    #[cfg(unix)]
     fn refused(&mut self, expected: &str) {
         assert!(!self.wait().success());
         assert!(self.errors().contains(expected), "{}", self.errors());
@@ -233,7 +241,7 @@ impl Drop for Process {
         let _ = self.child.kill();
         let _ = self.child.wait();
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = foreground::join_reader(reader, Instant::now() + LIMIT);
         }
     }
 }
@@ -254,16 +262,18 @@ fn response(mut stream: impl Read) -> Result<(u16, Value), String> {
     Ok((status, value))
 }
 
-fn native(endpoint: &Path) -> Result<(u16, Value), String> {
-    let mut stream = UnixStream::connect(endpoint).map_err(|error| error.to_string())?;
-    stream.set_read_timeout(Some(LIMIT)).unwrap();
-    stream.set_write_timeout(Some(LIMIT)).unwrap();
-    stream
-        .write_all(
-            b"GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\nConnection: close\r\n\r\n",
-        )
-        .unwrap();
-    response(stream)
+fn native(endpoint: &Path) -> Result<Value, zerogravity::native::Error> {
+    let endpoint = Endpoint::new(endpoint)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let connection = tokio::time::timeout(LIMIT, Connection::connect(&endpoint))
+                .await
+                .expect("native discovery deadline")?;
+            Ok(json!(connection.info()))
+        })
 }
 
 struct Browser {
@@ -290,7 +300,12 @@ impl Browser {
 
 #[test]
 fn automatic_webs_share_one_owner_and_preserve_independent_view_lifetimes() {
-    for selection in ["endpoint", "instance", "default"] {
+    #[cfg(unix)]
+    let selections = ["endpoint", "instance", "default"];
+    // Unlike an isolated XDG_RUNTIME_DIR, the user's default pipe is not test-owned.
+    #[cfg(windows)]
+    let selections = ["endpoint"];
+    for selection in selections {
         let fixture = Fixture::new();
         let endpoint = match selection {
             "endpoint" => fixture.endpoint.clone(),
@@ -308,6 +323,7 @@ fn automatic_webs_share_one_owner_and_preserve_independent_view_lifetimes() {
         let info = fixture.ready(&mut owner, &endpoint);
         assert!(owner.errors().contains("native control ready"));
         assert_eq!(owner_browser.snapshot()["runtime"]["models"], json!([]));
+        #[cfg(unix)]
         let inode = std::fs::metadata(&endpoint).unwrap().ino();
 
         // Invalid client-local YAML must not be read when a selected host exists.
@@ -321,16 +337,22 @@ fn automatic_webs_share_one_owner_and_preserve_independent_view_lifetimes() {
         fixture.local_untouched();
         observer.signal();
         assert_eq!(observer.host_retirements(), 0);
-        assert_eq!(
-            native(&endpoint).unwrap().1["service_id"],
-            info["service_id"]
-        );
+        assert_eq!(native(&endpoint).unwrap()["service_id"], info["service_id"]);
+        #[cfg(unix)]
         assert_eq!(std::fs::metadata(&endpoint).unwrap().ino(), inode);
         assert!(owner.child.try_wait().unwrap().is_none());
         assert_eq!(owner_browser.snapshot()["runtime"]["models"], json!([]));
 
         owner.signal();
         assert_eq!(owner.host_retirements(), 1);
+        assert!(matches!(
+            native(&endpoint),
+            Err(zerogravity::native::Error::Io {
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            })
+        ));
+        #[cfg(unix)]
         assert!(!endpoint.exists());
         fixture.local_untouched();
         assert!(TcpStream::connect(owner_browser.address).is_err());
@@ -338,6 +360,7 @@ fn automatic_webs_share_one_owner_and_preserve_independent_view_lifetimes() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn explicit_embedded_web_does_not_resolve_or_publish_a_native_namespace() {
     let fixture = Fixture::new();
@@ -357,6 +380,7 @@ fn explicit_embedded_web_does_not_resolve_or_publish_a_native_namespace() {
     assert!(TcpStream::connect(browser.address).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn automatic_attachment_rejects_host_policy_before_reading_local_configuration() {
     let fixture = Fixture::new();
@@ -380,7 +404,7 @@ fn automatic_attachment_rejects_host_policy_before_reading_local_configuration()
         let mut web = fixture.spawn(&fixture.client, &args);
         web.refused("host creation options");
         assert_eq!(
-            native(&fixture.endpoint).unwrap().1["service_id"],
+            native(&fixture.endpoint).unwrap()["service_id"],
             info["service_id"]
         );
         assert_eq!(std::fs::metadata(&fixture.endpoint).unwrap().ino(), inode);
@@ -390,6 +414,7 @@ fn automatic_attachment_rejects_host_policy_before_reading_local_configuration()
     assert!(!fixture.endpoint.exists());
 }
 
+#[cfg(unix)]
 fn accept(listener: &UnixListener) -> UnixStream {
     let deadline = Instant::now() + LIMIT;
     loop {
@@ -403,6 +428,7 @@ fn accept(listener: &UnixListener) -> UnixStream {
     }
 }
 
+#[cfg(unix)]
 fn read_discovery(stream: &mut UnixStream) {
     stream.set_read_timeout(Some(LIMIT)).unwrap();
     let mut head = Vec::new();
@@ -415,6 +441,7 @@ fn read_discovery(stream: &mut UnixStream) {
     assert!(head.starts_with(b"GET /zg/v1/info HTTP/1.1\r\n"));
 }
 
+#[cfg(unix)]
 #[test]
 fn automatic_web_refuses_live_errors_and_busy_reservation_without_fallback() {
     let fixture = Fixture::new();
@@ -483,6 +510,7 @@ fn automatic_web_refuses_live_errors_and_busy_reservation_without_fallback() {
     drop(lock);
 }
 
+#[cfg(unix)]
 #[test]
 fn signal_interrupts_live_unresponsive_discovery_without_starting_a_local_owner() {
     let fixture = Fixture::new();
@@ -512,6 +540,7 @@ fn signal_interrupts_live_unresponsive_discovery_without_starting_a_local_owner(
     drop(listener);
 }
 
+#[cfg(unix)]
 #[test]
 fn browser_bind_failure_joins_the_reserved_native_owner_before_endpoint_reuse() {
     let fixture = Fixture::new();

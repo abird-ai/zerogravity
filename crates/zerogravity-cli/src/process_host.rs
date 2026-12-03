@@ -1,36 +1,18 @@
 //! Foreground process ownership and native attachment policy.
-#[cfg(all(
-    any(feature = "tui", feature = "web"),
-    feature = "native",
-    any(target_os = "linux", target_os = "macos")
-))]
+#[cfg(all(native_host, any(feature = "tui", feature = "web")))]
 mod ui;
-#[cfg(all(
-    any(feature = "tui", feature = "web"),
-    feature = "native",
-    any(target_os = "linux", target_os = "macos")
-))]
+#[cfg(all(native_host, any(feature = "tui", feature = "web")))]
 pub(crate) use ui::{UiClient, UiOptions, run_ui};
-#[cfg(all(windows, feature = "native"))]
-pub(crate) const WINDOWS_UI_POLICY: &str = "Windows native UI attachment and automatic embedding are unavailable. Pass --embedded for a private Service, or connect an SDK client to daemon.";
-
-const MCP_UNAVAILABLE: &str = if cfg!(windows) {
-    "MCP stdio is unavailable on Windows: inherited stdio cannot yet be cancelled and joined. Use daemon with a native SDK client."
-} else {
-    "MCP process hosting requires the mcp feature"
-};
+#[cfg(all(windows, feature = "mcp"))]
+mod windows_stdio;
 
 pub(crate) fn help(mcp: bool) {
     if mcp {
         println!(
             "USAGE: zerogravity mcp --stdio [--connect PATH | --embedded | --endpoint PATH | --instance NAME]"
         );
-        if cfg!(windows) {
-            println!("{MCP_UNAVAILABLE}");
-            return;
-        }
         println!(
-            "Default: authenticate the selected native host, or reserve its endpoint before creating a Service. Requires Linux or macOS and the mcp feature."
+            "Default: authenticate the selected native host, or reserve its endpoint before creating a Service. Requires the mcp feature."
         );
     } else {
         println!("USAGE: zerogravity daemon [--endpoint PATH | --instance NAME]");
@@ -60,14 +42,7 @@ pub(crate) fn run(
     selection: Option<(&'static str, String)>,
     offline: bool,
 ) -> zerogravity::Result<()> {
-    if mcp && cfg!(windows) {
-        // Refuse before discovery, Service construction, or touching inherited handles.
-        return Err(zerogravity::Error::Unsupported(MCP_UNAVAILABLE.into()));
-    }
-    #[cfg(all(
-        feature = "native",
-        any(target_os = "linux", target_os = "macos", windows)
-    ))]
+    #[cfg(native_host)]
     {
         crate::output::operational::start(crate::output::operational::Mode::Service);
         let options = host::Options::parse(mcp, args, selection, offline)?;
@@ -76,10 +51,7 @@ pub(crate) fn run(
             .build()?;
         runtime.block_on(host::run(options))
     }
-    #[cfg(not(all(
-        feature = "native",
-        any(target_os = "linux", target_os = "macos", windows)
-    )))]
+    #[cfg(not(native_host))]
     {
         let _ = (mcp, args, selection, offline);
         Err(zerogravity::Error::Unsupported(
@@ -88,10 +60,7 @@ pub(crate) fn run(
     }
 }
 
-#[cfg(all(
-    feature = "native",
-    any(target_os = "linux", target_os = "macos", windows)
-))]
+#[cfg(native_host)]
 mod host {
     use std::{
         io,
@@ -111,6 +80,8 @@ mod host {
         native::{BoundEndpoint, Endpoint, EndpointOwnership, RunningServer},
     };
 
+    const MCP_UNAVAILABLE: &str = "MCP process hosting requires the mcp feature";
+
     fn failure(error: impl std::fmt::Display) -> Error {
         Error::State(error.to_string())
     }
@@ -121,7 +92,7 @@ mod host {
     pub(super) struct Options {
         mcp: bool,
         attach: bool,
-        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
+        #[cfg(any(feature = "tui", feature = "web"))]
         ui: bool,
         endpoint: Option<PathBuf>,
         instance: Option<String>,
@@ -140,7 +111,7 @@ mod host {
         ) -> Result<Self> {
             Self::parse_mode(mcp, false, args, selection, offline)
         }
-        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
+        #[cfg(any(feature = "tui", feature = "web"))]
         pub(super) fn parse_ui(
             args: Vec<String>,
             selection: Option<(&'static str, String)>,
@@ -156,12 +127,12 @@ mod host {
             offline: bool,
         ) -> Result<Self> {
             if mcp && !cfg!(feature = "mcp") {
-                return Err(Error::Unsupported(super::MCP_UNAVAILABLE.into()));
+                return Err(Error::Unsupported(MCP_UNAVAILABLE.into()));
             }
             let mut value = Self {
                 mcp,
                 attach: mcp || ui,
-                #[cfg(all(unix, any(feature = "tui", feature = "web")))]
+                #[cfg(any(feature = "tui", feature = "web"))]
                 ui,
                 endpoint: None,
                 instance: None,
@@ -377,7 +348,7 @@ mod host {
                 None
             };
             let builder = Service::builder().operational(crate::output::operational::service_log());
-            #[cfg(all(unix, any(feature = "tui", feature = "web")))]
+            #[cfg(any(feature = "tui", feature = "web"))]
             let builder = if options.ui {
                 builder.runtime_builder(crate::control_host::runtime_builder())
             } else {
@@ -426,7 +397,7 @@ mod host {
             }
             Ok((owner, adapter))
         }
-        #[cfg(all(unix, any(feature = "tui", feature = "web")))]
+        #[cfg(any(feature = "tui", feature = "web"))]
         pub(super) fn client(&self) -> zerogravity::client::Client {
             self.service.as_ref().expect("created Service").client()
         }
@@ -515,83 +486,100 @@ mod host {
         }
     }
 
-    #[cfg(not(all(feature = "mcp", unix)))]
+    #[cfg(not(feature = "mcp"))]
     async fn session(_: ControlClient, _: Option<&mut Owner>, _: &AtomicBool) -> Result<()> {
-        Err(Error::Unsupported(super::MCP_UNAVAILABLE.into()))
+        Err(Error::Unsupported(MCP_UNAVAILABLE.into()))
     }
 
-    #[cfg(all(feature = "mcp", unix))]
+    #[cfg(feature = "mcp")]
     async fn session(
         control: ControlClient,
         mut owner: Option<&mut Owner>,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        use tokio_util::sync::CancellationToken;
+        #[cfg(unix)]
         let _flags = super::stdio::Flags::capture()?;
-        let input = super::stdio::Fd::open(0)?;
-        let output = super::stdio::Fd::open(1)?;
-        let (read, mut write) = tokio::io::duplex(8192);
-        let stop = CancellationToken::new();
-        let pump_stop = stop.clone();
-        let mut pump = tokio::spawn(async move {
-            let mut input = input;
+        #[cfg(unix)]
+        let (input, output) = (super::stdio::Fd::open(0)?, super::stdio::Fd::open(1)?);
+        #[cfg(windows)]
+        let (input, output, mut pipes) = super::windows_stdio::open()?;
+
+        let (input, mut close) = super::session_input::until_closed(input);
+        let mut stop = std::pin::pin!(async {
             tokio::select! {
-                result = tokio::io::copy(&mut input, &mut write) => result.map(|_| ()),
-                _ = pump_stop.cancelled() => Ok(()),
+                _ = signal(cancel) => Ok(()),
+                result = async {
+                    match owner.as_mut() { Some(owner) => owner.stopped().await, None => std::future::pending().await }
+                } => result.and_then(|()| Err(failure("native host stopped unexpectedly"))),
             }
         });
-        let mut mcp = tokio::spawn(async move {
+        let mut mcp = std::pin::pin!(async move {
             zerogravity::mcp::Server::from_control(control)
-                .serve(read, output)
+                .serve(input, output)
                 .await?
                 .waiting()
                 .await
         });
-        let mut mcp_done = false;
-        let mut pump_done = false;
-        let mut interrupted = false;
-        let result = tokio::select! {
-            result = &mut mcp => { mcp_done = true; result.map_err(failure).and_then(|result| result.map_err(failure)) }
-            result = &mut pump => { pump_done = true; result.map_err(failure).and_then(|result| result.map_err(Error::from)) }
-            _ = signal(cancel) => { interrupted = true; Ok(()) }
-            result = async {
-                match owner.as_mut() { Some(owner) => owner.stopped().await, None => std::future::pending().await }
-            } => result.and_then(|()| Err(failure("native host stopped unexpectedly"))),
-        };
-        stop.cancel();
-        if !pump_done {
-            match pump.await {
-                Ok(result) => {
-                    if result.is_err() {
-                        report_cleanup(result.map_err(Error::from));
-                    }
+        let primary = tokio::select! {
+            result = &mut mcp => {
+                result.map_err(failure)?;
+                #[cfg(windows)]
+                tokio::select! {
+                    result = pipes.finish() => result?,
+                    result = &mut stop => return result,
                 }
-                Err(error) => report_cleanup(Err(failure(error))),
+                return Ok(());
             }
-        }
-        let joined = if mcp_done {
-            Ok(())
-        } else {
-            mcp.await
-                .map_err(failure)
-                .and_then(|result| result.map_err(failure))
+            result = &mut stop => result,
         };
-        if interrupted {
-            report_cleanup(joined);
-            result
-        } else {
-            match result {
-                Ok(()) => joined,
-                Err(primary) => {
-                    report_cleanup(joined);
-                    Err(primary)
-                }
+        // Wake an idle read as EOF. Keep polling the original server through
+        // negotiation and accepted native dispatch; never detach a driver.
+        close.close();
+        #[cfg(windows)]
+        pipes.cancel();
+        report_cleanup(mcp.await.map_err(failure));
+        primary
+    }
+}
+
+#[cfg(all(native_host, feature = "mcp"))]
+mod session_input {
+    use std::{
+        io,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::{
+        io::{AsyncRead, ReadBuf},
+        sync::oneshot,
+    };
+
+    pub(super) fn until_closed<R: AsyncRead + Unpin>(
+        read: R,
+    ) -> (impl AsyncRead + Unpin, oneshot::Receiver<()>) {
+        let (stop, close) = oneshot::channel();
+        (Input { read, stop }, close)
+    }
+    struct Input<R> {
+        read: R,
+        stop: oneshot::Sender<()>,
+    }
+    impl<R: AsyncRead + Unpin> AsyncRead for Input<R> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            if self.stop.poll_closed(cx).is_ready() {
+                Poll::Ready(Ok(()))
+            } else {
+                Pin::new(&mut self.read).poll_read(cx, buf)
             }
         }
     }
 }
 
-#[cfg(all(feature = "mcp", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(native_host, unix, feature = "mcp"))]
 mod stdio {
     use std::{
         fs::File,

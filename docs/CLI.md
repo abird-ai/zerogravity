@@ -307,8 +307,8 @@ listening endpoints. See [pipeline examples](../examples/pipelines/README.md).
 ## Native UI, Web and serving
 
 On a capable terminal, bare `zerogravity` or `zerogravity tui` opens the
-native control panel. Linux and macOS builds with the `native` feature use the same
-serialized attachment policy for TUI, Web and MCP:
+native control panel. On Linux, macOS and Windows, builds with `native`
+use the same attachment policy for TUI, Web and MCP (MCP also needs `mcp`):
 
 | Mode | Behavior |
 | --- | --- |
@@ -317,7 +317,7 @@ serialized attachment policy for TUI, Web and MCP:
 | `--connect PATH` | Only attach; report connection, authentication and compatibility failures. |
 | `--embedded` | Create an independent local owner without resolving or publishing a native endpoint. |
 
-The default instance uses the private `XDG_RUNTIME_DIR/abird/zerogravity`
+On Unix, the default instance uses the private `XDG_RUNTIME_DIR/abird/zerogravity`
 namespace. If that variable is unset on macOS, the OS-private per-user
 cache directory (Darwin `confstr`) supplies the runtime base; no shared
 temporary directory or user cache/configuration override is used. Mac
@@ -333,8 +333,11 @@ On Windows, source builds with `native` can host `zerogravity daemon
 can connect with `Endpoint::for_instance("workstation")`. Use 1–48 lowercase
 ASCII letters, digits, hyphens or underscores for the instance name. An
 explicit endpoint must be the exact local pipe path reported by the daemon.
-Ctrl-C or Ctrl-Break requests joined shutdown. Windows TUI/Web native builds
-still require `--embedded`; MCP stdio hosting is not enabled.
+For example, `zerogravity web --instance workstation` attaches to that
+same Service. Launch `zerogravity mcp --stdio --instance workstation`
+from an MCP client with stdin and stdout redirected to separate synchronous
+blocking byte-pipe handles, not console handles. Closing stdin ends that adapter without
+stopping a foreign daemon. Ctrl-C or Ctrl-Break requests joined shutdown.
 
 `--config`, `--profile`, `--offline` and `--allow` apply only to a newly created
 host; they refuse an existing host. A new UI retains its original local controls,

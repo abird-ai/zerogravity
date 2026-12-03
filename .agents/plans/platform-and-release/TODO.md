@@ -113,10 +113,10 @@ independent of model and backend selection. Deliver in coherent batches:
   Windows canonical cache publication is now wired through the SDK, CLI
   and verified source bridge (see Windows cache integration below).
   Windows source builds now have authenticated local SDK attachment and a
-  foreground daemon (below). Next: joined Windows MCP stdio and attached
-  TUI/Web, native Windows and Mac runner execution. Keep the common Windows
-  release profile gated on these routes. Windows local HF import,
-  by-name exchange and reclamation are still unsupported.
+  foreground daemon. MCP stdio and attached TUI/Web now share the desktop
+  process host (below). Next: native Windows and Mac runner execution. Keep
+  the common Windows release profile gated on these routes. Windows local
+  HF import, by-name exchange and reclamation are still unsupported.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;
@@ -217,7 +217,39 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows native SDK and daemon
+### Windows MCP stdio and attached UI
+
+- Windows source `product` builds host MCP, TUI and Web through the original
+  Service/Client. Keep acquisition, cache maintenance and model capabilities
+  independent of native transport availability. No release-profile change.
+- MCP accepts separately inherited synchronous blocking byte pipes. Bounded
+  workers own duplicated handles, drain accepted output on EOF, cancel blocked
+  IO and join before Service retirement. No inherited pipe mode changes.
+- Wine x64 exercised embedded MCP and competing automatic peers, discovery,
+  actual replies and clean EOF. With stdin held open and stdout unread, MCP
+  reported its output deadline and exited in about five seconds. A live Web observer
+  read the original Service ID without reading local policy, but failed its
+  targeted Ctrl-Break exit deadline. No native console or terminal claim.
+- Strict CPU/Qwen/product Clippy passed for Windows x64 and ARM64, including
+  the CLI process and attached Web tests. Native/MCP/TUI/Web compiled for
+  both Mac architectures. Linux product process, TUI and Web lifetimes
+  passed (4/10/6); the native SDK suite passed (14).
+- Native CI exercises the product process and Web attachment cases on both
+  Windows architectures. Native Windows/NTFS, ConPTY terminal restoration
+  and macOS/APFS execution remain open.
+- Complete isolated gate passed source, default CLI checks, GPU discovery
+  and Qwen CUDA/CPU route classifications; timed out compiling the next
+  GPU feature combination. No full-gate pass or physical inference claim.
+
+### 8196590b — POSIX socket publication
+
+- Concurrent Linux auto-bootstrap exposed the socket's initial mode before
+  chmod. Bind off-name, verify the inode and mode, and publish without
+  replacement. No retries on unsafe endpoints or process-wide umask change.
+  Simultaneous startup and foreign-socket refusals passed ten repeated
+  Linux runs after the fix.
+
+### a3675b86 — Windows native SDK and daemon
 
 - [x] Share the HTTP/SSE and typed control owners over local-only, SID-scoped
   Windows pipes. Validate the protected owner-only DACL on actual handles.

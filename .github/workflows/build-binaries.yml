@@ -168,7 +168,7 @@ jobs:
         run: |
           cargo fetch --locked
           cargo test --locked --offline --no-default-features -p zerogravity --features native --test native --test process
-      - name: Exercise local NTFS transactions and native endpoint ownership
+      - name: Exercise Windows transactions and attached product hosts
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -180,8 +180,8 @@ jobs:
           cargo fetch --locked --target $env:NATIVE_TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
-            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/acquisition,zerogravity-cli/native `
-            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test process
+            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
+            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test process --test ui_attach
       - name: Validate PowerShell installer syntax
         if: runner.os == 'Windows'
         shell: pwsh

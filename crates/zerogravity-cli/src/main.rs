@@ -21,10 +21,7 @@ mod process_host;
         feature = "acquisition",
         any(target_os = "linux", target_os = "macos", windows)
     ),
-    all(
-        any(target_os = "linux", target_os = "macos", windows),
-        feature = "native"
-    )
+    native_host
 ))]
 mod signals;
 use args::Command;

@@ -4,18 +4,21 @@
     any(target_os = "linux", target_os = "macos", windows)
 ))]
 
+#[path = "support/foreground.rs"]
+mod foreground;
+
 use serde_json::Value;
-#[cfg(all(unix, feature = "mcp"))]
+#[cfg(feature = "mcp")]
 use serde_json::json;
 #[cfg(all(unix, feature = "mcp"))]
 use std::io::Read;
-#[cfg(all(unix, feature = "mcp"))]
+#[cfg(feature = "mcp")]
 use std::io::Write;
 use std::{
     fs::File,
     io::{BufRead, BufReader},
     path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    process::{Child, ChildStdin, ChildStdout, ExitStatus, Stdio},
     sync::{
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver},
@@ -86,26 +89,7 @@ impl Fixture {
         let stderr = self
             .root
             .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut command = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            use windows_sys::Win32::System::{
-                Console::{AllocConsole, GetConsoleProcessList},
-                Threading::CREATE_NEW_PROCESS_GROUP,
-            };
-            // A redirected test runner need not already share a console. Scope
-            // every generated CTRL_BREAK to the intended child group, never 0.
-            static CONSOLE: std::sync::Once = std::sync::Once::new();
-            CONSOLE.call_once(|| unsafe {
-                let mut pid = 0;
-                if GetConsoleProcessList(&mut pid, 1) == 0 {
-                    assert_ne!(AllocConsole(), 0, "{}", std::io::Error::last_os_error());
-                }
-            });
-            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
-        }
-        let mut child = command
+        let mut child = foreground::command()
             .args(args)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
@@ -145,7 +129,7 @@ impl Fixture {
             reader,
             stdout_hold,
             stderr,
-            #[cfg(all(unix, feature = "mcp"))]
+            #[cfg(feature = "mcp")]
             next_id: 1,
         }
     }
@@ -207,7 +191,7 @@ struct Process {
     reader: Option<thread::JoinHandle<()>>,
     stdout_hold: Option<ChildStdout>,
     stderr: PathBuf,
-    #[cfg(all(unix, feature = "mcp"))]
+    #[cfg(feature = "mcp")]
     next_id: u64,
 }
 impl Process {
@@ -220,7 +204,7 @@ impl Process {
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 if let Some(reader) = self.reader.take() {
-                    reader.join().unwrap();
+                    foreground::join_reader(reader, deadline).expect("foreground stdout");
                 }
                 return status;
             }
@@ -233,7 +217,7 @@ impl Process {
         }
     }
 
-    #[cfg(all(unix, feature = "mcp"))]
+    #[cfg(feature = "mcp")]
     fn close(&mut self) {
         self.input.take();
         assert!(
@@ -244,30 +228,7 @@ impl Process {
     }
 
     fn signal(&mut self) {
-        #[cfg(windows)]
-        {
-            use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
-            // SAFETY: this child is the leader of its own console process group.
-            assert_ne!(
-                unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) },
-                0,
-                "{}",
-                std::io::Error::last_os_error()
-            );
-        }
-        #[cfg(unix)]
-        assert!(
-            Command::new("python3")
-                .args([
-                    "-B",
-                    "-c",
-                    "import os,signal,sys; os.kill(int(sys.argv[1]),signal.SIGTERM)",
-                    &self.child.id().to_string(),
-                ])
-                .status()
-                .unwrap()
-                .success()
-        );
+        foreground::interrupt(&mut self.child);
         // Keep stdin open: a joined owner must not wait for its peer to send EOF.
         assert!(
             self.wait().success(),
@@ -276,7 +237,7 @@ impl Process {
         );
     }
 
-    #[cfg(all(unix, feature = "mcp"))]
+    #[cfg(feature = "mcp")]
     fn rpc(&mut self, method: &str, mut params: Value) -> Result<Value, String> {
         let id = self.next_id;
         self.next_id += 1;
@@ -304,7 +265,7 @@ impl Process {
         }
     }
 
-    #[cfg(all(unix, feature = "mcp"))]
+    #[cfg(feature = "mcp")]
     fn service_id(&mut self) -> Result<Value, String> {
         self.rpc("tools/list", json!({}))?;
         let capabilities = self.rpc("tools/call", json!({"name":"capabilities","arguments":{}}))?;
@@ -319,7 +280,7 @@ impl Drop for Process {
         let _ = self.child.wait();
         self.stdout_hold.take();
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let _ = foreground::join_reader(reader, Instant::now() + LIMIT);
         }
     }
 }
@@ -369,7 +330,7 @@ fn daemon_settings_attachment_and_joined_signal_shutdown() {
             }
         }
     });
-    #[cfg(all(unix, feature = "mcp"))]
+    #[cfg(feature = "mcp")]
     {
         let mut peer = fixture.spawn(&[
             "mcp",
@@ -405,7 +366,7 @@ fn daemon_settings_attachment_and_joined_signal_shutdown() {
     assert!(!fixture.endpoint.exists());
 }
 
-#[cfg(all(unix, feature = "mcp"))]
+#[cfg(feature = "mcp")]
 #[test]
 fn concurrent_auto_peers_share_one_owner_and_refuse_foreign_endpoint_failures() {
     let fixture = Fixture::new();
@@ -518,18 +479,21 @@ fn refuse_foreign_sockets(fixture: &Fixture, args: &[&str], info: Value) {
     drop(listener);
 }
 
-#[cfg(all(unix, feature = "mcp"))]
+#[cfg(feature = "mcp")]
+#[test]
+fn embedded_mcp_serves_stdio_and_joins_on_eof() {
+    let fixture = Fixture::new();
+    let mut peer = fixture.spawn(&["mcp", "--stdio", "--embedded"]);
+    assert!(peer.service_id().unwrap().is_string());
+    #[cfg(unix)]
+    assert!(!fixture.endpoint.exists());
+    peer.close();
+    assert!(!peer.errors().contains("native control ready"));
+}
+
+#[cfg(feature = "mcp")]
 #[test]
 fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
-    {
-        let fixture = Fixture::new();
-        let mut peer = fixture.spawn(&["mcp", "--stdio", "--embedded"]);
-        assert!(peer.service_id().unwrap().is_string());
-        #[cfg(unix)]
-        assert!(!fixture.endpoint.exists());
-        peer.close();
-        assert!(!peer.errors().contains("native control ready"));
-    }
     for initialized in [false, true] {
         let fixture = Fixture::new();
         let mut peer = fixture.spawn(&[
@@ -593,7 +557,7 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
         assert_eq!(std::fs::metadata(&fixture.endpoint).unwrap().ino(), inode);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     {
         let fixture = Fixture::new();
         let mut peer = fixture.spawn_with_output(
@@ -602,14 +566,19 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
                 "--stdio",
                 "--endpoint",
                 fixture.endpoint.to_str().unwrap(),
+                // Include the management command schema in each tools/list reply:
+                // the responses must outgrow the pipe without filling stdin.
+                "--allow",
+                "manage_settings",
             ],
             false,
         );
-        fixture.ready(&mut peer);
+        let connection = fixture.ready(&mut peer);
+        #[cfg(target_os = "linux")]
         let probe = |pipe: &ChildStdout, code: &str| {
             use std::os::fd::AsFd;
             let fd = pipe.as_fd().try_clone_to_owned().unwrap();
-            let output = Command::new("python3")
+            let output = std::process::Command::new("python3")
                 .args(["-B", "-c", code])
                 .stdin(Stdio::from(fd))
                 .output()
@@ -620,6 +589,7 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
                 String::from_utf8_lossy(&output.stderr)
             );
         };
+        #[cfg(target_os = "linux")]
         probe(
             peer.stdout_hold.as_ref().unwrap(),
             "import fcntl; fcntl.fcntl(0,fcntl.F_SETPIPE_SZ,4096)",
@@ -633,18 +603,66 @@ fn mcp_signal_joins_with_open_idle_stdin_and_blocked_stdout() {
             frames.push_str(&request.to_string());
             frames.push('\n');
         }
-        // Finite input fits an empty Linux pipe, independently of response backpressure.
+        // Finite input fits an empty stdin pipe, independently of response backpressure.
         assert!(frames.len() <= 4096);
         peer.input
             .as_mut()
             .unwrap()
             .write_all(frames.as_bytes())
             .unwrap();
+        #[cfg(target_os = "linux")]
         probe(
             peer.stdout_hold.as_ref().unwrap(),
             "import array,fcntl,termios,time\ncapacity=fcntl.fcntl(0,fcntl.F_GETPIPE_SZ)\nend=time.monotonic()+2\nwhile True:\n pending=array.array('i',[0]); fcntl.ioctl(0,termios.FIONREAD,pending)\n if pending[0]>=capacity: break\n assert time.monotonic()<end, 'stdout pipe never filled'\n time.sleep(.005)",
         );
+        #[cfg(windows)]
+        wait_for_full_stdout(peer.stdout_hold.as_ref().unwrap());
         peer.signal();
+        assert!(
+            fixture
+                .bounded(Connection::connect(connection.endpoint()))
+                .is_err()
+        );
+        #[cfg(unix)]
         assert!(!fixture.endpoint.exists());
+    }
+}
+
+#[cfg(all(windows, feature = "mcp"))]
+fn wait_for_full_stdout(pipe: &ChildStdout) {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::System::Pipes::{GetNamedPipeInfo, PIPE_SERVER_END, PeekNamedPipe};
+    let handle = pipe.as_raw_handle();
+    let (mut flags, mut outbound, mut inbound) = (0, 0, 0);
+    // SAFETY: the held read handle and output parameters live across both calls.
+    assert_ne!(
+        unsafe { GetNamedPipeInfo(handle, &mut flags, &mut outbound, &mut inbound, null_mut()) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
+    );
+    let capacity = if flags & PIPE_SERVER_END != 0 {
+        inbound
+    } else {
+        outbound
+    };
+    assert!(capacity > 0);
+    let deadline = Instant::now() + LIMIT;
+    loop {
+        let mut pending = 0;
+        assert_ne!(
+            unsafe { PeekNamedPipe(handle, null_mut(), 0, null_mut(), &mut pending, null_mut()) },
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        if pending >= capacity {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stdout pipe never filled: {pending}/{capacity}"
+        );
+        thread::sleep(Duration::from_millis(5));
     }
 }

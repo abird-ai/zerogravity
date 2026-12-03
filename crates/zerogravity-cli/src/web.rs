@@ -1,7 +1,7 @@
 //! Loopback-default embedded control transport. The process host, not a browser
 //! connection, owns the runtime and the shared action slot.
 mod actions;
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 mod attached;
 mod http;
 mod settings;
@@ -26,14 +26,14 @@ const EVENT_STREAMS: usize = 4;
 
 enum Backend {
     Embedded(Runtime),
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     Attached(crate::control_host::attached::Attached),
 }
 impl Backend {
     fn runtime(&self) -> Option<&Runtime> {
         match self {
             Self::Embedded(runtime) => Some(runtime),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::Attached(_) => None,
         }
     }
@@ -47,7 +47,7 @@ struct Shared {
     streams: AtomicUsize,
     inventory_read: std::sync::Mutex<()>,
     config_snapshot: std::sync::Mutex<settings::Observed>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     attached_config: std::sync::Mutex<Option<settings::AttachedObserved>>,
     selection: Selection,
     actions: Actions,
@@ -73,7 +73,7 @@ impl Host {
         )
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub(crate) fn start_attached(
         control: crate::control_host::attached::Attached,
         address: SocketAddr,
@@ -107,7 +107,7 @@ impl Host {
             streams: AtomicUsize::new(0),
             inventory_read: std::sync::Mutex::new(()),
             config_snapshot: std::sync::Mutex::new(None),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             attached_config: std::sync::Mutex::new(None),
             selection,
             actions,
@@ -266,7 +266,7 @@ pub(crate) fn listen(args: &[String]) -> Result<SocketAddr> {
     ))
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(crate) fn run_control(
     control: zerogravity::client::ControlClient,
     address: SocketAddr,
@@ -288,18 +288,7 @@ pub(crate) fn run_control(
             "Original host does not expose control snapshots to this connection".into(),
         ));
     }
-    // Presentation defaults only. The selected Service keeps every execution/configuration owner.
-    let selection = Selection::new(Document {
-        target: crate::control_host::Target {
-            path: std::path::PathBuf::new(),
-            profile: None,
-            allow_missing: false,
-        },
-        ui: Default::default(),
-        chat: true,
-        offline: false,
-        execution_default: "Host policy".into(),
-    });
+    let selection = Selection::new(Document::attached());
     let actions = Actions::attached(control.clone());
     crate::output::operational::start(crate::output::operational::Mode::Web);
     let result = (|| {
@@ -319,7 +308,7 @@ pub(crate) fn run_control(
 }
 
 pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: bool) -> Result<()> {
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     {
         use crate::process_host::{UiClient, UiOptions, run_ui};
         let (options, browser_args) = UiOptions::parse(args, selection, offline)?;
@@ -345,7 +334,7 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
         }
         result
     }
-    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(native_host))]
     {
         let mut embedded = false;
         let mut browser_args = Vec::new();
@@ -356,20 +345,13 @@ pub(super) fn run(args: &[String], selection: Option<(&str, &str)>, offline: boo
             match flag {
                 "--embedded" if argument == "--embedded" && !embedded => embedded = true,
                 "--connect" | "--endpoint" | "--instance" | "--allow" => {
-                    #[cfg(all(windows, feature = "native"))]
-                    let message = crate::process_host::WINDOWS_UI_POLICY;
-                    #[cfg(not(all(windows, feature = "native")))]
-                    let message = "UI attachment requires Linux or macOS and the native feature";
-                    return Err(Error::Unsupported(message.into()));
+                    return Err(Error::Unsupported(
+                        "Web attachment requires the native feature on Linux, macOS or Windows"
+                            .into(),
+                    ));
                 }
                 _ => browser_args.push(argument.clone()),
             }
-        }
-        #[cfg(all(windows, feature = "native"))]
-        if !embedded {
-            return Err(Error::Unsupported(
-                crate::process_host::WINDOWS_UI_POLICY.into(),
-            ));
         }
         let address = listen(&browser_args)?;
         let document = Selection::new(Document::new(selection, offline)?);

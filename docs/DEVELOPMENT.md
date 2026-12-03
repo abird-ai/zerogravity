@@ -293,9 +293,12 @@ Windows by-name exchange, local HF import or snapshot reclamation. With
 local-only named pipes. The kernel checks the protected user-only DACL on
 open; both sides inspect their held pipe handle. The daemon retains its
 exclusive reservation through Service shutdown. No TCP or PID-based fallback.
-Windows MCP stdio and attached UI hosting remain open. The Windows runner
-checks the release binary, NTFS publication/retained readers and native
-pipe authorization, control and joined process shutdown.
+The CLI product source build shares the same TUI, Web and MCP bootstrap
+and fixed grants on all three platforms. On Windows, MCP uses redirected
+byte pipes; conventional inherited synchronous handles do not require a
+Tokio blocking stdin worker. The Windows runner checks the release binary,
+NTFS publication/retained readers, native pipe authorization and foreground
+process/attached UI lifetimes.
 Cross-linking and Wine do not establish native filesystem qualification.
 
 On an ordinary compatible GNU Linux build host:

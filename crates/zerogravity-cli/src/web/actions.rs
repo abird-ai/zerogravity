@@ -32,7 +32,7 @@ enum Input {
         prompt: String,
         chat: bool,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     RunProfile {
         service_id: String,
         alias: String,
@@ -53,14 +53,14 @@ enum Input {
         generation: String,
         confirm: bool,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     StartListener {
         alias: String,
         registration_id: String,
         #[serde(default = "default_listener_address")]
         address: String,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     StopListener {
         service_id: String,
         generation: String,
@@ -84,9 +84,9 @@ enum Input {
         expected: Vec<zerogravity::discovery::Source>,
         entries: Vec<zerogravity::discovery::Source>,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     ReadSources,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     ReplaceSources {
         observed: String,
         entries: Vec<crate::control_host::work::SourceEdit>,
@@ -113,12 +113,12 @@ enum Input {
         digest: String,
         device: String,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     PreviewAcquisition {
         request: zerogravity::client::adapter::AcquisitionRequest,
         offline: bool,
     },
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     Acquire {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
@@ -136,7 +136,7 @@ enum Input {
     },
     #[cfg(any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     ))]
     Download {
         service_id: Option<String>,
@@ -270,7 +270,7 @@ fn source(value: String) -> Option<String> {
 }
 
 enum Intent {
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     RunProfile {
         service_id: u64,
         owner: Owner,
@@ -283,7 +283,7 @@ enum Intent {
     Cancel(u64),
     #[cfg(any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     ))]
     Download {
         service_id: Option<u64>,
@@ -291,11 +291,11 @@ enum Intent {
         command: zerogravity::control::DownloadCommand,
     },
 }
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 fn default_listener_address() -> String {
     "127.0.0.1:0".into()
 }
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 fn listener_address(value: &str) -> Option<std::net::SocketAddr> {
     if value.len() > 128 || value.chars().any(char::is_control) {
         return None;
@@ -332,7 +332,7 @@ impl Input {
                 owner: owner(alias, registration_id)?,
                 prompt: prompt(text, chat)?,
             },
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::RunProfile {
                 service_id,
                 alias,
@@ -377,7 +377,7 @@ impl Input {
                 generation,
                 confirm: true,
             } if cfg!(feature = "serve") => Request::Stop(id(&generation)?),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::StartListener {
                 alias,
                 registration_id,
@@ -389,7 +389,7 @@ impl Input {
                     address,
                 }
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::StopListener {
                 service_id,
                 generation,
@@ -434,9 +434,9 @@ impl Input {
                 zerogravity::discovery::validate(&entries).ok()?;
                 Request::SaveSources { expected, entries }
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::ReadSources => Request::ReadSources,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::ReplaceSources { observed, entries } => {
                 if observed.len() != 32
                     || !observed
@@ -488,11 +488,11 @@ impl Input {
                 execution: Execution::on_device(device(selected)?),
                 prompt: None,
             },
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::PreviewAcquisition { request, offline } => {
                 Request::preview_acquisition(request, offline).ok()?
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Self::Acquire {
                 request,
                 consent: true,
@@ -509,7 +509,7 @@ impl Input {
             } => Request::Pull(pull(&source, &selection)?),
             #[cfg(any(
                 all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-                all(any(target_os = "linux", target_os = "macos"), feature = "native")
+                native_host
             ))]
             Self::Download {
                 service_id,
@@ -549,7 +549,7 @@ pub(super) fn submit(
         return Err("503 Service Unavailable");
     }
     let intent = match intent {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         Intent::RunProfile {
             service_id,
             owner,
@@ -566,13 +566,13 @@ pub(super) fn submit(
             Intent::Start(Request::Invoke { owner, prompt })
         }
         Intent::Settings(input) => {
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             if let super::Backend::Attached(control) = &shared.backend {
                 Intent::Start(input.attached_action(shared, control)?)
             } else {
                 Intent::Start(Request::Settings(input.action(shared)?))
             }
-            #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+            #[cfg(not(native_host))]
             {
                 Intent::Start(Request::Settings(input.action(shared)?))
             }
@@ -581,10 +581,10 @@ pub(super) fn submit(
     };
     match intent {
         Intent::Settings(_) => unreachable!("settings resolved before admission"),
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         Intent::RunProfile { .. } => unreachable!("profile resolved before admission"),
         Intent::Start(request) => {
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             if let super::Backend::Attached(control) = &shared.backend {
                 let grants = control.client.grants();
                 match &request {
@@ -622,7 +622,7 @@ pub(super) fn submit(
                     _ => return Err("403 Forbidden"),
                 }
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             if runtime.is_some()
                 && matches!(
                     &request,
@@ -667,7 +667,7 @@ pub(super) fn submit(
         }
         #[cfg(any(
             all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            all(any(target_os = "linux", target_os = "macos"), feature = "native")
+            native_host
         ))]
         Intent::Download {
             service_id,
@@ -676,7 +676,7 @@ pub(super) fn submit(
         } => {
             // Direct original-owner control; an active pull occupies Actions and
             // the native management worker until its transaction retires.
-            #[cfg(feature = "native")]
+            #[cfg(native_host)]
             if let super::Backend::Attached(control) = &shared.backend {
                 if !control.download_control_available() {
                     return Err("403 Forbidden");
@@ -703,7 +703,7 @@ pub(super) fn submit(
             if service_id.is_some() {
                 return Err("403 Forbidden");
             }
-            #[cfg(feature = "acquisition")]
+            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             {
                 runtime
                     .ok_or("403 Forbidden")?
@@ -712,7 +712,10 @@ pub(super) fn submit(
                     .map_err(|_| "409 Conflict")?;
                 Ok(("202 Accepted", json!({"operation_id": id.to_string()})))
             }
-            #[cfg(not(feature = "acquisition"))]
+            #[cfg(not(all(
+                feature = "acquisition",
+                any(target_os = "linux", target_os = "macos")
+            )))]
             {
                 let _ = (id, command);
                 Err("403 Forbidden")
@@ -734,7 +737,7 @@ pub(super) fn submit(
 pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static str> {
     let id = id(identity).ok_or("404 Not Found")?;
     let result = shared.actions.web_result(id).ok_or("404 Not Found")?;
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     let cache = result.cache.and_then(|outcome| {
         use zerogravity::client::adapter::ManagementOutcome;
         match *outcome {
@@ -744,14 +747,14 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
             _ => None,
         }
     });
-    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(native_host))]
     let cache: Option<Value> = None;
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     let acquisition = result.acquisition;
-    #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(native_host))]
     let acquisition: Option<Value> = None;
     let discovery = result.discovery.map(|discovery| {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if let crate::control_host::work::DiscoveryResult::Sources { observed, entries } =
             discovery.as_ref()
         {
@@ -762,7 +765,7 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
             });
         }
         let value = json!(discovery);
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         {
             let mut value = value;
             if matches!(&shared.backend, super::Backend::Attached(_))
@@ -777,7 +780,7 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
             }
             value
         }
-        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(native_host))]
         value
     });
     let response = result.response.map(|response| json!({
@@ -803,7 +806,7 @@ pub(super) fn result(shared: &Shared, identity: &str) -> Result<Value, &'static 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     #[test]
     fn attached_acquisition_input_is_bounded_pinned_and_explicitly_consented() {
         let draft = json!({"kind":"files", "provider":"hugging_face", "repository":"owner/repository", "revision":"main", "paths":["LICENSE"], "subfolder":null});
@@ -853,7 +856,7 @@ mod tests {
 
     #[cfg(any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     ))]
     #[test]
     fn download_input_preserves_exact_native_identity_without_an_action_submission() {
@@ -904,7 +907,7 @@ mod tests {
         assert!(decode(malformed).is_none());
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     #[test]
     fn attached_listeners_preserve_exact_references_and_explicit_start_policy() {
         let decode = |value| {

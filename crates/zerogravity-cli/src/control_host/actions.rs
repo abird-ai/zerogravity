@@ -88,20 +88,16 @@ pub(crate) struct WebResult {
     pub message: Option<String>,
     pub response: Option<Response>,
     pub discovery: Option<Box<work::DiscoveryResult>>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub cache: Option<Box<zerogravity::client::adapter::ManagementOutcome>>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub acquisition: Option<serde_json::Value>,
 }
 
 #[derive(Default)]
 struct Slot {
     client: Option<Client>,
-    #[cfg(all(
-        any(feature = "tui", feature = "web"),
-        feature = "native",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(native_host)]
     attached: Option<super::attached::Attached>,
     next: u64,
     closed: bool,
@@ -161,11 +157,7 @@ impl Slot {
                 }
                 (false, None, causes)
             }
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "native",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(native_host)]
             Ok(Completed::Cache {
                 message, succeeded, ..
             }) => (
@@ -215,16 +207,16 @@ impl Slot {
                 let response = job.sample(None);
                 let settings = job.settings;
                 let mut discovery = None;
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 let mut cache = None;
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 let mut acquisition = None;
                 let (state, message) = match result {
             Ok(Completed::Discovery(result)) => {
                 discovery = Some(result);
                 ("completed", "Source observations ready".into())
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Ok(Completed::Acquisition {operation_id,outcome}) => {
                 let mut value = serde_json::json!(*outcome);
                 for field in ["total_bytes", "maximum_bytes"] {
@@ -239,11 +231,11 @@ impl Slot {
                 acquisition = Some(value);
                 ("completed", "Original acquisition outcome ready".into())
             }
-            #[cfg(all(feature = "tui", feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(feature = "tui", native_host))]
             Ok(Completed::Profile(_)) => ("completed", "Host profile ready".into()),
             Ok(Completed::SourcesUpdated) => ("completed", "Discovery sources updated".into()),
             Ok(Completed::Message(message)) => ("completed", message),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Ok(Completed::Cache {outcome,message,succeeded}) => {
                 cache = Some(outcome);
                 (if succeeded {"completed"} else {"failed"}, message)
@@ -279,9 +271,9 @@ impl Slot {
                     message: Some(message),
                     response,
                     discovery,
-                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(native_host)]
                     cache,
-                    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                    #[cfg(native_host)]
                     acquisition,
                 });
             }
@@ -328,11 +320,7 @@ impl Actions {
         slot.logs = Arc::new(Mutex::new(Ring::with_log(client.operational())));
         Self(Arc::new(Mutex::new(slot)))
     }
-    #[cfg(all(
-        any(feature = "tui", feature = "web"),
-        feature = "native",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(native_host)]
     pub fn attached(control: super::attached::Attached) -> Self {
         let mut slot = Slot::default();
         slot.attached = Some(control);
@@ -371,7 +359,7 @@ impl Actions {
             | Request::Unload(_)
             | Request::Alias { .. }
             | Request::Reclaim { apply: true, .. } => true,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             Request::Acquire { .. } | Request::ReplaceSources { .. } => true,
             #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
             Request::Pull(_) => true,
@@ -379,11 +367,7 @@ impl Actions {
         };
         #[cfg(feature = "web")]
         let settings = matches!(&request, Request::Settings(_) | Request::SaveSources { .. });
-        #[cfg(all(
-            feature = "web",
-            feature = "native",
-            any(target_os = "linux", target_os = "macos")
-        ))]
+        #[cfg(all(feature = "web", native_host))]
         let settings = settings
             || matches!(
                 &request,
@@ -391,43 +375,23 @@ impl Actions {
             );
         join(slot.finished.take())?;
         let client = slot.client.clone();
-        #[cfg(all(
-            any(feature = "tui", feature = "web"),
-            feature = "native",
-            any(target_os = "linux", target_os = "macos")
-        ))]
+        #[cfg(native_host)]
         let attached = slot.attached.clone();
         if client.is_none() {
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "native",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(native_host)]
             if attached.is_none() {
                 return Err(Error::State("Action host has no control client".into()));
             }
-            #[cfg(not(all(
-                any(feature = "tui", feature = "web"),
-                feature = "native",
-                any(target_os = "linux", target_os = "macos")
-            )))]
+            #[cfg(not(native_host))]
             return Err(Error::State("Action host has no native Service".into()));
         }
         let selection = selection.clone();
         let document = selection.snapshot();
         let cancel = match &client {
             Some(client) => work::Cancellation::new(client.clone()),
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "native",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(native_host)]
             None => work::Cancellation::attached(),
-            #[cfg(not(all(
-                any(feature = "tui", feature = "web"),
-                feature = "native",
-                any(target_os = "linux", target_os = "macos")
-            )))]
+            #[cfg(not(native_host))]
             None => unreachable!("checked native client"),
         };
         let response = Arc::new(Mutex::new(Response::default()));
@@ -455,11 +419,7 @@ impl Actions {
             .name("zg-control-action".into())
             .spawn(move || {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    #[cfg(all(
-                        any(feature = "tui", feature = "web"),
-                        feature = "native",
-                        any(target_os = "linux", target_os = "macos")
-                    ))]
+                    #[cfg(native_host)]
                     if let Some(attached) = &attached {
                         return attached.perform(
                             &selection,
@@ -623,9 +583,9 @@ impl Actions {
                 message: None,
                 response: job.sample(None),
                 discovery: None,
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 cache: None,
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 acquisition: None,
             });
         }

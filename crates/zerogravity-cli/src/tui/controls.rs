@@ -57,7 +57,7 @@ impl Command {
     }
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 #[derive(Debug, PartialEq, Eq)]
 struct ProfileFacts {
     observed: zerogravity::client::OperationId,
@@ -82,7 +82,7 @@ pub(super) struct Scope {
     shelf: Shelf,
     owner: Option<Owner>,
     editor: Option<Snapshot>,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     host_profile: Option<ProfileFacts>,
     active_document: Target,
     configuration_revision: u64,
@@ -92,7 +92,7 @@ pub(super) struct Scope {
     phase: RuntimePhase,
     listener: Listener,
     download_pending: bool,
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     acquisition_result: bool,
     download: Option<super::downloads::Selection>,
     active: Option<ActionSummary>,
@@ -118,7 +118,7 @@ impl Scope {
         };
         let selection =
             kind.and_then(|kind| app.library.rows(kind).selected().map(|row| row.key.clone()));
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         let (cold_revision, cold_ready, inventory_page) = if app.permissions.attached {
             (
                 app.library.remote_revision(),
@@ -132,9 +132,9 @@ impl Scope {
         } else {
             (0, true, (false, false))
         };
-        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(native_host))]
         let (cold_revision, cold_ready, inventory_page) = (0, true, (false, false));
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         let host_profile = app
             .library
             .host_profile()
@@ -182,7 +182,7 @@ impl Scope {
             shelf: app.library.shelf,
             owner: app.selected.clone(),
             editor,
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             host_profile,
             active_document: document.target,
             configuration_revision: app.document.configuration_revision(),
@@ -193,7 +193,7 @@ impl Scope {
             listener: app.snapshot.listener(),
             download: app.download_selection(),
             download_pending: app.download_pending(),
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             acquisition_result: !app.acquisition.result.is_empty(),
             active: app.active.clone(),
             native_busy: app.job.is_some(),
@@ -219,7 +219,7 @@ impl Scope {
             .or((self.owner.is_none() && self.phase != RuntimePhase::Empty)
                 .then_some("No ready model"))
     }
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub fn host_settings(&self, action: SettingsAction) -> Option<&'static str> {
         use SettingsAction as S;
         if !self.permissions.profiles || !self.connected {
@@ -260,7 +260,7 @@ impl Scope {
         if !self.permissions.attached || !self.permissions.stage_acquisition() {
             return false;
         }
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if self.view == View::Models && self.shelf == Shelf::Catalog {
             return self.cold_ready
                 && self
@@ -614,7 +614,7 @@ impl Scope {
                         self.busy(),
                     );
                 }
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 if self.permissions.attached && self.acquisition_result {
                     add(C::Details, "Last acquisition result", "D", None);
                 }
@@ -630,7 +630,7 @@ impl Scope {
                 add(C::Settings(S::Open), "Open editor", "Enter", select_row);
                 add(C::Settings(S::Create), "Create", "c", self.busy());
             }
-            #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(native_host)]
             View::Config if self.permissions.attached => {
                 for (action, label, key) in [
                     (S::Choose, "Edit host setting", "e"),
@@ -760,7 +760,7 @@ impl Scope {
         }
         if self.permissions.attached {
             for button in &mut out {
-                #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(native_host)]
                 if let C::Settings(action) = button.command {
                     button.disabled = self.host_settings(action);
                     continue;

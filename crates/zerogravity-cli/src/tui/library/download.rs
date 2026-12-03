@@ -2,7 +2,7 @@
 use super::Key;
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(any(target_os = "linux", target_os = "macos"), feature = "native")
+    native_host
 ))]
 use super::Row;
 
@@ -48,7 +48,7 @@ impl Key {
 
 #[cfg(any(
     all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    all(any(target_os = "linux", target_os = "macos"), feature = "native")
+    native_host
 ))]
 pub(super) fn append_choices(
     rows: &mut Vec<Row>,
@@ -159,14 +159,18 @@ pub(super) fn append_choices(
     test,
     any(
         all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        all(any(target_os = "linux", target_os = "macos"), feature = "native")
+        native_host
     )
 ))]
 mod tests {
     use super::*;
     use zerogravity::discovery::{File, Repository};
 
-    #[cfg(all(feature = "model-qwen35", feature = "acquisition"))]
+    #[cfg(all(
+        feature = "model-qwen35",
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos")
+    ))]
     #[test]
     fn inspect_files_offers_exact_recipe_only_for_its_own_commit() {
         use super::super::{Kind, Library, Shelf};

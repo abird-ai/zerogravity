@@ -16,7 +16,7 @@ impl App {
         if self.navigation.view() != View::Downloads {
             return None;
         }
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         if self.permissions.attached {
             return self.snapshot.remote_download().map(|d| Selection {
                 id: d.reference.id,
@@ -39,19 +39,19 @@ impl App {
     }
 
     pub(super) fn download_pending(&self) -> bool {
-        #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(native_host)]
         {
             self.observer
                 .as_ref()
                 .is_some_and(|observer| observer.download_pending())
         }
-        #[cfg(not(all(feature = "native", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(native_host))]
         {
             false
         }
     }
 
-    #[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(native_host)]
     pub(super) fn control_host_download(&mut self, command: zerogravity::control::DownloadCommand) {
         if let Some(reason) = super::controls::Scope::capture(self).download(command) {
             self.notice = Some(reason.into());
@@ -72,7 +72,7 @@ impl App {
     }
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(super) fn render(
     rows: &mut Vec<ratatui::text::Line<'static>>,
     app: &App,

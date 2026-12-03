@@ -83,7 +83,7 @@ fn target(device: &LayerDevice) -> String {
     }
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(super) fn remote_model_name(model: &zerogravity::client::adapter::ControlModel) -> String {
     model
         .aliases
@@ -94,7 +94,7 @@ pub(super) fn remote_model_name(model: &zerogravity::client::adapter::ControlMod
         .unwrap_or_else(|| "Model".into())
 }
 
-#[cfg(all(feature = "native", any(target_os = "linux", target_os = "macos")))]
+#[cfg(native_host)]
 pub(super) fn remote_details(model: &zerogravity::client::adapter::ControlModel) -> Vec<String> {
     let performance = &model.performance;
     let mut rows = vec![
