@@ -201,27 +201,44 @@ impl Endpoint {
             Err(rustix::io::Errno::NOENT) => {}
             Err(error) => return Err(io_error(error.into())),
         }
-        let listener = bind_socket(&directory, self.name()).map_err(io_error)?;
+        // Bind off-name: discovery must never see bind(2)'s umask-derived mode.
+        // Keep the leaf short and distinct even for arbitrary caller-supplied names.
+        let nonce =
+            getrandom::u64().map_err(|_| Error::Protocol("endpoint_entropy_unavailable"))?;
+        let prefix = if self.name().as_bytes().contains(&b'~') {
+            '.'
+        } else {
+            '~'
+        };
+        let staged = Self {
+            path: self.path.with_file_name(format!("{prefix}{nonce:016x}")),
+        };
+        let listener = bind_socket(&directory, staged.name()).map_err(io_error)?;
+        let original = socket_stat(&directory, staged.name(), false)?;
         let mut bound = BoundEndpoint {
-            endpoint: self.clone(),
+            endpoint: staged,
             directory,
             lock: Arc::new(lock),
             lock_name,
             listener: None,
-            socket: None,
+            socket: Some(original),
         };
-        // Record the newly bound inode before any fallible setup, for cleanup.
-        bound.socket = Some(socket_stat(&bound.directory, self.name(), false)?);
-        os(fs::chmodat(
-            &bound.directory,
-            self.name(),
-            Mode::RUSR | Mode::WUSR,
-            AtFlags::empty(),
-        ))?;
-        socket_stat(&bound.directory, self.name(), true)?;
-        self.verify_directory(&bound.directory)?;
+        set_private_mode(&bound.directory, bound.endpoint.name(), original)?;
         listener.set_nonblocking(true).map_err(io_error)?;
         bound.listener = Some(UnixListener::from_std(listener).map_err(io_error)?);
+        self.verify_directory(&bound.directory)?;
+        bound_file(&bound.directory, &bound.lock_name, &bound.lock)?;
+        bound.verify_socket()?;
+        os(fs::renameat_with(
+            &bound.directory,
+            bound.endpoint.name(),
+            &bound.directory,
+            self.name(),
+            fs::RenameFlags::NOREPLACE,
+        ))?;
+        // Drop now owns the published name, still only for the original inode.
+        bound.endpoint = self.clone();
+        bound.verify_socket()?;
         Ok(bound)
     }
 }
@@ -249,14 +266,18 @@ impl BoundEndpoint {
             _lock: self.lock.clone(),
         }
     }
+    fn verify_socket(&self) -> Result<(), Error> {
+        if Some(socket_stat(&self.directory, self.endpoint.name(), true)?) != self.socket {
+            return Err(Error::Protocol("endpoint_socket_replaced"));
+        }
+        Ok(())
+    }
     pub(super) fn take_listener(&mut self) -> Result<Listener, Error> {
         self.endpoint.verify_directory(&self.directory)?;
         private_directory(&self.directory)?;
         private_lock(&self.lock)?;
         bound_file(&self.directory, &self.lock_name, &self.lock)?;
-        if Some(socket_stat(&self.directory, self.endpoint.name(), true)?) != self.socket {
-            return Err(Error::Protocol("endpoint_socket_replaced"));
-        }
+        self.verify_socket()?;
         self.listener
             .take()
             .map(Listener)
@@ -409,13 +430,49 @@ fn identity(metadata: &std::fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 #[cfg(target_os = "linux")]
-fn anchored(directory: &File, name: &OsStr) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name)
+fn fd_path(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+#[cfg(target_os = "linux")]
+fn pin_entry(directory: &File, name: &OsStr) -> std::io::Result<File> {
+    Ok(fs::openat(
+        directory,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?
+    .into())
+}
+fn set_private_mode(directory: &File, name: &OsStr, original: (u64, u64)) -> Result<(), Error> {
+    let mode = Mode::RUSR | Mode::WUSR;
+    #[cfg(target_os = "linux")]
+    {
+        // Linux fchmodat lacks NOFOLLOW; chmod the verified, pinned inode.
+        let entry = pin_entry(directory, name).map_err(io_error)?;
+        if identity(&entry.metadata().map_err(io_error)?) != original {
+            return Err(Error::Protocol("endpoint_socket_replaced"));
+        }
+        os(fs::chmod(fd_path(&entry), mode))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if socket_stat(directory, name, false)? != original {
+            return Err(Error::Protocol("endpoint_socket_replaced"));
+        }
+        os(fs::chmodat(
+            directory,
+            name,
+            mode,
+            AtFlags::SYMLINK_NOFOLLOW,
+        ))
+    }
 }
 async fn connect_socket(directory: &File, name: &OsStr) -> std::io::Result<UnixStream> {
     #[cfg(target_os = "linux")]
     {
-        UnixStream::connect(anchored(directory, name)).await
+        // A proc-fd prefix plus a long valid leaf need not fit sun_path.
+        let entry = pin_entry(directory, name)?;
+        UnixStream::connect(fd_path(&entry)).await
     }
     #[cfg(target_os = "macos")]
     {
@@ -429,7 +486,7 @@ fn bind_socket(
 ) -> std::io::Result<std::os::unix::net::UnixListener> {
     #[cfg(target_os = "linux")]
     {
-        std::os::unix::net::UnixListener::bind(anchored(directory, name))
+        std::os::unix::net::UnixListener::bind(fd_path(directory).join(name))
     }
     #[cfg(target_os = "macos")]
     {
