@@ -143,8 +143,26 @@ independent of model and backend selection. Deliver in coherent batches:
   The PTY driver defers cancellation until it owns the child and finishes
   reaping it. Interruption during spawn, assertion cleanup and repeated TERM
   no longer leaves a detached TUI; the original assertion remains visible.
+- [x] FA2 v2: flag nonfinite raw QK on the original status word before
+  masking, only for real, causally visible positions. Preserve prior bits;
+  no second QK pass, status allocation or graph capture. Round the carried
+  FP32 softmax denominator before adding the next tile’s probabilities.
+  On L5 SM86, the latter fixed 16/36,864 wrong finite BF16 output words
+  (absolute query 96) on identical operands. The final DSO matched builtin
+  on 581,632/581,632 BF16 words across 12 cases, including the authenticated
+  96,256-word prefill. Visible overflow set `0x2` despite finite output/LSE;
+  future and padded positions preserved status. Raw DSO status is for scores,
+  not output: active NaN V and finite PV overflow produced nonfinite output
+  without a raw fault. The real resident `enqueue_fa2` and its output check
+  flagged both on the original status word; the same charged queue passed
+  the visible/masked and row-96 arithmetic controls and joined retirement.
+  Final source/architecture, cold-plan pricing/refusal, HIP-only and Vulkan
+  compile checks passed. The assembled gate stopped at the CUDA-native
+  compile for the turn budget; the remainder is not a new workspace pass.
 - [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
   and status reporting, or a separately specified and qualified contract.
+  Do not lift the cold hold on operator samples: compare full logits and
+  state using the original SM86 numerical profile and an eligible idle GPU.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated

@@ -36,10 +36,20 @@ impl Bf16FlashAttention {
             || query_heads == 0
             || kv_heads == 0
             || !query_heads.is_multiple_of(kv_heads)
-            || !scale.is_finite()
+            || !(scale * std::f32::consts::LOG2_E).is_finite()
             || scale <= 0.0
         {
             return Err(failure("FlashAttention BF16/head-256 geometry"));
+        }
+        // Upstream LSE stride, causal mask and tile rounding use signed int intermediates.
+        let limit = i32::MAX as u64;
+        let q = rows as u64;
+        if q * query_heads as u64 > limit
+            || q.next_multiple_of(128) + base as u64 + q.max(64) > limit
+        {
+            return Err(failure(
+                "FlashAttention LSE or causal tile index exceeds i32",
+            ));
         }
         Ok(Self {
             rows,
@@ -70,7 +80,7 @@ impl Bf16FlashAttention {
         self.scale
     }
 
-    pub(crate) fn sizes(self) -> Result<[usize; 5], ServerError> {
+    pub(crate) fn sizes(self) -> Result<[usize; 6], ServerError> {
         const WIDTH: usize = 256;
         let q = self
             .rows
@@ -89,7 +99,7 @@ impl Bf16FlashAttention {
             .checked_mul(self.query_heads)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| failure("FlashAttention LSE byte extent"))?;
-        Ok([q, kv, kv, q, lse])
+        Ok([q, kv, kv, q, lse, size_of::<u32>()])
     }
 }
 
@@ -100,16 +110,20 @@ pub struct Bf16FlashAttentionBindings {
     pub values: Handle,
     pub output: Handle,
     pub softmax_lse: Handle,
+    /// Original numerical-status word. FA2 atomically ORs `0x2` for a nonfinite
+    /// raw QK score at a causally visible position; other bits are preserved.
+    pub status: Handle,
 }
 
 impl Bf16FlashAttentionBindings {
-    pub(crate) fn handles(&self) -> [&Handle; 5] {
+    pub(crate) fn handles(&self) -> [&Handle; 6] {
         [
             &self.query,
             &self.keys,
             &self.values,
             &self.output,
             &self.softmax_lse,
+            &self.status,
         ]
     }
 }
@@ -122,7 +136,8 @@ impl OwnedCudaQueue {
     /// The caller must check `library` for compatibility on this queue before use and retain it,
     /// the original allocations and their submission owner until actual CUDA completion.
     /// If completion is unknown, quarantine them together. Query/K/V are initialized reads;
-    /// output/LSE are exclusive writable views for this submission.
+    /// output/LSE are exclusive writes and the original status word is an initialized
+    /// read-modify-write view. All bindings must be disjoint.
     pub unsafe fn enqueue_bf16_flash_attention(
         &self,
         library: &FlashAttentionLibrary,

@@ -64,17 +64,18 @@ impl CudaAttentionPlan {
             #[cfg(feature = "cuda-flash-attn")]
             fa2: fa2
                 .map(|path| {
-                    // Validate the full admitted BF16/head-256 prefill shape before allocation.
+                    // Largest query tile at the longest admitted KV prefix.
+                    let rows = MAX_ROWS.min(_capacity);
                     cubecl::cuda::Bf16FlashAttention::new(
-                        MAX_ROWS,
-                        0,
+                        rows,
+                        _capacity - rows,
                         _capacity,
                         _geometry.query_heads,
                         _geometry.kv_heads,
                         SCALE,
                     )
                     .map_err(|e| Error::Unsupported(format!("FlashAttention geometry: {e}")))?;
-                    let lse = MAX_ROWS * _geometry.query_heads * size_of::<f32>();
+                    let lse = rows * _geometry.query_heads * size_of::<f32>();
                     Ok::<_, Error>((path, lse))
                 })
                 .transpose()?,
@@ -101,7 +102,7 @@ impl CudaAttentionPlan {
         if self.fa2.is_some() {
             let reason = match _profile {
                 NumericalProfile::CudaSm86Bf16ReferenceV1 => {
-                    "FA2 does not report nonfinite unmasked attention scores"
+                    "FA2 prefill not qualified for exact reference arithmetic"
                 }
                 _ => "FA2 not qualified for this profile",
             };
@@ -138,7 +139,7 @@ impl CudaAttentionPlan {
 
     pub(super) fn check(&self, _service: &ResidentService) -> Result<CheckedAttentionLibraries> {
         // SAFETY: these absolute paths are trusted process configuration, never request input.
-        // The operator trusts the providers, their dependencies, initializers and v1 entry points.
+        // The operator trusts the providers, their dependencies, initializers and versioned ABIs.
         Ok(CheckedAttentionLibraries {
             #[cfg(feature = "cuda-flash-attn")]
             fa2: self
@@ -195,6 +196,8 @@ mod tests {
         let adapters = |fa2, fi| CudaAttentionPlan::from_paths(512, g, fa2, fi).unwrap();
         let path = || Some(PathBuf::from("/configured/provider.so"));
         let lse = MAX_ROWS * g.query_heads * size_of::<f32>();
+        let short = CudaAttentionPlan::from_paths(1, g, path(), None).unwrap();
+        assert_eq!(short.workspace_bytes(), g.query_heads * size_of::<f32>());
         // Two 256-token chunks, each with BF16 heads and one F32 LSE per head.
         let decode = 2 * g.query_heads * (g.head_width * 2 + 4);
         for (fa2, fi, bytes) in [

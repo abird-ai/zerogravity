@@ -1,6 +1,9 @@
 #include <cuda.h>
 #include <cuda_runtime.h>
+#include <algorithm>
 #include <climits>
+#include <cmath>
+#include <cstdint>
 // Keep the probe and the pinned launcher's actual kernel images in one CUDA TU.
 #include "flash_fwd_hdim256_bf16_causal_sm80.cu"
 
@@ -22,7 +25,7 @@ static cudaError_t check_fa2_kernel(const cudaDeviceProp& device) {
              ? cudaSuccess : cudaErrorNotSupported;
 }
 
-ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v1(void) {
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v2(void) {
   CUdevice current;
   auto context_status = cuCtxGetDevice(&current);  // Never select or create a context.
   if (context_status != CUDA_SUCCESS) return (int)context_status;
@@ -39,14 +42,18 @@ ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v1(void) {
              ? check_fa2_kernel<Large>(device) : check_fa2_kernel<Small>(device);
 }
 
-ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v1(
-    void* q, void* k, void* v, void* out, void* lse,
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v2(
+    void* q, void* k, void* v, void* out, void* lse, uint32_t* status,
     int rows, int base, int capacity, int q_heads, int kv_heads,
     float scale, cudaStream_t stream) {
-  if (!q || !k || !v || !out || !lse ||
+  const float scale_log2 = scale * 1.4426950408889634f;
+  // A null stream selects CUDA's default stream, not the original actor's queue.
+  if (!q || !k || !v || !out || !lse || !status || !stream ||
+      ((uintptr_t(q) | uintptr_t(k) | uintptr_t(v) | uintptr_t(out)) & 15) ||
+      ((uintptr_t(lse) | uintptr_t(status)) & 3) ||
       rows <= 0 || base < 0 || base > capacity || rows > capacity - base ||
       base + rows > INT_MAX - 127 || q_heads <= 0 || q_heads > 65535 || kv_heads <= 0 ||
-      q_heads % kv_heads != 0 || !(scale > 0.0f)) {
+      q_heads % kv_heads != 0 || !(scale > 0.0f) || !std::isfinite(scale_log2)) {
     return (int)cudaErrorInvalidValue;
   }
 
@@ -84,13 +91,18 @@ ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v1(
   p.seqlen_k = seqlen_k;
   p.seqlen_q_rounded = round128(rows);
   p.seqlen_k_rounded = round128(seqlen_k);
+  // Pinned int LSE stride and bottom-right mask/ceil_div intermediates.
+  if (int64_t(rows) * q_heads > INT_MAX ||
+      int64_t(p.seqlen_q_rounded) + base + std::max(rows, 64) > INT_MAX)
+    return (int)cudaErrorInvalidValue;
+  p.zg_score_status = status;
   p.d = d;
   p.d_rounded = d;
   p.total_q = rows;
 
   p.softcap = 0.0f;
   p.scale_softmax = scale;
-  p.scale_softmax_log2 = scale * 1.4426950408889634f;
+  p.scale_softmax_log2 = scale_log2;
   p.p_dropout = 1.0f;
   p.p_dropout_in_uint8_t = 255;
   p.rp_dropout = 1.0f;

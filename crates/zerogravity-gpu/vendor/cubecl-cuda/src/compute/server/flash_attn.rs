@@ -10,6 +10,7 @@ type Launch = unsafe extern "C" fn(
     v: *mut c_void,
     out: *mut c_void,
     lse: *mut c_void,
+    status: *mut u32,
     rows: i32,
     base: i32,
     capacity: i32,
@@ -24,18 +25,18 @@ type Launch = unsafe extern "C" fn(
 pub struct FlashAttentionLibrary(ProviderLibrary<Launch, unsafe extern "C" fn() -> i32>);
 
 impl FlashAttentionLibrary {
-    /// Load both v1 entry points from one absolute library path, without probing a device.
+    /// Load both v2 entry points from one absolute library path, without probing a device.
     ///
     /// # Safety
     /// The caller must trust the library and its dependencies, including their initializers and
-    /// finalizers. The entry points must implement the v1 C ABI; the compatibility probe must
+    /// finalizers. The entry points must implement the v2 C ABI; the compatibility probe must
     /// return synchronously without launching work or replacing the current CUDA context.
     pub unsafe fn load(path: &Path) -> Result<Self, ServerError> {
         unsafe {
             ProviderLibrary::load(
                 path,
-                c"zg_fa2_bf16_hdim256_causal_v1",
-                c"zg_fa2_bf16_hdim256_causal_compatible_v1",
+                c"zg_fa2_bf16_hdim256_causal_v2",
+                c"zg_fa2_bf16_hdim256_causal_compatible_v2",
             )
         }
         .map(Self)
@@ -66,6 +67,7 @@ impl CudaServer {
                 &bindings.query.clone().binding(),
                 &bindings.keys.clone().binding(),
                 &bindings.values.clone().binding(),
+                &bindings.status.clone().binding(),
             ]
             .into_iter(),
         )?;
@@ -73,6 +75,7 @@ impl CudaServer {
         let mut written = self.write_set();
         written.push(bindings.output.clone().binding());
         written.push(bindings.softmax_lse.clone().binding());
+        written.push(bindings.status.clone().binding());
 
         ExecuteScope::over(self, stream, written)
             .execute(move |server| {
@@ -84,10 +87,10 @@ impl CudaServer {
                     ));
                 }
 
-                let mut resources = [(0_u64, 0_u64); 5];
+                let mut resources = [(0_u64, 0_u64); 6];
                 for (index, (binding, bytes)) in native.into_iter().zip(sizes).enumerate() {
                     let resource = command.resource(binding)?;
-                    let alignment = if index == 4 { 4 } else { 16 };
+                    let alignment = if index < 4 { 16 } else { 4 };
                     if resource.size != bytes as u64
                         || resource.ptr == 0
                         || !resource.ptr.is_multiple_of(alignment)
@@ -115,13 +118,14 @@ impl CudaServer {
                     }
                 }
 
-                let status = unsafe {
+                let launch_status = unsafe {
                     (library.0.launch)(
                         resources[0].0 as *mut c_void,
                         resources[1].0 as *mut c_void,
                         resources[2].0 as *mut c_void,
                         resources[3].0 as *mut c_void,
                         resources[4].0 as *mut c_void,
+                        resources[5].0 as *mut u32,
                         i32::try_from(operation.rows())
                             .map_err(|_| failure("FlashAttention rows exceed i32"))?,
                         i32::try_from(operation.base())
@@ -136,9 +140,9 @@ impl CudaServer {
                         command.stream().sys,
                     )
                 };
-                if status != 0 {
+                if launch_status != 0 {
                     return Err(failure(format!(
-                        "FlashAttention FA2 launch returned CUDA status {status}"
+                        "FlashAttention FA2 launch returned CUDA status {launch_status}"
                     )));
                 }
                 Ok(())

@@ -126,10 +126,12 @@ The host can request a provider by absolute path: `ZEROGRAVITY_FLASH_ATTN_LIBRAR
 for single-request prefill, `ZEROGRAVITY_FLASHINFER_LIBRARY` for single-request
 decode. These paths and their dependencies are trusted native code, not model or
 request options. Unset means built-in, with no optional library or scratch.
-Explicit requests must meet the model plan’s numerical contract. The current
-SM86 reference profile refuses both: FA2 can hide a nonfinite attention score;
-FlashInfer decode rounds softmax weights differently. Neither request silently
-falls back. The standalone primitives remain available for compatible callers.
+Explicit requests must meet the model plan’s numerical contract. The SM86
+reference profile still refuses both: FA2 has not passed full logits/state
+qualification, and FlashInfer decode rounds softmax weights differently.
+Neither request falls back. The standalone FA2 loader requires the v2 ABI:
+its launch updates the caller’s status word for nonfinite, causally visible
+QK scores. Rebuild v1 libraries with the command above. FlashInfer stays on v1.
 
 ## Nix development and native checks
 

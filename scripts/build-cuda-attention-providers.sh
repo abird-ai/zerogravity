@@ -13,9 +13,10 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 bridges=$root/crates/zerogravity-gpu/vendor/cubecl-cuda/src/owned_command
 out=$(realpath -m -- "$1")
 mkdir -p -- "$out/licenses"
-map=$(mktemp)
-trap 'rm -f -- "$map"' EXIT
-printf '{ global: zg_*_v1; local: *; };\n' > "$map"
+build=$(mktemp -d -- "${TMPDIR:-/tmp}/zg-cuda-attn.XXXXXX")
+map=$build/exports.map
+trap 'rm -f -- "$build"/*; rmdir -- "$build"' EXIT
+printf '{ global: zg_fa2_*_v2; zg_flashinfer_*_v1; local: *; };\n' > "$map"
 
 : "${ZEROGRAVITY_CUDART_LIB:?CUDA runtime library directory required}"
 common=(-std=c++17 -O3 --use_fast_math --expt-relaxed-constexpr --shared --cudart shared
@@ -33,12 +34,17 @@ install -m644 -- "$root/LICENSE" "$out/licenses/ZeroGravity.txt"
 if [[ $provider != flashinfer ]]; then
   src=${ZEROGRAVITY_FLASH_ATTN_SRC:?pinned FlashAttention source required}
   cutlass=${ZEROGRAVITY_FLASH_ATTN_CUTLASS:?pinned CUTLASS source required}
+  # Copy only the patched headers and their quoted-include chain; keep Nix inputs immutable.
+  headers=$src/csrc/flash_attn/src
+  install -m644 -- "$headers"/{flash_fwd_hdim256_bf16_causal_sm80.cu,flash_fwd_launch_template.h,flash_fwd_kernel.h,flash.h,softmax.h} "$build/"
+  patch --batch --forward --fuzz=0 --no-backup-if-mismatch --reject-file=- -d "$build" -p1 \
+    < "$bridges/flash_attn/reference-v2.patch"
   "$nvcc" "${common[@]}" -lineinfo \
     -DFLASHATTENTION_DISABLE_BACKWARD -DFLASHATTENTION_DISABLE_DROPOUT \
     -DFLASHATTENTION_DISABLE_ALIBI -DFLASHATTENTION_DISABLE_SOFTCAP \
     -DFLASHATTENTION_DISABLE_LOCAL -DFLASHATTENTION_DISABLE_UNEVEN_K \
     -gencode arch=compute_80,code=sm_80 -gencode arch=compute_80,code=compute_80 \
-    "-I$bridges/flash_attn/shim" "-I$src/csrc/flash_attn" "-I$src/csrc/flash_attn/src" \
+    "-I$build" "-I$bridges/flash_attn/shim" "-I$src/csrc/flash_attn" "-I$headers" \
     "-I$src/csrc/common" "-I$cutlass/include" "${sdk[@]}" \
     "$bridges/flash_attn/bridge.cu" "${link[@]}" -o "$out/libzg_flash_attn_fa2.so"
   install -m644 -- "$src/LICENSE" "$out/licenses/FlashAttention.txt"

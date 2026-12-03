@@ -795,8 +795,9 @@ impl CudaForwardAttention {
             values: binding.values,
             output: output.clone(),
             softmax_lse,
+            status: status.handle(),
         };
-        // SAFETY: the resident submission owner retains query/K/V/output/LSE and
+        // SAFETY: the resident submission owner retains query/K/V/output/LSE/status and
         // the checked library on this pinned queue through completion or quarantine.
         unsafe {
             self.service
@@ -862,6 +863,9 @@ impl CudaForwardAttention {
         Ok(2)
     }
 }
+
+#[cfg(all(test, feature = "cuda-flash-attn"))]
+mod fa2_tests;
 
 #[cfg(test)]
 mod tests {

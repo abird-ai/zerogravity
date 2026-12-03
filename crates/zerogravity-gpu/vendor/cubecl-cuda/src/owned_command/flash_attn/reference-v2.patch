@@ -1,0 +1,65 @@
+--- a/flash.h
++++ b/flash.h
+@@ -68,3 +68,5 @@
++    uint32_t *zg_score_status;
++
+     // The scaling factors for the kernel.
+     float scale_softmax;
+     float scale_softmax_log2;
+--- a/flash_fwd_kernel.h
++++ b/flash_fwd_kernel.h
+@@ -142,2 +142,3 @@
+-    const index_t row_offset_p = ((bidb * params.h + bidh) * params.seqlen_q_rounded
++    // No dense P allocation or offset arithmetic when not returning softmax.
++    const index_t row_offset_p = !Return_softmax ? 0 : ((bidb * params.h + bidh) * params.seqlen_q_rounded
+         + m_block * kBlockM) * params.seqlen_k_rounded + (n_block_max - 1) * kBlockN;
+@@ -297,3 +298,21 @@
++    // Classify raw FP32 QK, before scale, mask or softmax. Match each register
++    // to its logical (query,key) coordinate with the very same MMA partition.
++    const auto score_coords = thr_mma.partition_C(make_identity_tensor(Shape<Int<kBlockM>, Int<kBlockN>>{}));
++    const auto check_scores = [&](const auto &scores, int key_block) {
++        CUTE_STATIC_ASSERT_V(size(score_coords) == size(scores));
++        const int base = binfo.actual_seqlen_k - binfo.actual_seqlen_q;
++        bool bad = false;
++        #pragma unroll
++        for (int i = 0; i < size(scores); ++i) {
++            const auto coord = score_coords(i);
++            const int q = m_block * kBlockM + get<0>(coord);
++            const int k = key_block * kBlockN + get<1>(coord);
++            // q < seqlen_q implies base + q < seqlen_k (bottom-right causal).
++            bad |= !isfinite(scores(i)) && q < binfo.actual_seqlen_q && k <= base + q;
++        }
++        if (bad) atomicOr(params.zg_score_status, 0x2u);
++    };
++
+     // For performance reason, we separate out two kinds of iterations:
+     // those that need masking on S, and those that don't.
+     // We need masking on S for the very last block when K and V has length not multiple of kBlockN.
+@@ -327,6 +346,7 @@
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+             smem_thr_copy_Q, smem_thr_copy_K
+         );
++        check_scores(acc_s, n_block);
+         // if (cute::thread0()) { print(acc_s); }
+         if constexpr (Is_softcap){
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+@@ -394,6 +414,7 @@
+             acc_s, tSrQ, tSrK, tSsQ, tSsK, tiled_mma, smem_tiled_copy_Q, smem_tiled_copy_K,
+             smem_thr_copy_Q, smem_thr_copy_K
+         );
++        check_scores(acc_s, n_block);
+         if constexpr (Is_softcap){
+             FLASH_NAMESPACE::apply_softcap(acc_s, params.softcap);
+         }
+--- a/softmax.h
++++ b/softmax.h
+@@ -155,7 +155,8 @@
+                     ? row_max(mi)
+                     : (row_max(mi) == -INFINITY ? 0.0f : row_max(mi));
+                 float scores_scale = exp2f((scores_max_prev(mi) - scores_max_cur) * softmax_scale_log2);
+-                row_sum(mi) *= scores_scale;
++                // Round the carried denominator before adding this tile's probabilities.
++                row_sum(mi) = __fmul_rn(row_sum(mi), scores_scale);
+                 #pragma unroll
+                 for (int ni = 0; ni < size<1>(acc_o_rowcol); ++ni) { acc_o_rowcol(mi, ni) *= scores_scale; }
+             }
