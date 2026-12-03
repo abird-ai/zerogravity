@@ -86,8 +86,27 @@ median inter-token interval 13.20 vs 5.98 ms. All IDs, text, usage and
 finish reasons matched; no prefix hits. Both endpoints closed, both parent
 processes exited 0 and the GPU returned to 41 MiB. vLLM force-stopped its
 engine child and its resource tracker warned about a semaphore at exit.
-Next compare the existing K32 and K64 segmented BF16 kernels for single-row
-decode, keeping this launch path fixed.
+
+### Single-row segmented projections: keep K32
+
+On the same 0.8B C1 workload, K64 cut traced time for the 48 segmented
+projections from **2.62 to 1.74 ms per decode step**. Both inner lengths
+(2,048 and 3,584) benefited; the other launches and the prefill were
+unchanged. K64 matched all 248,320 logits and all 42 state domains at
+frontiers 47–50.
+
+That kernel improvement did not translate into a useful serving gain.
+Two opposite-order 47+16 pairs delivered **68.17 → 68.36 output tok/s**
+(K32 → K64), with median inter-token intervals of **13.39 → 13.38 ms**.
+All 96 timed responses matched IDs, text, usage and finish; all four
+servers exited and released the GPU. An earlier pair during compilation
+favored K32 (64.55 vs 57.51 tok/s). No new vLLM run. Keep K32 for one
+row and retain K64 for its existing eight-row use.
+
+Five gaps in each traced K32 decode step accounted for 2.82 ms of GPU
+idle time before the host even entered the next kernel launch. All five
+fall on boundaries of the 32-task device queue. Test host submission with
+kernels fixed before tuning the projections further.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

@@ -894,7 +894,12 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA function launch setup
+### Single-row CUDA segmented projections
+
+- Keep the single-row K32 selector and both shared kernel implementations.
+  K64 reduced device time but not C1 serving latency; [comparison](../../docs/CURRENT_BASELINE.md#single-row-segmented-projections-keep-k32).
+
+### 298dffb0 — CUDA function launch setup
 
 - Reuse the first successful shared-memory attribute setting on the loaded
   function, across streams. No separate cache or kernel selector. See the
