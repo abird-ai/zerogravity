@@ -156,9 +156,15 @@ independent of model and backend selection. Deliver in coherent batches:
   without a raw fault. The real resident `enqueue_fa2` and its output check
   flagged both on the original status word; the same charged queue passed
   the visible/masked and row-96 arithmetic controls and joined retirement.
-  Final source/architecture, cold-plan pricing/refusal, HIP-only and Vulkan
-  compile checks passed. The assembled gate stopped at the CUDA-native
-  compile for the turn budget; the remainder is not a new workspace pass.
+  Source/architecture, cold-plan pricing/refusal and the complete GPU and
+  CPU phases passed. The resumed workspace gate stopped during `sdk` when
+  free disk on L5 fell below 24 GiB; `sdk` and later phases remain open.
+- [x] Preserve a NaN softmax denominator; only zero selects inverse one.
+  Finite Q/K and zero V at rows 64, base 64, capacity 512 produced 14,336
+  false zeros in FA2. The corrected DSO matched all 131,072 builtin words,
+  including NaNs in the final seven rows. The real resident enqueue plus
+  output certificate preserved the seeded status and raised `0x2`; LSE is
+  not a fault proxy.
 - [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
   and status reporting, or a separately specified and qualified contract.
   Do not lift the cold hold on operator samples: compare full logits and

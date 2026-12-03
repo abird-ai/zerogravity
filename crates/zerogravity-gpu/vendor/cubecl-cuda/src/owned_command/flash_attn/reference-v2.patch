@@ -63,3 +63,8 @@
                  #pragma unroll
                  for (int ni = 0; ni < size<1>(acc_o_rowcol); ++ni) { acc_o_rowcol(mi, ni) *= scores_scale; }
              }
+@@ -178,3 +179,3 @@
+             float sum = row_sum(mi);
+-            float inv_sum = (sum == 0.f || sum != sum) ? 1.f : 1.f / sum;
++            float inv_sum = sum == 0.f ? 1.f : 1.f / sum;
+             lse(mi) = (sum == 0.f || sum != sum) ? (Split ? -INFINITY : INFINITY) : row_max(mi) * softmax_scale + __logf(sum);

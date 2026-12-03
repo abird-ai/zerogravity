@@ -36,7 +36,7 @@ fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
         .unwrap();
     let device = ObservedCudaDevice::select(&service.physical_owner().device())?;
     let mut init = service.begin_initialization(0)?;
-    let lse_bytes = 18 * QH * size_of::<f32>();
+    let lse_bytes = 64 * QH * size_of::<f32>();
     let attention = CudaForwardAttention::prepare(
         service.clone(),
         &mut init,
@@ -195,6 +195,27 @@ fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
                 [0x3fd7, 0x3fff],
                 "row 96, head {head}"
             );
+        }
+
+        // All operands are finite. For the last seven rows the carried sum overflows,
+        // then the older tile rescales it by zero. A NaN denominator is not an empty row.
+        let mut query = vec![0; 64 * QH * WIDTH];
+        for head in query.chunks_exact_mut(WIDTH) {
+            head[0] = 0x3f80;
+        }
+        for (i, head) in keys.chunks_exact_mut(WIDTH).enumerate() {
+            head[0] = if i / KH < 64 { 0x5100 } else { 0x50b4 };
+        }
+        values.fill(0);
+        let (status, output) = launch(64, 64, &query, &keys, &values)?;
+        assert_eq!(status, VIEW_OUT_OF_BOUNDS | NONFINITE_VALUE);
+        for i in 0..query.len() {
+            let bits = word(&output, i);
+            if i / (QH * WIDTH) < 57 {
+                assert_eq!(bits, 0);
+            } else {
+                assert!(bits & 0x7f80 == 0x7f80 && bits & 0x007f != 0);
+            }
         }
     }
     drop(owner);
