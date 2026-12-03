@@ -31,8 +31,9 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Finish the assembled workspace gate on the mixed-prefill correction
-  before resuming CUDA performance tuning.
+- [ ] Measure warmed mixed-request 2B C8 serving against vLLM before
+  selecting another optimization. Separate first-use compilation from
+  steady-state decode; keep per-request IDs, usage and retirement matched.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -897,7 +898,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA ragged prefill: keep coefficients with the consuming lane
+### 82dbd8b1 — CUDA ragged prefill: keep coefficients with the consuming lane
 
 - Pack GDN A/B immediately before recurrence. Ragged prefill runs every
   lane's convolution first; packing there let later lanes overwrite earlier
@@ -909,7 +910,8 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 - Original 2B (46/47 tokens) and 0.8B (48/49): eight distinct lanes matched
   their singleton token, score bits and all 42 state domains at prefill and
   two fused decode steps, then all 248,320 logits and state at the next
-  singleton step. Both models shut down.
+  singleton step. Both models shut down. The complete isolated workspace
+  gate passed, including acquisition, serving and native attachment.
 
 ### 170ad9b1 — CUDA ordered prefill: warp matrix loads
 
