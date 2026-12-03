@@ -462,6 +462,18 @@ impl CacheStore {
         Self::open_inner(options, false)
     }
 
+    /// Like `open_existing`, but an absent root is `None`. Missing contents of
+    /// a present root remain errors.
+    pub fn open_if_present(options: CacheOptions) -> Result<Option<Self>> {
+        Self::validate_options(&options)?;
+        let path = process_root(options.root.as_deref())?;
+        match RootDir::open(&path, false) {
+            Ok(root) => Self::initialize_root(options, root, false).map(Some),
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn open_inner(options: CacheOptions, create: bool) -> Result<Self> {
         Self::validate_options(&options)?;
         let path = process_root(options.root.as_deref())?;

@@ -177,6 +177,49 @@ mod enabled {
         assert!(String::from_utf8_lossy(&list.stdout).contains(&digest));
     }
     #[test]
+    fn read_only_pull_never_initializes_the_cache() {
+        let cache = Fixture::new();
+        let invoke = |args: &[&str]| {
+            cache
+                .command()
+                .arg("pull")
+                .args(args)
+                .arg("--cache")
+                .arg(&cache.0)
+                .output()
+                .unwrap()
+        };
+        let list = invoke(&["list"]);
+        assert!(list.status.success() && list.stdout.is_empty());
+        assert!(!cache.0.exists());
+        for args in [
+            &["inspect", "original"][..],
+            &["verify", "original"],
+            &[
+                "github",
+                "owner/repo",
+                "--revision",
+                COMMIT,
+                "--file",
+                "tiny.gguf",
+                "--offline",
+            ],
+        ] {
+            let output = invoke(args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
+            assert!(stderr.contains("I/O error"), "{args:?}: {stderr}");
+            assert!(!cache.0.exists(), "{args:?} created the cache");
+        }
+        // NotFound inside a present cache isn't an empty inventory or permission to adopt it.
+        drop(cache.store());
+        let policy = cache.0.join("policy.json");
+        std::fs::remove_file(&policy).unwrap();
+        assert_eq!(invoke(&["list"]).status.code(), Some(2));
+        assert!(!policy.exists());
+    }
+
+    #[test]
     fn model_commands_select_the_original_pinned_snapshot() {
         let fixture = Fixture::new();
         let digest = fixture.seed();
@@ -537,17 +580,20 @@ mod enabled {
         let mut plan =
             serde_json::json!({"schema":"zerogravity.pull.components.v1","components":components});
         write(&plan);
-        let invoke = || {
-            fixture
+        let invoke = |cache: &Fixture| {
+            cache
                 .command()
                 .args(["pull", "components"])
                 .arg(&plan_path)
                 .args(["--offline", "--cache"])
-                .arg(&fixture.0)
+                .arg(&cache.0)
                 .output()
                 .unwrap()
         };
-        let result = invoke();
+        let missing = Fixture::new();
+        assert_eq!(invoke(&missing).status.code(), Some(2));
+        assert!(!missing.0.exists());
+        let result = invoke(&fixture);
         assert!(
             result.status.success(),
             "{}",
@@ -561,7 +607,7 @@ mod enabled {
         );
         plan["components"][1]["snapshot"] = plan["components"][2]["snapshot"].clone();
         write(&plan);
-        let result = invoke();
+        let result = invoke(&fixture);
         assert_eq!(result.status.code(), Some(2));
         assert!(!String::from_utf8_lossy(&result.stderr).contains("credential"));
         std::fs::write(
@@ -569,7 +615,7 @@ mod enabled {
             br#"{"schema":"x","schema":"x","token":"DO_NOT_PRINT","components":[]}"#,
         )
         .unwrap();
-        let result = invoke();
+        let result = invoke(&fixture);
         assert_eq!(result.status.code(), Some(2));
         assert!(!String::from_utf8_lossy(&result.stderr).contains("DO_NOT_PRINT"));
         std::fs::remove_file(plan_path).unwrap();

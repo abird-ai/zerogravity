@@ -1,6 +1,6 @@
 //! Bounded explicit component inputs. This never infers authority from a model
 //! card/config URL or creates a composite cache/publisher.
-use super::{Options, ProgressDisplay, admission, limits, open, selected_bytes, signals};
+use super::{Options, ProgressDisplay, admission, cache_options, limits, selected_bytes, signals};
 use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::AtomicBool};
 #[cfg(all(test, feature = "diagnostic-acquisition"))]
@@ -11,6 +11,7 @@ use zerogravity::acquisition::{self, Provider};
 #[cfg(all(test, feature = "diagnostic-acquisition"))]
 use zerogravity::acquisition::{ComponentTransport, http::HttpRequest};
 use zerogravity::artifacts::{ComponentClients, ComponentDocument};
+use zerogravity::cache::CacheStore;
 
 pub(super) fn run(path: &str, options: &Options) -> Result<()> {
     let bounds = limits(options)?;
@@ -18,7 +19,7 @@ pub(super) fn run(path: &str, options: &Options) -> Result<()> {
     let request = document.request();
     let bindings = document.bindings();
     if options.offline {
-        let store = open(options)?;
+        let store = CacheStore::open_existing(cache_options(options)?)?;
         let verified = acquisition::open_components(&store, request, bindings, &bounds)?;
         for component in verified.components() {
             println!(
@@ -88,7 +89,7 @@ pub(super) fn run(path: &str, options: &Options) -> Result<()> {
     let mut display = ProgressDisplay::default();
     let mut current = String::new();
     let receipt = acquisition::execute_components_with_progress(
-        &open(options)?,
+        &CacheStore::open(cache_options(options)?)?,
         &plan,
         &clients,
         &admission,

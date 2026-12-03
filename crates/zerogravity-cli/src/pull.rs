@@ -388,10 +388,10 @@ fn limits(options: &Options) -> Result<PullLimits> {
     limits.validate()?;
     Ok(limits)
 }
-fn open(options: &Options) -> Result<CacheStore> {
+fn cache_options(options: &Options) -> Result<CacheOptions> {
     let mut cache = CacheOptions::new(options.root.clone(), options.disk);
     cache.limits = limits(options)?.cache;
-    CacheStore::open(cache)
+    Ok(cache)
 }
 fn describe(lease: &SnapshotLease) -> Result<()> {
     use std::io::Write;
@@ -483,12 +483,17 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             Ok(())
         }
         Action::List => {
-            for digest in open(&options)?.list_snapshots()? {
-                println!("{digest}");
+            if let Some(store) = CacheStore::open_if_present(cache_options(&options)?)? {
+                for digest in store.list_snapshots()? {
+                    println!("{digest}");
+                }
             }
             Ok(())
         }
-        Action::Inspect(name) | Action::Verify(name) => describe(&cached(&open(&options)?, name)?),
+        Action::Inspect(name) | Action::Verify(name) => {
+            let store = CacheStore::open_existing(cache_options(&options)?)?;
+            describe(&cached(&store, name)?)
+        }
         Action::Components(path) => components::run(path, &options),
         Action::Fetch(request) => run_fetch(&options, HubSelection::Files(request), None),
         Action::Quant(request) => run_fetch(&options, HubSelection::Quant(request), None),
@@ -723,13 +728,7 @@ fn fetch(
         let reference = hub.reference();
         // Offline is terminal before client, credentials, signals or admission.
         if options.offline {
-            let mut cache = CacheOptions::new(options.root.clone(), options.disk);
-            cache.limits = limits(options)?.cache;
-            let store = if native.is_some() || !matches!(request, HubSelection::Files(_)) {
-                CacheStore::open_existing(cache)?
-            } else {
-                CacheStore::open(cache)?
-            };
+            let store = CacheStore::open_existing(cache_options(options)?)?;
             let lease = hub.cached(&store, &AtomicBool::new(false))?;
             match request {
                 HubSelection::Filters(filters) if filters.is_bundle() => crate::output::emit!(
@@ -827,7 +826,7 @@ fn fetch(
                 &hub,
                 &client,
                 &admission,
-                || open(options),
+                || CacheStore::open(cache_options(options)?),
                 |plan| {
                     report_plan(plan);
                     Ok(())

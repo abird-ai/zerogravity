@@ -312,6 +312,15 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
+### Offline cache observation
+
+- A missing cache lists as empty. Inspect, verify and offline hub/component
+  lookups no longer create its directories or choose a persistent quota.
+  Missing contents under an existing root remain errors. The CLI reproduced
+  the unwanted `policy.json` before the fix; afterward the root stayed absent
+  and the original cached 0.8B snapshot still verified. No native desktop
+  qualification or release-profile change.
+
 ### Release check source inputs
 
 - The Nix source filter now includes the Gemma reference JSON and serving

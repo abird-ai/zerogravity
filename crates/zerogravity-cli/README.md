@@ -50,12 +50,14 @@ zerogravity model verify hf:OWNER/REPO@COMMIT --snapshot DIGEST --cache C:\zg-ca
 
 The preview resolves metadata; it does not write a snapshot. `model list` and
 `model inspect` read metadata; `model verify` checks the selected local payloads
-without fetching. The store requires a private local NTFS cache on Windows;
-choose a writable location and let the store create the cache directory.
+without fetching. On Windows, choose a writable location on local NTFS and let
+the transfer create the private cache directory. CPU builds with `cache`,
+`model-qwen35` and `text` can use `run-cache` with a verified Qwen GGUF in an
+existing cache; it never fetches or initializes the cache.
 Ctrl-C or Ctrl-Break requests cooperative transfer cancellation. Single-key
-pause/resume, by-name aliases, local HF import, reclamation and `run-cache`
-are not available on Windows. These commands do not qualify model execution or
-imply native Windows release qualification.
+pause/resume, by-name aliases, local HF import and reclamation are not
+available on Windows. Acquisition does not qualify model execution or imply
+native Windows release qualification.
 
 Existing diagnostic feature names remain explicit forwarders for API examples.
 
