@@ -753,7 +753,7 @@ fn qualify_ordinary_multiply_and_kv(device: Device) -> zerogravity_core::Result<
         let ordinary_gate = client.create_from_slice(&bytes(&gate_bits));
         let ordinary_output = client.empty(elements * 2);
         let ordinary_status = client.create_from_slice(u32::as_bytes(&[0u32]));
-        let prepared = ordinary.multiply(rows)?.prepare_owned(
+        let prepared = forward.multiply(rows)?.prepare_owned(
             &client,
             vec![
                 LaunchBinding::new(BufferRole::Input, Access::Read, ordinary_input),
@@ -846,7 +846,7 @@ fn qualify_ordinary_multiply_and_kv(device: Device) -> zerogravity_core::Result<
         let key_cache = client.create_from_slice(&bytes(&initial_cache));
         let value_cache = client.create_from_slice(&bytes(&initial_cache));
         let status = client.create_from_slice(u32::as_bytes(&[0u32]));
-        let prepared = ordinary
+        let prepared = forward
             .kv_append(Step::new(rows, BASE, CAPACITY)?)?
             .prepare_owned(
                 &client,

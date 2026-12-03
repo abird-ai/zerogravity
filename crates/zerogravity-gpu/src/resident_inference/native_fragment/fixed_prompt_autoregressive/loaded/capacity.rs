@@ -219,7 +219,7 @@ mod tests {
         assert!(require_gates(None, None).is_err());
         assert!(require_gates(Some(1), None).is_err());
         assert!(require_gates(None, Some(1)).is_err());
-        assert_eq!((SESSIONS, PENDING), (2, 2));
+        assert_eq!((TWO_SESSION_LIMIT, PENDING), (2, 2));
         assert_eq!(
             require_gates(PROVIDER, HOST).unwrap(),
             (PROVIDER_SCOPE, HOST_SCOPE)

@@ -545,7 +545,8 @@ fn resident_dual_flights_retire_independently() -> Result<()> {
 
 pub(crate) struct CudaDiagnostic {
     pub(crate) service: Arc<ResidentService>,
-    _compiler: Arc<(GlobalResourceLease, GlobalResourceLease)>,
+    #[cfg_attr(not(feature = "qualification"), allow(dead_code))]
+    pub(crate) compiler: Arc<(GlobalResourceLease, GlobalResourceLease)>,
     _payload: GlobalResourceLease,
 }
 impl CudaDiagnostic {
@@ -600,7 +601,7 @@ impl CudaDiagnostic {
         let payload = reserve(&host, (128 * MIB) as u64)?;
         Ok(Self {
             service,
-            _compiler: compiler,
+            compiler,
             _payload: payload,
         })
     }
