@@ -5,6 +5,22 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 3 Dec — L5 CUDA, original Qwen3.5-0.8B, C1
+
+Builtin ZeroGravity (`6dcc5462`) delivered **49.81 output tok/s** on the RTX
+3060 versus **62.53** for vLLM 0.33.0 (79.7%). Median of three warmed
+waves of eight sequential HTTP completions per provider, same BF16 snapshot,
+greedy 47-token prompt and 3-token output, context 512. All 48 timed responses
+matched IDs `[248068, 198, 90700]`, text, usage and finish reason; no prefix
+hits. No optional ZeroGravity attention provider was selected.
+
+One process per provider, vLLM first; no order balancing. Both allowed eight
+active sequences; ZeroGravity's automatic provider cap was 4.50 GiB, vLLM's
+80% target was 4.54 GiB. Both endpoints closed and the GPU returned to 41 MiB
+with no compute process. ZeroGravity joined its workers; vLLM exited 0 after
+force-stopping its engine child. This is short-request throughput, not kernel
+timing, a concurrency sweep or a comparison with the musl Vulkan GGUF route.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
