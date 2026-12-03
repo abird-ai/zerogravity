@@ -232,6 +232,17 @@ force-stopped its engine child. The workspace build overlapped this run.
 This establishes HTTP parity for this workload, not full-logit or state
 parity for arbitrary concurrent decode.
 
+### Qwen3.5-0.8B: matched C8
+
+On `630ca71c`, the same RTX 3060 and 47+16 workload delivered **270.35 vs
+635.75 output tok/s** (built-in vs vLLM 0.33.0, **42.5%**). Median first
+token was 143.22 vs 81.57 ms; median inter-token interval 21.68 vs 7.73 ms.
+All 48 timed completions matched IDs, text, usage and finish, with no prefix
+hits. Built-in completed 48 eight-row batches during timing. One process per
+provider, vLLM first; both exited 0 and released the GPU. vLLM force-stopped
+its engine child and warned about a semaphore on exit. This is HTTP parity,
+not a comparison of every logit or state word.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
