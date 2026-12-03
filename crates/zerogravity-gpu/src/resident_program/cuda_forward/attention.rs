@@ -847,9 +847,10 @@ impl CudaForwardAttention {
             values: binding.values,
             output: output.clone(),
             scratch: scratch.handle(),
+            status: status.handle(),
         };
 
-        // SAFETY: the resident submission owner retains query/K/V/output/scratch
+        // SAFETY: the resident submission owner retains query/K/V/output/scratch/status
         // and the checked library on this pinned queue through completion or quarantine.
         unsafe {
             self.service
@@ -858,14 +859,18 @@ impl CudaForwardAttention {
         }
         .map_err(|error| Error::State(format!("CUDA FlashInfer enqueue: {error:?}")))?;
 
-        // Output-only certificate; does not establish reference arithmetic.
+        // The provider checks visible scores; the certificate checks the final BF16 output.
         certify(client, output, &status.handle(), binding.query_elements)?;
-        Ok(2)
+        Ok(operation.launch_count() + 1)
     }
 }
 
 #[cfg(all(test, feature = "cuda-flash-attn"))]
 mod fa2_tests;
+#[cfg(all(test, feature = "cuda-flashinfer"))]
+mod flashinfer_tests;
+#[cfg(all(test, any(feature = "cuda-flashinfer", feature = "cuda-flash-attn")))]
+mod test_support;
 
 #[cfg(test)]
 mod tests {

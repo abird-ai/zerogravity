@@ -140,7 +140,7 @@ fn resident_cuda_in_flight_event_lifecycle_is_exact() -> Result<()> {
     let _ = in_flight.ready()?;
     let readback = output.readback(0, BYTES)?;
     let (ready, raw) = cubecl::future::block_on(in_flight.complete_with_readback(
-        &[output.clone()],
+        std::slice::from_ref(&output),
         &[readback],
         |raw| {
             if raw.len() != 1 || raw[0].as_ref() != expected {
@@ -401,7 +401,7 @@ fn resident_private_provider_bridge_is_ordered_and_retained() -> Result<()> {
     assert!(!output.is_initialized()); // No Ready merely from inserting a wait.
     let readback = [output.readback(0, output.bytes())?, status.readback(0, 4)?];
     let (ready, _) = cubecl::future::block_on(flight.complete_with_readback(
-        &[output.clone()],
+        std::slice::from_ref(&output),
         &readback,
         |actual| {
             if actual.len() != 2 || actual[0].as_ref() != expected || actual[1].as_ref() != [0; 4] {
@@ -508,7 +508,7 @@ fn resident_dual_flights_retire_independently() -> Result<()> {
     // Retire in reverse order. The shared prepaid envelope remains Submitted
     // until the final known flight completes; each queue slot retires alone.
     let (two_ready, two_raw) = cubecl::future::block_on(two_flight.complete_with_readback(
-        &[two.clone()],
+        std::slice::from_ref(&two),
         &[two.readback(0, BYTES)?],
         |raw| {
             if raw.len() != 1 || raw[0].as_ref() != two_expected {
@@ -522,7 +522,7 @@ fn resident_dual_flights_retire_independently() -> Result<()> {
     assert!(!one.is_initialized());
 
     let (one_ready, one_raw) = cubecl::future::block_on(one_flight.complete_with_readback(
-        &[one.clone()],
+        std::slice::from_ref(&one),
         &[one.readback(0, BYTES)?],
         |raw| {
             if raw.len() != 1 || raw[0].as_ref() != one_expected {

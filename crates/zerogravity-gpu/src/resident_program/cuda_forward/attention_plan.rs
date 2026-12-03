@@ -155,11 +155,14 @@ impl CudaAttentionPlan {
                 .flashinfer
                 .as_ref()
                 .map(|(path, op)| {
-                    let library = unsafe { cubecl::cuda::FlashInferLibrary::load(path) }
-                        .map_err(|e| Error::Unsupported(format!("{FLASHINFER}: {e}")))?;
-                    library
-                        .check_compatible(_service.pinned_cuda_queue()?, *op)
-                        .map_err(|e| Error::Unsupported(format!("{FLASHINFER}: {e}")))?;
+                    let library = unsafe {
+                        cubecl::cuda::FlashInferLibrary::prepare(
+                            path,
+                            _service.pinned_cuda_queue()?,
+                            *op,
+                        )
+                    }
+                    .map_err(|e| Error::Unsupported(format!("{FLASHINFER}: {e}")))?;
                     Ok::<_, Error>((library, op.scratch_bytes()))
                 })
                 .transpose()?,

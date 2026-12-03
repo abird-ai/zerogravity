@@ -10,50 +10,89 @@ type Launch = unsafe extern "C" fn(
     v: *mut c_void,
     out: *mut c_void,
     tmp: *mut c_void,
+    status: *mut u32,
     kv_len: i32,
     query_heads: i32,
     kv_heads: i32,
     scale: f32,
+    max_chunks: u32,
     stream: CUstream,
 ) -> i32;
 
-/// Loaded FlashInfer BF16/head-256 decode provider. Retain through GPU completion or quarantine.
+type Compatible = unsafe extern "C" fn(i32, i32, i32, *mut u32) -> i32;
+
+/// Queue-bound FlashInfer decode plan. Retain through GPU completion or quarantine.
 #[derive(Debug)]
-pub struct FlashInferLibrary(ProviderLibrary<Launch, unsafe extern "C" fn(i32, i32, i32) -> i32>);
+pub struct FlashInferLibrary {
+    provider: ProviderLibrary<Launch, Compatible>,
+    queue: Arc<OwnedCudaQueue>,
+    capacity: usize,
+    query_heads: usize,
+    kv_heads: usize,
+    max_chunks: u32,
+}
 
 impl FlashInferLibrary {
-    /// Load both v1 entry points from one absolute library path, without probing a device.
+    /// Load the v2 provider and prepare once on the original actor's context.
     ///
     /// # Safety
-    /// The caller must trust the library and its dependencies, including their initializers and
-    /// finalizers. The entry points must implement the v1 C ABI; the compatibility probe must
-    /// return synchronously without launching work or replacing the current CUDA context.
-    pub unsafe fn load(path: &Path) -> Result<Self, ServerError> {
-        unsafe {
+    /// Trust the library, its dependencies, initializers, finalizers and both v2 C ABIs.
+    /// The probe must finish synchronously without launching work, retaining its output
+    /// pointer or replacing the current context. Launch must respect the prepared chunk bound.
+    pub unsafe fn prepare(
+        path: &Path,
+        queue: &Arc<OwnedCudaQueue>,
+        operation: Bf16FlashInferDecode,
+    ) -> Result<Self, ServerError> {
+        let provider: ProviderLibrary<Launch, Compatible> = unsafe {
             ProviderLibrary::load(
                 path,
-                c"zg_flashinfer_bf16_hdim256_decode_v1",
-                c"zg_flashinfer_bf16_hdim256_decode_compatible_v1",
+                c"zg_flashinfer_bf16_hdim256_decode_v2",
+                c"zg_flashinfer_bf16_hdim256_decode_compatible_v2",
             )
+        }?;
+        let capacity = operation.capacity();
+        let query_heads = operation.query_heads();
+        let kv_heads = operation.kv_heads();
+        let mut max_chunks = 0;
+        provider.check_compatible(queue, "FlashInfer decode", |probe| unsafe {
+            probe(
+                capacity as i32,
+                query_heads as i32,
+                kv_heads as i32,
+                &mut max_chunks,
+            )
+        })?;
+        if !(1..=operation.chunk_bound()).contains(&max_chunks) {
+            return Err(failure(
+                "FlashInfer provider returned an invalid chunk bound",
+            ));
         }
-        .map(Self)
+        Ok(Self {
+            provider,
+            queue: Arc::clone(queue),
+            capacity,
+            query_heads,
+            kv_heads,
+            max_chunks,
+        })
     }
 
-    /// Probe on the original queue's context before selecting this provider.
-    pub fn check_compatible(
+    pub(crate) fn require_plan(
         &self,
         queue: &OwnedCudaQueue,
         operation: Bf16FlashInferDecode,
     ) -> Result<(), ServerError> {
-        // The constructor bounds capacity and head counts to the v1 ABI.
-        self.0
-            .check_compatible(queue, "FlashInfer decode", |probe| unsafe {
-                probe(
-                    operation.capacity() as i32,
-                    operation.query_heads() as i32,
-                    operation.kv_heads() as i32,
-                )
-            })
+        if !std::ptr::eq(self.queue.as_ref(), queue)
+            || self.capacity != operation.capacity()
+            || self.query_heads != operation.query_heads()
+            || self.kv_heads != operation.kv_heads()
+        {
+            return Err(failure(
+                "FlashInfer queue or geometry differs from prepared plan",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -70,33 +109,30 @@ impl CudaServer {
         bindings: Bf16FlashInferDecodeBindings,
     ) -> Result<(), ServerError> {
         let sizes = operation.sizes()?;
-        self.streams.ensure_written(
-            [
-                &bindings.query.clone().binding(),
-                &bindings.keys.clone().binding(),
-                &bindings.values.clone().binding(),
-            ]
-            .into_iter(),
-        )?;
-
+        let native = bindings.handles().map(|handle| handle.clone().binding());
         let mut written = self.write_set();
-        written.push(bindings.output.clone().binding());
-        written.push(bindings.scratch.clone().binding());
+        written.extend(native[3..].iter().cloned()); // output, scratch, status
+        // Check the carried status before the write scope replaces its producer claim.
+        let reads = [&native[0], &native[1], &native[2], &native[5]];
+        if let Err(error) = self.streams.ensure_written(reads.into_iter()) {
+            failed_writing(self, stream, written, error.clone());
+            return Err(error);
+        }
 
         ExecuteScope::over(self, stream, written)
             .execute(move |server| {
-                let native = bindings.handles().map(|handle| handle.clone().binding());
                 let mut command = server.command(stream, native.iter())?;
                 if command.stream().capturing.is_recording() {
                     return Err(failure("FlashInfer decode graph capture is not qualified"));
                 }
 
-                let mut resources = [(0_u64, 0_u64); 5];
+                let mut resources = [(0_u64, 0_u64); 6];
                 for (index, (binding, bytes)) in native.into_iter().zip(sizes).enumerate() {
                     let resource = command.resource(binding)?;
+                    let alignment = if index == 5 { 4 } else { 16 };
                     if resource.size != bytes as u64
                         || resource.ptr == 0
-                        || !resource.ptr.is_multiple_of(16)
+                        || !resource.ptr.is_multiple_of(alignment)
                     {
                         return Err(failure(format!(
                             "FlashInfer binding {index} native extent/alignment differs"
@@ -122,12 +158,13 @@ impl CudaServer {
                 }
 
                 let status = unsafe {
-                    (library.0.launch)(
+                    (library.provider.launch)(
                         resources[0].0 as *mut c_void,
                         resources[1].0 as *mut c_void,
                         resources[2].0 as *mut c_void,
                         resources[3].0 as *mut c_void,
                         resources[4].0 as *mut c_void,
+                        resources[5].0 as *mut u32,
                         i32::try_from(operation.kv_len())
                             .map_err(|_| failure("FlashInfer KV length exceeds i32"))?,
                         i32::try_from(operation.query_heads())
@@ -135,6 +172,7 @@ impl CudaServer {
                         i32::try_from(operation.kv_heads())
                             .map_err(|_| failure("FlashInfer KV heads exceed i32"))?,
                         operation.scale(),
+                        library.max_chunks,
                         command.stream().sys,
                     )
                 };

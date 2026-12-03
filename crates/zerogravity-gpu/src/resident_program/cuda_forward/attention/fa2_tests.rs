@@ -1,28 +1,21 @@
-use super::{CudaForwardAttention, SingleAttentionBinding, WIDTH};
+use super::{
+    WIDTH,
+    test_support::{KH, ProviderCase, QH, word},
+};
 use crate::{
-    cuda::{test_support::CudaDiagnostic, text_forward::Geometry},
+    cuda::test_support::CudaDiagnostic,
     physical_service::ObservedCudaDevice,
     program_kernels::{NONFINITE_VALUE, VIEW_OUT_OF_BOUNDS},
     resident_program::cuda_forward::attention_plan::CheckedAttentionLibraries,
 };
-use cubecl::{bytes::Bytes, cuda::FlashAttentionLibrary};
-use futures_lite::future::block_on;
-use std::{path::PathBuf, sync::Arc};
-use zerogravity_core::{
-    Result,
-    device_events::{
-        BufferRole,
-        DeviceAccess::{Read, Write},
-    },
-    resource_arbiter::{AllocationClass, AllocationRequest},
-};
+use cubecl::cuda::FlashAttentionLibrary;
+use std::path::PathBuf;
+use zerogravity_core::{Result, accelerator::program::InvocationPhase};
 
 #[test]
 #[ignore = "requires NVIDIA CUDA and an explicitly configured FA2 v3 library"]
 fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
     const CAP: usize = 128;
-    const QH: usize = 8;
-    const KH: usize = 2;
     let path = PathBuf::from(
         std::env::var_os("ZEROGRAVITY_FLASH_ATTN_LIBRARY").expect("set the trusted FA2 v3 path"),
     );
@@ -35,90 +28,18 @@ fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
         .check_compatible(service.pinned_cuda_queue()?)
         .unwrap();
     let device = ObservedCudaDevice::select(&service.physical_owner().device())?;
-    let mut init = service.begin_initialization(0)?;
-    let lse_bytes = 64 * QH * size_of::<f32>();
-    let attention = CudaForwardAttention::prepare(
-        service.clone(),
-        &mut init,
+    let owner = ProviderCase::prepare(
+        diagnostic,
         CAP,
-        Geometry::qwen35_08(),
         CheckedAttentionLibraries {
-            fa2: Some((library, lse_bytes)),
+            fa2: Some((library, 64 * QH * size_of::<f32>())),
             #[cfg(feature = "cuda-flashinfer")]
             flashinfer: None,
         },
     )?;
-    let owner = Arc::new((diagnostic, attention));
-    init.retain_completion_owner(owner.clone())?;
-    drop(block_on(init.complete_sync())?);
-
-    let launch = |rows, base, q: &[u16], k: &[u16], v: &[u16]| -> Result<(u32, Bytes)> {
-        let elements = rows * QH * WIDTH;
-        assert_eq!(
-            (q.len(), k.len(), v.len()),
-            (elements, CAP * KH * WIDTH, CAP * KH * WIDTH)
-        );
-        let encode = |w: &[u16]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
-        let data = [
-            encode(q),
-            encode(k),
-            encode(v),
-            vec![0xa5; elements * 2],
-            VIEW_OUT_OF_BOUNDS.to_le_bytes().to_vec(),
-        ];
-        let ticket = service.queue().submit(
-            service.budget(),
-            service.owner().clone(),
-            &[AllocationRequest {
-                kind: AllocationClass::Scratch,
-                bytes: (lse_bytes + data.iter().map(Vec::len).sum::<usize>()) as u64,
-            }],
-            None,
-        )?;
-        let mut slot = block_on(ticket.wait())?;
-        slot.begin_submission()?;
-        let mut init = service.begin_initialization(0)?;
-        init.retain_completion_owner(owner.clone())?;
-        let leases = data
-            .iter()
-            .map(|bytes| init.upload_bytes(bytes, BufferRole::Scratch))
-            .collect::<Result<Vec<_>>>()?;
-        drop(block_on(init.complete_sync())?);
-
-        let accesses = leases
-            .iter()
-            .cloned()
-            .zip([Read, Read, Read, Write, Write])
-            .chain(owner.1.scratch().cloned().map(|lse| (lse, Write)))
-            .collect::<Vec<_>>();
-        let mut flight = service.submit(0, &accesses)?;
-        flight.retain_completion_owner(owner.clone())?;
-        owner.1.enqueue_fa2(
-            SingleAttentionBinding {
-                rows,
-                base,
-                query_elements: elements,
-                keys: leases[1].handle(),
-                values: leases[2].handle(),
-            },
-            service.client(),
-            &leases[0].handle(),
-            &leases[3].handle(),
-            &leases[4],
-        )?;
-        let reads = [
-            leases[3].readback(0, elements * 2)?,
-            leases[4].readback(0, 4)?,
-        ];
-        let (ready, actual) =
-            block_on(flight.complete_with_readback(&leases[3..], &reads, |_| Ok(())))?;
-        drop(ready);
-        slot.finish()?;
-        let [output, status]: [Bytes; 2] = actual.try_into().unwrap();
-        Ok((u32::from_le_bytes(status[..].try_into().unwrap()), output))
+    let launch = |rows, base, q: &[u16], k: &[u16], v: &[u16]| {
+        owner.launch(InvocationPhase::Prefill, rows, base, q, k, v)
     };
-    let word =
-        |bytes: &[u8], i: usize| u16::from_le_bytes(bytes[2 * i..2 * i + 2].try_into().unwrap());
     let mut keys = vec![0; CAP * KH * WIDTH];
     let mut values = vec![0; keys.len()];
     for head in 0..KH {

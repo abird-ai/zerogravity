@@ -184,11 +184,29 @@ independent of model and backend selection. Deliver in coherent batches:
   hits, and joined shutdown. In two opposite-order pairs (7 warmed requests
   per arm), median time to first token in ms, built-in/FA2: 40.4/38.0,
   then 52.5/54.2. No consistent latency win or matched vLLM run.
-- [ ] Resolve FlashInfer decode arithmetic or qualify a distinct numerical
-  contract; explicit decode stays refused. Its SIMT decoder visits keys in
-  ascending groups and uses FP32 weights for PV, unlike the descending
-  64-key BF16-MMA route. A BF16 weight cast alone does not align the
-  running maximum or the reductions. Check visible raw-score faults too.
+- [x] Prepare FlashInfer SIMT partition occupancy once on the original queue;
+  v2 reports nonfinite visible raw scores into the carried status word.
+  The output certificate still checks the final BF16 result. On SM86 v2
+  matched stock v1 on 13,824/13,824 words, including GQA 3 and a partitioned
+  one-chunk merge. A key-256 overflow set `0x2` at length 257, not at 256,
+  although outputs stayed finite. The real resident route also detected a
+  NaN V on the last partial partition and retired on its charged queue.
+  Run physical diagnostics in separate processes: the compiler reservation
+  is process-lifetime, not released by model shutdown.
+- [ ] Qualify FlashInfer tensor-core decode on original Qwen state before
+  admitting it. Stock SIMT differed on 283/2,048 authenticated 48-key BF16
+  words; rounding just the PV weights still differed on 250. Retain v2 as
+  a separate primitive; do not admit it for `CudaSm86Bf16ReferenceV1`.
+  A standalone specialization of FlashInfer's single-query prefill MMA
+  (GQA 4, head 256, four Q warps / one KV warp, 96 KiB shared) matched
+  38,912/38,912 builtin words over 19 SM86 cases, including the capture,
+  cancellation, 65–512 keys, zero/NaN denominators, padded and visible
+  single-head faults, and the row-96 rounding midpoint. Use
+  descending 64-key tiles, FP32 lane sums with rounded carry, BF16 PV and
+  XOR 2 then 1. Raw status covers scores, not NaN output; retain the
+  resident output check. Next: a distinct cold-prepared ABI with no
+  token-time setup, then original logits/committed state and product decode
+  latency. Operator evidence alone does not admit decode.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated

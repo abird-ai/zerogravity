@@ -137,9 +137,13 @@ reports nonfinite results on the same status word.
 The corrected kernel matched the original Qwen3.5-0.8B logits and all 42
 committed state domains at frontiers 47–50 with built-in decode on SM86.
 Use `scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh --help` for the
-isolated reference comparison. FlashInfer remains on v1: the SM86 profile
-refuses it because its decode softmax rounds differently. Invalid paths,
-stale symbols and incompatible providers fail at load; no silent fallback.
+isolated reference comparison. The SM86 profile still refuses FlashInfer:
+its single-request SIMT decoder differs in how it orders and rounds the
+softmax and value reductions. Its standalone **v2** bridge prepares the
+partition limit on the original CUDA queue and reports nonfinite visible
+scores; neither change grants reference parity. Rebuild v1 libraries for
+standalone diagnostics. Invalid paths, stale symbols and incompatible
+providers fail at load; no silent fallback.
 
 ## Nix development and native checks
 

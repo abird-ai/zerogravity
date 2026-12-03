@@ -16,7 +16,7 @@ mkdir -p -- "$out/licenses"
 build=$(mktemp -d -- "${TMPDIR:-/tmp}/zg-cuda-attn.XXXXXX")
 map=$build/exports.map
 trap 'rm -f -- "$build"/*; rmdir -- "$build"' EXIT
-printf '{ global: zg_fa2_*_v3; zg_flashinfer_*_v1; local: *; };\n' > "$map"
+printf '{ global: zg_fa2_*_v3; zg_flashinfer_*_v2; local: *; };\n' > "$map"
 
 : "${ZEROGRAVITY_CUDART_LIB:?CUDA runtime library directory required}"
 common=(-std=c++17 -O3 --use_fast_math --expt-relaxed-constexpr --shared --cudart shared
