@@ -350,6 +350,9 @@ fn invalid_configuration_state_geometry_and_indices_refuse() -> Result<()> {
     assert!(GdnRuntimePrefill::new(config, slot, usize::MAX, 2, true).is_err());
     assert!(GdnRuntimePlan::cached_decode(config, slot, 0).is_err());
     assert!(GdnRuntimePlan::cached_decode(config, slot, usize::MAX).is_err());
+    // A four-lane prefill arena also has five cache slots, but is not the decode layout.
+    let cohort = Arc::new(GdnRuntimeWorkspaceLayout::new_prefill_cohort(config, 4)?);
+    assert!(GdnRuntimePlan::cached_with_workspace(config, slot, 1, cohort).is_err());
     Ok(())
 }
 

@@ -125,7 +125,7 @@ fn forward_lifecycle_on_nvidia() -> Result<()> {
             model
                 .plan()
                 .bind_invocation(mode, base, Arc::from(ids), true)?
-                .materialize()
+                .materialize_plan()
         };
         let initial = session.binding();
         let bytes = service.resident_bytes()?;

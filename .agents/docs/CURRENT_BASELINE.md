@@ -122,10 +122,46 @@ of kernel execution per decode step. **Time between kernels increased
 from 3.90 to 5.63 ms.** Keep the shared queue unchanged; this was not a
 model batch-size change or a new vLLM comparison.
 
-Next test the producer rather than the queue: CUDA forward rebuilds the
-GDN workspace layout and stage plan separately for convolution and
-recurrence in every layer. Reuse the immutable layout and plan for a
-call, while keeping each layer's bindings and state independent.
+### Prepare the GDN schedule once per forward call
+
+On the 0.8B single-request path, the 18 GDN layers used to build the
+same workspace layout and schedule twice each: once for convolution,
+once for recurrence. CUDA forward now uses the cold workspace layout
+and prepares one schedule per invocation. Each layer still binds its own
+parameters, buffers and prior/candidate state. No cross-request cache
+or kernel change.
+
+The built-in path matched all 248,320 logits and all 42 committed state
+domains at frontiers 47–50, feeding each greedy token back into decode.
+Streamed cancellation during a page upload preserved the root; retry and
+shutdown succeeded. The full isolated workspace gate passed.
+
+Two opposite-order C1 comparisons (47+16, after the workspace gate) improved in
+both orders. Across six timed waves per binary:
+
+| Built-in CUDA | Output tok/s | First token (ms) | Inter-token interval (ms) |
+| --- | ---: | ---: | ---: |
+| Rebuild per operator | 67.26 | 31.89 | 13.61 |
+| Reuse per invocation | 93.81 | 24.43 | 9.71 |
+
+That is **39.5% higher measured throughput** on this workload. An unrelated
+Rust build overlapped part of the comparison, most heavily during the
+second baseline. The baseline medians were 69.28 and 64.43 tok/s; both
+changed runs exceeded 93. All 96 timed completions matched IDs, text,
+usage and finish; all four servers retired. No change to the 32-task queue or K32 projection selector.
+
+Fresh matched run: **94.90 vs 125.70 output tok/s** for built-in CUDA and
+vLLM 0.33.0 (**75.5%**). Built-in still delivered the first token sooner
+(24.42 vs 38.59 ms), but its median inter-token interval was longer
+(9.58 vs 5.93 ms). Same outputs for all 48 timed requests, no prefix
+hits. Both endpoints closed and released the GPU; vLLM force-stopped its
+engine child on exit.
+
+The warmed trace retained the same 427 kernels, grids and launch order
+per decode step. Mean time **between** kernels fell from 3.90 to 0.44 ms;
+kernels occupied 8.27 ms of the new 8.71 ms span. Next remeasure the
+retained K64 projection on this path: its earlier device-time gain was
+hidden by host submission. Keep K32 unless the serving comparison wins.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

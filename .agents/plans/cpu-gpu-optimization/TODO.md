@@ -894,10 +894,17 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA device queue batch size
+### CUDA single-request GDN schedule reuse
+
+- Reuse the immutable cold layout and one invocation-local schedule; keep
+  each layer’s state and launch bindings independent. [Model and serving results](../../docs/CURRENT_BASELINE.md#prepare-the-gdn-schedule-once-per-forward-call).
+- `4f3b646f` restores compilation of the CUDA qualification unit target;
+  the GDN runtime tests exercise layout, lane width, bindings and state aliasing.
+
+### 7ebfa4e7 — CUDA device queue batch size
 
 - Keep the 32-task device queue. Batches of eight hurt C1 throughput and
-  inter-token latency with unchanged kernels; [comparison and next target](../../docs/CURRENT_BASELINE.md#host-submission-keep-the-32-task-queue).
+  inter-token latency with unchanged kernels; [comparison](../../docs/CURRENT_BASELINE.md#host-submission-keep-the-32-task-queue).
 
 ### 111f88e6 — single-row CUDA segmented projections
 

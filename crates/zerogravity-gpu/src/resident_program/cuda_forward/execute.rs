@@ -205,6 +205,8 @@ impl CudaForwardBody {
         let mut fused_dispatches = 0usize;
         let mut gate_alias = BTreeMap::<u32, u32>::new();
 
+        // Unbound GDN schedule for this invocation only; each operator binds its own handles.
+        let mut gdn = None;
         let nodes = match output {
             ResidentOutput::StateOnly => request.state_nodes(),
             ResidentOutput::Logits => request.nodes(),
@@ -248,7 +250,7 @@ impl CudaForwardBody {
                 ));
             }
             let (launched, fused) = self
-                .enqueue_node(
+                .enqueue_node_inner(
                     flight,
                     request,
                     node_index,
@@ -261,6 +263,8 @@ impl CudaForwardBody {
                     None,
                     device_token,
                     &mut gate_alias,
+                    None,
+                    &mut gdn,
                 )
                 .await?;
             dispatches = dispatches
@@ -516,6 +520,7 @@ impl CudaForwardBody {
             device_token,
             gate_alias,
             None,
+            &mut None,
         )
         .await
     }
@@ -552,6 +557,7 @@ impl CudaForwardBody {
                 arena: values,
                 spans,
             }),
+            &mut None,
         )
         .await
     }
@@ -572,6 +578,7 @@ impl CudaForwardBody {
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
         values: Option<CohortValues<'_>>,
+        gdn: &mut Option<GdnRuntimePlan>,
     ) -> Result<(usize, usize)> {
         use SourceOperatorKind::*;
         let client = self.cold().service().client();
@@ -1266,6 +1273,7 @@ impl CudaForwardBody {
                 step,
                 workspace_row,
                 values,
+                self.gdn_plan(gdn, step, descriptor.invocation().phase())?,
             ),
             GatedDelta { domain, .. } => self.enqueue_gdn_recurrent(
                 request,
@@ -1277,6 +1285,7 @@ impl CudaForwardBody {
                 step,
                 workspace_row,
                 values,
+                self.gdn_plan(gdn, step, descriptor.invocation().phase())?,
             ),
             RetainedRows { .. }
             | CausalConvSiluZero { .. }
@@ -1299,6 +1308,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         values: Option<CohortValues<'_>>,
+        runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         if !self.cold().layout().groups().direct() {
             if values.is_some() {
@@ -1314,6 +1324,7 @@ impl CudaForwardBody {
                 state,
                 step,
                 workspace_row,
+                runtime,
             );
         }
         let ([packed_qkvz, packed_ba], [conv_output, z]) =
@@ -1368,8 +1379,7 @@ impl CudaForwardBody {
             None
         };
 
-        let runtime = self.gdn_plan(step, descriptor.invocation().phase())?;
-        self.write_gdn_controls(&runtime)?;
+        self.write_gdn_controls(runtime)?;
         let cache = self.cold().gdn_internal(GdnRuntimeBuffer::CacheArena)?;
         let view = runtime.convolution_state();
         let native = plane_handle(cache, view.offset(), view.bytes())?;
@@ -1498,6 +1508,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         values: Option<CohortValues<'_>>,
+        runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         if !self.cold().layout().groups().direct() {
             if values.is_some() {
@@ -1513,6 +1524,7 @@ impl CudaForwardBody {
                 state,
                 step,
                 workspace_row,
+                runtime,
             );
         }
         let ([conv_output, z, packed_ba], [output]) =
@@ -1560,8 +1572,7 @@ impl CudaForwardBody {
             None
         };
 
-        let runtime = self.gdn_plan(step, descriptor.invocation().phase())?;
-        self.write_gdn_controls(&runtime)?;
+        self.write_gdn_controls(runtime)?;
         let cache = self.cold().gdn_internal(GdnRuntimeBuffer::CacheArena)?;
         let native = plane_handle(
             cache,
@@ -1684,31 +1695,37 @@ impl CudaForwardBody {
         Ok((dispatches, 0))
     }
 
-    pub(super) fn gdn_plan(&self, step: Step, mode: InvocationPhase) -> Result<GdnRuntimePlan> {
+    fn gdn_plan<'a>(
+        &self,
+        cached: &'a mut Option<GdnRuntimePlan>,
+        step: Step,
+        mode: InvocationPhase,
+    ) -> Result<&'a GdnRuntimePlan> {
+        if let Some(plan) = cached {
+            return Ok(plan);
+        }
         let slot = GdnRuntimeCacheSlot::new(1)?;
         if self.cold().plan().text_invocation().is_some() {
             return Err(Error::State(
                 "CUDA forward cold plan unexpectedly owns a text invocation".into(),
             ));
         }
+        let config = layout::gdn_runtime_config()?;
+        let workspace = Arc::clone(self.cold().layout().gdn());
         let plan = match mode {
             InvocationPhase::Decode => {
-                GdnRuntimePlan::cached_decode(layout::gdn_runtime_config()?, slot, step.base)?
+                GdnRuntimePlan::cached_with_workspace(config, slot, step.base, workspace)
             }
-            InvocationPhase::Prefill => GdnRuntimePlan::prefill_chunk(
-                layout::gdn_runtime_config()?,
+            InvocationPhase::Prefill => GdnRuntimePlan::prefill_with_workspace(
+                config,
                 slot,
                 step.base,
                 step.rows,
                 step.base != 0,
-            )?,
-        };
-        if plan.workspace() != self.cold().layout().gdn() {
-            return Err(Error::State(
-                "CUDA forward GDN request workspace differs from cold layout".into(),
-            ));
-        }
-        Ok(plan)
+                workspace,
+            ),
+        }?;
+        Ok(cached.insert(plan))
     }
 
     pub(super) fn write_gdn_controls(&self, plan: &GdnRuntimePlan) -> Result<()> {

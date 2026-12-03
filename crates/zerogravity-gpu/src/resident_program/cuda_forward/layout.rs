@@ -84,7 +84,7 @@ pub(super) struct CudaForwardLayout {
     states: Arc<[StateRequirement]>,
     matrices: Arc<[MatrixPackSpec]>,
     parameters: Arc<[ParameterSpec]>,
-    gdn: GdnRuntimeWorkspaceLayout,
+    gdn: Arc<GdnRuntimeWorkspaceLayout>,
     attention: CudaAttentionPlan,
     preflight: ResidentPreflight,
     resident_weights: bool,
@@ -156,7 +156,7 @@ impl CudaForwardLayout {
         let matrix_bytes = checked_sum(matrices.iter().map(MatrixPackSpec::bytes))?;
         let parameter_bytes = checked_sum(parameters.iter().map(ParameterSpec::bytes))?;
 
-        let gdn = GdnRuntimeWorkspaceLayout::new(gdn_runtime_config()?)?;
+        let gdn = Arc::new(GdnRuntimeWorkspaceLayout::new(gdn_runtime_config()?)?);
         let gdn_workspace_bytes = checked_sum(
             gdn.buffers()
                 .iter()
@@ -280,7 +280,7 @@ impl CudaForwardLayout {
     pub(super) fn parameters(&self) -> &[ParameterSpec] {
         &self.parameters
     }
-    pub(super) fn gdn(&self) -> &GdnRuntimeWorkspaceLayout {
+    pub(super) fn gdn(&self) -> &Arc<GdnRuntimeWorkspaceLayout> {
         &self.gdn
     }
     pub(super) fn preflight(&self) -> &ResidentPreflight {

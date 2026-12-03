@@ -3,7 +3,7 @@ use super::{attention, body::CudaForwardBody, exact_view};
 use crate::{
     cuda::{
         gdn::{
-            GdnRuntimeBuffer as B, GdnRuntimePartition,
+            GdnRuntimeBuffer as B, GdnRuntimePartition, GdnRuntimePlan,
             head_tile::{HeadCopy, HeadGroups},
             state_transport::{
                 CONV_ELEMENTS, RECURRENT_ELEMENTS, StateCopy, StateTransport, plane_handle,
@@ -114,6 +114,7 @@ impl CudaForwardBody {
         state: &StateBinding,
         step: Step,
         workspace_row: usize,
+        runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         let ([qkvz, ba], [conv, z]) = (node.inputs.as_slice(), node.outputs.as_slice()) else {
             return Err(Error::State("CUDA grouped convolution SSA arity".into()));
@@ -134,8 +135,7 @@ impl CudaForwardBody {
         let layout = ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.channels() * 3)?;
         prior.require_layout(layout)?;
         candidate.require_layout(layout)?;
-        let runtime = self.gdn_plan(step, descriptor.invocation().phase())?;
-        self.write_gdn_controls(&runtime)?;
+        self.write_gdn_controls(runtime)?;
         let client = self.cold().service().client();
         let cache = self.cold().gdn_internal(B::CacheArena)?;
         let view = runtime.convolution_state();
@@ -264,6 +264,7 @@ impl CudaForwardBody {
         state: &StateBinding,
         step: Step,
         workspace_row: usize,
+        runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         let ([conv, z, ba], [output]) = (node.inputs.as_slice(), node.outputs.as_slice()) else {
             return Err(Error::State("CUDA grouped recurrent SSA arity".into()));
@@ -285,8 +286,7 @@ impl CudaForwardBody {
             ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.value * 128 * 128)?;
         prior.require_layout(layout)?;
         candidate.require_layout(layout)?;
-        let runtime = self.gdn_plan(step, descriptor.invocation().phase())?;
-        self.write_gdn_controls(&runtime)?;
+        self.write_gdn_controls(runtime)?;
         let client = self.cold().service().client();
         let cache = self.cold().gdn_internal(B::CacheArena)?;
         let native = plane_handle(

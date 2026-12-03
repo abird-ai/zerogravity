@@ -381,10 +381,11 @@ impl GdnRuntimeBufferLayout {
     }
 }
 
-/// One maximum-64-row layout shared by every prefill chunk and cached decode.
+/// Maximum-64-row layout for one lane width. The single-lane layout also covers cached decode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GdnRuntimeWorkspaceLayout {
     config: GdnRuntimeConfig,
+    lanes: usize,
     buffers: Vec<GdnRuntimeBufferLayout>,
 }
 impl GdnRuntimeWorkspaceLayout {
@@ -470,7 +471,11 @@ impl GdnRuntimeWorkspaceLayout {
                 ownership: ownership(role),
             })
             .collect::<Vec<_>>();
-        let result = Self { config, buffers };
+        let result = Self {
+            config,
+            lanes: phase.sequences(),
+            buffers,
+        };
         let expected_slots = if include_cached {
             CACHE_SLOTS
         } else {
@@ -1034,7 +1039,7 @@ impl GdnRuntimePlan {
         Self::cached_with_workspace(config, slot, frontier, workspace)
     }
 
-    fn prefill_with_workspace(
+    pub(crate) fn prefill_with_workspace(
         config: GdnRuntimeConfig,
         slot: GdnRuntimeCacheSlot,
         frontier: usize,
@@ -1046,7 +1051,7 @@ impl GdnRuntimePlan {
         Self::prepare(config, slot, geometry, workspace)
     }
 
-    fn cached_with_workspace(
+    pub(crate) fn cached_with_workspace(
         config: GdnRuntimeConfig,
         slot: GdnRuntimeCacheSlot,
         frontier: usize,
@@ -1062,9 +1067,9 @@ impl GdnRuntimePlan {
         geometry: GdnRuntimeGeometry,
         workspace: Arc<GdnRuntimeWorkspaceLayout>,
     ) -> Result<Self> {
-        if workspace.config() != config {
+        if workspace.config() != config || workspace.lanes != geometry.lanes {
             return Err(Error::State(
-                "parameterized GDN runtime workspace configuration".into(),
+                "parameterized GDN runtime workspace configuration or lane width".into(),
             ));
         }
         let phase = geometry.phase();
