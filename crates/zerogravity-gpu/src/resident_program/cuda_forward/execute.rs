@@ -209,6 +209,7 @@ impl CudaForwardBody {
             ResidentOutput::StateOnly => request.state_nodes(),
             ResidentOutput::Logits => request.nodes(),
         };
+        let attention = self.cold().attention().provider(call.phase());
         for (node_index, node) in nodes.iter().enumerate() {
             require_not_cancelled(cancelled)?;
             let PlanOperation::SourceOperator {
@@ -256,6 +257,7 @@ impl CudaForwardBody {
                     &state_map,
                     step,
                     0,
+                    attention,
                     None,
                     device_token,
                     &mut gate_alias,
@@ -495,6 +497,7 @@ impl CudaForwardBody {
         states: &BTreeMap<StateSlot, &StateBinding>,
         step: Step,
         workspace_row: usize,
+        attention: crate::AttentionProvider,
         row_positions: Option<&[usize]>,
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
@@ -508,6 +511,7 @@ impl CudaForwardBody {
             states,
             step,
             workspace_row,
+            attention,
             row_positions,
             device_token,
             gate_alias,
@@ -540,6 +544,7 @@ impl CudaForwardBody {
             states,
             step,
             workspace_row,
+            crate::AttentionProvider::Builtin,
             None,
             None,
             gate_alias,
@@ -562,6 +567,7 @@ impl CudaForwardBody {
         states: &BTreeMap<StateSlot, &StateBinding>,
         step: Step,
         workspace_row: usize,
+        attention: crate::AttentionProvider,
         row_positions: Option<&[usize]>,
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
@@ -1112,6 +1118,7 @@ impl CudaForwardBody {
                 let output_handle =
                     self.value_handle_in(values, request, *output, outputs[0], workspace_row)?;
                 let launches = self.cold().attention().enqueue(
+                    attention,
                     client,
                     descriptor,
                     &query,

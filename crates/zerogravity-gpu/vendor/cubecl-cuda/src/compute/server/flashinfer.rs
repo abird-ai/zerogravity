@@ -1,21 +1,60 @@
 //! FlashInfer pointer resolution and launch stay inside the original CUDA actor.
 
-use super::*;
-use crate::owned_command::{Bf16FlashInferDecode, Bf16FlashInferDecodeBindings};
+use super::{attention_library::ProviderLibrary, *};
+use crate::owned_command::{Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, OwnedCudaQueue};
+use std::path::Path;
 
-unsafe extern "C" {
-    fn zg_flashinfer_bf16_hdim256_decode(
-        q: *mut c_void,
-        k: *mut c_void,
-        v: *mut c_void,
-        out: *mut c_void,
-        tmp: *mut c_void,
-        kv_len: i32,
-        query_heads: i32,
-        kv_heads: i32,
-        scale: f32,
-        stream: CUstream,
-    ) -> i32;
+type Launch = unsafe extern "C" fn(
+    q: *mut c_void,
+    k: *mut c_void,
+    v: *mut c_void,
+    out: *mut c_void,
+    tmp: *mut c_void,
+    kv_len: i32,
+    query_heads: i32,
+    kv_heads: i32,
+    scale: f32,
+    stream: CUstream,
+) -> i32;
+
+/// Loaded FlashInfer BF16/head-256 decode provider. Retain through GPU completion or quarantine.
+#[derive(Debug)]
+pub struct FlashInferLibrary(ProviderLibrary<Launch, unsafe extern "C" fn(i32, i32, i32) -> i32>);
+
+impl FlashInferLibrary {
+    /// Load both v1 entry points from one absolute library path, without probing a device.
+    ///
+    /// # Safety
+    /// The caller must trust the library and its dependencies, including their initializers and
+    /// finalizers. The entry points must implement the v1 C ABI; the compatibility probe must
+    /// return synchronously without launching work or replacing the current CUDA context.
+    pub unsafe fn load(path: &Path) -> Result<Self, ServerError> {
+        unsafe {
+            ProviderLibrary::load(
+                path,
+                c"zg_flashinfer_bf16_hdim256_decode_v1",
+                c"zg_flashinfer_bf16_hdim256_decode_compatible_v1",
+            )
+        }
+        .map(Self)
+    }
+
+    /// Probe on the original queue's context before selecting this provider.
+    pub fn check_compatible(
+        &self,
+        queue: &OwnedCudaQueue,
+        operation: Bf16FlashInferDecode,
+    ) -> Result<(), ServerError> {
+        // The constructor bounds capacity and head counts to the v1 ABI.
+        self.0
+            .check_compatible(queue, "FlashInfer decode", |probe| unsafe {
+                probe(
+                    operation.capacity() as i32,
+                    operation.query_heads() as i32,
+                    operation.kv_heads() as i32,
+                )
+            })
+    }
 }
 
 fn failure(message: impl Into<String>) -> ServerError {
@@ -25,6 +64,7 @@ fn failure(message: impl Into<String>) -> ServerError {
 impl CudaServer {
     pub(crate) fn enqueue_owned_flashinfer_decode(
         &mut self,
+        library: &FlashInferLibrary,
         stream: StreamId,
         operation: Bf16FlashInferDecode,
         bindings: Bf16FlashInferDecodeBindings,
@@ -45,14 +85,10 @@ impl CudaServer {
 
         ExecuteScope::over(self, stream, written)
             .execute(move |server| {
-                let native = bindings
-                    .handles()
-                    .map(|handle| handle.clone().binding());
+                let native = bindings.handles().map(|handle| handle.clone().binding());
                 let mut command = server.command(stream, native.iter())?;
                 if command.stream().capturing.is_recording() {
-                    return Err(failure(
-                        "FlashInfer decode graph capture is not qualified",
-                    ));
+                    return Err(failure("FlashInfer decode graph capture is not qualified"));
                 }
 
                 let mut resources = [(0_u64, 0_u64); 5];
@@ -86,7 +122,7 @@ impl CudaServer {
                 }
 
                 let status = unsafe {
-                    zg_flashinfer_bf16_hdim256_decode(
+                    (library.0.launch)(
                         resources[0].0 as *mut c_void,
                         resources[1].0 as *mut c_void,
                         resources[2].0 as *mut c_void,

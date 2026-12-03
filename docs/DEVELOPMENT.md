@@ -114,6 +114,23 @@ backends, native LLVM code generation and vendor SDKs have distinct requirements
 an offline Cargo flag alone cannot prevent a dependency build script from using
 the network. Keep actual network isolation and applicable acquisition authority.
 
+### Optional CUDA attention providers
+
+The ordinary GNU/Linux CUDA build includes loaders for two optional BF16,
+head-width-256 providers. Cargo does not compile the external kernels or link
+`cudart` or the C++ runtime into the CLI. Build the shared libraries separately
+with `nix develop .#gpu -c bash scripts/build-cuda-attention-providers.sh "$PWD/target/cuda-providers"`.
+The optional second argument selects `flash-attn` or `flashinfer`.
+
+The host can request a provider by absolute path: `ZEROGRAVITY_FLASH_ATTN_LIBRARY`
+for single-request prefill, `ZEROGRAVITY_FLASHINFER_LIBRARY` for single-request
+decode. These paths and their dependencies are trusted native code, not model or
+request options. Unset means built-in, with no optional library or scratch.
+Explicit requests must meet the model plan’s numerical contract. The current
+SM86 reference profile refuses both: FA2 can hide a nonfinite attention score;
+FlashInfer decode rounds softmax weights differently. Neither request silently
+falls back. The standalone primitives remain available for compatible callers.
+
 ## Nix development and native checks
 
 The [flake](../flake.nix) pins nixpkgs, crane and rust-overlay. Native dependency

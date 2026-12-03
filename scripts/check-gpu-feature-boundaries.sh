@@ -31,8 +31,8 @@ for feature in all all-models all-backends cpu cuda hip vulkan model-qwen35 mode
   }
 done
 default_gpu_tree="$(cargo tree --locked --offline -p zerogravity-cli --edges features --invert zerogravity-gpu)"
-if grep -Eq 'zerogravity-(cli|gpu|model-qwen35|model-gemma4|artifacts|core) feature "(.*qualification.*|diagnostic-.*|hardware-abort-probe|cuda-flash-attn|cuda-flashinfer)"' <<<"$default_gpu_tree"; then
-  printf 'Default CLI selected a diagnostic/qualification or opt-in attention feature\n' >&2
+if grep -Eq 'zerogravity-(cli|gpu|model-qwen35|model-gemma4|artifacts|core) feature "(.*qualification.*|diagnostic-.*|hardware-abort-probe)"' <<<"$default_gpu_tree"; then
+  printf 'Default CLI selected a diagnostic/qualification feature\n' >&2
   exit 1
 fi
 cargo check --locked --offline -p zerogravity-cli

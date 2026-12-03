@@ -1,14 +1,51 @@
+#include <cuda.h>
 #include <cuda_runtime.h>
-#include <cutlass/numeric_types.h>
-#include "flash.h"
+#include <climits>
+// Keep the probe and the pinned launcher's actual kernel images in one CUDA TU.
+#include "flash_fwd_hdim256_bf16_causal_sm80.cu"
 
-extern "C" int zg_fa2_bf16_hdim256_causal(
+#ifdef _WIN32
+#define ZG_EXPORT extern "C" __declspec(dllexport)
+#else
+#define ZG_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+template<class Traits>
+static cudaError_t check_fa2_kernel(const cudaDeviceProp& device) {
+  // BF16, causal, even K, no dropout/local/ALiBi/softcap/returned softmax.
+  auto kernel = flash::flash_fwd_kernel<Traits, false, true, false, false, false, true, false, false>;
+  cudaFuncAttributes attrs{};
+  auto status = cudaFuncGetAttributes(&attrs, kernel);
+  if (status != cudaSuccess) return status;
+  return Traits::kNThreads <= attrs.maxThreadsPerBlock &&
+         Traits::kSmemSize + attrs.sharedSizeBytes <= device.sharedMemPerBlockOptin
+             ? cudaSuccess : cudaErrorNotSupported;
+}
+
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_compatible_v1(void) {
+  CUdevice current;
+  auto context_status = cuCtxGetDevice(&current);  // Never select or create a context.
+  if (context_status != CUDA_SUCCESS) return (int)context_status;
+  cudaDeviceProp device{};
+  auto status = cudaGetDeviceProperties(&device, current);
+  if (status != cudaSuccess) return (int)status;
+  if (device.major < 8) return (int)cudaErrorNotSupported;
+
+  // Same hdim256 selection as the pinned run_mha_fwd_hdim256.
+  using Large = Flash_fwd_kernel_traits<256, 128, 64, 8, false, false, cutlass::bfloat16_t>;
+  using Small = Flash_fwd_kernel_traits<256, 64, 64, 4, false, false, cutlass::bfloat16_t>;
+  return device.sharedMemPerBlockOptin >= Large::kSmemSize &&
+         device.sharedMemPerMultiprocessor < 2 * Small::kSmemSize
+             ? check_fa2_kernel<Large>(device) : check_fa2_kernel<Small>(device);
+}
+
+ZG_EXPORT int zg_fa2_bf16_hdim256_causal_v1(
     void* q, void* k, void* v, void* out, void* lse,
     int rows, int base, int capacity, int q_heads, int kv_heads,
     float scale, cudaStream_t stream) {
   if (!q || !k || !v || !out || !lse ||
-      rows <= 0 || base < 0 || capacity <= 0 ||
-      base + rows > capacity || q_heads <= 0 || kv_heads <= 0 ||
+      rows <= 0 || base < 0 || base > capacity || rows > capacity - base ||
+      base + rows > INT_MAX - 127 || q_heads <= 0 || q_heads > 65535 || kv_heads <= 0 ||
       q_heads % kv_heads != 0 || !(scale > 0.0f)) {
     return (int)cudaErrorInvalidValue;
   }

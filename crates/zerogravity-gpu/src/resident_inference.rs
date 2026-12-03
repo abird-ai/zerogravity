@@ -642,7 +642,7 @@ impl zerogravity_core::provider::PreparedExecutable for ResidentModel {
 
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 fn cuda_forward_source_admission(
-    plan: Arc<ForwardPlan>,
+    admission: cuda_forward::CudaForwardAdmission,
     provider_cap: usize,
     roots: usize,
     cohort_width: usize,
@@ -651,7 +651,6 @@ fn cuda_forward_source_admission(
     cuda_forward::CudaForwardAdmission,
     CudaForwardSourceInventory,
 )> {
-    let admission = cuda_forward::CudaForwardAdmission::analyze(plan)?;
     let admission = match state_reserve_bytes {
         Some(bytes) => admission.with_state_reserve(roots, bytes)?,
         None => admission.with_roots(roots)?,
@@ -779,7 +778,8 @@ impl ResidentModel {
             .checked_mul(2)
             .and_then(|n| n.checked_add(2))
             .ok_or_else(|| Error::Limit("resident-text root count overflow".into()))?;
-        cuda_forward_source_admission(plan, provider_cap, roots, cohort_width, None)
+        let admission = cuda_forward::CudaForwardAdmission::analyze(plan)?;
+        cuda_forward_source_admission(admission, provider_cap, roots, cohort_width, None)
             .map(|(_, inventory)| inventory)
     }
 
@@ -837,7 +837,7 @@ impl ResidentModel {
         Self::load_cuda_forward_roots(
             device,
             source,
-            plan,
+            cuda_forward::CudaForwardAdmission::analyze(plan)?,
             provider_cap,
             device_cap,
             2,
@@ -855,7 +855,7 @@ impl ResidentModel {
     async fn load_cuda_forward_roots(
         device: Device,
         source: VerifiedTensorSource,
-        plan: Arc<ForwardPlan>,
+        admission: cuda_forward::CudaForwardAdmission,
         provider_cap: usize,
         device_cap: u64,
         roots: usize,
@@ -872,7 +872,7 @@ impl ResidentModel {
         // when it does, rerun this exact same placement helper rather than
         // introducing a second estimator.
         let (configured_admission, configured_inventory) = cuda_forward_source_admission(
-            plan.clone(),
+            admission.clone(),
             provider_cap,
             roots,
             cohort_width,
@@ -901,7 +901,7 @@ impl ResidentModel {
             (configured_admission, configured_inventory)
         } else {
             cuda_forward_source_admission(
-                plan,
+                admission,
                 effective_cap,
                 roots,
                 cohort_width,

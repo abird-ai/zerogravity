@@ -28,6 +28,10 @@ pub use owned_blas_allocator::{BlasAllocationSnapshot, OwnedBlasAllocationPool};
 mod runtime;
 
 pub use compiler::{CudaCompilationOptions, CudaCompiler, CudaRepresentation};
+#[cfg(all(feature = "flash-attn", target_os = "linux"))]
+pub use compute::FlashAttentionLibrary;
+#[cfg(all(feature = "flashinfer", target_os = "linux"))]
+pub use compute::FlashInferLibrary;
 pub use device::*;
 pub use owned_command::OwnedCudaQueue;
 #[cfg(target_os = "linux")]

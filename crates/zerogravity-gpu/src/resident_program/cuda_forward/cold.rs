@@ -57,6 +57,7 @@ impl CudaForwardCold {
         source: VerifiedTensorSource,
         service: Arc<ResidentService>,
         source_owner: Option<Arc<dyn std::any::Any + Send + Sync>>,
+        libraries: super::attention_plan::CheckedAttentionLibraries,
         init: &mut ResidentInitialization<'_>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Arc<Self>> {
@@ -159,22 +160,12 @@ impl CudaForwardCold {
             layout.geometry().query_heads,
             layout.geometry().kv_heads,
         )?;
-        #[cfg(feature = "cuda-flash-attn")]
-        let prefill_attention = crate::AttentionProvider::FlashAttentionFa2;
-        #[cfg(not(feature = "cuda-flash-attn"))]
-        let prefill_attention = crate::AttentionProvider::Builtin;
-        #[cfg(feature = "cuda-flashinfer")]
-        let decode_attention = crate::AttentionProvider::FlashInferDecode;
-        #[cfg(not(feature = "cuda-flashinfer"))]
-        let decode_attention = crate::AttentionProvider::Builtin;
-        let attention_providers =
-            crate::AttentionProviderPlan::new(prefill_attention, decode_attention);
         let attention = CudaForwardAttention::prepare(
             service.clone(),
             init,
             layout.plan().prefix_capacity(),
             geometry,
-            attention_providers,
+            libraries,
         )?;
 
         let mut gdn_internal = BTreeMap::new();
@@ -565,6 +556,9 @@ impl CudaForwardCold {
         add(&self.inverse_frequency, DeviceAccess::Read);
         for (lease, access) in self.rotary.accesses() {
             add(&lease, access);
+        }
+        for lease in self.attention.scratch() {
+            add(lease, DeviceAccess::Write);
         }
         for lease in self.gdn_internal.values() {
             add(lease, DeviceAccess::Write);

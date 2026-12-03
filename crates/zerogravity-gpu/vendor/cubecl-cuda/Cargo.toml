@@ -36,8 +36,8 @@ llvm = ["dep:cubecl-llvm"]
 cpp = []
 owned-cublas-allocator = []
 owned-cubin = []
-flash-attn = []
-flashinfer = []
+flash-attn = ["dep:libloading"]
+flashinfer = ["dep:libloading"]
 precompiled-shared = []
 default = [
     "llvm",
@@ -212,6 +212,10 @@ warnings = "warn"
 [lints.rustdoc]
 broken_intra_doc_links = "warn"
 invalid_html_tags = "warn"
+
+[target.'cfg(target_os = "linux")'.dependencies.libloading]
+version = "0.9"
+optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.zerogravity-platform]
 path = "../../../zerogravity-platform"

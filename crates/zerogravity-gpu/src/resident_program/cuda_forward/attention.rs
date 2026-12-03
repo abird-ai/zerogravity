@@ -287,7 +287,7 @@ pub(super) fn certify(
 }
 
 const WIDTH: usize = 256;
-const SCALE: f32 = 0.0625;
+pub(super) const SCALE: f32 = 0.0625;
 
 fn validate_geometry(
     capacity: usize,
@@ -414,33 +414,96 @@ fn bind_single_attention(
     })
 }
 
-/// ZeroGravity-authored online-softmax implementation. This is one physical
-/// provider for the semantic Attention operator, not the semantic operation
-/// itself.
-struct BuiltinCudaAttention {
+/// The cold owner, retained by every original flight before its first enqueue.
+/// Optional libraries and their writable leases retire together with that flight.
+pub(super) struct CudaForwardAttention {
     service: Arc<ResidentService>,
     capacity: usize,
     geometry: crate::cuda::text_forward::Geometry,
+    providers: crate::AttentionProviderPlan,
+    #[cfg(feature = "cuda-flash-attn")]
+    fa2: Option<(cubecl::cuda::FlashAttentionLibrary, ResidentLease)>,
+    #[cfg(feature = "cuda-flashinfer")]
+    flashinfer: Option<(cubecl::cuda::FlashInferLibrary, ResidentLease)>,
 }
 
-impl BuiltinCudaAttention {
+impl CudaForwardAttention {
     pub(super) fn prepare(
         service: Arc<ResidentService>,
+        init: &mut ResidentInitialization<'_>,
         capacity: usize,
         geometry: crate::cuda::text_forward::Geometry,
+        _libraries: super::attention_plan::CheckedAttentionLibraries,
     ) -> Result<Arc<Self>> {
+        use crate::AttentionProvider::*;
+        init.require_service(&service)?;
         service.ensure_usable()?;
         let geometry = validate_geometry(capacity, geometry)?;
+        #[cfg(feature = "cuda-flash-attn")]
+        let fa2 = _libraries
+            .fa2
+            .map(|(lib, bytes)| {
+                init.allocate_empty(bytes, BufferRole::Scratch)
+                    .map(|lease| (lib, lease))
+            })
+            .transpose()?;
+        #[cfg(feature = "cuda-flashinfer")]
+        let flashinfer = _libraries
+            .flashinfer
+            .map(|(lib, bytes)| {
+                init.allocate_empty(bytes, BufferRole::Scratch)
+                    .map(|lease| (lib, lease))
+            })
+            .transpose()?;
+        #[cfg(feature = "cuda-flash-attn")]
+        let prefill = if fa2.is_some() {
+            FlashAttentionFa2
+        } else {
+            Builtin
+        };
+        #[cfg(not(feature = "cuda-flash-attn"))]
+        let prefill = Builtin;
+        #[cfg(feature = "cuda-flashinfer")]
+        let decode = if flashinfer.is_some() {
+            FlashInferDecode
+        } else {
+            Builtin
+        };
+        #[cfg(not(feature = "cuda-flashinfer"))]
+        let decode = Builtin;
         Ok(Arc::new(Self {
             service,
             capacity,
             geometry,
+            providers: crate::AttentionProviderPlan::new(prefill, decode),
+            #[cfg(feature = "cuda-flash-attn")]
+            fa2,
+            #[cfg(feature = "cuda-flashinfer")]
+            flashinfer,
         }))
+    }
+
+    pub(super) fn provider(
+        &self,
+        phase: zerogravity_core::accelerator::program::InvocationPhase,
+    ) -> crate::AttentionProvider {
+        self.providers.provider(phase)
+    }
+
+    pub(super) fn scratch(&self) -> impl Iterator<Item = &ResidentLease> {
+        let leases: [Option<&ResidentLease>; _] = [
+            #[cfg(feature = "cuda-flash-attn")]
+            self.fa2.as_ref().map(|(_, lease)| lease),
+            #[cfg(feature = "cuda-flashinfer")]
+            self.flashinfer.as_ref().map(|(_, lease)| lease),
+        ];
+        leases.into_iter().flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn enqueue(
         &self,
+        provider: crate::AttentionProvider,
         client: &cubecl::client::Client,
         operator: &zerogravity_core::accelerator::program::SourceOperator,
         query: &cubecl::server::Handle,
@@ -461,27 +524,39 @@ impl BuiltinCudaAttention {
             output,
             status,
         )?;
-        let launch = crate::cuda::bf16_attention::Bf16CausalAttention::new(
-            binding.rows,
-            binding.base,
-            self.capacity,
-            self.geometry.query_heads,
-            self.geometry.kv_heads,
-            WIDTH,
-            SCALE,
-        )?
-        .prepare(
-            client,
-            [
-                query.clone(),
-                binding.keys,
-                binding.values,
-                output.clone(),
-                status.handle(),
-            ],
-        )?;
-        launch.launch_on(client)?;
-        Ok(1)
+        match provider {
+            crate::AttentionProvider::Builtin => {
+                let launch = crate::cuda::bf16_attention::Bf16CausalAttention::new(
+                    binding.rows,
+                    binding.base,
+                    self.capacity,
+                    self.geometry.query_heads,
+                    self.geometry.kv_heads,
+                    WIDTH,
+                    SCALE,
+                )?
+                .prepare(
+                    client,
+                    [
+                        query.clone(),
+                        binding.keys,
+                        binding.values,
+                        output.clone(),
+                        status.handle(),
+                    ],
+                )?;
+                launch.launch_on(client)?;
+                Ok(1)
+            }
+            #[cfg(feature = "cuda-flash-attn")]
+            crate::AttentionProvider::FlashAttentionFa2 => {
+                self.enqueue_fa2(binding, client, query, output, status)
+            }
+            #[cfg(feature = "cuda-flashinfer")]
+            crate::AttentionProvider::FlashInferDecode => {
+                self.enqueue_flashinfer(binding, client, query, output, status)
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -596,7 +671,9 @@ impl BuiltinCudaAttention {
         use crate::resident_program::{ResidentBufferLayout, ResidentPhysicalType};
         require_operator(self.capacity, self.geometry, operator)?;
         self.service.ensure_usable()?;
-        if rows == 0
+        if operator.invocation().phase()
+            != zerogravity_core::accelerator::program::InvocationPhase::Prefill
+            || rows == 0
             || states.len() != 4
             || operator.invocation().tokens().len() != rows
             || operator.invocation().tokens().base() != bases[0]
@@ -677,64 +754,20 @@ impl BuiltinCudaAttention {
         launch.launch_on(client)?;
         Ok(1)
     }
-}
 
-#[cfg(feature = "cuda-flash-attn")]
-struct FlashCudaAttention {
-    service: Arc<ResidentService>,
-    capacity: usize,
-    geometry: crate::cuda::text_forward::Geometry,
-    softmax_lse: ResidentLease,
-}
-
-#[cfg(feature = "cuda-flash-attn")]
-impl FlashCudaAttention {
-    fn prepare(
-        service: Arc<ResidentService>,
-        init: &mut ResidentInitialization<'_>,
-        capacity: usize,
-        geometry: crate::cuda::text_forward::Geometry,
-    ) -> Result<Arc<Self>> {
-        init.require_service(&service)?;
-        service.ensure_usable()?;
-        service.pinned_cuda_queue()?;
-        let geometry = validate_geometry(capacity, geometry)?;
-        let lse_bytes = crate::cuda::text_forward::MAX_CAUSAL_ROWS
-            .checked_mul(geometry.query_heads)
-            .and_then(|elements| elements.checked_mul(4))
-            .ok_or_else(|| Error::Limit("FlashAttention LSE scratch bytes".into()))?;
-        let softmax_lse = init.allocate_empty(lse_bytes, BufferRole::Scratch)?;
-        Ok(Arc::new(Self {
-            service,
-            capacity,
-            geometry,
-            softmax_lse,
-        }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn enqueue(
+    #[cfg(feature = "cuda-flash-attn")]
+    fn enqueue_fa2(
         &self,
+        binding: SingleAttentionBinding,
         client: &cubecl::client::Client,
-        operator: &zerogravity_core::accelerator::program::SourceOperator,
         query: &cubecl::server::Handle,
-        candidate_keys: &crate::resident_program::DeviceBuffer,
-        candidate_values: &crate::resident_program::DeviceBuffer,
         output: &cubecl::server::Handle,
         status: &ResidentLease,
     ) -> Result<usize> {
-        let binding = bind_single_attention(
-            &self.service,
-            self.capacity,
-            self.geometry,
-            client,
-            operator,
-            query,
-            candidate_keys,
-            candidate_values,
-            output,
-            status,
-        )?;
+        let (library, lse) = self
+            .fa2
+            .as_ref()
+            .ok_or_else(|| Error::State("CUDA FA2 not prepared".into()))?;
         if binding.rows > crate::cuda::text_forward::MAX_CAUSAL_ROWS {
             return Err(Error::Limit(
                 "CUDA FlashAttention active rows exceed causal bound".into(),
@@ -746,12 +779,7 @@ impl FlashCudaAttention {
             .checked_mul(self.geometry.query_heads)
             .and_then(|elements| elements.checked_mul(4))
             .ok_or_else(|| Error::Limit("CUDA FlashAttention active LSE bytes".into()))?;
-        let softmax_lse = exact_view(
-            &self.softmax_lse,
-            0,
-            lse_bytes,
-            "FlashAttention softmax LSE",
-        )?;
+        let softmax_lse = exact_view(lse, 0, lse_bytes, "FlashAttention softmax LSE")?;
         let operation = cubecl::cuda::Bf16FlashAttention::new(
             binding.rows,
             binding.base,
@@ -769,84 +797,37 @@ impl FlashCudaAttention {
             softmax_lse,
         };
         // SAFETY: the resident submission owner retains query/K/V/output/LSE and
-        // the exact pinned CUDA service through completion or quarantine.
+        // the checked library on this pinned queue through completion or quarantine.
         unsafe {
             self.service
                 .pinned_cuda_queue()?
-                .enqueue_bf16_flash_attention(operation, bindings)
+                .enqueue_bf16_flash_attention(library, operation, bindings)
         }
         .map_err(|error| Error::State(format!("CUDA FlashAttention enqueue: {error:?}")))?;
 
-        // FA2 owns arithmetic only; retain ZeroGravity's non-finite status contract.
+        // Output-only certificate; not a certificate for inputs or scores.
         certify(client, output, &status.handle(), binding.query_elements)?;
         Ok(2)
     }
-}
 
-#[cfg(feature = "cuda-flashinfer")]
-struct FlashInferCudaAttention {
-    service: Arc<ResidentService>,
-    capacity: usize,
-    geometry: crate::cuda::text_forward::Geometry,
-    scratch: ResidentLease,
-}
-
-#[cfg(feature = "cuda-flashinfer")]
-impl FlashInferCudaAttention {
-    fn prepare(
-        service: Arc<ResidentService>,
-        init: &mut ResidentInitialization<'_>,
-        capacity: usize,
-        geometry: crate::cuda::text_forward::Geometry,
-    ) -> Result<Arc<Self>> {
-        init.require_service(&service)?;
-        service.ensure_usable()?;
-        service.pinned_cuda_queue()?;
-        let geometry = validate_geometry(capacity, geometry)?;
-        let scratch = init.allocate_empty(
-            cubecl::cuda::FLASHINFER_DECODE_SCRATCH_BYTES,
-            BufferRole::Scratch,
-        )?;
-        Ok(Arc::new(Self {
-            service,
-            capacity,
-            geometry,
-            scratch,
-        }))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn enqueue(
+    #[cfg(feature = "cuda-flashinfer")]
+    fn enqueue_flashinfer(
         &self,
+        binding: SingleAttentionBinding,
         client: &cubecl::client::Client,
-        operator: &zerogravity_core::accelerator::program::SourceOperator,
         query: &cubecl::server::Handle,
-        candidate_keys: &crate::resident_program::DeviceBuffer,
-        candidate_values: &crate::resident_program::DeviceBuffer,
         output: &cubecl::server::Handle,
         status: &ResidentLease,
     ) -> Result<usize> {
-        use zerogravity_core::accelerator::program::InvocationPhase;
-
-        if operator.invocation().phase() != InvocationPhase::Decode
-            || operator.invocation().tokens().len() != 1
-        {
+        let (library, scratch) = self
+            .flashinfer
+            .as_ref()
+            .ok_or_else(|| Error::State("CUDA FlashInfer not prepared".into()))?;
+        if binding.rows != 1 {
             return Err(Error::State(
-                "CUDA FlashInfer requires one-row decode invocation".into(),
+                "CUDA FlashInfer requires one-row decode".into(),
             ));
         }
-        let binding = bind_single_attention(
-            &self.service,
-            self.capacity,
-            self.geometry,
-            client,
-            operator,
-            query,
-            candidate_keys,
-            candidate_values,
-            output,
-            status,
-        )?;
         let kv_len = binding
             .base
             .checked_add(1)
@@ -864,153 +845,21 @@ impl FlashInferCudaAttention {
             keys: binding.keys,
             values: binding.values,
             output: output.clone(),
-            scratch: self.scratch.handle(),
+            scratch: scratch.handle(),
         };
 
         // SAFETY: the resident submission owner retains query/K/V/output/scratch
-        // and the exact pinned CUDA service through completion or quarantine.
+        // and the checked library on this pinned queue through completion or quarantine.
         unsafe {
             self.service
                 .pinned_cuda_queue()?
-                .enqueue_bf16_flashinfer_decode(operation, bindings)
+                .enqueue_bf16_flashinfer_decode(library, operation, bindings)
         }
         .map_err(|error| Error::State(format!("CUDA FlashInfer enqueue: {error:?}")))?;
 
-        // FlashInfer owns arithmetic only; retain ZeroGravity's non-finite status contract.
+        // Output-only certificate; does not establish reference arithmetic.
         certify(client, output, &status.handle(), binding.query_elements)?;
         Ok(2)
-    }
-}
-
-/// Phase-specific ordinary-attention provider plan selected once during cold
-/// model preparation. Cohort-specific physical leaves keep their own selection
-/// until a provider has a genuine cohort ABI. The wrapper owns no KV/state
-/// authority.
-pub(super) struct CudaForwardAttention {
-    providers: crate::AttentionProviderPlan,
-    builtin: Arc<BuiltinCudaAttention>,
-    #[cfg(feature = "cuda-flash-attn")]
-    flash: Arc<FlashCudaAttention>,
-    #[cfg(feature = "cuda-flashinfer")]
-    flashinfer: Arc<FlashInferCudaAttention>,
-}
-
-impl CudaForwardAttention {
-    pub(super) fn prepare(
-        service: Arc<ResidentService>,
-        _init: &mut ResidentInitialization<'_>,
-        capacity: usize,
-        geometry: crate::cuda::text_forward::Geometry,
-        providers: crate::AttentionProviderPlan,
-    ) -> Result<Arc<Self>> {
-        let builtin = BuiltinCudaAttention::prepare(service.clone(), capacity, geometry)?;
-        #[cfg(feature = "cuda-flash-attn")]
-        let flash = FlashCudaAttention::prepare(service.clone(), _init, capacity, geometry)?;
-        #[cfg(feature = "cuda-flashinfer")]
-        let flashinfer =
-            FlashInferCudaAttention::prepare(service.clone(), _init, capacity, geometry)?;
-        Ok(Arc::new(Self {
-            providers,
-            builtin,
-            #[cfg(feature = "cuda-flash-attn")]
-            flash,
-            #[cfg(feature = "cuda-flashinfer")]
-            flashinfer,
-        }))
-    }
-
-    fn provider(
-        &self,
-        phase: zerogravity_core::accelerator::program::InvocationPhase,
-    ) -> crate::AttentionProvider {
-        self.providers.provider(phase)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn enqueue(
-        &self,
-        client: &cubecl::client::Client,
-        operator: &zerogravity_core::accelerator::program::SourceOperator,
-        query: &cubecl::server::Handle,
-        candidate_keys: &crate::resident_program::DeviceBuffer,
-        candidate_values: &crate::resident_program::DeviceBuffer,
-        output: &cubecl::server::Handle,
-        status: &ResidentLease,
-    ) -> Result<usize> {
-        match self.provider(operator.invocation().phase()) {
-            crate::AttentionProvider::Builtin => self.builtin.enqueue(
-                client,
-                operator,
-                query,
-                candidate_keys,
-                candidate_values,
-                output,
-                status,
-            ),
-            #[cfg(feature = "cuda-flash-attn")]
-            crate::AttentionProvider::FlashAttentionFa2 => self.flash.enqueue(
-                client,
-                operator,
-                query,
-                candidate_keys,
-                candidate_values,
-                output,
-                status,
-            ),
-            #[cfg(feature = "cuda-flashinfer")]
-            crate::AttentionProvider::FlashInferDecode => self.flashinfer.enqueue(
-                client,
-                operator,
-                query,
-                candidate_keys,
-                candidate_values,
-                output,
-                status,
-            ),
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn enqueue_cohort(
-        &self,
-        client: &cubecl::client::Client,
-        operator: &zerogravity_core::accelerator::program::SourceOperator,
-        bases: [usize; 4],
-        query: &cubecl::server::Handle,
-        states: &[(
-            &crate::resident_program::DeviceBuffer,
-            &crate::resident_program::DeviceBuffer,
-        )],
-        output: &cubecl::server::Handle,
-        status: &ResidentLease,
-    ) -> Result<usize> {
-        self.builtin
-            .enqueue_cohort(client, operator, bases, query, states, output, status)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn enqueue_prefill_cohort4(
-        &self,
-        client: &cubecl::client::Client,
-        operator: &zerogravity_core::accelerator::program::SourceOperator,
-        rows: usize,
-        bases: [usize; 4],
-        query: &cubecl::server::Handle,
-        states: &[(
-            &crate::resident_program::DeviceBuffer,
-            &crate::resident_program::DeviceBuffer,
-        )],
-        output: &cubecl::server::Handle,
-        status: &ResidentLease,
-    ) -> Result<usize> {
-        use zerogravity_core::accelerator::program::InvocationPhase;
-        if operator.invocation().phase() != InvocationPhase::Prefill {
-            return Err(Error::State(
-                "prefill attention cohort routed with non-prefill invocation".into(),
-            ));
-        }
-        self.builtin
-            .enqueue_prefill_cohort4(client, operator, rows, bases, query, states, output, status)
     }
 }
 

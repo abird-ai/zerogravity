@@ -51,14 +51,15 @@ cuda = [
     "dep:futures-lite",
     "dep:zerogravity-gpu",
     "zerogravity-gpu/cuda",
-    "zerogravity-gpu/cuda-cublas",
+    "zerogravity-gpu/cuda-flash-attn",
+    "zerogravity-gpu/cuda-flashinfer",
     "zerogravity-model-qwen35?/cuda",
     "dep:nvml-wrapper",
     "dep:rustix",
 ]
-# Opt-in until the external providers pass real-model correctness/performance.
-cuda-flash-attn = ["cuda", "zerogravity-gpu/cuda-flash-attn"]
-cuda-flashinfer = ["cuda", "zerogravity-gpu/cuda-flashinfer"]
+# Compatibility aliases. CUDA includes the loaders, not the external kernels.
+cuda-flash-attn = ["cuda"]
+cuda-flashinfer = ["cuda"]
 hip = [
     "zerogravity-platform/hip",
     "dep:futures-lite",

@@ -2,6 +2,7 @@
 //! Raw pointers and the physical CUDA stream never cross this module boundary.
 
 use super::OwnedCudaQueue;
+use crate::FlashInferLibrary;
 use cubecl_core::server::{Handle, ServerError};
 
 pub const FLASHINFER_DECODE_SCRATCH_BYTES: usize = 32 * 1024 * 1024;
@@ -17,6 +18,7 @@ pub struct Bf16FlashInferDecode {
     query_heads: usize,
     kv_heads: usize,
     scale: f32,
+    scratch_bytes: usize,
 }
 
 impl Bf16FlashInferDecode {
@@ -32,21 +34,48 @@ impl Bf16FlashInferDecode {
             || kv_len > capacity
             || query_heads == 0
             || kv_heads == 0
+            || capacity > i32::MAX as usize
+            || query_heads > u16::MAX as usize
             || !query_heads.is_multiple_of(kv_heads)
+            || !matches!(query_heads / kv_heads, 1 | 2 | 3 | 4 | 6 | 8 | 16)
+            // The pinned kernel indexes NHD elements with u32 offsets.
+            || capacity > (u32::MAX as usize / 256 / kv_heads)
             || !scale.is_finite()
             || scale <= 0.0
         {
             return Err(failure("FlashInfer BF16/head-256 decode geometry"));
         }
+        // The v1 ABI requires a non-null tmp. The unpartitioned kernel does not use it.
+        // Partitioned decode writes BF16 output + F32 LSE per chunk and query head.
+        let scratch_bytes = if capacity <= 256 {
+            16
+        } else {
+            capacity
+                .div_ceil(256)
+                .checked_mul(query_heads)
+                .and_then(|n| n.checked_mul(256 * 2 + 4))
+                .and_then(|n| n.checked_next_multiple_of(16))
+                .filter(|&n| n <= FLASHINFER_DECODE_SCRATCH_BYTES)
+                .ok_or_else(|| failure("FlashInfer partition workspace exceeds capacity"))?
+        };
         Ok(Self {
             kv_len,
             capacity,
             query_heads,
             kv_heads,
             scale,
+            scratch_bytes,
         })
     }
 
+    /// Capacity-wide reservation, reused by every decode on this plan.
+    pub fn scratch_bytes(self) -> usize {
+        self.scratch_bytes
+    }
+
+    pub(crate) fn capacity(self) -> usize {
+        self.capacity
+    }
     pub(crate) fn kv_len(self) -> usize {
         self.kv_len
     }
@@ -73,7 +102,7 @@ impl Bf16FlashInferDecode {
             .and_then(|n| n.checked_mul(WIDTH))
             .and_then(|n| n.checked_mul(2))
             .ok_or_else(|| failure("FlashInfer KV byte extent"))?;
-        Ok([q, kv, kv, q, FLASHINFER_DECODE_SCRATCH_BYTES])
+        Ok([q, kv, kv, q, self.scratch_bytes])
     }
 }
 
@@ -103,11 +132,13 @@ impl OwnedCudaQueue {
     ///
     /// # Safety
     ///
-    /// The caller retains every original allocation and its submission owner
-    /// through actual CUDA completion/quarantine. Query/K/V are initialized
-    /// reads; output/scratch are exclusive writable views for this submission.
+    /// The caller must check `library` for compatibility on this queue before use and retain it,
+    /// the original allocations and their submission owner until actual CUDA completion.
+    /// If completion is unknown, quarantine them together. Query/K/V are initialized reads;
+    /// output/scratch are exclusive writable views for this submission.
     pub unsafe fn enqueue_bf16_flashinfer_decode(
         &self,
+        library: &FlashInferLibrary,
         operation: Bf16FlashInferDecode,
         bindings: Bf16FlashInferDecodeBindings,
     ) -> Result<(), ServerError> {
@@ -122,7 +153,7 @@ impl OwnedCudaQueue {
         let stream = self.stream;
         self.actor
             .submit_blocking(move |server| {
-                server.enqueue_owned_flashinfer_decode(stream, operation, bindings)
+                server.enqueue_owned_flashinfer_decode(library, stream, operation, bindings)
             })
             .map_err(|error| failure(format!("FlashInfer original actor: {error:?}")))?
     }

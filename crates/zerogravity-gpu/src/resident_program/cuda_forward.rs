@@ -24,6 +24,7 @@ use gemm::CudaForwardGemm;
 pub(crate) mod blas_reference;
 use zerogravity_artifacts::source_weights::VerifiedTensorSource;
 mod attention;
+mod attention_plan;
 pub(super) mod body;
 mod cohort;
 mod cohort_values;
@@ -455,6 +456,7 @@ impl CudaForwardProjection {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CudaForwardAdmission {
     layout: Arc<layout::CudaForwardLayout>,
     roots: usize,
@@ -645,6 +647,7 @@ pub(crate) async fn prepare_program(
     if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
         return Err(Error::State("CUDA forward preparation cancelled".into()));
     }
+    let libraries = admission.layout.attention().check(&service)?;
     let gemm = CudaForwardGemm::prepare(
         service.clone(),
         &source,
@@ -673,6 +676,7 @@ pub(crate) async fn prepare_program(
         source,
         service.clone(),
         source_owner,
+        libraries,
         &mut init,
         cancelled,
     )

@@ -1,9 +1,9 @@
 //! Cold forward-Qwen CUDA physical/resource analysis.
 //!
-//! This consumes only the immutable call-free ForwardPlan. It performs no
-//! source reads, GPU allocations, provider creation, request binding or launch.
+//! This consumes the immutable call-free ForwardPlan and configured provider paths. No
+//! source reads, GPU allocations, library loading, request binding or launch.
 
-use super::rotary;
+use super::{attention_plan::CudaAttentionPlan, rotary};
 #[cfg(test)]
 use crate::resident_program::StateLayout;
 use crate::{
@@ -85,6 +85,7 @@ pub(super) struct CudaForwardLayout {
     matrices: Arc<[MatrixPackSpec]>,
     parameters: Arc<[ParameterSpec]>,
     gdn: GdnRuntimeWorkspaceLayout,
+    attention: CudaAttentionPlan,
     preflight: ResidentPreflight,
     resident_weights: bool,
 }
@@ -92,6 +93,7 @@ impl CudaForwardLayout {
     pub(super) fn analyze(plan: Arc<ForwardPlan>) -> Result<Arc<Self>> {
         require_plan_shape(&plan)?;
         let (geometry, groups) = super::geometry::derive(&plan)?;
+        let attention = CudaAttentionPlan::configured(&plan, geometry)?;
         let value_layouts = plan
             .values()
             .iter()
@@ -164,6 +166,7 @@ impl CudaForwardLayout {
                 .map(|buffer| buffer.bytes()),
         )?;
         let workspace_bytes = checked_sum([
+            attention.workspace_bytes(),
             gdn_workspace_bytes,
             if groups.direct() {
                 0
@@ -222,6 +225,7 @@ impl CudaForwardLayout {
             matrices: matrices.into(),
             parameters: parameters.into(),
             gdn,
+            attention,
             preflight,
             resident_weights: true,
         }))
@@ -245,6 +249,10 @@ impl CudaForwardLayout {
 
     pub(super) fn groups(&self) -> crate::cuda::gdn::head_tile::HeadGroups {
         self.groups
+    }
+
+    pub(super) fn attention(&self) -> &CudaAttentionPlan {
+        &self.attention
     }
 
     pub(super) fn geometry(&self) -> crate::cuda::text_forward::Geometry {

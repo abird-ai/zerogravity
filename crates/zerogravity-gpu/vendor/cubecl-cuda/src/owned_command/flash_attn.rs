@@ -2,6 +2,7 @@
 //! Raw pointers and the physical CUDA stream never cross this module boundary.
 
 use super::OwnedCudaQueue;
+use crate::FlashAttentionLibrary;
 use cubecl_core::server::{Handle, ServerError};
 
 fn failure(message: impl Into<String>) -> ServerError {
@@ -29,6 +30,8 @@ impl Bf16FlashAttention {
     ) -> Result<Self, ServerError> {
         if rows == 0
             || capacity == 0
+            || capacity > i32::MAX as usize - 127
+            || query_heads > u16::MAX as usize
             || base.checked_add(rows).is_none_or(|end| end > capacity)
             || query_heads == 0
             || kv_heads == 0
@@ -116,11 +119,13 @@ impl OwnedCudaQueue {
     ///
     /// # Safety
     ///
-    /// The caller retains every original allocation and its submission owner
-    /// through actual CUDA completion/quarantine. Query/K/V are initialized
-    /// reads; output/LSE are exclusive writable views for this submission.
+    /// The caller must check `library` for compatibility on this queue before use and retain it,
+    /// the original allocations and their submission owner until actual CUDA completion.
+    /// If completion is unknown, quarantine them together. Query/K/V are initialized reads;
+    /// output/LSE are exclusive writable views for this submission.
     pub unsafe fn enqueue_bf16_flash_attention(
         &self,
+        library: &FlashAttentionLibrary,
         operation: Bf16FlashAttention,
         bindings: Bf16FlashAttentionBindings,
     ) -> Result<(), ServerError> {
@@ -135,7 +140,7 @@ impl OwnedCudaQueue {
         let stream = self.stream;
         self.actor
             .submit_blocking(move |server| {
-                server.enqueue_owned_flash_attention(stream, operation, bindings)
+                server.enqueue_owned_flash_attention(library, stream, operation, bindings)
             })
             .map_err(|error| failure(format!("FlashAttention original actor: {error:?}")))?
     }

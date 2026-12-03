@@ -467,7 +467,7 @@ impl ResidentModel {
     }
 
     fn resident_text_state_reserve(
-        plan: &Arc<ForwardPlan>,
+        admission: &cuda_forward::CudaForwardAdmission,
         roots: usize,
         max_sessions: usize,
         state_policy: CudaSourceStatePolicy,
@@ -483,10 +483,6 @@ impl ResidentModel {
                         "paged resident-text state requires positive page/append policy".into(),
                     ));
                 }
-                let admission =
-                    crate::resident_program::cuda_forward::CudaForwardAdmission::analyze(
-                        plan.clone(),
-                    )?;
                 let preflight = admission.preflight();
                 super::state_pool::hybrid_state_reserve_bytes(
                     &preflight.states,
@@ -518,10 +514,11 @@ impl ResidentModel {
             return Err(Error::Limit("resident-text session capacity".into()));
         }
         let roots = Self::resident_text_root_count(max_sessions)?;
+        let admission = cuda_forward::CudaForwardAdmission::analyze(plan)?;
         let state_reserve_bytes =
-            Self::resident_text_state_reserve(&plan, roots, max_sessions, state_policy)?;
+            Self::resident_text_state_reserve(&admission, roots, max_sessions, state_policy)?;
         super::cuda_forward_source_admission(
-            plan,
+            admission,
             provider_cap,
             roots,
             cohort_width,
@@ -578,8 +575,9 @@ impl ResidentModel {
             return Err(Error::Limit("resident-text session capacity".into()));
         }
         let roots = Self::resident_text_root_count(max_sessions)?;
+        let admission = cuda_forward::CudaForwardAdmission::analyze(plan.clone())?;
         let state_reserve_bytes =
-            Self::resident_text_state_reserve(&plan, roots, max_sessions, state_policy)?;
+            Self::resident_text_state_reserve(&admission, roots, max_sessions, state_policy)?;
         let control = source.reserve_workspace(CONTROL_BYTES)?;
         let prefill_projection_classes = Some(
             crate::resident_program::cuda_forward::PrefillProjectionClasses::from_plan(&plan)?,
@@ -589,7 +587,7 @@ impl ResidentModel {
         let (model, inventory) = Self::load_cuda_forward_roots(
             device,
             source.clone(),
-            plan,
+            admission,
             provider_cap,
             device_cap,
             roots,
@@ -1268,9 +1266,7 @@ mod tests {
         )
         .unwrap();
         let roots = 4;
-        let admission =
-            crate::resident_program::cuda_forward::CudaForwardAdmission::analyze(plan.clone())
-                .unwrap();
+        let admission = cuda_forward::CudaForwardAdmission::analyze(plan).unwrap();
         let preflight = admission.preflight();
         let paged_state = super::super::state_pool::hybrid_state_reserve_bytes(
             &preflight.states,
@@ -1283,7 +1279,7 @@ mod tests {
         .unwrap();
         assert!(paged_state < preflight.prior_state_bytes * roots);
         let (_, inventory) = super::super::cuda_forward_source_admission(
-            plan,
+            admission,
             PROVIDER_CAP,
             roots,
             0,

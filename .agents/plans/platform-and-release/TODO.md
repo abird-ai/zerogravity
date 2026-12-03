@@ -116,7 +116,9 @@ independent of model and backend selection. Deliver in coherent batches:
   foreground daemon. MCP stdio and attached TUI/Web now share the desktop
   process host (below). Next: native Windows and Mac runner execution. Keep
   the common Windows release profile gated on these routes. Windows local
-  HF import, by-name exchange and reclamation are still unsupported.
+  HF import, by-name exchange and reclamation are still unsupported. All
+  Linux workspace phases for the desktop batch passed across the interrupted
+  run and its six-phase continuation; native Windows/macOS gates remain open.
 - [ ] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;
@@ -124,6 +126,19 @@ independent of model and backend selection. Deliver in coherent batches:
   selected scratch, retain the built-in provider, and refuse unsupported
   device/shape/ABI contracts before submission. Keep physical and numerical
   acceptance separate from compiled availability.
+  GNU CUDA now includes both loaders without linking either kernel or a
+  CUDA/C++ runtime at startup. Host-selected absolute paths, versioned ABI,
+  original-queue probes, phase scratch and completion ownership are separate
+  from eligibility. On L5 SM86 the FA2 bridge matched 96,256/96,256 retained
+  BF16 prefill words, but missed an unmasked `-Inf` score with finite output
+  and LSE (builtin status `0x2`). FlashInfer cached decode differed on
+  283/2,048 words, max absolute error 0.0078125. The exact reference profile
+  therefore refuses explicit requests for either; both actual CLI requests
+  refused. The ordinary Qwen3.5-0.8B CUDA run (47 prompt, 3 generated) with
+  unset paths used builtin and matched the pre-hold FA2 trial’s output. This
+  is not a throughput comparison. Keep the standalone arithmetic and typed
+  queue adapters. Accept production use only with conforming arithmetic/status
+  or a separately qualified contract.
 - [ ] Add dynamic musl Vulkan distributions for compatible native musl
   runtimes; keep static musl CPU-only. Reuse authenticated native service
   attachment to a compatible GNU GPU process for CUDA/HIP on musl hosts,

@@ -12,11 +12,11 @@ use zerogravity_core::accelerator::program::InvocationPhase;
 pub enum AttentionProvider {
     /// ZeroGravity-authored backend kernel.
     Builtin,
-    /// Statically compiled FlashAttention 2 BF16/head-256 CUDA forward kernel.
-    #[cfg(feature = "cuda-flash-attn")]
+    /// Dynamically loaded FlashAttention 2 BF16/head-256 CUDA forward kernel.
+    #[cfg(all(feature = "cuda-flash-attn", target_os = "linux"))]
     FlashAttentionFa2,
-    /// Statically compiled FlashInfer BF16/head-256 single-request decode kernel.
-    #[cfg(feature = "cuda-flashinfer")]
+    /// Dynamically loaded FlashInfer BF16/head-256 single-request decode kernel.
+    #[cfg(all(feature = "cuda-flashinfer", target_os = "linux"))]
     FlashInferDecode,
 }
 

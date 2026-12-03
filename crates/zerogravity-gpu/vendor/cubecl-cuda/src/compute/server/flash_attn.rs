@@ -1,23 +1,51 @@
 //! FlashAttention pointer resolution and launch stay inside the original CUDA actor.
 
-use super::*;
-use crate::owned_command::{Bf16FlashAttention, Bf16FlashAttentionBindings};
+use super::{attention_library::ProviderLibrary, *};
+use crate::owned_command::{Bf16FlashAttention, Bf16FlashAttentionBindings, OwnedCudaQueue};
+use std::path::Path;
 
-unsafe extern "C" {
-    fn zg_fa2_bf16_hdim256_causal(
-        q: *mut c_void,
-        k: *mut c_void,
-        v: *mut c_void,
-        out: *mut c_void,
-        lse: *mut c_void,
-        rows: i32,
-        base: i32,
-        capacity: i32,
-        query_heads: i32,
-        kv_heads: i32,
-        scale: f32,
-        stream: CUstream,
-    ) -> i32;
+type Launch = unsafe extern "C" fn(
+    q: *mut c_void,
+    k: *mut c_void,
+    v: *mut c_void,
+    out: *mut c_void,
+    lse: *mut c_void,
+    rows: i32,
+    base: i32,
+    capacity: i32,
+    query_heads: i32,
+    kv_heads: i32,
+    scale: f32,
+    stream: CUstream,
+) -> i32;
+
+/// Loaded FA2 BF16/head-256 causal provider. Retain through GPU completion or quarantine.
+#[derive(Debug)]
+pub struct FlashAttentionLibrary(ProviderLibrary<Launch, unsafe extern "C" fn() -> i32>);
+
+impl FlashAttentionLibrary {
+    /// Load both v1 entry points from one absolute library path, without probing a device.
+    ///
+    /// # Safety
+    /// The caller must trust the library and its dependencies, including their initializers and
+    /// finalizers. The entry points must implement the v1 C ABI; the compatibility probe must
+    /// return synchronously without launching work or replacing the current CUDA context.
+    pub unsafe fn load(path: &Path) -> Result<Self, ServerError> {
+        unsafe {
+            ProviderLibrary::load(
+                path,
+                c"zg_fa2_bf16_hdim256_causal_v1",
+                c"zg_fa2_bf16_hdim256_causal_compatible_v1",
+            )
+        }
+        .map(Self)
+    }
+
+    /// Probe on the original queue's context before selecting this provider.
+    pub fn check_compatible(&self, queue: &OwnedCudaQueue) -> Result<(), ServerError> {
+        self.0
+            .check_compatible(queue, "FlashAttention FA2", |probe| unsafe { probe() })
+    }
 }
 
 fn failure(message: impl Into<String>) -> ServerError {
@@ -27,6 +55,7 @@ fn failure(message: impl Into<String>) -> ServerError {
 impl CudaServer {
     pub(crate) fn enqueue_owned_flash_attention(
         &mut self,
+        library: &FlashAttentionLibrary,
         stream: StreamId,
         operation: Bf16FlashAttention,
         bindings: Bf16FlashAttentionBindings,
@@ -47,9 +76,7 @@ impl CudaServer {
 
         ExecuteScope::over(self, stream, written)
             .execute(move |server| {
-                let native = bindings
-                    .handles()
-                    .map(|handle| handle.clone().binding());
+                let native = bindings.handles().map(|handle| handle.clone().binding());
                 let mut command = server.command(stream, native.iter())?;
                 if command.stream().capturing.is_recording() {
                     return Err(failure(
@@ -89,7 +116,7 @@ impl CudaServer {
                 }
 
                 let status = unsafe {
-                    zg_fa2_bf16_hdim256_causal(
+                    (library.0.launch)(
                         resources[0].0 as *mut c_void,
                         resources[1].0 as *mut c_void,
                         resources[2].0 as *mut c_void,

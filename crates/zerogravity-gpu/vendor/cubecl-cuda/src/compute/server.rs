@@ -43,10 +43,16 @@ mod bf16_gemm;
 
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
 mod cubin;
+#[cfg(all(any(feature = "flash-attn", feature = "flashinfer"), target_os = "linux"))]
+mod attention_library;
 #[cfg(all(feature = "flash-attn", target_os = "linux"))]
 mod flash_attn;
+#[cfg(all(feature = "flash-attn", target_os = "linux"))]
+pub use flash_attn::FlashAttentionLibrary;
 #[cfg(all(feature = "flashinfer", target_os = "linux"))]
 mod flashinfer;
+#[cfg(all(feature = "flashinfer", target_os = "linux"))]
+pub use flashinfer::FlashInferLibrary;
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
 mod embedding_rows;
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
