@@ -1608,7 +1608,7 @@ mod cuda_paged_tests {
                 .find(|(actual, _)| actual == slot)
                 .map(|(_, words)| words)
                 .unwrap_or_else(|| panic!("{label} missing {slot:?}"));
-            exact_words(expected, actual, label);
+            exact_words(expected, actual, &format!("{label} {slot:?}"));
         }
     }
 
@@ -1639,20 +1639,10 @@ mod cuda_paged_tests {
         assert_eq!(after.frontier(), saved.frontier(), "{label} frontier");
     }
 
-    fn paged_source_fixture(label: &str) -> (SourceParts, usize, usize, Vec<u32>) {
+    fn cuda_source_fixture(label: &str) -> SourceParts {
         let snapshot =
             std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").expect("explicit approved snapshot");
         let root = std::env::var_os("ZG_QWEN_CACHE_ROOT").map(std::path::PathBuf::from);
-        let page_tokens = std::env::var("ZG_QWEN_PAGED_PAGE_TOKENS")
-            .expect("explicit page_tokens")
-            .parse::<usize>()
-            .expect("page_tokens");
-        let max_append_tokens = std::env::var("ZG_QWEN_PAGED_MAX_APPEND_TOKENS")
-            .expect("explicit max_append_tokens")
-            .parse::<usize>()
-            .expect("max_append_tokens");
-        assert!((2..=64).contains(&page_tokens));
-        assert!(max_append_tokens >= page_tokens);
         let arbiter = ResourceArbiter::process_shared();
         let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
         arbiter
@@ -1664,7 +1654,7 @@ mod cuda_paged_tests {
             owner: ResourceOwner::new(label, "original-source").unwrap(),
         };
         let host = ServingHost::from_process_admission(&admission).unwrap();
-        let parts = open_source(
+        open_source(
             label,
             CacheOptions::new(root, 96 * 1024 * 1024 * 1024),
             select_snapshot(&snapshot).unwrap(),
@@ -1672,7 +1662,21 @@ mod cuda_paged_tests {
             &host,
             NumericalContract::CudaSm86Bf16ReferenceV1,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    fn paged_source_fixture(label: &str) -> (SourceParts, usize, usize, Vec<u32>) {
+        let page_tokens = std::env::var("ZG_QWEN_PAGED_PAGE_TOKENS")
+            .expect("explicit page_tokens")
+            .parse::<usize>()
+            .expect("page_tokens");
+        let max_append_tokens = std::env::var("ZG_QWEN_PAGED_MAX_APPEND_TOKENS")
+            .expect("explicit max_append_tokens")
+            .parse::<usize>()
+            .expect("max_append_tokens");
+        assert!((2..=64).contains(&page_tokens));
+        assert!(max_append_tokens >= page_tokens);
+        let parts = cuda_source_fixture(label);
         let needed = page_tokens * 2 + 2;
         let prompt = " a".repeat(needed * 2);
         let mut tokens = parts
@@ -1829,6 +1833,147 @@ mod cuda_paged_tests {
             ));
         }
         Ok(result)
+    }
+
+    #[test]
+    #[ignore = "approved original HF cache; ordinary CUDA native decode versus singleton"]
+    fn native_cuda_decode_matches_singleton_state_and_continuation() {
+        use crate::gpu::{InferenceReadback, ResidentTextReadback, ResidentTextSession};
+        use crate::qwen35::plan::QwenForwardInvocation;
+
+        async fn singleton(
+            session: &mut ResidentTextSession,
+            call: &QwenForwardInvocation,
+            packet: bool,
+        ) -> ResidentTextReadback<InferenceReadback> {
+            let bound = call.bound_invocation();
+            let prepared = if packet {
+                session.prepare_greedy(bound, call.phase(), None).await
+            } else {
+                session
+                    .prepare(bound, call.phase(), ResidentOutput::Logits, None)
+                    .await
+            };
+            let ResidentTextPreparation::Ready(pending) = prepared.unwrap() else {
+                panic!("singleton {:?} at {} refused", call.phase(), call.base())
+            };
+            let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+                panic!("singleton {:?} at {} discarded", call.phase(), call.base())
+            };
+            assert_eq!(session.binding().frontier(), call.frontier() as u64);
+            read
+        }
+
+        let width: usize = std::env::var("ZG_QWEN_COHORT_WIDTH")
+            .map(|s| s.parse().expect("cohort width"))
+            .unwrap_or(8);
+        assert!(matches!(width, 4 | 8));
+        let parts = cuda_source_fixture("cuda-decode-differential");
+        let plan = &parts.source.plan;
+        let prompt = "<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: 1, 2, 3, 4, 5, 6, 7, 8,<|im_end|>\n<|im_start|>assistant\n";
+        let ids = parts.tokenizer.prompt_tokens(prompt, false).unwrap();
+        assert_eq!(ids.len(), 47);
+        let prefill = plan
+            .bind_invocation(InvocationPhase::Prefill, 0, ids.into(), true)
+            .unwrap();
+        let decode = |base, id| {
+            plan.bind_invocation(InvocationPhase::Decode, base, Arc::from([id]), true)
+                .unwrap()
+        };
+        let model = block_on(ResidentModel::load_cuda_forward_source_with_state_policy(
+            Device::Cuda(Default::default()),
+            plan.source().clone(),
+            parts.source.clone(),
+            plan.plan().clone(),
+            width,
+            width,
+            PROVIDER_BYTES,
+            DEVICE_BYTES,
+            CudaSourceStatePolicy::Contiguous,
+            None,
+        ))
+        .unwrap();
+        let compare = async {
+            // Identical prompts: one independent sequential trajectory serves every lane.
+            let mut reference = model.session().await.unwrap();
+            let mut call = prefill.clone();
+            let mut expected = Vec::new();
+            for _ in 0..4 {
+                let full = singleton(&mut reference, &call, false).await;
+                assert_eq!(full.logits.len(), 248_320);
+                let (id, max) = crate::numerics::greedy_finite(&full.logits).unwrap();
+                let domains = reference.snapshot().unwrap().read_domains().await.unwrap();
+                expected.push(((id, max.to_bits()), full, domains));
+                call = decode(call.frontier(), id);
+            }
+            drop(reference);
+
+            let mut lanes = Vec::new();
+            let mut packets = Vec::new();
+            for _ in 0..width {
+                let mut lane = model.session().await.unwrap();
+                let read = singleton(&mut lane, &prefill, true).await;
+                packets.push(read.device_token.as_ref().unwrap().clone());
+                lanes.push(lane);
+            }
+            for (step, (packet, _, domains)) in expected[..3].iter().enumerate() {
+                let frontier = prefill.frontier() + step;
+                if step != 0 {
+                    let calls: Vec<_> =
+                        packets.iter().map(|p| decode(frontier - 1, p.id)).collect();
+                    let inputs: Vec<_> = lanes
+                        .iter()
+                        .zip(&calls)
+                        .zip(&packets)
+                        .map(|((lane, call), token)| (lane, call.bound_invocation(), token))
+                        .collect();
+                    let ResidentTextCohortPreparation::Ready(pending) = model
+                        .prepare_greedy_decode_cohort_admitted(&inputs)
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("B{width} decode to frontier {frontier} refused")
+                    };
+                    assert!(pending.fused_dispatches() > 0, "no fused decode");
+                    let reads = pending
+                        .commit(&mut lanes.iter_mut().collect::<Vec<_>>())
+                        .unwrap();
+                    assert_eq!(reads.len(), width);
+                    packets = reads
+                        .iter()
+                        .map(|read| read.device_token.as_ref().unwrap().clone())
+                        .collect();
+                }
+                for (row, (lane, actual)) in lanes.iter().zip(&packets).enumerate() {
+                    let label = format!("B{width} row{row} frontier{frontier}");
+                    assert_eq!(lane.binding().frontier(), frontier as u64, "{label}");
+                    assert_eq!(*packet, (actual.id, actual.max_bits), "{label} token/max");
+                    let state = lane.snapshot().unwrap().read_domains().await.unwrap();
+                    exact_domains(domains, &state, &label);
+                }
+            }
+            // CUDA cohort readout is compact; inspect the next singleton's entire vocabulary.
+            let (_, full, domains) = &expected[3];
+            for (row, (lane, packet)) in lanes.iter_mut().zip(packets).enumerate() {
+                let call = decode(lane.binding().frontier() as usize, packet.id);
+                let label = format!(
+                    "B{width} row{row} singleton continuation frontier{}",
+                    call.frontier()
+                );
+                let read = singleton(lane, &call, false).await;
+                exact_words(&full.logits, &read.logits, &label);
+                let state = lane.snapshot().unwrap().read_domains().await.unwrap();
+                exact_domains(domains, &state, &label);
+            }
+        };
+        // Retire the real owner on a numerical mismatch before failing the test.
+        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| block_on(compare)));
+        let closed = block_on(model.shutdown());
+        if let Err(mismatch) = checked {
+            eprintln!("CUDA differential shutdown after failure: {closed:?}");
+            std::panic::resume_unwind(mismatch);
+        }
+        closed.unwrap();
     }
 
     #[test]

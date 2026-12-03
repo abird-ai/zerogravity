@@ -1,7 +1,10 @@
 //! Request-local CUDA forward execution under the existing physical flight.
 //! No queue/root/completion authority is created here.
 
-use super::{CudaForwardCohortValues, attention, body::CudaForwardBody, exact_view, layout};
+use super::{
+    CudaForwardCohortValues, attention, body::CudaForwardBody, cohort::DecodeCohortRows,
+    exact_view, layout,
+};
 use crate::{
     cuda::{
         gdn::{
@@ -502,7 +505,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         attention: crate::AttentionProvider,
-        row_positions: Option<&[usize]>,
+        decode_rows: Option<DecodeCohortRows<'_>>,
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
     ) -> Result<(usize, usize)> {
@@ -516,7 +519,7 @@ impl CudaForwardBody {
             step,
             workspace_row,
             attention,
-            row_positions,
+            decode_rows,
             device_token,
             gate_alias,
             None,
@@ -574,7 +577,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         attention: crate::AttentionProvider,
-        row_positions: Option<&[usize]>,
+        decode_rows: Option<DecodeCohortRows<'_>>,
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
         values: Option<CohortValues<'_>>,
@@ -748,10 +751,17 @@ impl CudaForwardBody {
                 let [gamma] = parameters else {
                     return Err(Error::State("CUDA forward RMS gamma arity".into()));
                 };
+                let program = self.cold().program();
+                let definition = match decode_rows {
+                    Some(rows) => program.rms_stateless(
+                        row_extent.into(),
+                        rows.rms_reduction,
+                        geometry.epsilon,
+                    )?,
+                    None => program.rms_bounded(row_extent, geometry.epsilon)?,
+                };
                 self.enqueue_primitive(
-                    self.cold()
-                        .program()
-                        .rms_bounded(row_extent, geometry.epsilon)?,
+                    definition,
                     vec![
                         LaunchBinding::new(
                             ForwardRole::Input,
@@ -807,10 +817,17 @@ impl CudaForwardBody {
                     return Err(Error::State("CUDA forward residual RMS gamma arity".into()));
                 };
                 let row_extent = self.row_extent_in(values, request, step.rows)?;
+                let program = self.cold().program();
+                let definition = match decode_rows {
+                    Some(rows) => program.residual_rms_stateless(
+                        row_extent.into(),
+                        rows.rms_reduction,
+                        geometry.epsilon,
+                    )?,
+                    None => program.residual_rms_bounded(row_extent, geometry.epsilon)?,
+                };
                 self.enqueue_primitive(
-                    self.cold()
-                        .program()
-                        .residual_rms_bounded(row_extent, geometry.epsilon)?,
+                    definition,
                     vec![
                         LaunchBinding::new(
                             ForwardRole::Input,
@@ -893,6 +910,7 @@ impl CudaForwardBody {
                     row_extent,
                 )?;
 
+                let row_positions = decode_rows.map(|rows| rows.positions);
                 let fused_prefill = row_positions.is_none()
                     && matches!(
                         descriptor.invocation().phase(),

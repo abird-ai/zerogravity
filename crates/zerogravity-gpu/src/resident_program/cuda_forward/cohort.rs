@@ -18,7 +18,8 @@ use crate::{
             },
         },
         text_forward::{
-            Access, BufferRole as ForwardRole, LaunchBinding, StatelessRowExtent, Step,
+            Access, BufferRole as ForwardRole, LaunchBinding, RmsReductionClass,
+            StatelessRowExtent, Step,
         },
     },
     resident_leases::{ResidentLease, ResidentSubmission as PhysicalSubmission},
@@ -45,6 +46,13 @@ pub(crate) struct CudaForwardCohort {
     pub(crate) proposals: Vec<Vec<(StateVersion, StateBuffers)>>,
     pub(crate) dispatches: usize,
     pub(crate) fused_dispatches: usize,
+}
+
+/// Source geometry of independent one-token calls, not the synthetic packed call.
+#[derive(Clone, Copy)]
+pub(super) struct DecodeCohortRows<'a> {
+    pub(super) positions: &'a [usize],
+    pub(super) rms_reduction: RmsReductionClass,
 }
 
 impl CudaForwardProjection {
@@ -1778,6 +1786,13 @@ impl CudaForwardBody {
             .iter()
             .map(|call| call.tokens().base())
             .collect::<Vec<_>>();
+        let decode_rows = DecodeCohortRows {
+            positions: &positions,
+            rms_reduction: self
+                .cold()
+                .program()
+                .rms_reduction_class(first.tokens().len())?,
+        };
         // This synthetic call owns only dense row shape/token packing for
         // position-independent operators. Position-sensitive operators bind
         // `positions` explicitly below; no causal/root authority comes from it.
@@ -2215,9 +2230,6 @@ impl CudaForwardBody {
                     continue;
                 }
                 let descriptor = template.bind_runtime_invocation(&batch_call)?;
-                let row_positions =
-                    matches!(template.kind(), SourceOperatorKind::QkRmsRotaryGated(_))
-                        .then_some(positions.as_slice());
                 let (launched, fused) = self
                     .enqueue_node(
                         flight,
@@ -2229,7 +2241,7 @@ impl CudaForwardBody {
                         batch_step,
                         0,
                         crate::AttentionProvider::Builtin,
-                        row_positions,
+                        Some(decode_rows),
                         None,
                         &mut gate_alias,
                     )

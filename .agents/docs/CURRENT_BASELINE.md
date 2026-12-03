@@ -243,6 +243,34 @@ provider, vLLM first; both exited 0 and released the GPU. vLLM force-stopped
 its engine child and warned about a semaphore on exit. This is HTTP parity,
 not a comparison of every logit or state word.
 
+### C8 after preserving the one-token decode RMS reduction
+
+| RTX 3060, 47+16 | Built-in tok/s | vLLM tok/s | Built-in / vLLM |
+| --- | ---: | ---: | ---: |
+| Qwen3.5-0.8B | 266.95 | 624.52 | 42.7% |
+| Qwen3.5-2B | 198.87 | 336.96 | 59.0% |
+
+All 96 timed responses matched token IDs, text, usage and finish. Each
+built-in run completed 48 eight-row batches during timing with no failed GPU
+quanta. Both providers released the GPU after each model. Same settings as
+above; vLLM first, three warmed waves per provider, concurrent compilation.
+These runs check correctness and the remaining gap, not an RMS speedup.
+
+A separate 2B CUPTI trace compared eight 47+1 requests with eight 47+16
+requests in both orders. The short wave's 4,231 prefill kernels matched the
+long wave's prefix. Each additional eight-row decode step launched **1,428
+kernels**, averaging **24.35 ms of kernel time**. Lane-strided projections
+accounted for 9.65 ms (including 3.46 ms for the vocabulary head); 288
+recurrent-state import/export kernels accounted for 3.09 ms. No dropped
+records; exact responses and joined shutdown. These are device times, not
+end-to-end savings.
+
+Fresh session initialization is a distinct first-token cost: each 47+1 wave
+copied **202.1 MiB** H2D in 384 copies matching the eight sessions' conv,
+recurrent and KV root sizes (32.5 ms on the device). The pooled initializer
+uploads host zeroes. A device-side zero fill is worth comparing under the
+same initialization event and ownership rules.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

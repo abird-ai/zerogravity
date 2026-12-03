@@ -31,10 +31,11 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Check singleton vs native-cohort CUDA **decode** RMS and residual RMS:
-  the batched call selects the reduction from the physical width. Preserve
-  the original one-token arithmetic class across independent rows; compare
-  logits and state before selecting another performance change.
+- [ ] A/B device-side zero initialization for fresh CUDA session roots.
+  The 2B C8 47+1 trace shows 202.1 MiB of root-sized H2D copies per wave.
+  Start with `RuntimeWordTransport::zero` on eligible planes. Keep the original
+  lease, Write event and completion/quarantine; retain the host upload fallback.
+  Compare first-token latency and throughput on 47+16.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +900,18 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA GEMM compiler budget
+### CUDA decode RMS across independent rows
+
+- Launch the packed rows together using the original one-token reduction
+  class for RMS and residual RMS. Reuse the stateless primitives; no change
+  to causal prefill, vendor batch references, buffer ownership or CUDA kernels.
+- On 0.8B B8 and 2B B4/B8, both native decode steps matched singleton token,
+  score bits and all 42 state domains in every lane. The next singleton step
+  matched all 248,320 logits and all state; direct cohort logits were not read.
+  The full isolated workspace gate passed.
+  [Matched C8 serving and 2B profile](../../docs/CURRENT_BASELINE.md#c8-after-preserving-the-one-token-decode-rms-reduction).
+
+### 630ca71c — CUDA GEMM compiler budget
 
 - Compile only the selected GEMM family. No change to the kernel bodies,
   cache identity rules, compiler limits or retained candidate availability.
