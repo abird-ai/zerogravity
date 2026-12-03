@@ -182,7 +182,31 @@ and vLLM 0.33.0 (**79.5%**). Median first token was 24.94 vs 39.09 ms;
 inter-token interval was 9.02 vs 5.97 ms. All 48 timed completions matched
 without prefix hits. Both endpoints closed and released the GPU; vLLM
 force-stopped its engine child and reported a semaphore warning on exit.
-Next compare the qualified 2B path at C1 before tuning another tile.
+### Qwen3.5-2B: matched C1; concurrent correctness takes priority
+
+On `8e1f92c7`, the same RTX 3060 and 47+16 C1 workload delivered **53.77
+vs 64.05 output tok/s** (built-in vs vLLM 0.33.0, **83.9%**). Median
+client first token was 41.69 vs 40.65 ms; median token interval 16.95 vs
+13.71 ms. All 48 timed completions matched IDs, text, usage and finish;
+no prefix hits. vLLM ran first. Both servers exited 0 and released the GPU;
+vLLM force-stopped its engine child and warned about a semaphore at exit.
+
+All 3,762,552,832 text-weight bytes were resident. Built-in had a 5.00 GiB
+physical limit (4.50 GiB for the model). At 80%, the first vLLM startup
+reported −0.12 GiB available for KV and did not serve; the successful run
+used 88% (4.99 GiB). A separate warmed CUPTI trace measured 427 kernels
+and 15.54 ms of kernel execution per additional decode step. Lane-strided
+projections accounted for 8.13 ms, segmented K64 for 2.63 ms and ordered
+narrow for 2.55 ms. This is device time, not a throughput prediction.
+
+**No matched C8 rate.** vLLM delivered 347.85 tok/s; the built-in server
+failed all eight requests in the concurrent warmup. Authenticated errors
+identified the cumulative CUDA compiler output limit; shutdown returned
+an outstanding-owner error before process exit released the GPU. There
+is also a separate numerical failure: with native width limited to four,
+all eight finished, but two returned token 220 instead of 248068 first and
+diverged thereafter. With native cohorts disabled, all eight matched the
+single-request sequence. Fix these before tuning another projection.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

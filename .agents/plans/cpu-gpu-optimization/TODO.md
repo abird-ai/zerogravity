@@ -31,6 +31,11 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+- [ ] Restore original 2B concurrent CUDA serving: bound compiled module growth
+  without increasing the admitted compiler budget, and fix the incorrect
+  native cohort output. Recheck matched C8 only once all requests are exact.
+  [C1 baseline and C8 controls](../../docs/CURRENT_BASELINE.md#qwen35-2b-matched-c1-concurrent-correctness-takes-priority).
+
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
 - [x] Synchronize exact accepted Phase2 L5 commit to clean X2 via
@@ -894,7 +899,7 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA single-row segmented projection selection
+### 8e1f92c7 — CUDA single-row segmented projection selection
 
 - Select the retained K64 implementation for eligible one-row projections;
   keep K32 for other singleton geometry. [Matched serving results](../../docs/CURRENT_BASELINE.md#single-row-k64-after-gdn-schedule-reuse).
