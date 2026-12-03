@@ -52,6 +52,18 @@ struct CohortValues<'a> {
     spans: &'a CohortRowSpans,
 }
 
+#[derive(Clone, Copy)]
+enum GdnStateTransport {
+    PairedSingleton,
+    Independent,
+}
+
+impl GdnStateTransport {
+    fn paired_decode(self, phase: InvocationPhase, rows: usize) -> bool {
+        matches!(self, Self::PairedSingleton) && phase == InvocationPhase::Decode && rows == 1
+    }
+}
+
 fn require_in_place_kv_alias(state: &StateBinding) -> Result<()> {
     if state.mode != StateBindingMode::KvInPlace {
         return Ok(());
@@ -267,6 +279,7 @@ impl CudaForwardBody {
                     device_token,
                     &mut gate_alias,
                     None,
+                    GdnStateTransport::PairedSingleton,
                     &mut gdn,
                 )
                 .await?;
@@ -523,6 +536,8 @@ impl CudaForwardBody {
             device_token,
             gate_alias,
             None,
+            // Cohort lanes interleave convolution/recurrence on scalar slot 1.
+            GdnStateTransport::Independent,
             &mut None,
         )
         .await
@@ -560,6 +575,7 @@ impl CudaForwardBody {
                 arena: values,
                 spans,
             }),
+            GdnStateTransport::Independent,
             &mut None,
         )
         .await
@@ -581,6 +597,7 @@ impl CudaForwardBody {
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
         values: Option<CohortValues<'_>>,
+        gdn_state_transport: GdnStateTransport,
         gdn: &mut Option<GdnRuntimePlan>,
     ) -> Result<(usize, usize)> {
         use SourceOperatorKind::*;
@@ -1291,6 +1308,7 @@ impl CudaForwardBody {
                 step,
                 workspace_row,
                 values,
+                gdn_state_transport,
                 self.gdn_plan(gdn, step, descriptor.invocation().phase())?,
             ),
             GatedDelta { domain, .. } => self.enqueue_gdn_recurrent(
@@ -1303,6 +1321,7 @@ impl CudaForwardBody {
                 step,
                 workspace_row,
                 values,
+                gdn_state_transport,
                 self.gdn_plan(gdn, step, descriptor.invocation().phase())?,
             ),
             RetainedRows { .. }
@@ -1326,6 +1345,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         values: Option<CohortValues<'_>>,
+        state_transport: GdnStateTransport,
         runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         if !self.cold().layout().groups().direct() {
@@ -1378,9 +1398,8 @@ impl CudaForwardBody {
             ResidentPhysicalType::F32,
             CONV_ELEMENTS,
         )?)?;
-        let paired_decode = values.is_none()
-            && descriptor.invocation().phase() == InvocationPhase::Decode
-            && step.rows == 1;
+        let paired_decode =
+            state_transport.paired_decode(descriptor.invocation().phase(), step.rows);
         let recurrent_pair = if paired_decode {
             let (StateBuffers::Vector(recurrent_prior), StateBuffers::Vector(recurrent_candidate)) =
                 (&recurrent_state.prior, &recurrent_state.candidate)
@@ -1526,6 +1545,7 @@ impl CudaForwardBody {
         step: Step,
         workspace_row: usize,
         values: Option<CohortValues<'_>>,
+        state_transport: GdnStateTransport,
         runtime: &GdnRuntimePlan,
     ) -> Result<(usize, usize)> {
         if !self.cold().layout().groups().direct() {
@@ -1572,9 +1592,8 @@ impl CudaForwardBody {
             ResidentBufferLayout::new(ResidentPhysicalType::F32, RECURRENT_ELEMENTS)?;
         prior.require_layout(recurrent_layout)?;
         candidate.require_layout(recurrent_layout)?;
-        let paired_decode = values.is_none()
-            && descriptor.invocation().phase() == InvocationPhase::Decode
-            && step.rows == 1;
+        let paired_decode =
+            state_transport.paired_decode(descriptor.invocation().phase(), step.rows);
         let conv_candidate = if paired_decode {
             let StateBuffers::Vector(conv_candidate) = &conv_state.candidate else {
                 return Err(Error::State(

@@ -388,6 +388,38 @@ problem: each of two distinct pairs returned one wrong completion in eight
 consecutive two-row steps. A four-row control returned all eight exact in
 16 four-row steps. Changing widths is not required to reproduce it.
 
+### After isolating two-row CUDA decode state
+
+Same RTX 3060, 2B source, eight mixed prompts, greedy settings and
+native/vLLM/vLLM/native order as above. Both previously failing pairs
+now match singleton through eight two-row steps. Across the warmed C8
+comparison, native matched singleton on **112/112** responses, including
+all split waves. vLLM matched **110/112**: the 14-token prompt diverged
+at output three twice, with unchanged usage and finish.
+
+| Provider | Median wave output tok/s | Median first token (ms) | Median token interval (ms) | Exact timed responses |
+| --- | ---: | ---: | ---: | ---: |
+| Built-in CUDA | 131.23 | 177.24 | 28.69 | 80/80 |
+| vLLM 0.33.0 | 320.77 | 80.13 | 16.87 | 78/80 |
+
+All ten timed waves per provider included. This measures the remaining
+gap, **not** equal-output throughput or a before/after speedup.
+The five full-width native waves ran at 192–204 tok/s; the five split
+waves ran at 31–70 tok/s. Client dispatch took under 4 ms in every wave.
+First-token commit observation to server output receipt (per-wave median)
+rose from 0.23–0.27 ms at full width to 91–601 ms in split waves;
+receipt to completed HTTP write stayed below 0.04 ms on the same measure.
+First commit itself was also later. In one split wave four rows committed
+at ~480 ms and waited ~180 ms for output receipt; the following pair
+committed at ~659 ms and waited under 1 ms. The shared worker installs
+cohort receipts immediately but presents tokens on its next eligibility
+pass. This can explain a post-commit wait, not the time before commit.
+The measurements are host observations, not GPU timings.
+
+All four listeners closed, processes exited 0 and the GPU returned to
+41 MiB with no compute owner. As before, vLLM force-stopped its engine
+child and warned about a semaphore.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

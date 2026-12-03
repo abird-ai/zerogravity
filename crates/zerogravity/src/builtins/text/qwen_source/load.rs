@@ -1888,7 +1888,7 @@ mod cuda_paged_tests {
         let width: usize = std::env::var("ZG_QWEN_COHORT_WIDTH")
             .map(|s| s.parse().expect("cohort width"))
             .unwrap_or(8);
-        assert!(matches!(width, 4 | 8));
+        assert!(matches!(width, 2 | 4 | 8));
         let parts = cuda_source_fixture("cuda-decode-differential");
         let plan = &parts.source.plan;
         let prompt_tokens: usize = std::env::var("ZG_QWEN_CUDA_PROMPT_TOKENS")
@@ -1914,13 +1914,15 @@ mod cuda_paged_tests {
             plan.bind_invocation(InvocationPhase::Decode, base, Arc::from([id]), true)
                 .unwrap()
         };
+        // Two-row dispatches use the existing four-row admission.
+        let capacity = width.max(4);
         let model = block_on(ResidentModel::load_cuda_forward_source_with_state_policy(
             Device::Cuda(Default::default()),
             plan.source().clone(),
             parts.source.clone(),
             plan.plan().clone(),
-            width,
-            width,
+            capacity,
+            capacity,
             PROVIDER_BYTES,
             DEVICE_BYTES,
             CudaSourceStatePolicy::Contiguous,

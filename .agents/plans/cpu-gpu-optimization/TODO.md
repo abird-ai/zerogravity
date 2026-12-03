@@ -31,13 +31,11 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Fix two-row CUDA GDN decode state isolation before more tuning.
-  The cohort visits convolution for both lanes before recurrence for either.
-  Both use scalar slot 1; `values.is_none()` incorrectly enables paired
-  singleton import/deferred export. Keep the paired singleton and grouped
-  transports; select independent state transport for interleaved lanes.
-  Reuse the singleton state/continuation comparison at width two and rerun
-  the two mixed HTTP pairs, then the warmed C8 comparison.
+- [ ] Localize the [mixed 2B C8 split-wave delay](../../docs/CURRENT_BASELINE.md#after-isolating-two-row-cuda-decode-state)
+  before further kernel tuning. Compare presenting committed output before
+  advancing unrelated cohorts versus the next eligibility pass; preserve
+  output credit, cancellation, fair ordering and one advance per row.
+  Measure pre-commit cost separately.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -902,7 +900,29 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### Mixed-prompt CUDA serving baseline
+### CUDA two-row GDN decode state isolation
+
+- Only the singleton traversal can keep convolution and recurrent state in
+  the shared slot between operators. Interleaved lanes now export their
+  convolution candidate before slot reuse and import their own recurrent
+  prior at recurrence. Paired singleton and grouped transports are unchanged.
+- Original 0.8B and 2B on RTX 3060: two distinct 46/47-token lanes matched
+  singleton token/score bits and all 42 state domains at prefill and both
+  fused decode steps. Switching back to singleton matched all 248,320 logits
+  and state. Both models retired. Both previously failing 2B HTTP pairs
+  matched through eight width-two steps; a staggered mixed-width wave was
+  exact on all eight requests. An auxiliary width-four cap produced 4/2/1
+  steps instead of sixteen width-four steps: all eight outputs matched,
+  but this was not a fixed-width-four replay.
+- [Warmed C8 versus vLLM](../../docs/CURRENT_BASELINE.md#after-isolating-two-row-cuda-decode-state):
+  80/80 timed native responses matched singleton; vLLM varied on two.
+  Retain all waves, including the slow split waves.
+- All 13 isolated workspace phases passed across two runs. The first
+  stopped in attached Web profiles: immediate rebind after successful
+  shutdown returned `endpoint_busy`. Native UI and the three remaining
+  phases passed unchanged on retry; the rebind cause remains open.
+
+### 8a882f96 — Mixed-prompt CUDA serving baseline
 
 - [Warmed original 2B C8 vs vLLM](../../docs/CURRENT_BASELINE.md#mixed-prompts-qwen35-2b-cuda-at-c8): 205.63 vs 322.76 output tok/s, but only 78/80 timed native responses matched singleton. Both failing requests returned to width two. Two fixed-width pairs reproduced without any regrouping; the four-row control matched. No kernel or selector change.
 
