@@ -217,7 +217,21 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows MCP stdio and attached UI
+### Windows terminal ownership
+
+- Retain and restore the original console input and output modes on keyboard
+  quit and partial setup. Crossterm's default cooked input is not the caller's
+  initial mode; VT output must be restored after the last screen write.
+- One attached TUI on a private Wine x64 console entered raw mode, read `q`
+  and restored both non-default modes. The original MCP Service stayed live
+  until stdin EOF. Linux PTY restoration passed. Wine's null desktop supports
+  console modes; targeted Ctrl-Break still failed there. Native results open.
+- Wine x64 also served MCP with CREATE_NO_WINDOW and DETACHED_PROCESS pipes.
+  Retained-source reopen after pathname replacement still requires native
+  NTFS. Wine returned a different file ID; keep rejecting it, not reopening
+  unverified names. No file-by-ID fallback (also unsupported under Wine).
+
+### c05baef8 — Windows MCP stdio and attached UI
 
 - Windows source `product` builds host MCP, TUI and Web through the original
   Service/Client. Keep acquisition, cache maintenance and model capabilities

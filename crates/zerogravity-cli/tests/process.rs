@@ -6,6 +6,9 @@
 
 #[path = "support/foreground.rs"]
 mod foreground;
+#[cfg(all(windows, feature = "tui", feature = "mcp"))]
+#[path = "support/windows_console.rs"]
+mod windows_console;
 
 use serde_json::Value;
 #[cfg(feature = "mcp")]
@@ -84,19 +87,26 @@ impl Fixture {
         self.spawn_with_output(args, true)
     }
 
-    fn spawn_with_output(&self, args: &[&str], drain: bool) -> Process {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let stderr = self
-            .root
-            .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
-        let mut child = foreground::command()
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut command = foreground::command();
+        command
             .args(args)
             .env("HOME", &self.root)
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_DATA_HOME", self.root.join("data"))
             .env("XDG_CACHE_HOME", self.root.join("cache"))
             .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("XDG_RUNTIME_DIR", &self.root)
+            .env("XDG_RUNTIME_DIR", &self.root);
+        command
+    }
+
+    fn spawn_with_output(&self, args: &[&str], drain: bool) -> Process {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let stderr = self
+            .root
+            .join(format!("stderr-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut child = self
+            .command(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(&stderr).unwrap())
@@ -477,6 +487,34 @@ fn refuse_foreign_sockets(fixture: &Fixture, args: &[&str], info: Value) {
     );
     assert!(!peer.errors().contains("native control ready"));
     drop(listener);
+}
+
+#[cfg(all(windows, feature = "tui", feature = "mcp"))]
+#[test]
+fn attached_tui_quit_restores_console_and_preserves_mcp_host() {
+    windows_console::isolated(
+        "attached_tui_quit_restores_console_and_preserves_mcp_host",
+        || {
+            let fixture = Fixture::new();
+            let path = fixture.endpoint.to_str().unwrap();
+            let mut host = fixture.spawn(&["mcp", "--stdio", "--endpoint", path]);
+            let service_id = host.service_id().unwrap();
+            let (before, after) =
+                windows_console::quit(fixture.command(&["tui", "--connect", path]));
+            let original = fixture.ready(&mut host);
+            assert_eq!(
+                Some(original.info().service_id.as_str()),
+                service_id.as_str()
+            );
+            host.close(); // EOF, not a console control event
+            assert!(
+                fixture
+                    .bounded(Connection::connect(original.endpoint()))
+                    .is_err()
+            );
+            assert_eq!(after, before, "console (input, output) modes after q");
+        },
+    );
 }
 
 #[cfg(feature = "mcp")]
