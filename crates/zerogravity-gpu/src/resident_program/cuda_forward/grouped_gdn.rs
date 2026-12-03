@@ -135,7 +135,7 @@ impl CudaForwardBody {
         let layout = ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.channels() * 3)?;
         prior.require_layout(layout)?;
         candidate.require_layout(layout)?;
-        self.write_gdn_controls(runtime)?;
+        self.write_gdn_controls(runtime.controls())?;
         let client = self.cold().service().client();
         let cache = self.cold().gdn_internal(B::CacheArena)?;
         let view = runtime.convolution_state();
@@ -286,7 +286,7 @@ impl CudaForwardBody {
             ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.value * 128 * 128)?;
         prior.require_layout(layout)?;
         candidate.require_layout(layout)?;
-        self.write_gdn_controls(runtime)?;
+        self.write_gdn_controls(runtime.controls())?;
         let client = self.cold().service().client();
         let cache = self.cold().gdn_internal(B::CacheArena)?;
         let native = plane_handle(

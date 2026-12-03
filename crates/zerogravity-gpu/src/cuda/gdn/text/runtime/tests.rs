@@ -621,6 +621,7 @@ fn caller_handle_binding_rejects_physical_state_aliases_and_slices_exact_views()
 
 #[test]
 fn partitions_bind_only_their_own_operands_and_keep_state_alias_guards() -> Result<()> {
+    use GdnRuntimeBuffer::{ConvBatch, ConvChunkOffsets, QueryStarts};
     use GdnRuntimePartition::{Convolution, Recurrent};
     use cubecl::server::Handle;
     use cubecl_common::device::{DeviceId, ServiceId};
@@ -636,6 +637,20 @@ fn partitions_bind_only_their_own_operands_and_keep_state_alias_guards() -> Resu
         GdnRuntimePlan::prefill_chunk(config, slot, 47, 3, true)?,
         GdnRuntimePlan::cached_decode(config, slot, 50)?,
     ] {
+        if plan.geometry().mode() == GdnRuntimeMode::Prefill {
+            assert_eq!(
+                [Convolution, Recurrent].map(|partition| {
+                    plan.partition_controls(partition)
+                        .map(GdnRuntimeControl::role)
+                        .filter(|role| matches!(role, QueryStarts | ConvBatch | ConvChunkOffsets))
+                        .collect::<Vec<_>>()
+                }),
+                [
+                    vec![QueryStarts, ConvBatch, ConvChunkOffsets],
+                    vec![QueryStarts]
+                ]
+            );
+        }
         for partition in [Convolution, Recurrent] {
             let range = plan.partition_range(partition)?;
             let mut handles = BTreeMap::new();

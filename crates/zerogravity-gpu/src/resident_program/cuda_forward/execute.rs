@@ -8,7 +8,8 @@ use super::{
 use crate::{
     cuda::{
         gdn::{
-            GdnRuntimeBuffer, GdnRuntimeCacheSlot, GdnRuntimePartition, GdnRuntimePlan,
+            GdnRuntimeBuffer, GdnRuntimeCacheSlot, GdnRuntimeControl, GdnRuntimePartition,
+            GdnRuntimePlan,
             state_transport::{
                 CONV_ELEMENTS, GdnStateIn, GdnStateOutCertified, RECURRENT_ELEMENTS,
                 RecurrentOutCertified, StateCopy, StateTransport, plane_handle,
@@ -1418,7 +1419,7 @@ impl CudaForwardBody {
             None
         };
 
-        self.write_gdn_controls(runtime)?;
+        self.write_gdn_controls(runtime.partition_controls(GdnRuntimePartition::Convolution))?;
         let cache = self.cold().gdn_internal(GdnRuntimeBuffer::CacheArena)?;
         let view = runtime.convolution_state();
         let native = plane_handle(cache, view.offset(), view.bytes())?;
@@ -1611,7 +1612,7 @@ impl CudaForwardBody {
             None
         };
 
-        self.write_gdn_controls(runtime)?;
+        self.write_gdn_controls(runtime.partition_controls(GdnRuntimePartition::Recurrent))?;
         let cache = self.cold().gdn_internal(GdnRuntimeBuffer::CacheArena)?;
         let native = plane_handle(
             cache,
@@ -1767,8 +1768,11 @@ impl CudaForwardBody {
         Ok(cached.insert(plan))
     }
 
-    pub(super) fn write_gdn_controls(&self, plan: &GdnRuntimePlan) -> Result<()> {
-        for control in plan.controls() {
+    pub(super) fn write_gdn_controls<'a>(
+        &self,
+        controls: impl IntoIterator<Item = &'a GdnRuntimeControl>,
+    ) -> Result<()> {
+        for control in controls {
             if self
                 .cold()
                 .layout()

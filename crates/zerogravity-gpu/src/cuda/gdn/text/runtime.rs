@@ -903,6 +903,8 @@ impl GdnRuntimeLaunchSchedule {
 pub struct GdnRuntimeControl {
     role: GdnRuntimeBuffer,
     bytes: Vec<u8>,
+    #[cfg(any(test, feature = "cuda-cublas"))]
+    partitions: [bool; 2],
 }
 impl GdnRuntimeControl {
     pub fn role(&self) -> GdnRuntimeBuffer {
@@ -1160,6 +1162,25 @@ impl GdnRuntimePlan {
             final_state,
         };
         result.require_schedule()?;
+        #[cfg(any(test, feature = "cuda-cublas"))]
+        let result = {
+            let mut result = result;
+            if result.geometry.mode == GdnRuntimeMode::Prefill {
+                let split = result.partition_split()?;
+                for (partition, steps) in [&result.schedule[..split], &result.schedule[split..]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    for control in &mut result.controls {
+                        control.partitions[partition] = steps
+                            .iter()
+                            .flat_map(|step| &step.abi_bindings)
+                            .any(|binding| binding.role == control.role);
+                    }
+                }
+            }
+            result
+        };
         Ok(result)
     }
 
@@ -1178,6 +1199,16 @@ impl GdnRuntimePlan {
     pub fn controls(&self) -> &[GdnRuntimeControl] {
         &self.controls
     }
+    /// Prefill writes only bound controls; decode retains its full control set.
+    #[cfg(any(test, feature = "cuda-cublas"))]
+    pub(crate) fn partition_controls(
+        &self,
+        partition: GdnRuntimePartition,
+    ) -> impl Iterator<Item = &GdnRuntimeControl> {
+        self.controls
+            .iter()
+            .filter(move |control| control.partitions[partition as usize])
+    }
     pub fn stages(&self) -> &[GdnRuntimeStage] {
         &self.stages
     }
@@ -1191,6 +1222,15 @@ impl GdnRuntimePlan {
     #[cfg(any(test, feature = "cuda-cublas"))]
     fn partition_range(&self, partition: GdnRuntimePartition) -> Result<std::ops::Range<usize>> {
         self.require_schedule()?;
+        let split = self.partition_split()?;
+        Ok(match partition {
+            GdnRuntimePartition::Convolution => 0..split,
+            GdnRuntimePartition::Recurrent => split..self.schedule.len(),
+        })
+    }
+
+    #[cfg(any(test, feature = "cuda-cublas"))]
+    fn partition_split(&self) -> Result<usize> {
         let conv = self
             .schedule
             .iter()
@@ -1206,10 +1246,7 @@ impl GdnRuntimePlan {
                 "GDN runtime recurrent schedule partition absent".into(),
             ));
         }
-        Ok(match partition {
-            GdnRuntimePartition::Convolution => 0..split,
-            GdnRuntimePartition::Recurrent => split..self.schedule.len(),
-        })
+        Ok(split)
     }
 
     #[cfg(test)]
@@ -2081,6 +2118,8 @@ fn runtime_controls(
             Ok(GdnRuntimeControl {
                 role: role.into(),
                 bytes,
+                #[cfg(any(test, feature = "cuda-cublas"))]
+                partitions: [true; 2],
             })
         })
         .collect()

@@ -31,13 +31,10 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Finish the isolated workspace gate for this batch: `serving`,
-  `native-protocol`, `native-ui`, `acquisition`, `portable-release`.
-  Stopped at the turn boundary after `cpu-product`; `source`, `gpu`, `cpu`,
-  `sdk`, `cache`, `references`, `cpu-product` and `tooling` passed.
-- [ ] A/B prefill writes of only the GDN controls consumed by each partition.
-  Keep the issued slot, lane-private state and actual completion; compare
-  mixed 2B serving against the qualified schedule-reuse path.
+- [ ] A/B validating the immutable GDN schedule once at preparation instead
+  of again in both partition lookup and handle binding. Keep actual per-call
+  extent, alias, slot and state-owner checks; compare mixed 2B C8 against
+  partition-scoped uploads.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -902,7 +899,25 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA private-lane GDN schedule reuse
+### CUDA private prefill control uploads
+
+- Partition membership comes from the prepared ABI. Private prefill writes
+  each lane’s shared query starts twice, but not its unused control buffers.
+  Original 0.8B B2 and 2B B8 ragged prefill and two decode steps matched
+  singleton IDs, score bits and all 42 state domains; singleton continuation
+  matched all 248,320 logits and state. Both GPU owners retired. Paged 0.8B
+  prelaunch cancellation, abandoned candidate, cancel-after-ready and restore
+  across the four-token boundary preserved the original root and exact state.
+- [Physical copies, A/B and vLLM](../../docs/CURRENT_BASELINE.md#upload-only-the-controls-used-by-a-private-gdn-prefill-partition):
+  720 fewer host-to-device copies per full-width first token wave. Together:
+  +3.8% median native throughput; staggered arrivals: no consistent win.
+- Full isolated `scripts/check.sh` passed all 13 phases with the Windows pull
+  controls and CUDA changes assembled; physical comparisons above ran separately.
+
+### d4578ea4 — CUDA private-lane GDN schedule reuse
+
+- The five outstanding workspace phases passed, including the native UI,
+  release PTY and installer. All 13 phases are covered across the two runs.
 
 - Reuse one unbound schedule per private lane across layers, not its state or
   handles. On SM86 the 2B eight-row and 0.8B two-row ragged cohorts matched

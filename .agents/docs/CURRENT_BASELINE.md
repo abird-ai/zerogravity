@@ -529,6 +529,36 @@ foreground processes exited 0; both vLLM servers force-stopped their engine
 child. The GPU returned to 41 MiB with no compute owner. This is equal-output
 throughput for this workload, not general vLLM parity.
 
+### Upload only the controls used by a private GDN prefill partition
+
+Original Qwen3.5-2B, SM86, same mixed C8 workload. The convolution and
+recurrence schedules still each receive their lane’s query starts. In two
+warmed full-width traces per binary, copies before the first eight tokens
+fell **1,738 → 1,018**, with **5,678 kernels** unchanged. Recurrence avoided
+288 uploads of an 8 KiB convolution table per wave. This changes neither
+decode nor the shared equal-row B4/B8 prefill route.
+
+| C8 arrivals | Median wave output tok/s, prior → candidate | Median client TTFT per wave, ms |
+| --- | ---: | ---: |
+| Together | 207.59 → 215.42 (+3.8%) | 94.98 → 89.49 |
+| Two first, six 60 ms later | 123.69 → 124.20 (+0.4%) | 174.08 → 171.64 |
+
+All 448 warmup and timed responses matched singleton IDs, text, usage and
+finish. In opposite run orders, simultaneous-arrival per-process medians
+rose 214.64 → 216.85 and 202.30 → 215.18 tok/s; the staggered result did
+not improve in both orders. All waves included; host compilation was
+concurrent. All four servers exited 0 and retired their GPU owner. The
+copy count is reproducible here; the throughput percentages are not an SLO.
+
+Fresh matched native → vLLM → vLLM → native: **210.62 vs 253.35 output
+tok/s**, 112/112 responses exact per provider. vLLM’s two process medians
+were 217.45 and 295.02 tok/s under concurrent compilation; do not interpret
+the 83.1% ratio as closing the gap to the previous 314.65 tok/s baseline.
+All four processes exited 0, closed their listeners and released GPU memory;
+vLLM’s Python resource tracker warned of one semaphore at each shutdown.
+The first attempt exceeded the Unix socket path limit before vLLM readiness;
+only the complete short-path rerun contributes to the comparison.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
