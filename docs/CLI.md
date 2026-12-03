@@ -705,3 +705,6 @@ completion with `zerogravity completion bash` (also zsh, fish and powershell).
 Normal help uses canonical subcommands. Existing `devices list`, static
 `models`, `inspect PATH`, `run-cache`, provider `pull` forms and explicit
 backend run aliases remain available; they are not new execution owners.
+On Linux, macOS and Windows, CPU/Qwen builds accept
+`run-cache SNAPSHOT_OR_REF --model-file model.gguf` for a verified GGUF in an
+existing cache. A missing cache stays missing. Windows requires private local NTFS.

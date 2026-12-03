@@ -8,7 +8,7 @@ fn binary() -> Command {
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos", windows)
 )))]
 #[test]
 fn cache_run_requires_explicit_capabilities_before_io() {
@@ -19,11 +19,7 @@ fn cache_run_requires_explicit_capabilities_before_io() {
         .unwrap();
     assert_eq!(result.status.code(), Some(2));
     let error = String::from_utf8_lossy(&result.stderr);
-    if cfg!(windows) {
-        assert!(error.contains("cache-to-model execution bridge is unavailable on Windows"));
-    } else {
-        assert!(error.contains("run-cache requires"));
-    }
+    assert!(error.contains("run-cache requires"));
 }
 
 #[cfg(all(
@@ -31,7 +27,7 @@ fn cache_run_requires_explicit_capabilities_before_io() {
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    target_os = "linux"
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 #[test]
 fn cache_run_is_explicit_offline_and_rejects_unverified_overrides() {
@@ -91,5 +87,5 @@ fn cache_run_is_explicit_offline_and_rejects_unverified_overrides() {
     let error = String::from_utf8_lossy(&result.stderr);
     assert!(!error.contains("credential"));
     assert!(!error.contains("HTTP"));
-    std::fs::remove_dir_all(root).unwrap();
+    assert!(!root.exists(), "offline lookup must not create a cache");
 }

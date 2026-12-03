@@ -409,10 +409,9 @@ mod enabled {
         assert!(text.contains("--unknown-size-cap-bytes"));
         assert!(text.contains("no resume/checkpoint or body retry"));
         if cfg!(windows) {
-            assert!(text.contains("reclamation and run-cache are unavailable"));
+            assert!(text.contains("local HF import and reclamation are unavailable"));
         } else {
             assert!(text.contains("explicit cache remove; legacy roots are not migrated"));
-            assert!(text.contains("run-cache uses the existing supported CPU loader"));
         }
         assert!(!text.contains("No eviction, A3 loader"));
     }

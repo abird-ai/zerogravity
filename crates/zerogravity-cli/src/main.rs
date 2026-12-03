@@ -50,7 +50,7 @@ mod cache_manage;
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 mod cache_run;
 
@@ -231,7 +231,7 @@ fn infer_prepared(
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 ))]
 fn execute_qwen_cache(args: Vec<String>) -> Result<()> {
     cache_run::run(args)
@@ -242,15 +242,11 @@ fn execute_qwen_cache(args: Vec<String>) -> Result<()> {
     feature = "cpu",
     feature = "model-qwen35",
     feature = "text",
-    any(target_os = "linux", target_os = "macos")
+    any(target_os = "linux", target_os = "macos", windows)
 )))]
 fn execute_qwen_cache(_: Vec<String>) -> Result<()> {
     Err(zerogravity::Error::Unsupported(
-        if cfg!(windows) {
-            "run-cache: the cache-to-model execution bridge is unavailable on Windows; model verify checks data only"
-        } else {
-            "run-cache requires a supported platform and compiled cache, cpu, model-qwen35 and text features"
-        }.into(),
+        "run-cache requires a supported platform and compiled cache, cpu, model-qwen35 and text features".into(),
     ))
 }
 

@@ -23,7 +23,7 @@ OPTIONS:
     --disk-limit-bytes N       Existing cooperative cache policy (default16GiB)
     --source-memory-limit-bytes N  This process raw-source/staging cap (default5GiB)
 
-Uses the ordinary CPU prompt/raw/max-tokens/prefill/audit options. No network,
+Opens an existing cache; never initializes a missing root. No network,
 credentials or implicit acquisition. Source GGUF remains capped at4GiB; bounded
 verified original copies feed the same model engine. Memory accounting covers
 raw source and sidecar staging, not all model/tokenizer/session memory or RAM."
@@ -127,7 +127,7 @@ raw source and sidecar staging, not all model/tokenizer/session memory or RAM."
     }
     let options = super::run_cli::cached_cpu_options(&cpu)?;
     let admission = zerogravity::prepare::cached_source_admission(memory)?;
-    let store = CacheStore::open(CacheOptions::new(root, disk))?;
+    let store = CacheStore::open_existing(CacheOptions::new(root, disk))?;
     use zerogravity::artifacts::SnapshotFile;
     let prepared = PreparedQwen::from_cache(
         &store,

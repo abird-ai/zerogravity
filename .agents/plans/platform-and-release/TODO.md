@@ -353,6 +353,17 @@ independent of model and backend selection. Deliver in coherent batches:
   initial 274,452,480 bytes. This qualifies x86-64 serving, not ARM64 GPU
   execution, full-logit parity or throughput.
 
+### Offline cached GGUF execution
+
+- Windows CPU/Qwen builds route `run-cache` through the same verified
+  snapshot leases and CPU loader as Linux and macOS. An offline miss no
+  longer initializes a cache. No new reader, acquisition or model backend.
+- On L5 the release-mode CLI generated `,` for raw `Hello` from the
+  approved 0.8B GGUF and sidecars in a verified snapshot. Wine x64
+  passed the CLI rejection test and refused the emulated filesystem on
+  a populated cache. ARM64 cross-check and the full isolated workspace gate
+  passed; native NTFS execution is open.
+
 ### Windows profile discovery
 
 - `run`, model-aware `device inspect`, canonical `serve`, and session logs

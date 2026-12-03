@@ -948,13 +948,14 @@ The cap is an upper reservation bound, never an expected length; unknown streams
 need proved HTTP body completion and have no resume/checkpoint or body retry.
 This cap is online-only (including metadata-only dry-run); offline-cap combinations refuse.
 HEAD is metadata only and does not establish content digest trust. {maintenance}
+CPU/Qwen builds can run a verified GGUF from an existing cache with run-cache.
 Acquisition adds no inference formats. Exact-length resume requires a rehashed saved prefix and matching strong ETag;
 changed or ignored range responses refuse.",
         cancel = if cfg!(windows) { "Ctrl-C or Ctrl-Break" } else { "SIGINT or SIGTERM" },
         maintenance = if cfg!(windows) {
-            "Windows requires a private local NTFS cache. Human by-name aliases, local HF import, reclamation and run-cache are unavailable."
+            "Windows requires a private local NTFS cache. Human by-name aliases, local HF import and reclamation are unavailable."
         } else {
-            "Protected cache roots support explicit cache remove; legacy roots are not migrated. Explicit run-cache uses the existing supported CPU loader."
+            "Protected cache roots support explicit cache remove; legacy roots are not migrated."
         }
     );
 }
