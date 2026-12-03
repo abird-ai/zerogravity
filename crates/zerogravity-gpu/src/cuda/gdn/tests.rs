@@ -22,7 +22,7 @@ fn every_closed_stage_has_exact_extent_access_and_source_identity() {
     }
     assert!(kernel(GdnPhase::Initial64, GdnStage::Decode).is_err());
     assert!(kernel(GdnPhase::CachedDecode, GdnStage::Prep).is_err());
-    assert_ne!(
+    assert_eq!(
         kernel(GdnPhase::InitialOne, GdnStage::Cumsum)
             .unwrap()
             .kernel
@@ -308,21 +308,13 @@ fn fixed_prompt_uses_observed_owned_sources_and_exact_unpadded_binding_extents()
             assert_eq!(binding.physical_bytes, binding.role.bytes(phase));
             assert_ne!(binding.io, BufferIOAttr::Dead);
         }
-        assert_ne!(
-            spec.kernel.id(),
-            kernel_with_typed_outputs(GdnPhase::Initial64, stage)
-                .unwrap()
-                .kernel
-                .id()
-        );
-        if matches!(
+        let shared_code = matches!(
             stage,
             GdnStage::Solve | GdnStage::Recompute | GdnStage::Output
-        ) {
-            assert_eq!(asset.source, old.source);
-        } else {
-            assert_ne!(asset.source, old.source);
-        }
+        );
+        assert_eq!(asset.source == old.source, shared_code);
+        let prior = kernel_with_typed_outputs(GdnPhase::Initial64, stage).unwrap();
+        assert_eq!(spec.kernel.id() == prior.kernel.id(), shared_code);
     }
     let h = kernel_with_typed_outputs(phase, GdnStage::H).unwrap();
     assert_eq!(h.bindings[1].role, GdnBuffer::U);

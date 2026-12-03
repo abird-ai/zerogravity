@@ -449,6 +449,39 @@ message ends before the initiating error; compiler exhaustion is unproven.
 Shutdown again exited 2; process exit returned the GPU to 41 MiB. This failure
 does not require eager delivery and is not evidence of incorrect GDN math.
 
+### Mixed 2B waves: compiler budget exhaustion
+
+Putting the initiating error first exposed `admitted CUDA cumulative PTX
+extent exceeded` on wave 38: 296 exact completions, then 0/8. The limit is
+128 MiB of cumulative compiler output (native cubins here despite the PTX
+label). A separate CUPTI replay failed on wave 27 with the same cause. It
+observed 325 module loads, 127.96 MiB total, but only 66 distinct images
+(4.20 MiB). These are loaded image bytes, not GPU allocation measurements.
+
+The CUDA kernel cache keyed compiled code on each pointer's byte extent,
+even for shapes passed as runtime scalar values. The executable now keys on
+exact source, entry, thread geometry, ordered pointer access, alignment and
+scalar ABI. Each launch still validates its own exact buffer extents. No
+change to compiler limits, numerical kernels, scheduling or quarantine.
+
+On the fixed binary, 42 waves repeating the original split/unstaggered
+sequence plus 24 rotating arrival groups completed in one process:
+528/528 exact singleton token sequences, usage and length finishes; no
+failed GPU quanta. CUPTI observed 99 loads, 22.50 MiB total, with the
+same 66 distinct images. Shutdown exited 0, closed the listener and
+returned the GPU to 41 MiB with no compute owner. This is a correctness
+and module-reuse result, not a timing comparison. Separate 2B eight-lane
+and 0.8B two-lane continuations matched singleton state across all 42
+domains and final logits. The 0.8B paged cancel/discard/restore check passed.
+
+**Matched mixed-C8 feedback:** native → vLLM → vLLM → native, same workload
+and limits as above, workspace compilation concurrent. Median wave output:
+**188.83 vs 296.48 tok/s**. All 32 warmup requests per provider matched.
+Native matched 80/80 timed responses; vLLM matched 78/80 (p4 diverged at
+the third token twice). All waves included. All four servers exited 0 and
+released the GPU; vLLM force-stopped its engine child. These rates are
+exploratory, **not parity-qualified**.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

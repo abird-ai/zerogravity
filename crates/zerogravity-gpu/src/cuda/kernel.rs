@@ -20,15 +20,19 @@ use std::{
 use zerogravity_core::source::exact_text_eq;
 use zerogravity_core::{Error, Result};
 
-/// Generated CUDA text contains the pinned PTX instructions, not fitted math.
-/// Full text participates in cold hashing and exact equality; Debug is bounded.
+/// Exact executable source/entry and ordered pointer IO, hashed once cold.
+/// Byte extents remain per-launch contracts; Debug is bounded.
 struct SourceKey {
     entry: &'static str,
     source: Arc<str>,
+    // None terminates the ordered pointer ABI; Some(Dead) still names a pointer.
+    pointer_io: [Option<BufferIOAttr>; 32],
 }
 impl PartialEq for SourceKey {
     fn eq(&self, other: &Self) -> bool {
-        self.entry == other.entry && exact_text_eq(&self.source, &other.source)
+        self.entry == other.entry
+            && self.pointer_io == other.pointer_io
+            && exact_text_eq(&self.source, &other.source)
     }
 }
 impl Eq for SourceKey {}
@@ -36,6 +40,7 @@ impl Hash for SourceKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.entry.hash(state);
         self.source.hash(state);
+        self.pointer_io.hash(state);
     }
 }
 impl fmt::Debug for SourceKey {
@@ -406,12 +411,17 @@ impl PinnedKernel {
                 "closed vLLM CUDA source geometry".into(),
             ));
         }
+        let mut pointer_io = [None; 32];
+        for (slot, (_, access)) in pointer_io.iter_mut().zip(bindings.iter()) {
+            *slot = Some(*access);
+        }
         Ok(Self {
             // CubeCL's second-line CUDA cache keys on source text. Distinguish
             // entries even when a source unit contains several stored stages.
             key: PreparedKernelKey::new(SourceKey {
                 entry,
                 source: format!("{source}\n// zerogravity.cuda.entry={entry}\n").into(),
+                pointer_io,
             }),
             threads,
             shared_bytes,
@@ -539,7 +549,6 @@ impl KernelMetadata for PinnedKernel {
             .mode(ExecutionMode::Unchecked)
             .info((
                 self.key.clone(),
-                self.bindings.clone(),
                 self.binding_alignment,
                 self.static_scalars.schema(),
             ))
@@ -632,18 +641,31 @@ mod tests {
         assert!(max.retained_metadata_bytes().unwrap() < 4096);
     }
     #[test]
-    fn cache_identity_covers_complete_source_and_physical_abi() {
-        assert_eq!(kernel("one").id(), kernel("one").id());
-        assert_ne!(kernel("one").id(), kernel("two").id());
+    fn cache_identity_covers_executable_abi_without_launch_extents() {
+        let with_bindings = |bindings: &[(usize, BufferIOAttr)]| {
+            PinnedKernel::new("fixed", Arc::from("one"), 32, Arc::from(bindings)).unwrap()
+        };
+        let original = kernel("one");
+        assert_eq!(original.id(), kernel("one").id());
+        assert_ne!(original.id(), kernel("two").id());
         let mut other = kernel("one");
         other.threads = 64;
-        assert_ne!(kernel("one").id(), other.id());
-        other = kernel("one");
-        other.bindings = Arc::from([(8, BufferIOAttr::ReadWrite)]);
-        assert_ne!(kernel("one").id(), other.id());
-        other = kernel("one");
-        other.bindings = Arc::from([(4, BufferIOAttr::ReadOnly)]);
-        assert_ne!(kernel("one").id(), other.id());
+        assert_ne!(original.id(), other.id());
+        let wider = with_bindings(&[(8, BufferIOAttr::ReadWrite)]);
+        assert_eq!(original.id(), wider.id());
+        assert!(
+            wider
+                .require_typed_abi("fixed", [(4, BufferIOAttr::ReadWrite)].into_iter())
+                .is_err()
+        );
+        assert_ne!(
+            original.id(),
+            with_bindings(&[(4, BufferIOAttr::ReadOnly)]).id()
+        );
+        assert_ne!(
+            original.id(),
+            with_bindings(&[(4, BufferIOAttr::ReadWrite), (4, BufferIOAttr::Dead)]).id()
+        );
         let other_entry = PinnedKernel::new(
             "other",
             Arc::from("one"),

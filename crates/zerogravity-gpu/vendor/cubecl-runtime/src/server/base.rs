@@ -472,7 +472,7 @@ pub enum ServerError {
     /// walks from the buffer asked about back toward the root, newest skip
     /// first, and `root` is the failure that started it.
     #[error(
-        "The bytes were never written (failure #{failure}, still claiming {claimed} buffer(s))\n{}Caused by:\n  {root}\nAsked at:\n{backtrace}",
+        "The bytes were never written (failure #{failure}, still claiming {claimed} buffer(s))\nCaused by:\n  {root}\n{}Asked at:\n{backtrace}",
         chain.iter().map(|hop| alloc::format!("  {hop}\n")).collect::<String>()
     )]
     Unwritten {

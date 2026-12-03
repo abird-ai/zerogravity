@@ -31,12 +31,9 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Fix the [mixed 2B CUDA readback failure](../../docs/CURRENT_BASELINE.md#split-wave-delivery-eager-presentation-is-not-qualified) before tuning.
-  On `912e16ac`, seven staggered C8 waves followed by unstaggered C8
-  reproduced it. Inspect `ServerError::Unwritten.root` before HTTP
-  truncation; skipped argmax, peer fencing and failed retirement are
-  downstream. Preserve compiler limits and quarantine. Verify exact
-  output and joined shutdown in the same resident sequence.
+- [ ] Profile the remaining pre-commit latency on mixed 2B CUDA waves
+  against the matched vLLM baseline. Separate kernel execution from queue
+  and delivery time; no eager scheduler or compiler-limit change.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -901,7 +898,14 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA split-wave delivery trial
+### CUDA executable reuse across binding extents
+
+- Mixed-wave readback traced to cumulative compiler output exhaustion.
+  Reuse code across launch extents, keep exact per-launch validation and
+  report the initiating error before skipped consumers. [Physical replay](../../docs/CURRENT_BASELINE.md#mixed-2b-waves-compiler-budget-exhaustion):
+  528/528 exact responses and joined shutdown under the unchanged budget.
+
+### 906ee775 — CUDA split-wave delivery trial
 
 - [First old/new pair and failed reverse pair](../../docs/CURRENT_BASELINE.md#split-wave-delivery-eager-presentation-is-not-qualified).
   Eager presentation reduced post-commit delay but did not address

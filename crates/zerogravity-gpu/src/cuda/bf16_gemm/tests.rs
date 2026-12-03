@@ -1,12 +1,14 @@
 use super::*;
 use cubecl_common::device::{DeviceId, ServiceId};
 use cubecl_core::environment::stream::StreamId;
+use cubecl_runtime::kernel::KernelMetadata;
 
 #[test]
 fn output_stride_preserves_operands_and_checks_the_complete_view() -> Result<()> {
     let compact = Bf16Gemm::new(17, 3, 49)?;
     let strided = Bf16Gemm::with_output_stride(17, 3, 49, Bf16GemmReduction::Ordered, 83)?;
     assert_eq!(strided.grid, compact.grid);
+    assert_eq!(strided.kernel.id(), compact.kernel.id());
     assert_eq!(
         strided.kernel.binding_sizes(),
         [17 * 49 * 2, 3 * 49 * 2, (2 * 83 + 17) * 2]

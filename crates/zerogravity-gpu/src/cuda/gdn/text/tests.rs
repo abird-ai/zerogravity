@@ -1020,6 +1020,12 @@ fn parameterized_prefill_code_identity_is_new_stable_and_not_a_fixture_selector(
                 definition.scalars,
             )?;
             assert_eq!(spec.kernel.id(), spec.kernel.clone().id());
+            spec.kernel.require_typed_abi(
+                definition.asset.entry,
+                spec.bindings
+                    .iter()
+                    .map(|binding| (binding.physical_bytes, binding.io)),
+            )?;
             ids.insert((stage as u8, rows), spec.kernel.id());
             assert_ne!(
                 select(implementation, phase, stage)?.entry,
@@ -1027,10 +1033,9 @@ fn parameterized_prefill_code_identity_is_new_stable_and_not_a_fixture_selector(
             );
         }
     }
-    // Source/schema stay shared; exact physical pointer extents remain in each
-    // compiled key and therefore distinguish different launch instances.
+    // Shared source/entry/ABI reuse code; each instance still validates its extents.
     for stage in [GdnStage::Prep, GdnStage::Cumsum, GdnStage::Solve] {
-        assert_ne!(ids[&(stage as u8, 47)], ids[&(stage as u8, 57)]);
+        assert_eq!(ids[&(stage as u8, 47)], ids[&(stage as u8, 57)]);
     }
     assert_ne!(
         ids[&(GdnStage::Prep as u8, 47)],
