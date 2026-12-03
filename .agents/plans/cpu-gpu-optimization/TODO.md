@@ -31,10 +31,10 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] A/B the existing `gemm_ordered_k64_body` on 64-row ordered prefill
-  tiles with whole K64 blocks. In the two 2B C8 47+1 traces, 66 ordered
-  projections took 63–67 ms, the largest kernel cost. Preserve the MMA sequence;
-  use matched 47+1 and 47+16 serving to decide, not isolated kernel time.
+- [ ] A/B warp matrix fragment loads (`ldmatrix`) on the 64-row ordered
+  prefill tile. The 66 projections still take 54–55 ms on 2B C8 47+1.
+  Keep ordered MMA, bounds and status; decide on warmed 47+1 latency and
+  47+16 serving, not instruction count. Leave narrow/decode tiles unchanged.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +899,19 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA session root initialization
+### CUDA ordered prefill: K64 staging
+
+- Reuse the ordered K64 body on 64-row tiles with whole K64 blocks.
+  Preserve the K32 tail path, output stride, finite status and launch owner.
+  Compile the two new entries separately from other MMA kernels.
+- Original 2B (8×47) and 0.8B (8×48) packed prefill and two decode steps
+  matched singleton token, score and all 42 state domains in every lane;
+  full-vocabulary continuation and shutdown passed. The ordered GEMM sweep
+  covered aligned and displaced 65×65 tile edges with guard/retirement checks.
+  The full isolated workspace gate passed.
+- [2B C8 A/B and matched serving](../../docs/CURRENT_BASELINE.md#cuda-ordered-prefill-64-wide-reduction-tiles).
+
+### f9291f6d — CUDA session root initialization
 
 - Reuse the checked word-zero kernel for aligned fresh root planes up to
   8 MiB on prepared CUDA models. Keep the original initialization Write,

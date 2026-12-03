@@ -14,6 +14,11 @@ const MMA_SOURCE: &str = concat!(
     include_str!("mma_helpers.cu"),
     include_str!("mma.cu"),
 );
+const ORDERED_ROWS64_K64_SOURCE: &str = concat!(
+    include_str!("common.cu"),
+    include_str!("mma_helpers.cu"),
+    include_str!("ordered_rows64_k64.cu"),
+);
 const LANE_STRIDED_SOURCE: &str = concat!(
     include_str!("common.cu"),
     include_str!("simt_helpers.cu"),
@@ -740,6 +745,7 @@ impl Bf16Gemm {
                 if rows == 8 && inner >= 64 && inner.is_multiple_of(64) && terms.is_multiple_of(32)
         );
         let ordered_rows64 = reduction == Bf16GemmReduction::Ordered && rows > 64 && inner >= 2048;
+        let ordered_rows64_k64 = ordered_rows64 && inner.is_multiple_of(64);
         let mma_tile_rows = if rows <= 8 {
             8
         } else if ordered_rows64 {
@@ -815,10 +821,11 @@ impl Bf16Gemm {
                 "bf16_gemm_interleaved_narrow_k64"
             }
         } else if ordered_rows64 {
-            if certified {
-                "bf16_gemm_ordered_rows64_certified"
-            } else {
-                "bf16_gemm_ordered_rows64"
+            match (ordered_rows64_k64, certified) {
+                (true, true) => "bf16_gemm_ordered_rows64_k64_certified",
+                (true, false) => "bf16_gemm_ordered_rows64_k64",
+                (false, true) => "bf16_gemm_ordered_rows64_certified",
+                (false, false) => "bf16_gemm_ordered_rows64",
             }
         } else if inner_major_batch2_lane_strided {
             if certified && inner_major_lane_strided_terms256 {
@@ -923,6 +930,7 @@ impl Bf16Gemm {
         let kernel = PinnedKernel::new_with_static_scalars(
             entry,
             match reduction {
+                Bf16GemmReduction::Ordered if ordered_rows64_k64 => ORDERED_ROWS64_K64_SOURCE,
                 Bf16GemmReduction::LaneStrided { .. } => LANE_STRIDED_SOURCE,
                 Bf16GemmReduction::LaneBlocked { .. } => LANE_BLOCKED_SOURCE,
                 Bf16GemmReduction::Ordered

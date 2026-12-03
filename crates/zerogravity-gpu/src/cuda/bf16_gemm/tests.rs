@@ -923,7 +923,8 @@ fn synthetic_cases(cohort: &str) -> Vec<TestCase> {
         (128, 47, 1024),
         (256, 1, 3584),
     ];
-    for (columns, rows, inner) in shapes {
+    let packed_prefill = (cohort == "ordered").then_some((65, 65, 2048));
+    for (columns, rows, inner) in shapes.into_iter().chain(packed_prefill) {
         for reduction in [
             Bf16GemmReduction::Ordered,
             Bf16GemmReduction::InterleavedPair { terms: 32 },

@@ -1844,16 +1844,15 @@ mod cuda_paged_tests {
         async fn singleton(
             session: &mut ResidentTextSession,
             call: &QwenForwardInvocation,
-            packet: bool,
         ) -> ResidentTextReadback<InferenceReadback> {
-            let bound = call.bound_invocation();
-            let prepared = if packet {
-                session.prepare_greedy(bound, call.phase(), None).await
-            } else {
-                session
-                    .prepare(bound, call.phase(), ResidentOutput::Logits, None)
-                    .await
-            };
+            let prepared = session
+                .prepare(
+                    call.bound_invocation(),
+                    call.phase(),
+                    ResidentOutput::Logits,
+                    None,
+                )
+                .await;
             let ResidentTextPreparation::Ready(pending) = prepared.unwrap() else {
                 panic!("singleton {:?} at {} refused", call.phase(), call.base())
             };
@@ -1870,9 +1869,18 @@ mod cuda_paged_tests {
         assert!(matches!(width, 4 | 8));
         let parts = cuda_source_fixture("cuda-decode-differential");
         let plan = &parts.source.plan;
-        let prompt = "<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: 1, 2, 3, 4, 5, 6, 7, 8,<|im_end|>\n<|im_start|>assistant\n";
-        let ids = parts.tokenizer.prompt_tokens(prompt, false).unwrap();
-        assert_eq!(ids.len(), 47);
+        let prompt_tokens: usize = std::env::var("ZG_QWEN_CUDA_PROMPT_TOKENS")
+            .map(|s| s.parse().expect("prompt token count"))
+            .unwrap_or(47);
+        assert!(matches!(prompt_tokens, 47 | 48));
+        let mut prompt = String::from(
+            "<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: 1, 2, 3, 4, 5, 6, 7, 8,<|im_end|>\n<|im_start|>assistant\n",
+        );
+        if prompt_tokens == 48 {
+            prompt.push('9');
+        }
+        let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
+        assert_eq!(ids.len(), prompt_tokens);
         let prefill = plan
             .bind_invocation(InvocationPhase::Prefill, 0, ids.into(), true)
             .unwrap();
@@ -1899,7 +1907,7 @@ mod cuda_paged_tests {
             let mut call = prefill.clone();
             let mut expected = Vec::new();
             for _ in 0..4 {
-                let full = singleton(&mut reference, &call, false).await;
+                let full = singleton(&mut reference, &call).await;
                 assert_eq!(full.logits.len(), 248_320);
                 let (id, max) = crate::numerics::greedy_finite(&full.logits).unwrap();
                 let domains = reference.snapshot().unwrap().read_domains().await.unwrap();
@@ -1908,14 +1916,30 @@ mod cuda_paged_tests {
             }
             drop(reference);
 
-            let mut lanes = Vec::new();
-            let mut packets = Vec::new();
+            let mut lanes = Vec::with_capacity(width);
             for _ in 0..width {
-                let mut lane = model.session().await.unwrap();
-                let read = singleton(&mut lane, &prefill, true).await;
-                packets.push(read.device_token.as_ref().unwrap().clone());
-                lanes.push(lane);
+                lanes.push(model.session().await.unwrap());
             }
+            let inputs: Vec<_> = lanes
+                .iter()
+                .map(|lane| (lane, prefill.bound_invocation()))
+                .collect();
+            let ResidentTextCohortPreparation::Ready(pending) = model
+                .prepare_prefill_cohort_admitted(&inputs)
+                .await
+                .unwrap()
+            else {
+                panic!("B{width} prefill to frontier {prompt_tokens} refused")
+            };
+            assert!(pending.fused_dispatches() > 0, "no fused prefill");
+            let reads = pending
+                .commit(&mut lanes.iter_mut().collect::<Vec<_>>())
+                .unwrap();
+            assert_eq!(reads.len(), width);
+            let mut packets: Vec<_> = reads
+                .into_iter()
+                .map(|read| read.device_token.as_ref().unwrap().clone())
+                .collect();
             for (step, (packet, _, domains)) in expected[..3].iter().enumerate() {
                 let frontier = prefill.frontier() + step;
                 if step != 0 {
@@ -1960,7 +1984,7 @@ mod cuda_paged_tests {
                     "B{width} row{row} singleton continuation frontier{}",
                     call.frontier()
                 );
-                let read = singleton(lane, &call, false).await;
+                let read = singleton(lane, &call).await;
                 exact_words(&full.logits, &read.logits, &label);
                 let state = lane.snapshot().unwrap().read_domains().await.unwrap();
                 exact_domains(domains, &state, &label);

@@ -300,6 +300,35 @@ median, not the fastest wave. All 48 timed responses in each pair matched
 IDs, text, usage and finish. Both providers exited 0 and released the GPU;
 vLLM force-stopped its engine child during teardown.
 
+### CUDA ordered prefill: 64-wide reduction tiles
+
+On 2B, eight 47-token prompts pack to 376 physical rows. Staging 64
+rather than 32 reduction terms at a time kept the same ordered K16 MMA
+sequence. In the two warmed 47+1 traces, the same 66 projections took
+**54.3/55.1 ms** instead of **62.8/66.8 ms** on the RTX 3060. All waves
+had eight-row cohorts, no dropped activity records and clean retirement.
+These are device times, not request latency.
+
+In the initial unprofiled A/B, median 47+1 first-token latency fell from
+**146.7 to 138.9 ms** and **149.5 to 141.0 ms** in opposite run orders.
+47+16 throughput was mixed: **217.78 → 222.72** and **219.20 → 216.15**
+output tok/s. All 192 timed responses matched IDs, text, usage and finish.
+Two candidate waves split into smaller cohorts and took over 1.3 s to first
+token; both are included. This supports a prefill gain, not a decode or
+long-request throughput claim.
+
+The final binary compiles the wide K64 entries separately, leaving the other
+MMA images unchanged. A final candidate-first comparison during compilation
+measured **153.9 → 147.7 ms** median first token on 47+1 (−4.0%) and
+**211.27 → 212.33 tok/s** on 47+16 (+0.5%). All 96 timed responses matched;
+every timed wave used full eight-row cohorts and both servers retired.
+
+Matched 2B C8 47+16 during the workspace build: **150.76 / 329.34 tok/s**
+(built-in / vLLM 0.33.0). The native scheduler mixed widths: 16 two-row,
+8 four-row and 40 eight-row batches. All 48 timed completions matched IDs,
+text, usage and finish. Both servers released the GPU; vLLM force-stopped
+its engine child and warned about a semaphore on exit.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
