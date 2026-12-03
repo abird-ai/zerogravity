@@ -420,6 +420,35 @@ All four listeners closed, processes exited 0 and the GPU returned to
 41 MiB with no compute owner. As before, vLLM force-stopped its engine
 child and warned about a semaphore.
 
+### Split-wave delivery: eager presentation is not qualified
+
+In a native-only trial, the worker presented committed tokens before advancing
+unrelated cohorts. Same 2B workload and limits, with prompts 4 and 7 offered
+first and the remaining six 60 ms later. The first old/new pair returned exact results on
+all 40 timed requests per binary at that stagger. Median first-token commit
+→ server receipt fell from **20.36 to 0.13 ms**; request start → commit did
+not (139.86 vs 142.47 ms). Median client token TTFT was 180.20 vs 145.35 ms;
+median wave throughput was 120.56 vs 121.84 output tok/s. These are host
+observations, not kernel timings.
+
+**The reverse pair did not complete.** In the second candidate process one
+unstaggered wave accepted eight requests and finished none. Three streams
+returned four tokens, four returned one and one returned none before
+`inference_error`. Shutdown found a remaining resident owner and exited 2;
+the listener closed and process exit returned the GPU to 41 MiB. No new vLLM
+comparison or production scheduling change. The trial also retired terminal
+rows before the existing worker diagnostic could inspect their final state.
+
+The **unchanged `912e16ac` binary also failed** in one resident process:
+seven staggered waves and one unstaggered wave matched singleton (64/64);
+the next unstaggered wave accepted eight and finished none. Authenticated
+error detail on p8 reported an unwritten buffer at physical readback;
+`FinishArgmax` and `ArgmaxPartialsNumericZero` were skipped downstream.
+The other seven requests reported a closed or fenced source. The bounded
+message ends before the initiating error; compiler exhaustion is unproven.
+Shutdown again exited 2; process exit returned the GPU to 41 MiB. This failure
+does not require eager delivery and is not evidence of incorrect GDN math.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

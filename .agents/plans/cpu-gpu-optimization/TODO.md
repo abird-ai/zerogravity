@@ -31,11 +31,12 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Localize the [mixed 2B C8 split-wave delay](../../docs/CURRENT_BASELINE.md#after-isolating-two-row-cuda-decode-state)
-  before further kernel tuning. Compare presenting committed output before
-  advancing unrelated cohorts versus the next eligibility pass; preserve
-  output credit, cancellation, fair ordering and one advance per row.
-  Measure pre-commit cost separately.
+- [ ] Fix the [mixed 2B CUDA readback failure](../../docs/CURRENT_BASELINE.md#split-wave-delivery-eager-presentation-is-not-qualified) before tuning.
+  On `912e16ac`, seven staggered C8 waves followed by unstaggered C8
+  reproduced it. Inspect `ServerError::Unwritten.root` before HTTP
+  truncation; skipped argmax, peer fencing and failed retirement are
+  downstream. Preserve compiler limits and quarantine. Verify exact
+  output and joined shutdown in the same resident sequence.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -900,7 +901,14 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA two-row GDN decode state isolation
+### CUDA split-wave delivery trial
+
+- [First old/new pair and failed reverse pair](../../docs/CURRENT_BASELINE.md#split-wave-delivery-eager-presentation-is-not-qualified).
+  Eager presentation reduced post-commit delay but did not address
+  pre-commit latency. No worker change selected. Preserve credit,
+  cancellation, one advance per row and final-root inspection.
+
+### 912e16ac — CUDA two-row GDN decode state isolation
 
 - Only the singleton traversal can keep convolution and recurrent state in
   the shared slot between operators. Interleaved lanes now export their
