@@ -124,13 +124,18 @@ fn physical_cached_decode_private_state_matches_transport_pipeline() -> Result<(
                 &bf16_bytes(GdnBuffer::DtBias.bytes(GdnPhase::CachedDecode) / 2, 7),
                 BufferRole::Scratch,
             )?;
-            let indices = init.upload_bytes(
-                &[1i32, 2, 3, 4]
-                    .into_iter()
-                    .flat_map(i32::to_ne_bytes)
-                    .collect::<Vec<_>>(),
-                BufferRole::Scratch,
-            )?;
+            // Exercise the issued slot-four control against the independent
+            // per-lane imports below; an accidental slot-one alias corrupts state.
+            let mut indices: Vec<_> = [1i32, 2, 3]
+                .into_iter()
+                .flat_map(i32::to_le_bytes)
+                .collect();
+            let controls = metadata(GdnPhase::CachedDecode, GdnCacheSlot::Four)?;
+            let [(GdnBuffer::CacheIndices, slot_four)] = controls.as_slice() else {
+                panic!("cached decode requires its slot index");
+            };
+            indices.extend_from_slice(slot_four);
+            let indices = init.upload_bytes(&indices, BufferRole::Scratch)?;
             let cache = init.upload_zeroed(cache_bytes, BufferRole::Scratch)?;
             let status = init.upload_zeroed(4, BufferRole::Scratch)?;
             let mut canonical_prior = Vec::with_capacity(ROWS);

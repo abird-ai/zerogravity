@@ -980,14 +980,16 @@ pub(crate) fn required_buffers(phase: GdnPhase) -> Result<Vec<(GdnBuffer, usize)
     Ok(roles.into_iter().collect())
 }
 
-/// Source metadata for ONE actual sequence; never observation payloads.
+/// Each sequence uses its own cache slot starting at the validated base.
 pub(crate) fn metadata(phase: GdnPhase, slot: GdnCacheSlot) -> Result<Vec<(GdnBuffer, Vec<u8>)>> {
     use GdnBuffer::*;
     slot.validate(phase)?;
     let sequences = phase.sequences();
     let rows = phase.rows_per_sequence();
     let cache_indices = (0..sequences)
-        .map(|lane| i32::try_from(lane + 1).map_err(|_| Error::Limit("GDN cache index".into())))
+        .map(|lane| {
+            i32::try_from(slot.index() + lane).map_err(|_| Error::Limit("GDN cache index".into()))
+        })
         .collect::<Result<Vec<_>>>()?;
     let packed = |values: &[i32]| {
         values

@@ -31,6 +31,8 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+- [ ] Finish the current isolated workspace gate before accepting the CUDA
+  batch. The prior endpoint-foundation gate passed across its two runs.
 - [ ] Profile the remaining pre-commit latency on mixed 2B CUDA waves
   against the matched vLLM baseline. Separate kernel execution from queue
   and delivery time; no eager scheduler or compiler-limit change.
@@ -898,7 +900,15 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA executable reuse across binding extents
+### GDN cache-slot metadata
+
+- Fixed an independent control error found by the existing GDN tests:
+  single-sequence slot four was validated but encoded as one. Cohort indices
+  still advance from their issued base. On SM86 the existing four-lane
+  decode comparison consumed the issued slot-four word and matched private
+  core output and recurrent state byte-for-byte in every lane.
+
+### 8d2a0f0f — CUDA executable reuse across binding extents
 
 - Mixed-wave readback traced to cumulative compiler output exhaustion.
   Reuse code across launch extents, keep exact per-launch validation and
