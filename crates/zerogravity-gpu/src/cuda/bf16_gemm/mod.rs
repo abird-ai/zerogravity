@@ -8,7 +8,28 @@ use cubecl::{client::Client, server::Handle};
 use cubecl_runtime::kernel::BufferIOAttr;
 use zerogravity_core::{Error, Result};
 
-const SOURCE: &str = include_str!("kernels.cu");
+// Compile only the selected arithmetic family; each source retains its exact entries/ABI.
+const MMA_SOURCE: &str = concat!(
+    include_str!("common.cu"),
+    include_str!("mma_helpers.cu"),
+    include_str!("mma.cu"),
+);
+const LANE_STRIDED_SOURCE: &str = concat!(
+    include_str!("common.cu"),
+    include_str!("simt_helpers.cu"),
+    include_str!("lane_strided.cu"),
+);
+const LANE_BLOCKED_SOURCE: &str = concat!(
+    include_str!("common.cu"),
+    include_str!("simt_helpers.cu"),
+    include_str!("lane_blocked.cu"),
+);
+const SHARED_INPUT_PAIR_SOURCE: &str = concat!(
+    include_str!("common.cu"),
+    include_str!("mma_helpers.cu"),
+    include_str!("simt_helpers.cu"),
+    include_str!("shared_input_pair.cu"),
+);
 
 #[derive(Clone, Copy)]
 pub(crate) struct Bf16GemmShape {
@@ -147,7 +168,7 @@ impl Bf16HeadGreedyPartials {
             .ok_or_else(|| Error::Limit("BF16 head greedy grid overflow".into()))?;
         let kernel = PinnedKernel::new_with_static_scalars(
             "bf16_gemm_lane_strided_batch8_inner_major_greedy_partials",
-            SOURCE.into(),
+            LANE_STRIDED_SOURCE.into(),
             128,
             vec![
                 (shape.weight_bytes(), BufferIOAttr::ReadOnly),
@@ -268,7 +289,7 @@ impl Bf16HeadGreedyPartialsSingle {
             .ok_or_else(|| Error::Limit("single-row BF16 head greedy grid overflow".into()))?;
         let kernel = PinnedKernel::new_with_static_scalars(
             "bf16_gemm_lane_strided_single_greedy_partials",
-            SOURCE.into(),
+            LANE_STRIDED_SOURCE.into(),
             128,
             vec![
                 (shape.weight_bytes(), BufferIOAttr::ReadOnly),
@@ -425,7 +446,7 @@ impl Bf16SharedInputProjectionPair {
         )?;
         let kernel = PinnedKernel::new_with_static_scalars(
             "bf16_gemm_shared_input_pair_batch8_ordered_k64_certified",
-            SOURCE.into(),
+            SHARED_INPUT_PAIR_SOURCE.into(),
             128,
             vec![
                 (primary.weight_bytes(), BufferIOAttr::ReadOnly),
@@ -901,7 +922,14 @@ impl Bf16Gemm {
         }
         let kernel = PinnedKernel::new_with_static_scalars(
             entry,
-            SOURCE.into(),
+            match reduction {
+                Bf16GemmReduction::LaneStrided { .. } => LANE_STRIDED_SOURCE,
+                Bf16GemmReduction::LaneBlocked { .. } => LANE_BLOCKED_SOURCE,
+                Bf16GemmReduction::Ordered
+                | Bf16GemmReduction::InterleavedPair { .. }
+                | Bf16GemmReduction::RoundedSegments { .. } => MMA_SOURCE,
+            }
+            .into(),
             128,
             bindings.into(),
             scalars,

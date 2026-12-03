@@ -31,10 +31,10 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Restore original 2B concurrent CUDA serving: bound compiled module growth
-  without increasing the admitted compiler budget, and fix the incorrect
-  native cohort output. Recheck matched C8 only once all requests are exact.
-  [C1 baseline and C8 controls](../../docs/CURRENT_BASELINE.md#qwen35-2b-matched-c1-concurrent-correctness-takes-priority).
+- [ ] Check singleton vs native-cohort CUDA **decode** RMS and residual RMS:
+  the batched call selects the reduction from the physical width. Preserve
+  the original one-token arithmetic class across independent rows; compare
+  logits and state before selecting another performance change.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -899,7 +899,15 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA GDN packed prefill
+### CUDA GEMM compiler budget
+
+- Compile only the selected GEMM family. No change to the kernel bodies,
+  cache identity rules, compiler limits or retained candidate availability.
+  The original 2B C8 server no longer exhausts the cumulative image budget;
+  234 physical GEMM cases, the shared-input pair and the isolated workspace gate passed.
+  [Matched C8 result and scope](../../docs/CURRENT_BASELINE.md#qwen35-2b-matched-c8-after-the-cohort-fixes).
+
+### 9015437b — CUDA GDN packed prefill
 
 - Launch Cumsum and Solve once per sequence chunk, not once per 64 tokens
   of the concatenated input. Four 47-token prompts need four blocks, not

@@ -182,6 +182,7 @@ and vLLM 0.33.0 (**79.5%**). Median first token was 24.94 vs 39.09 ms;
 inter-token interval was 9.02 vs 5.97 ms. All 48 timed completions matched
 without prefix hits. Both endpoints closed and released the GPU; vLLM
 force-stopped its engine child and reported a semaphore warning on exit.
+
 ### Qwen3.5-2B: matched C1; concurrent correctness takes priority
 
 On `8e1f92c7`, the same RTX 3060 and 47+16 C1 workload delivered **53.77
@@ -199,14 +200,37 @@ and 15.54 ms of kernel execution per additional decode step. Lane-strided
 projections accounted for 8.13 ms, segmented K64 for 2.63 ms and ordered
 narrow for 2.55 ms. This is device time, not a throughput prediction.
 
-**No matched C8 rate.** vLLM delivered 347.85 tok/s; the built-in server
+**No matched C8 rate on `8e1f92c7`.** vLLM delivered 347.85 tok/s; the built-in server
 failed all eight requests in the concurrent warmup. Authenticated errors
 identified the cumulative CUDA compiler output limit; shutdown returned
 an outstanding-owner error before process exit released the GPU. There
 is also a separate numerical failure: with native width limited to four,
 all eight finished, but two returned token 220 instead of 248068 first and
 diverged thereafter. With native cohorts disabled, all eight matched the
-single-request sequence. Fix these before tuning another projection.
+single-request sequence.
+
+### Qwen3.5-2B: matched C8 after the cohort fixes
+
+Two independent fixes restored the 47+16 workload. Compiling just the
+selected GEMM arithmetic family let 2B serve eight concurrent requests
+and shut down within the original compiler budget; two responses were
+still wrong. Counting GDN chunks per sequence rather than across the
+packed tensor restored the skipped prefill lanes. The 0.8B four-lane
+control also went from two wrong responses to eight exact responses.
+
+| Eight concurrent requests | Output tok/s | First token (ms) | Inter-token interval (ms) |
+| --- | ---: | ---: | ---: |
+| ZeroGravity CUDA | 195.46 | 199.64 | 29.66 |
+| vLLM 0.33.0 | 336.64 | 112.11 | 17.41 |
+
+Built-in reached **58.1%** of vLLM throughput. Same source, prompt and
+limits as C1; three warmed waves per server, vLLM first. All 48 timed
+completions matched IDs, text, usage and finish with no prefix hits.
+Built-in executed 48 eight-row batches during timing, with no failed GPU
+quanta. Both endpoints closed, exited 0 and released the GPU; vLLM
+force-stopped its engine child. The workspace build overlapped this run.
+This establishes HTTP parity for this workload, not full-logit or state
+parity for arbitrary concurrent decode.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

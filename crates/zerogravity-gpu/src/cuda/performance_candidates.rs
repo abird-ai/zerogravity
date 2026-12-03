@@ -128,7 +128,15 @@ pub fn launch_copy_zero_tail(
     Ok(1)
 }
 
-const BF16_GEMM_BASE_SOURCE: &str = include_str!("bf16_gemm/kernels.cu");
+const BF16_GEMM_BASE_SOURCE: &str = concat!(
+    include_str!("bf16_gemm/common.cu"),
+    include_str!("bf16_gemm/mma_helpers.cu"),
+    include_str!("bf16_gemm/mma.cu"),
+    include_str!("bf16_gemm/simt_helpers.cu"),
+    include_str!("bf16_gemm/lane_strided.cu"),
+    include_str!("bf16_gemm/lane_blocked.cu"),
+    include_str!("bf16_gemm/shared_input_pair.cu"),
+);
 const BF16_GEMM_CANDIDATE_EXTENSION: &str =
     include_str!("performance_candidates/bf16_gemm_candidates.cu");
 
@@ -224,7 +232,7 @@ fn bf16_gemm_weight_cg_source() -> Result<Arc<str>> {
         } else {"#;
     let source = transform_bf16_gemm_section(
         "template<int BN>\n__device__ __forceinline__ void stage64(",
-        "__device__ __forceinline__ float widen_bf16(",
+        "__device__ __forceinline__ void mma_fragment(",
         FROM,
         TO,
         "K64 weight-cache policy",
