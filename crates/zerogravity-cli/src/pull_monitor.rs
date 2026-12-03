@@ -1,6 +1,5 @@
 //! Presentation/keyboard adapter over the same bounded control observations.
 //! No second transfer loop, cache writer, request parser or progress authority.
-#[cfg(unix)]
 use crate::output::Switch;
 use crate::output::{Event, reporter};
 #[cfg(unix)]
@@ -88,25 +87,7 @@ impl TerminalInput {
             Err(error) => return Err(Error::Io(error.into())),
         };
         for byte in &bytes[..count] {
-            let command = match byte {
-                b'c' | b'C' => DownloadCommand::Cancel,
-                b' ' => {
-                    let Some(row) = control.download().filter(|row| row.id == id) else {
-                        break;
-                    };
-                    if matches!(
-                        row.status,
-                        DownloadStatus::Paused | DownloadStatus::PauseRequested
-                    ) {
-                        DownloadCommand::Resume
-                    } else {
-                        DownloadCommand::Pause
-                    }
-                }
-                _ => continue,
-            };
-            // A key racing a completed operation or publication never retargets.
-            let _ = control.control_download(id, command);
+            key(control, id, u16::from(*byte));
         }
         Ok(())
     }
@@ -123,24 +104,196 @@ impl Drop for TerminalInput {
     }
 }
 
-// Windows keeps the same monitor and console Ctrl-C/Break cancellation guard.
-// Do not read stdin or pretend POSIX single-key controls are available.
+// Hold the actual stdin handle, not CONIN$: redirected input is never read.
 #[cfg(windows)]
-pub(super) enum TerminalInput {}
+pub(super) struct TerminalInput {
+    input: std::fs::File,
+    saved: u32,
+    active: bool,
+}
 #[cfg(windows)]
 impl TerminalInput {
     pub(super) fn prepare() -> Result<Option<Self>> {
-        super::check_console()?;
-        Ok(None)
+        use std::os::windows::io::{AsHandle, AsRawHandle};
+        use windows_sys::Win32::System::Console::{GetConsoleMode, GetNumberOfConsoleInputEvents};
+        let policy = reporter();
+        let requested = policy.download_interaction();
+        if requested == Switch::Never
+            || (requested == Switch::Auto && !policy.download_auto_input())
+        {
+            return Ok(None);
+        }
+        let capture = || -> io::Result<Self> {
+            let input = std::fs::File::from(io::stdin().as_handle().try_clone_to_owned()?);
+            let mut saved = 0;
+            let mut output = 0;
+            let mut pending = 0;
+            // SAFETY: live held/std handles and valid output storage. This
+            // rejects pipes, files and detached consoles before reading input.
+            if unsafe { GetConsoleMode(input.as_raw_handle(), &mut saved) } == 0
+                || unsafe { GetNumberOfConsoleInputEvents(input.as_raw_handle(), &mut pending) }
+                    == 0
+                || unsafe { GetConsoleMode(io::stderr().as_raw_handle(), &mut output) } == 0
+                || std::env::var_os("TERM").is_some_and(|term| term == "dumb")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "interactive pull requires console input and diagnostics",
+                ));
+            }
+            Ok(Self {
+                input,
+                saved,
+                active: false,
+            })
+        };
+        match capture() {
+            Ok(saved) => Ok(Some(saved)),
+            Err(error) if requested == Switch::Always => Err(Error::Io(error)),
+            Err(_) => Ok(None),
+        }
     }
 
     pub(super) fn enter(saved: Option<Self>) -> Result<Option<Self>> {
-        Ok(saved)
+        use windows_sys::Win32::System::Console::*;
+        let Some(mut input) = saved else {
+            return Ok(None);
+        };
+        // Keep Ctrl-C with CancellationSignals, not the key adapter. Disable
+        // Quick Edit selection stalls and VT byte input; preserve all else.
+        let mode = (input.saved | ENABLE_PROCESSED_INPUT | ENABLE_EXTENDED_FLAGS)
+            & !(ENABLE_LINE_INPUT
+                | ENABLE_ECHO_INPUT
+                | ENABLE_QUICK_EDIT_MODE
+                | ENABLE_VIRTUAL_TERMINAL_INPUT);
+        input.set_mode(mode)?;
+        input.active = true;
+        Ok(Some(input))
     }
 
-    fn keys(&self, _: ControlPlane<'_>, _: u64) -> Result<()> {
-        match *self {}
+    fn set_mode(&self, mode: u32) -> io::Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::SetConsoleMode;
+        // SAFETY: same held console input buffer captured in prepare.
+        if unsafe { SetConsoleMode(self.input.as_raw_handle(), mode) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
     }
+
+    fn keys(&self, control: ControlPlane<'_>, id: u64) -> Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::*;
+        let handle = self.input.as_raw_handle();
+        let mut pending = 0;
+        // Avoid spawning a reader for an empty queue or draining a key flood.
+        // The cancellation below also bounds the readiness/consumption race.
+        if unsafe { GetNumberOfConsoleInputEvents(handle, &mut pending) } == 0 {
+            return Err(Error::Io(io::Error::last_os_error()));
+        }
+        if pending == 0 {
+            return Ok(());
+        }
+        let input = self.input.try_clone()?;
+        let reader = std::thread::Builder::new()
+            .name("zg-pull-input".into())
+            .spawn(move || {
+                let mut records = [INPUT_RECORD::default(); 32];
+                let mut count = 0;
+                // SAFETY: held input handle and bounded initialized record storage.
+                if unsafe {
+                    ReadConsoleInputW(
+                        input.as_raw_handle(),
+                        records.as_mut_ptr(),
+                        pending.min(records.len() as u32),
+                        &mut count,
+                    )
+                } == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok((records, count))
+            })?;
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::WaitForSingleObject,
+        };
+        // Ctrl-Break or another reader can drain a ready queue before this
+        // read starts. Bound that race, cancel its exact owner, then join.
+        // SAFETY: reader owns a live thread handle through the following join.
+        let wait = unsafe { WaitForSingleObject(reader.as_raw_handle(), 50) };
+        let wait_error =
+            (wait != WAIT_OBJECT_0 && wait != WAIT_TIMEOUT).then(io::Error::last_os_error);
+        if wait != WAIT_OBJECT_0 {
+            crate::process_host::windows_io::cancel_pending(&reader);
+        }
+        let result = reader
+            .join()
+            .map_err(|_| Error::State("console reader panicked".into()))?;
+        if let Some(error) = wait_error {
+            return Err(Error::Io(error));
+        }
+        let (records, count) = match result {
+            Ok(batch) => batch,
+            Err(error)
+                if error.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_OPERATION_ABORTED as i32) =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(Error::Io(error)),
+        };
+        for record in &records[..count as usize] {
+            if record.EventType != KEY_EVENT as u16 {
+                continue;
+            }
+            // SAFETY: union tag identifies a key event.
+            let event = unsafe { record.Event.KeyEvent };
+            if event.bKeyDown == 0
+                || event.dwControlKeyState
+                    & (LEFT_CTRL_PRESSED
+                        | RIGHT_CTRL_PRESSED
+                        | LEFT_ALT_PRESSED
+                        | RIGHT_ALT_PRESSED)
+                    != 0
+            {
+                continue;
+            }
+            // Do not expand repetition counts into multiple pause toggles.
+            key(control, id, unsafe { event.uChar.UnicodeChar });
+        }
+        Ok(())
+    }
+}
+#[cfg(windows)]
+impl Drop for TerminalInput {
+    fn drop(&mut self) {
+        if self.active && self.set_mode(self.saved).is_err() {
+            crate::output::emit!(Warning, "Could not restore console input modes.");
+        }
+    }
+}
+
+fn key(control: ControlPlane<'_>, id: u64, value: u16) {
+    let command = match value {
+        0x63 | 0x43 => DownloadCommand::Cancel,
+        0x20 => {
+            let Some(row) = control.download().filter(|row| row.id == id) else {
+                return;
+            };
+            if matches!(
+                row.status,
+                DownloadStatus::Paused | DownloadStatus::PauseRequested
+            ) {
+                DownloadCommand::Resume
+            } else {
+                DownloadCommand::Pause
+            }
+        }
+        _ => return,
+    };
+    // Racing completion/publication never retargets another operation.
+    let _ = control.control_download(id, command);
 }
 
 #[derive(Default)]
@@ -310,16 +463,24 @@ pub(super) fn jsonl_receipt(
     Ok(())
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, windows))]
+const LIMIT: Duration = Duration::from_secs(10);
+
+#[cfg(all(test, windows))]
+#[allow(dead_code)] // Support also serves the optional TUI integration tests.
+#[path = "../tests/support/windows_console.rs"]
+mod windows_console;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        io::Read,
-        sync::{
-            Arc,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
     };
+    #[cfg(unix)]
+    use std::{io::Read, sync::atomic::AtomicUsize};
+    #[cfg(unix)]
     use zerogravity::{
         acquisition::{
             PullLimits, ResolvedFile, ResolvedPullPlan,
@@ -328,8 +489,103 @@ mod tests {
         cache::{CacheOptions, CacheStore, FileRole, ManifestSource},
     };
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_foreground_pause_resume_cancel_restores_modes_and_redirected_input() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Console::*;
+        windows_console::isolated(
+            "pull::monitor::tests::windows_foreground_pause_resume_cancel_restores_modes_and_redirected_input",
+            || {
+                // The isolated worker inherited redirected stdio; Always must
+                // refuse it before even looking at an attached console buffer.
+                crate::output::install(crate::output::Options {
+                    interactive: Switch::Always,
+                    ..Default::default()
+                });
+                assert!(TerminalInput::prepare().is_err());
+                let input = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(r"\\.\CONIN$")
+                    .unwrap();
+                let output = std::fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(r"\\.\CONOUT$")
+                    .unwrap();
+                // Only this disposable worker's std handles change.
+                assert_ne!(
+                    unsafe { SetStdHandle(STD_INPUT_HANDLE, input.as_raw_handle()) },
+                    0
+                );
+                assert_ne!(
+                    unsafe { SetStdHandle(STD_ERROR_HANDLE, output.as_raw_handle()) },
+                    0
+                );
+                let mode = || windows_console::mode(&input);
+                let output_before = windows_console::mode(&output);
+                let unusual =
+                    (mode() | ENABLE_LINE_INPUT | ENABLE_QUICK_EDIT_MODE | ENABLE_EXTENDED_FLAGS)
+                        & !(ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT);
+                assert_ne!(unsafe { SetConsoleMode(input.as_raw_handle(), unusual) }, 0);
+                let before = mode();
+                let runtime = zerogravity::Runtime::builder().build().unwrap();
+                let control = runtime.control();
+                let cancel = Arc::new(AtomicBool::new(false));
+                let _signals =
+                    crate::signals::CancellationSignals::register(cancel.clone()).unwrap();
+                let operation = control.begin_resolved_download(cancel.clone()).unwrap();
+                let id = operation.id();
+                {
+                    let terminal = TerminalInput::enter(TerminalInput::prepare().unwrap())
+                        .unwrap()
+                        .unwrap();
+                    assert_ne!(mode() & ENABLE_PROCESSED_INPUT, 0);
+                    assert_eq!(
+                        mode()
+                            & (ENABLE_LINE_INPUT
+                                | ENABLE_ECHO_INPUT
+                                | ENABLE_QUICK_EDIT_MODE
+                                | ENABLE_VIRTUAL_TERMINAL_INPUT),
+                        0
+                    );
+                    terminal.keys(control, id).unwrap(); // empty queue cannot block
+                    for (value, expected) in [
+                        (b' ', DownloadStatus::PauseRequested),
+                        (b' ', DownloadStatus::Running),
+                        (b'C', DownloadStatus::Running),
+                    ] {
+                        windows_console::key(&input, value);
+                        terminal.keys(control, id).unwrap();
+                        let row = control.download().unwrap();
+                        assert_eq!(row.id, id);
+                        assert_eq!(row.status, expected);
+                        assert_eq!(row.cancel_requested, value == b'C');
+                    }
+                    assert!(cancel.load(Ordering::Acquire));
+                    drop(operation);
+                    let replacement_cancel = Arc::new(AtomicBool::new(false));
+                    let replacement = control
+                        .begin_resolved_download(replacement_cancel.clone())
+                        .unwrap();
+                    windows_console::key(&input, b'C');
+                    terminal.keys(control, id).unwrap();
+                    assert_eq!(control.download().unwrap().id, replacement.id());
+                    assert!(
+                        !replacement_cancel.load(Ordering::Acquire),
+                        "stale keys cannot retarget"
+                    );
+                }
+                assert_eq!(mode(), before, "exact original input mode");
+                assert_eq!(windows_console::mode(&output), output_before);
+            },
+        );
+    }
+
     // Explicit process fixture for the real terminal/JSONL adapter. No
     // production test URL override, credentials or remote transfer.
+    #[cfg(unix)]
     #[test]
     #[ignore = "owned monitor subprocess; invoked with private fixture root"]
     fn monitor_child() {

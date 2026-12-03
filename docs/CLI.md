@@ -199,13 +199,14 @@ have pause/resume/cancel and structured JSONL progress. Removal requires
 Cache commands require the corresponding build features. Windows builds with
 `cache` expose canonical list, inspect and verify on local NTFS. With
 `acquisition` they also expose explicit pulls; use stdin (`-`) for secret
-inputs and Ctrl-C or Ctrl-Break to cancel a foreground CLI pull. In the
+inputs. On a console, Space pauses or resumes a monitored online hub/Xet
+pull, and C cancels it. Ctrl-C or Ctrl-Break requests cancellation even
+without the single-key monitor. In the
 embedded TUI or Web UI, Models lists cached snapshots and transfer checkpoints;
 Inspect checks the manifest and Verify reads the payloads. With `acquisition`
 the UI can also preview a pinned selection and control the confirmed transfer. Attaching to another host uses that host's
-grants. Local HF import, by-name aliases, snapshot removal and the foreground
-`model pull` single-key monitor remain unavailable on Windows. The Windows
-distributions do not yet select `acquisition`.
+grants. Local HF import, by-name aliases and snapshot removal remain unavailable
+on Windows. The Windows distributions do not yet select `acquisition`.
 
 ## Configuration and profiles
 

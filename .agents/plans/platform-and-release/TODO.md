@@ -312,7 +312,21 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Preserve established cache locks
+### Windows foreground pull controls
+
+- Monitored online hub/Xet pulls accept Space to pause/resume and C to
+  cancel the exact download on the original control plane. Redirected input
+  is not consumed. Console Ctrl-C/Break keeps its existing handler; the
+  monitor joins any pending input read and restores the original input mode.
+  No change to transfer admission, nonmonitored providers or release profiles.
+- An x64 Wine private console exercised both Space transitions, cancellation,
+  stale-ID refusal, redirected-input refusal and exact mode restoration.
+  Windows x64 and ARM64 acquisition CLI strict Clippy passed. Native Windows
+  console and NTFS execution still require the configured runner. An extra
+  Windows all-integration-target lint hit unused helpers in Linux-only pull
+  test cases; this is not a product failure or an all-target lint pass.
+
+### 158227cc — Preserve established cache locks
 
 - Existing caches no longer recreate missing publication, protected activity
   or issued reservation locks. Fresh initializers still converge on the same

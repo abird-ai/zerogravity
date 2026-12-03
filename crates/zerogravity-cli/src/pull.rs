@@ -45,7 +45,7 @@ const MEMORY_DEFAULT: u64 = 128 * 1024 * 1024;
 #[cfg(windows)]
 pub(super) fn check_console() -> Result<()> {
     if crate::output::reporter().download_interaction() == crate::output::Switch::Always {
-        return Err(Error::Unsupported("Single-key pull controls are unavailable on Windows; omit --interactive=always and use Ctrl-C to cancel.".into()));
+        return Err(Error::Unsupported("This catalog acquisition route does not support single-key controls; select explicit files for interactive pull, or omit --interactive=always and use Ctrl-C to cancel.".into()));
     }
     Ok(())
 }

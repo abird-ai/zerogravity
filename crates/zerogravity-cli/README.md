@@ -54,10 +54,11 @@ without fetching. On Windows, choose a writable location on local NTFS and let
 the transfer create the private cache directory. CPU builds with `cache`,
 `model-qwen35` and `text` can use `run-cache` with a verified Qwen GGUF in an
 existing cache; it never fetches or initializes the cache.
-Ctrl-C or Ctrl-Break requests cooperative transfer cancellation. Single-key
-pause/resume, by-name aliases, local HF import and reclamation are not
-available on Windows. Acquisition does not qualify model execution or imply
-native Windows release qualification.
+On an interactive Windows console, Space pauses or resumes a monitored online
+hub/Xet pull; C cancels it. Ctrl-C or Ctrl-Break requests cooperative cancellation
+without the keyboard monitor. By-name aliases, local HF import and reclamation
+remain unavailable. Acquisition does not qualify native Windows releases or
+model execution.
 
 Existing diagnostic feature names remain explicit forwarders for API examples.
 

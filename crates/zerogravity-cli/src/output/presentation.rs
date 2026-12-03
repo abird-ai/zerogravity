@@ -142,7 +142,10 @@ impl Reporter {
         self.interactive
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "acquisition",
+        any(target_os = "linux", target_os = "macos", windows)
+    ))]
     pub(crate) fn download_auto_input(self) -> bool {
         self.rich && self.progress() && !self.jsonl && io::stdout().is_terminal()
     }

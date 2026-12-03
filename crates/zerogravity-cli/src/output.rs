@@ -59,11 +59,7 @@ pub(super) fn topic_usage(topic: Topic, child: Option<&str>) -> zerogravity::Res
                 println!(
                     "USAGE: zerogravity model pull hf:OWNER/REPO[@REV] [--dry-run]\n       zerogravity model pull hf:OWNER/GGUF-REPO[@REV] --quant TAG [--dry-run]\n       zerogravity model pull hf:OWNER/REPO[@REV] --file PATH [--file PATH ...]\n       zerogravity model pull gh:OWNER/REPO@REV --file PATH\nA bare HF repository uses an approved exact catalog recipe or one unambiguous original Safetensors model. Use a GGUF repository and an explicit tag for quantized files.\nAdvanced provider forms retain the existing pull grammar. Acquisition is explicit.\nOnline hub/Xet transfers: --format jsonl."
                 );
-                #[cfg(windows)]
-                println!(
-                    "Ctrl-C or Ctrl-Break requests cancellation. Single-key pause/resume and --interactive=always are unavailable on Windows."
-                );
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 println!(
                     "--interactive auto|always|never: space requests pause/resume; c/Ctrl-C requests cancellation."
                 );
