@@ -312,7 +312,19 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Offline cache observation
+### Windows foreground run cancellation
+
+- Ordinary CPU `run` uses one cancellation flag for redirected input, model
+  loading, generation and interactive reads. A blocked reader is interrupted
+  and joined before the Service retires. MCP retains its original pipe checks
+  and completion path. Diagnostics keep default console handling.
+- Windows x64 and ARM64 CLI binaries passed strict cross-Clippy with and
+  without `product`. Both x64 builds passed the blocked-pipe regression under
+  Wine with the writer held open. The native runner job includes that test;
+  native Ctrl-C/Ctrl-Break delivery is still unqualified. The complete
+  isolated Linux workspace gate passed. No release-profile change.
+
+### 0f3c63ba — Offline cache observation
 
 - A missing cache lists as empty. Inspect, verify and offline hub/component
   lookups no longer create its directories or choose a persistent quota.

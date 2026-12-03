@@ -11,6 +11,7 @@ pub(super) struct CancellationSignals {
 
 impl CancellationSignals {
     #[cfg(any(
+        windows,
         feature = "serve",
         all(
             feature = "acquisition",

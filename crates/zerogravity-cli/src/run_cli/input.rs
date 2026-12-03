@@ -3,7 +3,10 @@ use super::*;
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+    not(any(
+        windows,
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
+    )),
     any(
         feature = "cpu",
         all(
@@ -30,8 +33,20 @@ use std::io::{self, IsTerminal, Read};
 const MAX_PROMPT: u64 = 1024 * 1024;
 
 fn read_prompt(reader: impl Read) -> Result<String> {
-    let mut text = String::new();
-    reader.take(MAX_PROMPT + 1).read_to_string(&mut text)?;
+    let mut bytes = Vec::new();
+    reader.take(MAX_PROMPT + 1).read_to_end(&mut bytes)?;
+    decode_prompt(bytes, false)
+}
+
+fn decode_prompt(bytes: Vec<u8>, stop_at_newline: bool) -> Result<String> {
+    let mut text = String::from_utf8(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    if stop_at_newline && text.ends_with('\n') {
+        text.pop();
+        if text.ends_with('\r') {
+            text.pop();
+        }
+    }
     if text.len() as u64 > MAX_PROMPT {
         return Err(Error::Limit("prompt exceeds 1 MiB".into()));
     }
@@ -51,9 +66,14 @@ pub(super) fn prompt(
                 read_process_input_from(&io::stdin(), _cancellation, false)
                     .map(|text| text.unwrap_or_default())
             }
-            #[cfg(not(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+            #[cfg(windows)]
+            {
+                read_process_input_from(io::stdin(), _cancellation, false)
+                    .map(|text| text.unwrap_or_default())
+            }
+            #[cfg(not(any(
+                windows,
+                all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
             )))]
             {
                 read_prompt(io::stdin().lock())
@@ -79,7 +99,11 @@ pub(crate) fn interaction() -> Result<bool> {
 
 /// Configured and explicitly supplied prompts take precedence over stdin.
 /// Dry-run never reads process input; a TTY is not an implicit EOF reader.
-pub(super) fn prepare(request: &mut Request, interactive: bool) -> Result<bool> {
+pub(super) fn prepare(
+    request: &mut Request,
+    interactive: bool,
+    _cancellation: &std::sync::atomic::AtomicBool,
+) -> Result<bool> {
     if request.diagnostics.dry_run || request.task.prompt.is_some() {
         return Ok(false);
     }
@@ -97,7 +121,11 @@ pub(super) fn prepare(request: &mut Request, interactive: bool) -> Result<bool> 
         }
         return Ok(true);
     }
-    request.task.prompt = Some(read_prompt(io::stdin().lock())?);
+    #[cfg(windows)]
+    let prompt = read_process_input_from(io::stdin(), _cancellation, false)?.unwrap_or_default();
+    #[cfg(not(windows))]
+    let prompt = read_prompt(io::stdin().lock())?;
+    request.task.prompt = Some(prompt);
     request.provenance.insert("task.prompt".into(), Origin::Cli);
     Ok(false)
 }
@@ -119,7 +147,10 @@ pub(crate) fn confirm_download() -> Result<bool> {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+    not(any(
+        windows,
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
+    )),
     any(
         feature = "cpu",
         all(
@@ -152,7 +183,10 @@ fn read_line(reader: &mut impl BufRead) -> Result<Option<String>> {
 #[cfg(all(
     feature = "model-qwen35",
     feature = "text",
-    not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+    not(any(
+        windows,
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
+    )),
     any(
         feature = "cpu",
         all(
@@ -168,10 +202,12 @@ pub(super) fn session(model: &str, generate: impl FnMut(String) -> Result<()>) -
 }
 
 #[cfg(all(
-    feature = "acquisition",
+    any(
+        windows,
+        all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
+    ),
     feature = "model-qwen35",
     feature = "text",
-    any(target_os = "linux", target_os = "macos"),
     any(
         feature = "cpu",
         all(target_os = "linux", any(feature = "cuda", feature = "hip"))
@@ -188,6 +224,113 @@ pub(super) fn session_cancellable(
         || read_process_line(cancellation),
         || cancellation.load(std::sync::atomic::Ordering::Acquire),
     )
+}
+
+#[cfg(all(windows, feature = "cpu", feature = "model-qwen35", feature = "text"))]
+fn read_process_line(cancellation: &std::sync::atomic::AtomicBool) -> Result<Option<String>> {
+    read_process_input_from(io::stdin(), cancellation, true)
+}
+
+#[cfg(windows)]
+fn read_process_input_from(
+    mut input: impl Read + Send + 'static,
+    cancellation: &std::sync::atomic::AtomicBool,
+    stop_at_newline: bool,
+) -> Result<Option<String>> {
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
+
+    struct Reader {
+        stopping: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            self.stopping.store(true, Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                crate::process_host::windows_io::cancel_pending(&thread);
+                let _ = thread.join();
+            }
+        }
+    }
+    let (reply, result) = mpsc::sync_channel(1);
+    let stopping = Arc::new(AtomicBool::new(false));
+    let stopped = stopping.clone();
+    let _reader = Reader {
+        stopping,
+        thread: Some(
+            thread::Builder::new()
+                .name("run stdin".into())
+                .spawn(move || {
+                    let _ = reply.send(read_windows_input(&mut input, &stopped, stop_at_newline));
+                })?,
+        ),
+    };
+    loop {
+        if cancellation.load(Ordering::Acquire) {
+            // Drop cancels and joins before the command can retire its Service.
+            return Err(Error::State(
+                "run cancelled while waiting for prompt".into(),
+            ));
+        }
+        match result.recv_timeout(Duration::from_millis(50)) {
+            Ok(value) if !cancellation.load(Ordering::Acquire) => return value,
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Error::State("stdin worker disconnected".into()));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_input(
+    input: &mut impl Read,
+    stopping: &std::sync::atomic::AtomicBool,
+    stop_at_newline: bool,
+) -> Result<Option<String>> {
+    use std::sync::atomic::Ordering;
+    let limit = (MAX_PROMPT + if stop_at_newline { 2 } else { 1 }) as usize;
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 4096];
+    while bytes.len() < limit {
+        if stopping.load(Ordering::Acquire) {
+            return Err(Error::State(
+                "run cancelled while waiting for prompt".into(),
+            ));
+        }
+        let count = if stop_at_newline {
+            1
+        } else {
+            (limit - bytes.len()).min(buffer.len())
+        };
+        // Stdin retains Rust's console UTF-16 decoding and process-wide buffer.
+        // Never read_line/read_to_string here: they retry Interrupted internally.
+        // A line consumes one byte at a time, leaving the next prompt buffered.
+        match input.read(&mut buffer[..count]) {
+            Ok(0) => break,
+            Ok(count) => {
+                bytes.extend_from_slice(&buffer[..count]);
+                if stop_at_newline && buffer[0] == b'\n' {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    decode_prompt(bytes, stop_at_newline).map(Some)
 }
 
 /// Read each available byte without waiting for a partial line's next byte.
@@ -277,18 +420,7 @@ fn read_process_input_from(
             Err(error) => return Err(io::Error::from(error).into()),
         }
     }
-    let mut line = String::from_utf8(bytes)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    if stop_at_newline && line.ends_with('\n') {
-        line.pop();
-        if line.ends_with('\r') {
-            line.pop();
-        }
-    }
-    if line.len() as u64 > MAX_PROMPT {
-        return Err(Error::Limit("prompt exceeds 1 MiB".into()));
-    }
-    Ok(Some(line))
+    decode_prompt(bytes, stop_at_newline).map(Some)
 }
 
 #[cfg(any(
@@ -424,5 +556,58 @@ mod tests {
             matches!(result.recv_timeout(Duration::from_secs(2)).unwrap(), Err(Error::State(message)) if message.contains("cancelled"))
         );
         worker.join().unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+
+    #[test]
+    fn windows_input_preserves_buffered_lines_and_joins_cancelled_pipe() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut buffered = io::BufReader::new(io::Cursor::new("λ🦀\r\nnext\n".as_bytes()));
+        for expected in ["λ🦀", "next"] {
+            assert_eq!(
+                read_windows_input(&mut buffered, &cancel, true)
+                    .unwrap()
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            read_process_input_from(io::Cursor::new("λ\r\nnext\n"), &cancel, false)
+                .unwrap()
+                .as_deref(),
+            Some("λ\r\nnext\n")
+        );
+
+        for line in [false, true] {
+            let (input, _writer) = io::pipe().unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let request_cancel = cancel.clone();
+            let (finished, result) = mpsc::sync_channel(1);
+            let reader = thread::spawn(move || {
+                finished
+                    .send(read_process_input_from(input, &request_cancel, line))
+                    .unwrap();
+            });
+            // Writer stays open and idle: the read cannot complete on its own.
+            thread::sleep(Duration::from_millis(50));
+            cancel.store(true, Ordering::Release);
+            assert!(
+                matches!(result.recv_timeout(Duration::from_secs(2)).unwrap(), Err(Error::State(message)) if message.contains("cancelled"))
+            );
+            reader.join().unwrap();
+        }
     }
 }

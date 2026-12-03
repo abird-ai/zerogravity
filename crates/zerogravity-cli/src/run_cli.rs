@@ -1,5 +1,8 @@
 //! One typed run frontend; graph/source/device validation precedes effects.
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 use zerogravity::pipelines::{DiagnosticDoc, TaskDoc};
 use zerogravity::{Error, Result, run_policy::*};
 mod args;
@@ -57,6 +60,7 @@ pub(super) fn run(
         help();
         return Ok(());
     }
+    let cancellation = Arc::new(AtomicBool::new(false));
     let pull = parsed.pull;
     let offline = parsed.offline;
     if let Some(file) = parsed.prompt_file.take() {
@@ -77,8 +81,30 @@ pub(super) fn run(
         return Err(bad("--pull cannot be combined with dry-run"));
     }
     zerogravity::run::validate_source_request(&request)?;
+    #[cfg(windows)]
+    let _signals = if !request.diagnostics.dry_run
+        && request.task.teacher_ids.is_none()
+        && request.diagnostics.audit_logits_jsonl.is_none()
+        && request.diagnostics.audit_layers_jsonl.is_none()
+        && std::env::var_os("ZEROGRAVITY_DIAGNOSTIC_LOGITS").is_none()
+    {
+        match crate::signals::CancellationSignals::register(cancellation.clone()) {
+            Ok(signals) => Some(signals),
+            // Detached runs have no console events; redirected stdin still works.
+            Err(error)
+                if error.raw_os_error()
+                    == Some(windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE as i32) =>
+            {
+                None
+            }
+            Err(error) => return Err(error.into()),
+        }
+    } else {
+        // Diagnostic execution does not observe cooperative cancellation.
+        None
+    };
     let interaction = input::interaction()?;
-    let interactive = input::prepare(&mut request, interaction)?;
+    let interactive = input::prepare(&mut request, interaction, &cancellation)?;
     execute::run(
         request,
         execute::Mode {
@@ -86,6 +112,7 @@ pub(super) fn run(
             offer: interaction && !offline && ask_before_pull,
             pull,
         },
+        &cancellation,
     )
 }
 pub(super) fn devices(args: &[String]) -> Result<()> {

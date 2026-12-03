@@ -14,6 +14,7 @@ mod model_cli;
 mod output;
 mod process_host;
 #[cfg(any(
+    windows,
     feature = "serve",
     feature = "tui",
     feature = "web",

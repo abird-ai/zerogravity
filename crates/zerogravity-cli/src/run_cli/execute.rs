@@ -7,18 +7,20 @@ pub(super) struct Mode {
     pub pull: bool,
 }
 
-pub(super) fn run(request: Request, mode: Mode) -> Result<()> {
-    run_impl(request, devices::discover, mode)
+pub(super) fn run(request: Request, mode: Mode, cancellation: &Arc<AtomicBool>) -> Result<()> {
+    run_impl(request, devices::discover, mode, cancellation)
 }
 
 /// Use the original observation that resolved an exact device selector.
 /// Refresh through the same discovery owner if the planner finds it stale.
 pub(super) fn run_observed(request: Request, inventory: devices::Inventory) -> Result<()> {
     let mut initial = Some(inventory);
+    let cancellation = Arc::new(AtomicBool::new(false));
     run_impl(
         request,
         || initial.take().map_or_else(devices::discover, Ok),
         Mode::default(),
+        &cancellation,
     )
 }
 
@@ -33,14 +35,25 @@ pub(super) fn run_with_discovery(
     request: Request,
     discover: impl FnMut() -> Result<devices::Inventory>,
 ) -> Result<()> {
-    run_impl(request, discover, Mode::default())
+    run_impl(
+        request,
+        discover,
+        Mode::default(),
+        &Arc::new(AtomicBool::new(false)),
+    )
 }
 
 fn run_impl(
     mut request: Request,
     mut discover: impl FnMut() -> Result<devices::Inventory>,
     mode: Mode,
+    cancellation: &Arc<AtomicBool>,
 ) -> Result<()> {
+    if cancellation.load(std::sync::atomic::Ordering::Acquire) {
+        return Err(Error::State(
+            "run cancelled before request admission".into(),
+        ));
+    }
     zerogravity::run::validate_source_request(&request)?;
     let Entrypoint::Model(id) = &request.entrypoint else {
         request.graph.validate_entrypoint(&request.entrypoint)?;
@@ -98,16 +111,21 @@ fn run_impl(
         qwen35_cuda::require_route_capability()?;
         return qwen35_cuda::run_route(request, inventory);
     }
-    gguf(request, inventory, mode.interactive)
+    gguf(request, inventory, mode.interactive, cancellation)
 }
 #[cfg(not(all(feature = "cpu", feature = "model-qwen35", feature = "text")))]
-fn gguf(_: Request, _: devices::Inventory, _: bool) -> Result<()> {
+fn gguf(_: Request, _: devices::Inventory, _: bool, _: &Arc<AtomicBool>) -> Result<()> {
     Err(Error::Unsupported(
         "GGUF run requires compiled features cpu, model-qwen35 and text".into(),
     ))
 }
 #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
-fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> Result<()> {
+fn gguf(
+    request: Request,
+    inventory: devices::Inventory,
+    interactive: bool,
+    cancellation: &Arc<AtomicBool>,
+) -> Result<()> {
     let plan = zerogravity::run::cpu::Plan::new(request, inventory)?;
     if plan.dry_run() {
         println!(
@@ -147,13 +165,12 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         .unwrap_or("CPU source")
         .to_owned();
     let mut task = plan.task().clone();
-    let cancellation = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
     let _signals = crate::signals::CancellationSignals::register(cancellation.clone())?;
     crate::command_host::with_default_service(|client| {
         let models = crate::command_host::wait_operation(
             client.load_routes(zerogravity::models::ModelLoadRequest::CpuPlanned(plan)),
-            &cancellation,
+            cancellation,
         )?;
         let model = models
             .into_iter()
@@ -172,21 +189,24 @@ fn gguf(request: Request, inventory: devices::Inventory, interactive: bool) -> R
         );
         crate::output::emit!(Verbose, "Selected CPU source: {source_label}");
         if interactive {
-            let generate = |prompt| invoke(&model, prompt, &task, &cancellation);
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            let generate = |prompt| invoke(&model, prompt, &task, cancellation);
+            #[cfg(any(
+                windows,
+                all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
+            ))]
             {
-                super::input::session_cancellable(&target, generate, &cancellation)
+                super::input::session_cancellable(&target, generate, cancellation)
             }
-            #[cfg(not(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
+            #[cfg(not(any(
+                windows,
+                all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))
             )))]
             {
                 super::input::session(&target, generate)
             }
         } else {
-            let prompt = super::input::prompt(task.prompt.take(), &cancellation)?;
-            invoke(&model, prompt, &task, &cancellation)
+            let prompt = super::input::prompt(task.prompt.take(), cancellation)?;
+            invoke(&model, prompt, &task, cancellation)
         }
     })
 }

@@ -31,7 +31,7 @@ use windows_sys::{
         Storage::FileSystem::{FILE_READ_DATA, FILE_TYPE_PIPE, FILE_WRITE_DATA, GetFileType},
         System::{
             Console::{GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE},
-            IO::{CancelSynchronousIo, IO_STATUS_BLOCK},
+            IO::IO_STATUS_BLOCK,
         },
     },
 };
@@ -156,13 +156,7 @@ impl<T> Worker<T> {
         let Some(thread) = &self.thread else { return };
         self.stop.store(true, Ordering::Release);
         let _ = self.orders.try_send(None); // wake an idle recv
-        while !thread.is_finished() {
-            // A single cancellation can miss between the stop check and entry
-            // into ReadFile/WriteFile. Retry on the same live thread handle
-            // until it exits; never close a pending IO's handle or detach it.
-            unsafe { CancelSynchronousIo(thread.as_raw_handle()) };
-            thread::sleep(Duration::from_millis(1));
-        }
+        super::windows_io::cancel_pending(thread);
         let _ = self.join();
     }
 }

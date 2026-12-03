@@ -3,6 +3,8 @@
 mod ui;
 #[cfg(all(native_host, any(feature = "tui", feature = "web")))]
 pub(crate) use ui::{UiClient, UiOptions, run_ui};
+#[cfg(windows)]
+pub(crate) mod windows_io;
 #[cfg(all(windows, feature = "mcp"))]
 mod windows_stdio;
 

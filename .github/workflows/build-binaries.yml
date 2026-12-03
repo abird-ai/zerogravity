@@ -206,7 +206,7 @@ jobs:
         run: |
           cargo fetch --locked
           cargo test --locked --offline --no-default-features -p zerogravity --features native --test native --test process
-      - name: Exercise Windows transactions and attached product hosts
+      - name: Exercise Windows foreground input, transactions and attached product hosts
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -216,6 +216,9 @@ jobs:
           rustup target add $env:NATIVE_TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fetch --locked --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
+            -p zerogravity-cli --features cpu,model-qwen35,text --bin zerogravity windows_input_preserves_buffered_lines_and_joins_cancelled_pipe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
