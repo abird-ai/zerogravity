@@ -139,6 +139,7 @@ libc = { version = "0.2", optional = true }
 mio = { version = "1", features = ["net", "os-poll"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
+zerogravity-core = { path = "../zerogravity-core", features = ["windows-filesystem"] }
 windows-sys = { version = "0.61", optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",

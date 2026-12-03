@@ -9,6 +9,11 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
+- [ ] Resume the private-network workspace gate at `sdk` through `tooling`
+  for the Windows log writer and CUDA schedule batch. `source`, `gpu` and
+  `cpu` passed. Stopped at SDK startup near the turn limit with 2.8 GiB of
+  build volume space left; no full-gate pass. No physical rerun needed.
+
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
 - [x] Enable full existing CPU product on both static musl architectures
@@ -312,7 +317,20 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows foreground pull controls
+### Windows private operational logs
+
+- TUI, Web and explicit file logging create protected owner-only destinations
+  and inspect the actual opened handles before use. Existing unsafe roots or
+  files are refused, not repaired. Session rotation, retention and explicit
+  append use the shared writer; no change to release features or model routes.
+- Native Windows execution is still open. Wine returned an unprotected ACL
+  with an additional SYSTEM grant for a newly created directory; the writer
+  refused it before opening a log. This verifies refusal, not successful
+  private logging on NTFS. Strict x64/ARM64 Windows facade checks passed.
+  The shared rotation and retention regression passed on Linux and is
+  selected on both native Windows runners.
+
+### d5066d30 — Windows foreground pull controls
 
 - Monitored online hub/Xet pulls accept Space to pause/resume and C to
   cancel the exact download on the original control plane. Redirected input

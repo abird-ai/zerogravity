@@ -136,7 +136,7 @@ fn query<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Resul
     Ok(value)
 }
 
-pub fn metadata(file: &File) -> io::Result<FileInfo> {
+fn disk_info(file: &File) -> io::Result<FILE_STANDARD_INFO> {
     // SAFETY: a live handle; no path lookup.
     if unsafe { GetFileType(file.as_raw_handle()) } != FILE_TYPE_DISK {
         return Err(unsupported("Windows filesystem requires a disk file"));
@@ -145,6 +145,19 @@ pub fn metadata(file: &File) -> io::Result<FileInfo> {
     if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         return Err(invalid("Windows reparse point refused"));
     }
+    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
+    if standard.DeletePending
+        || standard.NumberOfLinks == 0
+        || standard.EndOfFile < 0
+        || standard.AllocationSize < 0
+    {
+        return Err(invalid("Windows file is not a live bound object"));
+    }
+    Ok(standard)
+}
+
+pub fn metadata(file: &File) -> io::Result<FileInfo> {
+    let standard = disk_info(file)?;
     let id: FILE_ID_INFO = query(file, FileIdInfo)?;
     // NTFS IDs are 64 bits. Do not fold an unrelated 128-bit filesystem ID.
     let bytes = id.FileId.Identifier;
@@ -154,15 +167,7 @@ pub fn metadata(file: &File) -> io::Result<FileInfo> {
             "Windows filesystem requires a readable NTFS file identity",
         ));
     }
-    let standard: FILE_STANDARD_INFO = query(file, FileStandardInfo)?;
     let basic: FILE_BASIC_INFO = query(file, FileBasicInfo)?;
-    if standard.DeletePending
-        || standard.NumberOfLinks == 0
-        || standard.EndOfFile < 0
-        || standard.AllocationSize < 0
-    {
-        return Err(invalid("Windows file is not a live bound object"));
-    }
     Ok(FileInfo {
         identity: (id.VolumeSerialNumber, inode),
         bytes: standard.EndOfFile as u64,
@@ -239,16 +244,43 @@ pub unsafe fn allocation_unit(file: &File) -> io::Result<u64> {
 /// Open only the drive root by name. Every remaining path component must be
 /// opened relative to its held parent. UNC/device paths are not local NTFS.
 pub fn volume_root(path: &Path) -> io::Result<(File, Components<'_>)> {
+    let (file, components) = open_drive(path)?;
+    // SAFETY: open_drive opens a synchronous directory handle.
+    unsafe { allocation_unit(&file)? };
+    if !metadata(&file)?.directory {
+        return Err(invalid("Windows drive root is not a directory"));
+    }
+    Ok((file, components))
+}
+
+/// Drive root for handle-relative traversal without cache allocation policy.
+pub fn drive_root(path: &Path) -> io::Result<(File, Components<'_>)> {
+    let (file, components) = open_drive(path)?;
+    if !disk_info(&file)?.Directory {
+        return Err(invalid("Windows drive root is not a directory"));
+    }
+    Ok((file, components))
+}
+
+fn open_drive(path: &Path) -> io::Result<(File, Components<'_>)> {
     let mut components = path.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
-        return Err(invalid("Windows cache requires an absolute drive path"));
+        return Err(invalid(
+            "Windows filesystem requires an absolute drive path",
+        ));
     };
     let drive = match prefix.kind() {
         Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
-        _ => return Err(unsupported("Windows cache requires a local drive path")),
+        _ => {
+            return Err(unsupported(
+                "Windows filesystem requires a local drive path",
+            ));
+        }
     };
     if components.next() != Some(Component::RootDir) {
-        return Err(invalid("Windows cache requires an absolute drive path"));
+        return Err(invalid(
+            "Windows filesystem requires an absolute drive path",
+        ));
     }
     let root = format!("{}:\\", char::from(drive));
     let file = OpenOptions::new()
@@ -257,11 +289,6 @@ pub fn volume_root(path: &Path) -> io::Result<(File, Components<'_>)> {
         .share_mode(SHARE)
         .custom_flags(FLAGS)
         .open(root)?;
-    // SAFETY: OpenOptions above opens a synchronous directory handle.
-    unsafe { allocation_unit(&file)? };
-    if !metadata(&file)?.directory {
-        return Err(invalid("Windows drive root is not a directory"));
-    }
     Ok((file, components))
 }
 
@@ -306,6 +333,8 @@ pub enum Access {
     Read,
     Write,
     ReadWrite,
+    ReadAppend,
+    ReadDelete,
     Metadata,
     Delete,
 }
@@ -315,6 +344,8 @@ impl Access {
         match self {
             Self::Read => READ,
             Self::Write => FILE_GENERIC_WRITE | META,
+            Self::ReadAppend => FILE_GENERIC_READ | (FILE_GENERIC_WRITE & !FILE_WRITE_DATA),
+            Self::ReadDelete => READ | DELETE,
             Self::ReadWrite => READ | FILE_GENERIC_WRITE,
             Self::Metadata => META,
             Self::Delete => META | DELETE | FILE_WRITE_ATTRIBUTES,
@@ -333,7 +364,74 @@ pub fn open_child(
     open_or_create: bool,
 ) -> io::Result<File> {
     let mut wide = leaf(name)?;
-    let name = unicode(&mut wide);
+    let file = relative_open(
+        parent,
+        &mut wide,
+        kind,
+        access,
+        create,
+        open_or_create,
+        SHARE,
+    )?;
+    let info = metadata(&file)?;
+    // Long-name directory record (not a short DOS name, folded lookup, or
+    // normalized handle pathname) binds the exact name to the opened inode.
+    require_kind(kind, info.directory)?;
+    let mut entries = Entries::new(parent, Some(wide))?;
+    let mut found = false;
+    for entry in &mut entries {
+        let entry = entry?;
+        if entry.name == name && entry.inode == info.identity.1 {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Err(invalid(
+            "Windows filesystem entry spelling or identity changed",
+        ));
+    }
+    Ok(file)
+}
+
+/// Open a synchronous, no-follow disk entry without sharing rename/delete.
+/// The handle pins the opened object; unlike the cache this needs no NTFS ID.
+pub fn open_pinned(
+    parent: &File,
+    name: &OsStr,
+    kind: OpenKind,
+    access: Access,
+    create: Option<&PrivateOwner>,
+    open_or_create: bool,
+) -> io::Result<File> {
+    let file = relative_open(
+        parent,
+        &mut leaf(name)?,
+        kind,
+        access,
+        create,
+        open_or_create,
+        // Retiring directories/markers must not outlive their final close.
+        if access == Access::ReadDelete {
+            0
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        },
+    )?;
+    require_kind(kind, disk_info(&file)?.Directory)?;
+    Ok(file)
+}
+
+fn relative_open(
+    parent: &File,
+    wide: &mut [u16],
+    kind: OpenKind,
+    access: Access,
+    create: Option<&PrivateOwner>,
+    open_or_create: bool,
+    share: u32,
+) -> io::Result<File> {
+    let name = unicode(wide);
     let disposition = if create.is_some() {
         if open_or_create {
             FILE_OPEN_IF
@@ -351,6 +449,7 @@ pub fn open_child(
         };
     let options = write_through
         | FILE_SYNCHRONOUS_IO_NONALERT
+        | FILE_OPEN_REPARSE_POINT
         | if create.is_some() {
             match kind {
                 OpenKind::Directory => FILE_DIRECTORY_FILE,
@@ -358,7 +457,7 @@ pub fn open_child(
                 OpenKind::Either => return Err(invalid("creation requires a file kind")),
             }
         } else {
-            FILE_OPEN_REPARSE_POINT
+            0
         };
     let open =
         |descriptor: *const windows_sys::Win32::Security::SECURITY_DESCRIPTOR| -> io::Result<File> {
@@ -382,7 +481,7 @@ pub fn open_child(
                     &mut ios,
                     null(),
                     FILE_ATTRIBUTE_NORMAL,
-                    SHARE,
+                    share,
                     disposition,
                     options,
                     null(),
@@ -392,34 +491,17 @@ pub fn open_child(
             // SAFETY: NtCreateFile transferred one owned handle.
             Ok(unsafe { File::from_raw_handle(handle) })
         };
-    let file = match create {
-        Some(owner) => owner.with_descriptor(open)?,
-        None => open(null())?,
-    };
-    let info = metadata(&file)?;
-    if (kind == OpenKind::Directory && !info.directory)
-        || (kind == OpenKind::File && info.directory)
-    {
+    match create {
+        Some(owner) => owner.with_descriptor(open),
+        None => open(null()),
+    }
+}
+
+fn require_kind(kind: OpenKind, directory: bool) -> io::Result<()> {
+    if (kind == OpenKind::Directory && !directory) || (kind == OpenKind::File && directory) {
         return Err(invalid("Windows filesystem entry kind mismatch"));
     }
-    // Long-name directory record (not a short DOS name, folded lookup, or
-    // normalized handle pathname) binds the exact name to the opened inode.
-    let expected = OsString::from_wide(&wide);
-    let mut entries = Entries::new(parent, Some(wide))?;
-    let mut found = false;
-    for entry in &mut entries {
-        let entry = entry?;
-        if entry.name == expected && entry.inode == info.identity.1 {
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        return Err(invalid(
-            "Windows filesystem entry spelling or identity changed",
-        ));
-    }
-    Ok(file)
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -447,16 +529,28 @@ impl Entries {
         if metadata(&reopened)?.identity != metadata(directory)?.identity {
             return Err(invalid("Windows directory capability changed"));
         }
+        Ok(Self::from_handle(reopened, filter))
+    }
+
+    /// Owned synchronous directory cursor. The caller must not enumerate a
+    /// duplicate handle concurrently (duplicates share their cursor).
+    /// # Safety
+    /// `directory` must be synchronous; native queries borrow stack storage.
+    pub unsafe fn from_directory(directory: File) -> Self {
+        Self::from_handle(directory, None)
+    }
+
+    fn from_handle(directory: File, filter: Option<Vec<u16>>) -> Self {
         let words = if filter.is_some() { 128 } else { 8192 };
-        Ok(Self {
-            directory: reopened,
+        Self {
+            directory,
             filter,
             buffer: vec![0; words].into_boxed_slice(),
             used: 0,
             offset: 0,
             first: true,
             done: false,
-        })
+        }
     }
     fn refill(&mut self) -> io::Result<bool> {
         let mut ios = IO_STATUS_BLOCK::default();
@@ -674,6 +768,11 @@ pub unsafe fn link_or_rename(
 /// The file must be a synchronous handle to the exact checked name,
 /// opened with mutation access.
 pub unsafe fn unlink(file: File) -> io::Result<()> {
+    // SAFETY: synchronous DELETE handle required by caller.
+    unsafe { posix_disposition(&file) }
+}
+
+unsafe fn posix_disposition(file: &File) -> io::Result<()> {
     let info = FILE_DISPOSITION_INFORMATION_EX {
         Flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
     };
@@ -687,7 +786,39 @@ pub unsafe fn unlink(file: File) -> io::Result<()> {
             size_of::<FILE_DISPOSITION_INFORMATION_EX>() as u32,
             FileDispositionInformationEx,
         )
+    })
+}
+
+/// Remove the exact name. When POSIX disposition is unavailable, removal
+/// may be pending until all other handles close (`false`).
+/// # Safety
+/// `file` must be a synchronous handle opened with DELETE access.
+pub unsafe fn remove_name(file: File) -> io::Result<bool> {
+    // SAFETY: same synchronous handle for both native calls.
+    match unsafe { posix_disposition(&file) } {
+        Ok(()) => return Ok(true),
+        Err(error)
+            if matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(
+                    ERROR_INVALID_FUNCTION
+                        | ERROR_INVALID_PARAMETER
+                        | ERROR_NOT_SUPPORTED
+                        | ERROR_CALL_NOT_IMPLEMENTED
+                )
+            ) => {}
+        Err(error) => return Err(error),
+    }
+    let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+    let mut ios = IO_STATUS_BLOCK::default();
+    status(unsafe {
+        NtSetInformationFile(
+            file.as_raw_handle(),
+            &mut ios,
+            (&info as *const FILE_DISPOSITION_INFORMATION).cast(),
+            size_of_val(&info) as u32,
+            FileDispositionInformation,
+        )
     })?;
-    drop(file);
-    Ok(())
+    Ok(false)
 }

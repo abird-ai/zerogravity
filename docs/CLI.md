@@ -586,6 +586,13 @@ its current destination and any sink failure. A standalone Web host
 reports the destination on stderr. Attached Web clients share the host's
 log owner, not another writer or runtime.
 
+On Windows, new log directories and files get a protected, current-user-only
+DACL. The writer refuses an existing log root or destination that does not
+meet that rule; it never changes an existing ACL. If an older log root is
+refused, keep its history and select a fresh private destination. When tailing
+rotating logs, allow delete sharing so the writer can retire old segments.
+Pruning defers remaining cleanup if Windows cannot unlink a closed session’s files immediately.
+
 Each session owns a separate locked directory and four rotating 4 MiB
 segments. New sessions prune recognized older closed sessions beyond
 16; live sessions and unrelated files are preserved. Files are flushed
