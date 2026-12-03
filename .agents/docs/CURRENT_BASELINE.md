@@ -40,6 +40,29 @@ steady-state decode before changing kernels; these timings do not isolate
 GPU work. One process per provider, not order-balanced. Both endpoints
 retired and the GPU returned to 41 MiB with no compute process.
 
+### Where built-in CUDA spends a decode step
+
+CUPTI activity trace, same binary, model and C1 settings. Two warmed
+47+16 requests shared the 631-kernel prefill prefix of the 47+1 controls.
+Each of the 30 additional decode steps launched 427 kernels on one stream:
+**7.87 ms of kernel execution** in a mean **12.40 ms** first-to-last kernel
+span. No dropped records. Exact tokens, usage and finish; joined shutdown
+and return to 41 MiB idle. This trace is not a new throughput comparison.
+
+| Decode work | Launches/step | Mean GPU ms/step |
+| --- | ---: | ---: |
+| Lane-strided BF16 projections (including 1.55 ms vocabulary head) | 49 | 3.85 |
+| Segmented narrow BF16 projections | 48 | 2.58 |
+| Causal attention | 6 | 0.31 |
+| Other kernels | 324 | 1.13 |
+
+The two projection families account for **81.7% of kernel time**; host/device
+copies account for just 0.003 ms per additional step. The driver also handled
+427 `cuFuncSetAttribute` calls per additional step (0.74 ms of host API time).
+Test configuring shared memory once per loaded function, then compare the
+single-row projections. Host and GPU intervals overlap: neither a speedup
+nor the cause of the vLLM gap follows from these timings alone.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
