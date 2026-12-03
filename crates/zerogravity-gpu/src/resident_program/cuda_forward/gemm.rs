@@ -79,6 +79,13 @@ impl CudaForwardGemm {
                     .prepare_code(service.pinned_cuda_queue()?)?;
             }
         }
+        Bf16Gemm::with_reduction_certified(
+            64,
+            1,
+            128,
+            Bf16GemmReduction::RoundedSegments { terms: 64 },
+        )?
+        .prepare_code(service.pinned_cuda_queue()?)?;
         Bf16Gemm::with_reduction_certified(64, 65, 2048, Bf16GemmReduction::Ordered)?
             .prepare_code(service.pinned_cuda_queue()?)?;
         // Shared attention code uses the same admitted compiler/context owner.
@@ -147,13 +154,6 @@ impl CudaForwardGemm {
                         lanes: 16,
                         terms: 512,
                     },
-                )?
-                .prepare_code(service.pinned_cuda_queue()?)?;
-                Bf16Gemm::with_reduction_certified(
-                    64,
-                    8,
-                    128,
-                    Bf16GemmReduction::RoundedSegments { terms: 64 },
                 )?
                 .prepare_code(service.pinned_cuda_queue()?)?;
             }

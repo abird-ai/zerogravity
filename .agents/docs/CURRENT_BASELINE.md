@@ -159,9 +159,30 @@ engine child on exit.
 
 The warmed trace retained the same 427 kernels, grids and launch order
 per decode step. Mean time **between** kernels fell from 3.90 to 0.44 ms;
-kernels occupied 8.27 ms of the new 8.71 ms span. Next remeasure the
-retained K64 projection on this path: its earlier device-time gain was
-hidden by host submission. Keep K32 unless the serving comparison wins.
+kernels occupied 8.27 ms of the new 8.71 ms span.
+
+### Single-row K64 after GDN schedule reuse
+
+K64 now wins in serving. On the same RTX 3060, Qwen3.5-0.8B C1 47+16
+workload, K32 → K64 improved median throughput **93.17 → 101.40 output
+tok/s (+8.8%)** and inter-token interval **9.77 → 8.80 ms**. First token
+was essentially unchanged (24.62 → 24.66 ms). K64 won in both run orders;
+an unrelated Rust build was active. All 96 timed completions matched IDs,
+text, usage and finish; all four servers retired.
+
+Select the existing K64 kernel for one-row rounded-segment projections
+with whole 64-term tiles (`inner >= 128`) and segment lengths divisible
+by 64. Prepare its entry at load even without an eight-row cohort. K32
+remains the fallback; eight-row selection and arithmetic are unchanged.
+Full logits and all 42 state domains matched the original references at
+frontiers 47–50 for 0.8B and across all 48 captured calls for 2B.
+
+Fresh 0.8B matched run: **99.05 vs 124.65 output tok/s** for built-in
+and vLLM 0.33.0 (**79.5%**). Median first token was 24.94 vs 39.09 ms;
+inter-token interval was 9.02 vs 5.97 ms. All 48 timed completions matched
+without prefix hits. Both endpoints closed and released the GPU; vLLM
+force-stopped its engine child and reported a semaphore warning on exit.
+Next compare the qualified 2B path at C1 before tuning another tile.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 

@@ -894,7 +894,15 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### CUDA single-request GDN schedule reuse
+### CUDA single-row segmented projection selection
+
+- Select the retained K64 implementation for eligible one-row projections;
+  keep K32 for other singleton geometry. [Matched serving results](../../docs/CURRENT_BASELINE.md#single-row-k64-after-gdn-schedule-reuse).
+- `46cd7d56`: run the existing guarded GEMM sweep in fresh compiler contexts
+  by reduction family; no change to comparisons or production budgets.
+  All 234 existing physical cases and the full isolated workspace gate passed.
+
+### 3331ca8b — CUDA single-request GDN schedule reuse
 
 - Reuse the immutable cold layout and one invocation-local schedule; keep
   each layer’s state and launch bindings independent. [Model and serving results](../../docs/CURRENT_BASELINE.md#prepare-the-gdn-schedule-once-per-forward-call).

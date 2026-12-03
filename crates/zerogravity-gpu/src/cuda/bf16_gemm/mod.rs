@@ -710,7 +710,8 @@ impl Bf16Gemm {
         let segmented_narrow_k64 = matches!(
             reduction,
             Bf16GemmReduction::RoundedSegments { terms }
-                if rows == 8 && inner >= 128 && terms.is_multiple_of(64)
+                if (rows == 8 || (rows == 1 && inner.is_multiple_of(64)))
+                    && inner >= 128 && terms.is_multiple_of(64)
         );
         let interleaved_narrow_k64 = matches!(
             reduction,
