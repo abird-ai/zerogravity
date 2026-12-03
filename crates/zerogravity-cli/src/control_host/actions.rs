@@ -136,7 +136,7 @@ impl Slot {
                         ));
                 let sensitive = (task.subject.is_none() && !load_failure)
                     || task.progress.stage == super::progress::Stage::Generating;
-                #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(acquisition_host)]
                 let sensitive =
                     sensitive || task.progress.stage == super::progress::Stage::Downloading;
                 let causes = if sensitive {
@@ -240,7 +240,7 @@ impl Slot {
                 cache = Some(outcome);
                 (if succeeded {"completed"} else {"failed"}, message)
             },
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Ok(Completed::ConfirmPull { intent, message }) => { let _ = intent; ("completed", message) },
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
@@ -361,7 +361,7 @@ impl Actions {
             | Request::Reclaim { apply: true, .. } => true,
             #[cfg(native_host)]
             Request::Acquire { .. } | Request::ReplaceSources { .. } => true,
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Request::Pull(_) => true,
             _ => false,
         };

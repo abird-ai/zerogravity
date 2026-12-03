@@ -14,7 +14,7 @@ pub(crate) enum Subject {
     Catalog(String),
     Registration(u64),
     // A pull intent can resolve a different snapshot than any cached row.
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     Repository {
         provider: String,
         repository: String,
@@ -32,7 +32,7 @@ pub(crate) enum Stage {
     Verifying,
     Loading,
     Generating,
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     Downloading,
     #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     Inspecting,
@@ -47,7 +47,7 @@ impl Stage {
             Self::Verifying => "Verifying payloads",
             Self::Loading => "Preparing and loading model",
             Self::Generating => "Generating",
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Self::Downloading => "Downloading",
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Self::Inspecting => "Inspecting metadata",
@@ -106,7 +106,7 @@ impl FinishedTask {
                 (false, "Original acquisition outcome ready".into())
             }
             Ok(Completed::Discovery(_)) => (false, "Source observations ready".into()),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Ok(Completed::ConfirmPull { message, .. }) => (false, message.clone()),
             #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
             Ok(Completed::Refused {
@@ -151,7 +151,7 @@ impl Task {
                 format!("catalog:{name}")
             }
             Some(Subject::Registration(id)) => format!("registration {id}"),
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Some(Subject::Repository {
                 provider,
                 repository,
@@ -183,7 +183,7 @@ impl Task {
             Request::Invoke { owner, .. } | Request::Unload(owner) => {
                 (Some(Subject::Registration(owner.registration)), None)
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Request::Pull(intent) => (Some(intent.subject()), None),
             _ => (None, None),
         };

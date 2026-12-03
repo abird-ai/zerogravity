@@ -123,21 +123,18 @@ enum Input {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
     },
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     PullPreview {
         source: String,
         selection: String,
     },
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     Pull {
         source: String,
         selection: String,
         confirm: bool,
     },
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     Download {
         service_id: Option<String>,
         operation_id: String,
@@ -183,7 +180,7 @@ fn device(value: String) -> Option<String> {
         });
     valid.then_some(value)
 }
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(acquisition_host)]
 fn pull(source: &str, selection: &str) -> Option<crate::pull::native::Intent> {
     if source.len() > 4096
         || selection.len() > 64 * 1024
@@ -281,10 +278,7 @@ enum Intent {
     Settings(super::settings::Input),
     Start(Request),
     Cancel(u64),
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     Download {
         service_id: Option<u64>,
         id: u64,
@@ -497,20 +491,17 @@ impl Input {
                 request,
                 consent: true,
             } => Request::acquire(request).ok()?,
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Self::PullPreview { source, selection } => {
                 Request::PullPreview(pull(&source, &selection)?)
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Self::Pull {
                 source,
                 selection,
                 confirm: true,
             } => Request::Pull(pull(&source, &selection)?),
-            #[cfg(any(
-                all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-                native_host
-            ))]
+            #[cfg(any(acquisition_host, native_host))]
             Self::Download {
                 service_id,
                 operation_id,
@@ -652,7 +643,7 @@ pub(super) fn submit(
             {
                 return Err("403 Forbidden");
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             if matches!(&request, Request::Pull(_)) && shared.selection.snapshot().offline {
                 return Err("403 Forbidden");
             }
@@ -665,10 +656,7 @@ pub(super) fn submit(
                 })?;
             Ok(("202 Accepted", json!({"id": id.to_string()})))
         }
-        #[cfg(any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            native_host
-        ))]
+        #[cfg(any(acquisition_host, native_host))]
         Intent::Download {
             service_id,
             id,
@@ -703,7 +691,7 @@ pub(super) fn submit(
             if service_id.is_some() {
                 return Err("403 Forbidden");
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             {
                 runtime
                     .ok_or("403 Forbidden")?
@@ -712,10 +700,7 @@ pub(super) fn submit(
                     .map_err(|_| "409 Conflict")?;
                 Ok(("202 Accepted", json!({"operation_id": id.to_string()})))
             }
-            #[cfg(not(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )))]
+            #[cfg(not(acquisition_host))]
             {
                 let _ = (id, command);
                 Err("403 Forbidden")
@@ -854,10 +839,7 @@ mod tests {
         assert!(decode(json!({"kind":"preview_acquisition", "request":{"kind":"catalog","target":"qwen35/0.8b"}, "offline":true})).is_some());
     }
 
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     #[test]
     fn download_input_preserves_exact_native_identity_without_an_action_submission() {
         let decode = |value| {

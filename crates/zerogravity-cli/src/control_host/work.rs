@@ -310,9 +310,9 @@ pub(crate) enum Request {
         request: zerogravity::client::adapter::AcquisitionRequest,
         consent: bool,
     },
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     Pull(crate::pull::native::Intent),
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     PullPreview(crate::pull::native::Intent),
 }
 impl Request {
@@ -399,9 +399,9 @@ impl Request {
             Self::PreviewAcquisition { .. } => "Acquisition preview",
             #[cfg(native_host)]
             Self::Acquire { .. } => "Acquire source",
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Self::Pull(_) => "Pull model",
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             Self::PullPreview(_) => "Pull preview",
         }
     }
@@ -471,10 +471,7 @@ pub(crate) enum DiscoveryResult {
         online: bool,
         result: zerogravity::discovery::Page,
     },
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     Repository {
         result: zerogravity::discovery::Repository,
     },
@@ -509,7 +506,7 @@ pub(crate) enum Completed {
         succeeded: bool,
     },
     Discovery(Box<DiscoveryResult>),
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     ConfirmPull {
         intent: Box<crate::pull::native::Intent>,
         message: String,
@@ -657,7 +654,7 @@ pub(super) fn perform(
                 result,
             })))
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         Request::PullPreview(intent) => {
             use zerogravity::loading::pull::PullPreview;
             let mut message = intent.confirmation()?;
@@ -696,7 +693,7 @@ pub(super) fn perform(
             })
         }
         Request::Repository { locator } => {
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             {
                 Ok(Completed::Discovery(Box::new(
                     DiscoveryResult::Repository {
@@ -708,10 +705,7 @@ pub(super) fn perform(
                     },
                 )))
             }
-            #[cfg(not(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )))]
+            #[cfg(not(acquisition_host))]
             {
                 let _ = locator;
                 Err(Error::Unsupported("Repository discovery requires acquisition".into()).into())
@@ -823,7 +817,7 @@ fn execute(
                 "Cold source/device policy accepted for {device}.\nMetadata and budget observation only; actual load must revalidate and admit."
             ))
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         Request::Pull(intent) => {
             progress::stage(progress, Stage::Downloading);
             let request = intent.request(document.offline)?;
@@ -841,7 +835,7 @@ fn execute(
                 acquired.snapshot()
             ))
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         Request::PullPreview(_) => unreachable!("preview worker dispatch"),
         Request::Load {
             source,

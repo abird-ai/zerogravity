@@ -25,7 +25,7 @@ impl App {
                 cancel_requested: d.cancel_requested,
             });
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         {
             self.snapshot.download().map(|d| Selection {
                 id: d.id,
@@ -34,7 +34,7 @@ impl App {
                 cancel_requested: d.cancel_requested,
             })
         }
-        #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(acquisition_host))]
         None
     }
 

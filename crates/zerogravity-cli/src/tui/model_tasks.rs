@@ -1,5 +1,8 @@
 //! Model detail projection over the foreground slot and original runtime owners.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 use super::format;
 use super::{
     App,
@@ -19,7 +22,7 @@ fn digest(key: &Key) -> Option<&str> {
     }
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(acquisition_host)]
 fn catalog_repository(key: &Key) -> Option<&'static str> {
     let Key::Target(target) = key else {
         return None;
@@ -53,23 +56,24 @@ fn registration_matches(app: &App, key: &Key, registration: u64) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Relation {
     Exact,
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     Related,
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(acquisition_host)]
 fn source_relation(
-    app: &App,
+    _app: &App,
     key: &Key,
     provider: &str,
     repository: &str,
-    revision: &str,
+    _revision: &str,
 ) -> Option<Relation> {
+    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
     if let Key::Snapshot(digest) = key {
-        let source = app.library.source(digest)?;
+        let source = _app.library.source(digest)?;
         return (source.provider == provider
             && source.repository == repository
-            && source.revision == revision)
+            && source.revision == _revision)
             .then_some(Relation::Related);
     }
     (provider == "huggingface" && catalog_repository(key) == Some(repository))
@@ -93,7 +97,7 @@ fn relation(app: &App, key: &Key, task: &Task) -> Option<Relation> {
             }
         }
         Subject::Registration(id) => registration_matches(app, key, *id),
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         Subject::Repository {
             provider,
             repository,
@@ -200,7 +204,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
             rows.push(text("Cancellation requested · awaiting owner").style(theme.warning()));
         }
     }
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     if let Some(download) = app.snapshot.download()
         && !download.status.terminal()
     {
@@ -291,7 +295,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
     execution(rows, app, key, theme);
 }
 
-#[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+#[cfg(acquisition_host)]
 pub(super) fn append_download(
     rows: &mut Vec<Line<'static>>,
     download: &zerogravity::control::DownloadSummary,

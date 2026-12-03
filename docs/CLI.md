@@ -199,9 +199,12 @@ have pause/resume/cancel and structured JSONL progress. Removal requires
 Cache commands require the corresponding build features. Windows builds with
 `cache` expose canonical list, inspect and verify on local NTFS. With
 `acquisition` they also expose explicit pulls; use stdin (`-`) for secret
-inputs and Ctrl-C or Ctrl-Break to cancel. Local HF import, by-name aliases,
-snapshot removal and single-key pull controls are not supported on Windows.
-The Windows distributions do not yet select `acquisition`.
+inputs and Ctrl-C or Ctrl-Break to cancel a foreground CLI pull. The local
+TUI and Web UI can preview a pinned selection, ask for confirmation and
+control the resulting transfer. Attaching to another host uses that host's
+grants. Local HF import, by-name aliases, snapshot removal and the foreground
+`model pull` single-key monitor remain unavailable on Windows. The Windows
+distributions do not yet select `acquisition`.
 
 ## Configuration and profiles
 

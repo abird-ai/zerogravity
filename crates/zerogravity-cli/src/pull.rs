@@ -12,10 +12,7 @@ mod components;
 mod gcs;
 #[path = "pull_modelscope.rs"]
 mod modelscope;
-#[cfg(any(
-    all(unix, any(feature = "tui", feature = "web")),
-    feature = "model-qwen35"
-))]
+#[cfg(any(feature = "tui", feature = "web", feature = "model-qwen35"))]
 #[path = "pull_native.rs"]
 pub(crate) mod native;
 #[path = "pull_object.rs"]

@@ -217,7 +217,26 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows terminal ownership
+### Windows embedded UI acquisition
+
+- Local TUI and Web owners use the existing Service for repository selection,
+  preview, consent, progress and transfer control. No new model route, cache
+  mutation privilege, release feature or attachment grant.
+- Wine x64 Web previewed a pinned file selection offline without starting a
+  transfer or creating a cache. Strict Windows builds covered x64 and ARM64
+  CPU/Qwen/product, plus standalone x64 acquisition+TUI and acquisition+Web.
+  Linux Web HTTP/action and attached terminal behavior passed.
+- Real CPU smoke: the optimized x64 Windows executable under Wine generated
+  one `,` token for raw `Hello` from the approved local Qwen 0.8B GGUF and
+  original sidecars. Native x64 Linux musl produced identical bytes with the
+  same settings. Direct local files, not NTFS cache validation or a vLLM
+  performance comparison. No model download, GPU launch or release change.
+- The complete isolated gate passed source, GPU, CPU, SDK, cache, references
+  and CPU-product. The time limit interrupted serving; resume there, then
+  cover native-protocol, native-ui, acquisition, portable-release and tooling.
+  The focused Windows checks and assembled Linux Web/PTY checks passed.
+
+### 352d7c6b — Windows terminal ownership
 
 - Retain and restore the original console input and output modes on keyboard
   quit and partial setup. Crossterm's default cooked input is not the caller's

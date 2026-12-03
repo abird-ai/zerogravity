@@ -187,14 +187,8 @@ impl Default for Permissions {
     fn default() -> Self {
         Self {
             attached: false,
-            download_observation: cfg!(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )),
-            control_download: cfg!(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )),
+            download_observation: cfg!(acquisition_host),
+            control_download: cfg!(acquisition_host),
             #[cfg(native_host)]
             acquisition_quant: false,
             preview_acquisition: false,
@@ -208,14 +202,8 @@ impl Default for Permissions {
             browse: true,
             edit_sources: true,
             profiles: false,
-            online_browse: cfg!(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )),
-            repository: cfg!(all(
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            )),
+            online_browse: cfg!(acquisition_host),
+            repository: cfg!(acquisition_host),
             cache: [cfg!(all(
                 feature = "cache",
                 any(target_os = "linux", target_os = "macos")
@@ -474,7 +462,7 @@ impl Snapshot {
             },
         }
     }
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     pub fn download(&self) -> Option<&zerogravity::control::DownloadSummary> {
         self.native().and_then(|value| value.download.as_ref())
     }

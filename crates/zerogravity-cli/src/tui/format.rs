@@ -26,7 +26,10 @@ pub(super) fn bytes(bytes: u64) -> String {
     };
     format!("{number} {}", UNITS[unit])
 }
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 pub(super) fn progress(current: u64, total: Option<u64>) -> String {
     match total {
         Some(total) if total != 0 => format!(

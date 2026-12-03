@@ -98,7 +98,7 @@ pub(super) fn snapshot(
             "address": binding.address.to_string(),
         }),
     };
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     let download = owner.download.as_ref().map(|row| {
         json!({
             "id": row.id.to_string(),
@@ -118,7 +118,7 @@ pub(super) fn snapshot(
             "snapshot": row.snapshot,
         })
     });
-    #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(acquisition_host))]
     let download: Option<Value> = None;
     let (action, last_web) = action(actions);
     Ok(json!({
@@ -126,7 +126,7 @@ pub(super) fn snapshot(
         "capabilities": {
             "serve": cfg!(feature = "serve"),
             "cache": cfg!(all(feature = "cache", any(target_os = "linux", target_os = "macos"))),
-            "acquisition": cfg!(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+            "acquisition": cfg!(acquisition_host),
             "actions": true,
         },
         // Named selection only, never a portable path or document bytes.
@@ -144,12 +144,12 @@ pub(super) fn snapshot(
 /// never force cache scans; the browser requests it on entry/invalidation.
 pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selection) -> Value {
     let catalog: Vec<_> = zerogravity::targets::MODEL_TARGETS.iter().map(|target| {
-        #[cfg(all(feature = "acquisition", feature = "model-qwen35", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(all(acquisition_host, feature = "model-qwen35"))]
         let recipe = (!target.payload_hold).then(|| zerogravity::models::QwenPullRecipe::for_target(target.slug).ok()).flatten().map(|recipe| json!({
             "snapshot": recipe.snapshot(), "bytes": recipe.bytes(),
             "repository": recipe.repository(), "revision": recipe.revision(),
         }));
-        #[cfg(not(all(feature = "acquisition", feature = "model-qwen35", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(all(acquisition_host, feature = "model-qwen35")))]
         let recipe: Option<Value> = None;
         json!({
             "slug": target.slug, "task": target.task.label(),

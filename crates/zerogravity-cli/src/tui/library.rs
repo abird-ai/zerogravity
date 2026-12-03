@@ -16,11 +16,7 @@ use zerogravity::{Error, Result, Runtime, control::ControlPlane};
 pub(super) enum Key {
     Snapshot(String),
     #[cfg_attr(
-        not(all(
-            feature = "model-qwen35",
-            feature = "acquisition",
-            any(target_os = "linux", target_os = "macos")
-        )),
+        not(all(feature = "model-qwen35", acquisition_host)),
         allow(
             dead_code,
             reason = "exact recipe rows require a compiled acquisition recipe"
@@ -39,10 +35,7 @@ pub(super) enum Key {
         held: bool,
     },
     #[cfg_attr(
-        not(any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            native_host
-        )),
+        not(any(acquisition_host, native_host)),
         allow(
             dead_code,
             reason = "remote file observations require a native consumer"
@@ -55,10 +48,7 @@ pub(super) enum Key {
     },
     // One literal model entry point from an explicitly inspected immutable tree.
     #[cfg_attr(
-        not(any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            native_host
-        )),
+        not(any(acquisition_host, native_host)),
         allow(
             dead_code,
             reason = "repository trees require native host observation or acquisition"
@@ -478,10 +468,7 @@ impl Library {
         download: Option<DownloadFormat>,
     ) {
         use crate::control_host::work::DiscoveryResult;
-        #[cfg(not(any(
-            all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-            native_host
-        )))]
+        #[cfg(not(any(acquisition_host, native_host)))]
         let _ = download;
         #[cfg(native_host)]
         let attached = self.remote.is_some();
@@ -600,10 +587,7 @@ impl Library {
                 }
                 rows
             }
-            #[cfg(any(
-                all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-                native_host
-            ))]
+            #[cfg(any(acquisition_host, native_host))]
             DiscoveryResult::Repository { result } => {
                 if self.source_list.is_none() {
                     self.source_list = Some(std::mem::take(&mut self.catalog));
@@ -623,11 +607,7 @@ impl Library {
                 if let Some(format) = download {
                     download::append_choices(&mut rows, &result, format);
                 } else {
-                    #[cfg(all(
-                        feature = "model-qwen35",
-                        feature = "acquisition",
-                        any(target_os = "linux", target_os = "macos")
-                    ))]
+                    #[cfg(all(feature = "model-qwen35", acquisition_host))]
                     if !attached
                         && let Some(target) = &result.curated
                         && !result.payload_hold
@@ -1066,10 +1046,7 @@ fn repository_details(entry: &zerogravity::discovery::Entry) -> Vec<String> {
     details
 }
 
-#[cfg(any(
-    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    native_host
-))]
+#[cfg(any(acquisition_host, native_host))]
 fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
     let missing = files.iter().filter(|file| file.bytes.is_none()).count();
     let mut summary = format!("Inspected listing: {} files", files.len());
@@ -1102,10 +1079,7 @@ fn inspected_listing(files: &[zerogravity::discovery::File]) -> String {
     summary
 }
 
-#[cfg(any(
-    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    native_host
-))]
+#[cfg(any(acquisition_host, native_host))]
 fn remember_listing(rows: &mut Rows, result: &zerogravity::discovery::Repository, summary: &str) {
     let Some((base, pin)) = result.locator.rsplit_once('@') else {
         return;
@@ -1390,10 +1364,7 @@ mod tests {
         assert_eq!(rows.visible().len(), count);
         assert!(rows.selected().is_some());
     }
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     #[test]
     fn back_restores_filtered_results_selection_and_opaque_next_cursor() {
         use crate::control_host::work::{DiscoveryResult, Request};
@@ -1436,10 +1407,7 @@ mod tests {
         assert!(!library.pop_discovery());
         assert!(library.next_discovery().is_none());
     }
-    #[cfg(any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    ))]
+    #[cfg(any(acquisition_host, native_host))]
     #[test]
     fn inspected_listing_counts_only_reported_files_and_stays_with_its_repository() {
         use zerogravity::discovery::{File, Repository};

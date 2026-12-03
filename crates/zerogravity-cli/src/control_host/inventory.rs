@@ -30,7 +30,10 @@ pub(crate) fn cache(control: ControlPlane<'_>) -> Result<CacheObservation> {
 
 // A manifest may describe local or arbitrary provider labels. Only bounded,
 // conventional remote repository/revision labels cross the browser boundary.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 fn remote(provider: &str) -> bool {
     matches!(
         provider,
@@ -43,7 +46,10 @@ fn remote(provider: &str) -> bool {
     )
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 240
@@ -53,7 +59,10 @@ fn label(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a str {
     if remote(provider)
         && repository.len() <= 512
@@ -67,7 +76,10 @@ pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a 
     }
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(
+    acquisition_host,
+    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
+))]
 pub(crate) fn public_revision<'a>(provider: &str, revision: &'a str) -> &'a str {
     if remote(provider) && label(revision) {
         revision
@@ -85,7 +97,7 @@ pub(crate) fn models_changed(kind: zerogravity::control::ControlEventKind) -> bo
         E::CacheReclamationFinished { outcome } => {
             matches!(outcome, ReclaimStatus::Durable | ReclaimStatus::Incomplete)
         }
-        #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(acquisition_host)]
         E::DownloadChanged { status, .. } => status.terminal(),
         _ => false,
     }

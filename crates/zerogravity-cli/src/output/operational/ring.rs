@@ -11,22 +11,14 @@ use zerogravity::runtime::text::FailureDetails;
 pub(crate) struct Ring {
     log: zerogravity::operational::Log,
     attached: bool,
-    #[cfg(all(
-        any(feature = "tui", feature = "web"),
-        feature = "acquisition",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
     download: Option<(
         u64,
         zerogravity::control::DownloadPhase,
         zerogravity::control::DownloadStatus,
         bool,
     )>,
-    #[cfg(all(
-        any(feature = "tui", feature = "web"),
-        feature = "acquisition",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
     download_sample: Option<(std::time::Instant, u64)>,
 }
 
@@ -36,17 +28,9 @@ impl Ring {
         Self {
             log,
             attached: true,
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
             download: None,
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
             download_sample: None,
         }
     }
@@ -170,11 +154,7 @@ impl Ring {
             self.log.event(event);
         }
     }
-    #[cfg(all(
-        any(feature = "tui", feature = "web"),
-        feature = "acquisition",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
     pub fn observe_download(&mut self, row: Option<&zerogravity::control::DownloadSummary>) {
         use zerogravity::control::DownloadStatus;
         let current = row.map(|row| (row.id, row.phase, row.status, row.cancel_requested));
@@ -236,17 +216,9 @@ impl Default for Ring {
         Self {
             log: operational::service_log(),
             attached: false,
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
             download: None,
-            #[cfg(all(
-                any(feature = "tui", feature = "web"),
-                feature = "acquisition",
-                any(target_os = "linux", target_os = "macos")
-            ))]
+            #[cfg(all(acquisition_host, any(feature = "tui", feature = "web")))]
             download_sample: None,
         }
     }

@@ -1,9 +1,6 @@
 //! Repository-level actions use the original pinned file/recipe acquisition owners.
 use super::Key;
-#[cfg(any(
-    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    native_host
-))]
+#[cfg(any(acquisition_host, native_host))]
 use super::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,10 +43,7 @@ impl Key {
     }
 }
 
-#[cfg(any(
-    all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-    native_host
-))]
+#[cfg(any(acquisition_host, native_host))]
 pub(super) fn append_choices(
     rows: &mut Vec<Row>,
     repo: &zerogravity::discovery::Repository,
@@ -155,22 +149,12 @@ pub(super) fn append_choices(
     rows[0].details.push(description);
 }
 
-#[cfg(all(
-    test,
-    any(
-        all(feature = "acquisition", any(target_os = "linux", target_os = "macos")),
-        native_host
-    )
-))]
+#[cfg(all(test, any(acquisition_host, native_host)))]
 mod tests {
     use super::*;
     use zerogravity::discovery::{File, Repository};
 
-    #[cfg(all(
-        feature = "model-qwen35",
-        feature = "acquisition",
-        any(target_os = "linux", target_os = "macos")
-    ))]
+    #[cfg(all(feature = "model-qwen35", acquisition_host))]
     #[test]
     fn inspect_files_offers_exact_recipe_only_for_its_own_commit() {
         use super::super::{Kind, Library, Shelf};

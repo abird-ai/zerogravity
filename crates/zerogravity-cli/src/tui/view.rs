@@ -118,7 +118,7 @@ pub(super) enum FormKind {
     },
     Listen,
     #[cfg_attr(
-        not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+        not(acquisition_host),
         allow(dead_code, reason = "acquisition forms are optional")
     )]
     PullSource,
@@ -135,7 +135,7 @@ pub(super) enum FormKind {
     },
 
     #[cfg_attr(
-        not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))),
+        not(acquisition_host),
         allow(dead_code, reason = "acquisition forms are optional")
     )]
     PullSelection {
@@ -1845,7 +1845,7 @@ fn serve_style(summary: ServeSummary, theme: Theme) -> ratatui::style::Style {
     }
 }
 fn downloads(app: &App) -> String {
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     {
         app.snapshot.download().map_or_else(
             || "No operation in this runtime".into(),
@@ -1857,7 +1857,7 @@ fn downloads(app: &App) -> String {
             },
         )
     }
-    #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(acquisition_host))]
     {
         let _ = app;
         "Acquisition not compiled".into()
@@ -1865,11 +1865,11 @@ fn downloads(app: &App) -> String {
 }
 
 fn download_rows(rows: &mut Vec<Line<'static>>, app: &App) {
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     if let Some(download) = app.snapshot.download() {
         super::model_tasks::append_download(rows, download, false);
     }
-    #[cfg(not(all(feature = "acquisition", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(acquisition_host))]
     let _ = (rows, app);
 }
 
@@ -1940,7 +1940,7 @@ fn content(app: &App, theme: Theme, detail: Rect) -> Content {
                     text(serve(snapshot.serving)).style(serve_style(snapshot.serving, theme)),
                 );
             }
-            #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(acquisition_host)]
             if snapshot.download.is_some() {
                 rows.push(Line::default());
                 rows.push(label("Downloads", theme));
@@ -5164,7 +5164,7 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(all(feature = "acquisition", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(acquisition_host)]
     #[test]
     fn embedded_repository_clicks_bind_only_the_painted_observation() {
         use crossterm::event::{MouseButton, MouseEventKind};

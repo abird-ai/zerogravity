@@ -415,10 +415,7 @@ fn run_local(
                         zerogravity::control::ControlPoll::Resync { missed } => ring.gap(missed),
                     }
                 }
-                #[cfg(all(
-                    feature = "acquisition",
-                    any(target_os = "linux", target_os = "macos")
-                ))]
+                #[cfg(acquisition_host)]
                 ring.observe_download(control.download().as_ref());
             });
             thread::sleep(Duration::from_millis(100));
