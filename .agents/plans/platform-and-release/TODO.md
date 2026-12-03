@@ -119,7 +119,7 @@ independent of model and backend selection. Deliver in coherent batches:
   HF import, by-name exchange and reclamation are still unsupported. All
   Linux workspace phases for the desktop batch passed across the interrupted
   run and its six-phase continuation; native Windows/macOS gates remain open.
-- [ ] Separate optional CUDA attention provider compilation, runtime
+- [x] Separate optional CUDA attention provider compilation, runtime
   availability and selection. Default CUDA distributions should support
   FlashAttention/FlashInfer without mandatory CUDA/C++ startup linkage;
   load compatible precompiled providers at cold preparation, price only
@@ -137,8 +137,11 @@ independent of model and backend selection. Deliver in coherent batches:
   refused. The ordinary Qwen3.5-0.8B CUDA run (47 prompt, 3 generated) with
   unset paths used builtin and matched the pre-hold FA2 trial’s output. This
   is not a throughput comparison. Keep the standalone arithmetic and typed
-  queue adapters. Accept production use only with conforming arithmetic/status
-  or a separately qualified contract.
+  queue adapters. Loader and product integration landed in `9c887ad0`.
+  All isolated workspace phases passed. The attached cache/checkpoint PTY
+  fixtures now wait for actual modal dismissal, not a visible page behind it.
+- [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
+  and status reporting, or a separately specified and qualified contract.
 - [ ] Add dynamic musl Vulkan distributions for compatible native musl
   runtimes; keep static musl CPU-only. Reuse authenticated native service
   attachment to a compatible GNU GPU process for CUDA/HIP on musl hosts,

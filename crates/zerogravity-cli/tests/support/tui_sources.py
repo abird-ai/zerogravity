@@ -1,7 +1,5 @@
 """One real PTY Discover/edit journey; Rust checks original retained outcomes."""
 import os
-import select
-import time
 
 
 def safe(terminal, expected):
@@ -30,28 +28,10 @@ def inventory(terminal):
     terminal.until(b"host-local")
 
 
-def wait_gone(terminal, text):
-    deadline = time.monotonic() + 10
-    while text in terminal.screen.text():
-        remaining = deadline - time.monotonic()
-        assert remaining > 0, f"still visible: {text}"
-        if select.select([terminal.master], [], [], min(remaining, 0.1))[0]:
-            terminal.consume(os.read(terminal.master, 65536))
-        assert terminal.proc.poll() is None
-
-
-def dismiss_details(terminal):
-    # The underlying row/notice is visible through the dialog. Wait for the
-    # actual modal before Esc, and for its removal before sending any shortcut.
-    terminal.until(b"Esc close")
-    os.write(terminal.master, b"\x1b")
-    wait_gone(terminal, "Esc close")
-
-
 def idle(terminal):
     busy = "Inspect repository · Native · in progress"
     assert busy in terminal.screen.text()
-    wait_gone(terminal, busy)
+    terminal.until(busy.encode(), visible=False)
 
 
 def replace_draft(terminal, value, visible):
@@ -68,8 +48,7 @@ def exercise(Terminal, step, expected):
         terminal.until(b"host-hf")
         terminal.until(b"host-local")
         if not expected["editable"]:
-            terminal.send(b"sManage sources", b"No matches")
-            terminal.send(b"\x1b", b"No matches")
+            terminal.send(b"sManage sources\r", b"No matches")
             terminal.send(b"o", b"attached TUI")
             assert "Configure sources" not in terminal.screen.text()
             safe(terminal, expected)
@@ -81,7 +60,7 @@ def exercise(Terminal, step, expected):
         terminal.send(b"\x1b[B" * 2, b"qwen3.5-plus")
         terminal.send(b"D", b"Execution status: NOT IMPLEMENTED")
         terminal.until(b"Catalog intent only")
-        dismiss_details(terminal)
+        terminal.dismiss()
         terminal.send(b"\x1b[A" * 2, b"Open recommendations")
         inventory(terminal)
 
@@ -99,7 +78,7 @@ def exercise(Terminal, step, expected):
         # The fixed-scope recommendation is not a provider search response.
         assert all(field not in terminal.screen.text() for field in
                    ("Downloads (30 days):", "Likes:", "Hub storage:"))
-        dismiss_details(terminal)
+        terminal.dismiss()
         step("sources_curated")
 
         if expected["metadata"]:
@@ -113,7 +92,7 @@ def exercise(Terminal, step, expected):
             terminal.send(b"D", b"Role: weights")
             terminal.until(b"9007199254741001 bytes")
             terminal.until(b"hf:" + repository + b"@" + b"a" * 40)
-            dismiss_details(terminal)
+            terminal.dismiss()
             # A single Back-row click from a non-Back file returns to the
             # observed result list, not the source root or a replayed query.
             terminal.send(click_text(terminal, "‹ Repositories"), b"> " + repository)
@@ -127,7 +106,8 @@ def exercise(Terminal, step, expected):
             terminal.until(b"revision: " + b"a" * 40)
             terminal.until(b"- model.safetensors")
             terminal.send(b"\x13", b"Acquisition is not granted")
-            terminal.send(b"\x1b", "Original · repository root".encode())
+            terminal.dismiss(b"Esc cancel")
+            terminal.until("Original · repository root".encode())
             terminal.send(b"\x7f", b"> " + repository)
             top(terminal, "bLOck")
             terminal.send(click_text(terminal, "Choose GGUF [g]"), b"No selectable model at this revision")
@@ -150,7 +130,7 @@ def exercise(Terminal, step, expected):
         terminal.send(b"o", b"model-30")
         terminal.until(b"Source observations ready")
         terminal.send(b"D", b"selector redacted")
-        dismiss_details(terminal)
+        terminal.dismiss()
         for key in (b"o", b"l", b"p", b"d"):
             terminal.send(key, b"attached TUI")
             assert "Prompt" not in terminal.screen.text()
@@ -164,8 +144,7 @@ def exercise(Terminal, step, expected):
             terminal.until(b"Search host-hf [f]")
             terminal.send(click_text(terminal, "Click or f to search") + b"discard-me", b"discard-me")
             top(terminal, "discard-me")
-            os.write(terminal.master, b"\x1b")
-            wait_gone(terminal, "discard-me")
+            terminal.dismiss(b"discard-me")
             terminal.send(b"fbLoCkeXd\x1b[D\x7f", b"bLoCked")
             top(terminal, "bLoCked")
             terminal.until(b"Enter submits metadata query")
@@ -182,13 +161,13 @@ def exercise(Terminal, step, expected):
             terminal.send(b"D", b"Open recommendations")
             assert "model.safetensors" not in terminal.screen.text()
             assert "tokenizer.json" not in terminal.screen.text()
-            dismiss_details(terminal)
+            terminal.dismiss()
 
         inventory(terminal)
         # Saturating Down must land on the manager after every host catalogue row.
         terminal.send(b"\x1b[B" * expected["root_rows"], "Manage sources…".encode())
         terminal.send(b"D", b"Edit the host source list")
-        dismiss_details(terminal)
+        terminal.dismiss()
         terminal.send(b"o", b"Configure sources")
         terminal.until(repository)
         terminal.until(b"host-local")
@@ -200,7 +179,8 @@ def exercise(Terminal, step, expected):
         terminal.until(b"kind: [")
 
         replace_draft(terminal, expected["draft"], b"fixture/updated")
-        terminal.send(b"\x1b", b"Original host sources and catalog")
+        terminal.dismiss(b"Esc cancel")
+        terminal.until(b"Original host sources and catalog")
         assert "Configure sources" not in terminal.screen.text()
         step("sources_discarded")
         terminal.send(b"o", b"Configure sources")
@@ -223,7 +203,8 @@ def exercise(Terminal, step, expected):
         terminal.until(b"Configure sources")
         for line in stale.splitlines():
             terminal.until(line.encode())
-        terminal.send(b"\x1b", b"Original host sources and catalog")
+        terminal.dismiss(b"Esc cancel")
+        terminal.until(b"Original host sources and catalog")
         terminal.send(b"r", b"> Manage sources")
         safe(terminal, expected)
         os.write(terminal.master, b"\x11")

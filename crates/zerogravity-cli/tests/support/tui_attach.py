@@ -233,23 +233,24 @@ class Terminal:
         if data:
             self.revision += 1
 
-    def until(self, needle, seconds=10, *, after=None):
-        self.waiting = needle
+    def until(self, needle, seconds=10, *, after=None, visible=True):
+        self.waiting = needle if visible else b"removal of " + needle
         raw = needle.startswith(b"\x1b")
+        assert visible or not raw, "only rendered text can disappear"
         semantic = "" if raw else needle.decode("utf-8")
         def present():
             if raw:
                 return needle in self.pending
-            return (after is None or self.revision > after) and semantic in self.screen.text()
+            return (after is None or self.revision > after) and (semantic in self.screen.text()) == visible
         deadline = time.monotonic() + seconds
         while not present():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise AssertionError(f"missing {needle!r} after {seconds}s")
+                raise AssertionError(f"timed out waiting for {self.waiting!r} after {seconds}s")
             if select.select([self.master], [], [], min(remaining, 0.1))[0]:
                 self.consume(os.read(self.master, 65536))
             assert self.proc.poll() is None or present(), (
-                f"TUI exited before {needle!r}; status={self.proc.returncode}"
+                f"TUI exited before {self.waiting!r}; status={self.proc.returncode}"
             )
         if raw:
             end = self.pending.index(needle) + len(needle)
@@ -262,6 +263,12 @@ class Terminal:
         revision = self.revision
         os.write(self.master, value)
         self.until(expected, seconds, after=revision)
+
+    def dismiss(self, marker=b"Esc close", key=b"\x1b"):
+        # The page underneath a modal is already visible. Acknowledge the modal itself.
+        self.until(marker)
+        os.write(self.master, key)
+        self.until(marker, visible=False)
 
     def started(self):
         self.until(b"\x1b[?1049h")

@@ -101,7 +101,8 @@ def exercise(Terminal, step, expected, running, prompt):
         terminal.until(b"0 registered model owners")
         terminal.send(b"\x1b4", b"1 cached snapshots")
         terminal.send(b"D", ("Snapshot: sha256:" + expected["digest"]).encode())
-        terminal.send(b"\x1b", b"1 cached snapshots")
+        terminal.dismiss()
+        terminal.until(b"1 cached snapshots")
         # Exact selected digest is captured before prompting; no source/path is supplied.
         prompt(terminal, expected["prompt"])
         completed(terminal, original)

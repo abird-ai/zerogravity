@@ -7,14 +7,15 @@ import time
 
 
 def models(terminal, count):
-    terminal.send(b"\x1b4", f"{count} cached snapshots".encode())
+    terminal.send(b"\x1b4", f" {count} cached snapshots".encode())
 
 
 def details(terminal, digest, count, byte_count=None):
     terminal.send(b"D", ("Snapshot: sha256:" + digest).encode())
     if byte_count is not None:
         terminal.until(f"({byte_count} bytes)".encode())
-    terminal.send(b"\x1b", f"{count} cached snapshots".encode())
+    terminal.dismiss()
+    terminal.until(f" {count} cached snapshots".encode())
 
 
 def apply_removal(terminal, digest, expected):
@@ -33,9 +34,9 @@ def exercise(Terminal, step, expected):
         details(terminal, digests[31], 32)
         terminal.send(b"\x1b[B", b"32 cached snapshots")
         details(terminal, digests[31], 32)
-        terminal.send(b"]", b"2 cached snapshots")
+        terminal.send(b"]", b" 2 cached snapshots")
         details(terminal, digests[32], 2)
-        terminal.send(b"\x1b[B", b"2 cached snapshots")
+        terminal.send(b"\x1b[B", b" 2 cached snapshots")
         details(terminal, digests[33], 2)
         terminal.send(b"[", b"32 cached snapshots")
         details(terminal, digests[0], 32)
@@ -103,7 +104,8 @@ def exercise(Terminal, step, expected):
         if expected["device"]["ceiling"] is not None:
             terminal.until(f'({expected["device"]["ceiling"]} bytes)'.encode())
         terminal.until(b"Read-only original host observation")
-        terminal.send(b"\x1b", b"Original host observations")
+        terminal.dismiss()
+        terminal.until(b"Original host observations")
         terminal.send(b"e", b"attached TUI")
         terminal.send(b"l", b"attached TUI")
         step("cache_devices")

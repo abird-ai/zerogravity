@@ -4,11 +4,15 @@ import os
 TITLE = "Models · Host transfers".encode()
 
 
-def details(terminal, row, count):
-    terminal.send(b"D", row["key"].encode())
+def details(terminal, rows, position, count):
+    row = rows[position]
+    terminal.send(b"D", b"Esc close")
+    terminal.until(f"Observation position: {position}".encode())
+    terminal.until(row["key"].encode())
     terminal.until(f'({row["bytes"]} bytes)'.encode())
     terminal.until(f'({row["total"]} bytes)'.encode())
-    terminal.send(b"\x1b", f"{count} partial checkpoints".encode())
+    terminal.dismiss()
+    terminal.until(f" {count} partial checkpoints".encode())
 
 
 def exercise(Terminal, step, expected):
@@ -20,17 +24,17 @@ def exercise(Terminal, step, expected):
         terminal.send(b"m", b"Discover")
         terminal.send(b"m", TITLE)
         terminal.until(b"32 partial checkpoints")
-        details(terminal, rows[0], 32)
+        details(terminal, rows, 0, 32)
         terminal.send(b"\x1b[B" * 31, b"32 partial checkpoints")
-        details(terminal, rows[31], 32)
+        details(terminal, rows, 31, 32)
         # Both same-key/same-count and same-key/different-count rows survive paging.
         terminal.send(b"]", b"3 partial checkpoints")
-        for index, row in enumerate(rows[32:]):
-            if index:
+        for position in range(32, len(rows)):
+            if position > 32:
                 terminal.send(b"\x1b[B", b"3 partial checkpoints")
-            details(terminal, row, 3)
+            details(terminal, rows, position, 3)
         terminal.send(b"[", b"32 partial checkpoints")
-        details(terminal, rows[0], 32)
+        details(terminal, rows, 0, 32)
         # Checkpoint keys never become cache digests or live download references.
         for key in (b"i", b"v", b"a", b"X", b"x", b"l", b"p", b"d"):
             terminal.send(key, TITLE)
