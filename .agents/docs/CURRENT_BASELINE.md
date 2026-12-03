@@ -21,6 +21,25 @@ with no compute process. ZeroGravity joined its workers; vLLM exited 0 after
 force-stopping its engine child. This is short-request throughput, not kernel
 timing, a concurrency sweep or a comparison with the musl Vulkan GGUF route.
 
+### Longer decode: 47 prompt tokens + 16 output tokens
+
+Same binaries, source, prompt and C1 settings as above. The built-in CUDA
+server ran first this time. All 48 timed completions matched every token ID,
+text, 47/16 usage and length finish; no prefix hits.
+
+| Provider | Output tok/s | First token (ms) | Inter-token interval (ms) |
+| --- | ---: | ---: | ---: |
+| ZeroGravity built-in | 68.62 | 31.28 | 13.37 |
+| vLLM 0.33.0 | 123.18 | 39.71 | 5.92 |
+
+Throughput is the median of three warmed waves of eight sequential requests.
+Client timing medians cover 24 first-token arrivals and 360 individual
+token intervals per provider. Built-in delivered the first token sooner,
+but reached **55.7% of vLLM throughput** over the longer completion. Profile
+steady-state decode before changing kernels; these timings do not isolate
+GPU work. One process per provider, not order-balanced. Both endpoints
+retired and the GPU returned to 41 MiB with no compute process.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,
