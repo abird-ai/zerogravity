@@ -326,7 +326,14 @@ independent of model and backend selection. Deliver in coherent batches:
 - The x86-64 musl TUI attached to the original GNU Service on its private
   socket. Configured and cached Qwen CPU output matched the host oracle;
   quit cancelled admitted work, both registrations unloaded exactly once,
-  and the terminal and endpoint retired cleanly. No GPU inference claim.
+  and the terminal and endpoint retired cleanly.
+- On L5 the shipped x86-64 musl MCP client, with no GPU devices exposed,
+  attached to a GNU daemon and ran the original Qwen3.5-0.8B on its exact
+  CUDA registration. The 47+3 completion matched the direct HTTP text. Only
+  the daemon owned GPU memory. The same Service unloaded the model; both
+  processes exited 0, the endpoint retired and VRAM returned to 41 MiB.
+  The scratch checker misread decimal-string usage after the successful
+  request; the wire result and cleanup were verified directly. No HIP claim.
 - x86-64 reported the loader unavailable when absent. With only lavapipe,
   explicit-local Qwen Vulkan serving correctly refused the missing integrated
   adapter. On A1 the actual CLI found the loader and Radeon 890M PCI device;
