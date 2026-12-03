@@ -899,6 +899,12 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
+### CUDA GDN packed prefill
+
+- Launch Cumsum and Solve once per sequence chunk, not once per 64 tokens
+  of the concatenated input. Four 47-token prompts need four blocks, not
+  three. All eight 0.8B requests now match the singleton at native width four.
+
 ### 8e1f92c7 — CUDA single-row segmented projection selection
 
 - Select the retained K64 implementation for eligible one-row projections;

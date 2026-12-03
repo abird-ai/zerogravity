@@ -100,12 +100,12 @@ fn checked_geometry(
         ));
     }
     let chunks = phase.chunks();
-    let (tile, y) = match kind {
-        GridKind::Prep => (16, 32),
-        GridKind::Chunk => (64, 16),
+    let (x, y) = match kind {
+        GridKind::Prep => (tokens.div_ceil(16), 32),
+        GridKind::Chunk => (chunks, 16),
     };
-    let x = u32::try_from(tokens.div_ceil(tile))
-        .map_err(|_| Error::Limit("parameterized GDN grid u32 overflow".into()))?;
+    let x =
+        u32::try_from(x).map_err(|_| Error::Limit("parameterized GDN grid u32 overflow".into()))?;
     Ok(CheckedGeometry {
         tokens,
         chunks,

@@ -228,6 +228,12 @@ fn arbitrary_rows_have_checked_grids_abis_and_workspace_extents() -> Result<()> 
         );
     }
 
+    let workspace = Arc::new(GdnRuntimeWorkspaceLayout::new_prefill_cohort(config, 4)?);
+    let cohort = GdnRuntimePlan::prefill_cohort(config, 0, 47, 4, false, workspace)?;
+    for stage in [GdnRuntimeStageKind::Cumsum, GdnRuntimeStageKind::Solve] {
+        assert_eq!(cohort.stage(stage).unwrap().identity().grid(), [4, 16, 1]);
+    }
+
     for tokens in [1, 63, 64, 65, 127, 128, 129, 1000, 65_537, usize::MAX] {
         let prefill = GdnRuntimePrefill::new(config, slot, 0, tokens, false)?;
         assert_eq!(prefill.chunk_count(), tokens.div_ceil(64));
