@@ -27,6 +27,7 @@ use cubecl_server::{
 };
 use cudarc::driver::sys::CUfunc_st;
 use cudarc::driver::sys::{CUctx_st, CUfunction_attribute, CUstream};
+use std::cell::Cell;
 use std::ffi::CString;
 use std::ffi::c_char;
 use std::sync::Arc;
@@ -81,6 +82,8 @@ pub(crate) struct CudaContext {
 pub struct CudaCompiledKernel {
     cube_dim: CubeDim,
     shared_mem_bytes: usize,
+    // Set after the first successful opt-in on this loaded function, not per stream.
+    shared_mem_configured: Cell<bool>,
     func: *mut CUfunc_st,
     /// What the kernel does with each buffer binding, by buffer position --
     /// the compiler's answer, carried here because on a cache hit nothing
@@ -537,6 +540,7 @@ impl CudaContext {
             CudaCompiledKernel {
                 cube_dim,
                 shared_mem_bytes,
+                shared_mem_configured: Cell::new(false),
                 func,
                 io,
             },
@@ -619,12 +623,15 @@ impl CudaContext {
         // for all kernel arguments. The dispatch and cube dimensions are validated by
         // the caller.
         unsafe {
-            cudarc::driver::result::function::set_function_attribute(
-                kernel.func,
-                CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
-                kernel.shared_mem_bytes as i32,
-            )
-            .map_err(|err| launch_failed("cuFuncSetAttribute", err))?;
+            if !kernel.shared_mem_configured.get() {
+                cudarc::driver::result::function::set_function_attribute(
+                    kernel.func,
+                    CUfunction_attribute::CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+                    kernel.shared_mem_bytes as i32,
+                )
+                .map_err(|err| launch_failed("cuFuncSetAttribute", err))?;
+                kernel.shared_mem_configured.set(true);
+            }
             cudarc::driver::result::launch_kernel(
                 kernel.func,
                 dispatch_count,

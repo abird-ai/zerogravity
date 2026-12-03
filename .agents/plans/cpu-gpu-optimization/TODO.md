@@ -894,6 +894,12 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
+### CUDA function launch setup
+
+- Reuse the first successful shared-memory attribute setting on the loaded
+  function, across streams. No separate cache or kernel selector. See the
+  [C1 trace, exact-model check and HTTP comparison](../../docs/CURRENT_BASELINE.md#configure-cuda-shared-memory-once-per-loaded-function).
+
 ### 6d85559 — correctness comparison gate, 26 Oct
 
 - [x] All-model shared comparison helpers + fail-closed CPU report gate;

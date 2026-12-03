@@ -59,9 +59,35 @@ and return to 41 MiB idle. This trace is not a new throughput comparison.
 The two projection families account for **81.7% of kernel time**; host/device
 copies account for just 0.003 ms per additional step. The driver also handled
 427 `cuFuncSetAttribute` calls per additional step (0.74 ms of host API time).
-Test configuring shared memory once per loaded function, then compare the
-single-row projections. Host and GPU intervals overlap: neither a speedup
-nor the cause of the vLLM gap follows from these timings alone.
+Host and GPU intervals overlap: neither a speedup nor the cause of the
+vLLM gap follows from these timings alone.
+
+### Configure CUDA shared memory once per loaded function
+
+The first successful launch setup now retains the function's dynamic shared
+memory allowance. On the same GPU, CUPTI saw **427 → 0** attribute calls per
+warmed decode step, with identical kernel names, grids and order and no
+dropped records. The original 0.8B reference matched all 248,320 logits and
+all 42 state domains at frontiers 47–50 with autoregressive feedback and
+joined shutdown. The kernels themselves are unchanged.
+
+After the workspace gate, two opposite-order pairs (C1, 47+16) delivered
+**69.01 → 69.23 output tok/s** and **13.26 → 13.18 ms** median inter-token
+interval, prior release → changed release. Six timed waves / 48 requests per
+binary, exact IDs, text, usage and finish; all four processes retired. Both
+ran on CPUs 0–7 with normal GPU clocks. A separate run during compilation
+went the other way (60.84 → 59.74 tok/s). This removes redundant driver work,
+not a demonstrated end-to-end speedup.
+
+Fresh matched 47+16 run on those same cores, changed built-in first and
+vLLM 0.33.0 second: **69.16 vs 126.67 output tok/s (54.6%)**. Across 24
+warmed requests per server, median first token was 31.23 vs 37.34 ms and
+median inter-token interval 13.20 vs 5.98 ms. All IDs, text, usage and
+finish reasons matched; no prefix hits. Both endpoints closed, both parent
+processes exited 0 and the GPU returned to 41 MiB. vLLM force-stopped its
+engine child and its resource tracker warned about a semaphore at exit.
+Next compare the existing K32 and K64 segmented BF16 kernels for single-row
+decode, keeping this launch path fixed.
 
 ## 28 Nov — source-exact native row regions (54b2c910)
 
