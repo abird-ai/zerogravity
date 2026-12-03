@@ -1456,6 +1456,7 @@ impl CudaForwardBody {
         let mut gate_alias = (0..lanes)
             .map(|_| BTreeMap::<u32, u32>::new())
             .collect::<Vec<_>>();
+        let mut private_gdn = Vec::new();
         let nodes = if logits.is_some() {
             cold.nodes()
         } else {
@@ -1679,6 +1680,16 @@ impl CudaForwardBody {
                 continue;
             }
 
+            // Grouped GDN returned above. Keep only the unbound schedule per private call.
+            if private_gdn.is_empty()
+                && matches!(
+                    template.kind(),
+                    SourceOperatorKind::CausalConvSplit { .. }
+                        | SourceOperatorKind::GatedDelta { .. }
+                )
+            {
+                private_gdn.resize_with(lanes, || None);
+            }
             for lane in 0..lanes {
                 let descriptor = template.bind_runtime_invocation(calls[lane])?;
                 let (launched, fused) = self
@@ -1694,6 +1705,7 @@ impl CudaForwardBody {
                         &mut gate_alias[lane],
                         values,
                         &spans,
+                        private_gdn.get_mut(lane).unwrap_or(&mut None),
                     )
                     .await?;
                 dispatches += launched;
@@ -1831,6 +1843,11 @@ impl CudaForwardBody {
         let mut dispatches = 0usize;
         let mut fused_dispatches = 0usize;
         let mut gate_alias = BTreeMap::<u32, u32>::new();
+        let mut private_gdn = if requests.len() == 2 && self.cold().layout().groups().direct() {
+            vec![None; 2]
+        } else {
+            Vec::new()
+        };
 
         for (node_index, node) in cold.nodes().iter().enumerate() {
             let PlanOperation::SourceOperatorTemplate {
@@ -2151,6 +2168,7 @@ impl CudaForwardBody {
                             None,
                             None,
                             &mut gate_alias,
+                            private_gdn.get_mut(row).unwrap_or(&mut None),
                         )
                         .await?;
                     dispatches += launched;
@@ -2244,6 +2262,7 @@ impl CudaForwardBody {
                         Some(decode_rows),
                         None,
                         &mut gate_alias,
+                        &mut None,
                     )
                     .await?;
                 dispatches += launched;

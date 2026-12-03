@@ -31,11 +31,13 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
-- [ ] Finish the current isolated workspace gate before accepting the CUDA
-  batch. The prior endpoint-foundation gate passed across its two runs.
-- [ ] Profile the remaining pre-commit latency on mixed 2B CUDA waves
-  against the matched vLLM baseline. Separate kernel execution from queue
-  and delivery time; no eager scheduler or compiler-limit change.
+- [ ] Finish the isolated workspace gate for this batch: `serving`,
+  `native-protocol`, `native-ui`, `acquisition`, `portable-release`.
+  Stopped at the turn boundary after `cpu-product`; `source`, `gpu`, `cpu`,
+  `sdk`, `cache`, `references`, `cpu-product` and `tooling` passed.
+- [ ] A/B prefill writes of only the GDN controls consumed by each partition.
+  Keep the issued slot, lane-private state and actual completion; compare
+  mixed 2B serving against the qualified schedule-reuse path.
 
 ### P3A — fresh ordinary ROCm readiness review (27 Nov)
 
@@ -900,7 +902,19 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### GDN cache-slot metadata
+### CUDA private-lane GDN schedule reuse
+
+- Reuse one unbound schedule per private lane across layers, not its state or
+  handles. On SM86 the 2B eight-row and 0.8B two-row ragged cohorts matched
+  singleton tokens/score bits and all 42 domains through prefill and two
+  decode steps, plus all 248,320 logits at singleton continuation. Both retired.
+- [First-token trace and mixed C8 A/B](../../docs/CURRENT_BASELINE.md#mixed-2b-prefill-where-the-first-token-waits):
+  448/448 exact responses; native throughput improved in both run orders for
+  simultaneous and staggered arrivals. Fresh matched replay: 112/112 exact
+  per provider; 213.85 vs 314.65 output tok/s (68.0% of vLLM). No scheduler
+  or compiler-limit change.
+
+### 52df3c30 — GDN cache-slot metadata
 
 - Fixed an independent control error found by the existing GDN tests:
   single-sequence slot four was validated but encoded as one. Cohort indices

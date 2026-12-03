@@ -482,6 +482,53 @@ the third token twice). All waves included. All four servers exited 0 and
 released the GPU; vLLM force-stopped its engine child. These rates are
 exploratory, **not parity-qualified**.
 
+### Mixed 2B prefill: where the first token waits
+
+On the same built-in CUDA path, two warmed full-width waves took 143–146 ms
+from request start to first commit (median per wave), then under 0.3 ms to
+server receipt. CUPTI recorded 5,678 kernels (66.2 ms) and 1,738 H→D copies
+(1.3 ms) per first-output span. For 50–54 ms the GPU was idle before the host
+entered the next operation's driver call. Neither wave loaded a module. This
+is not all scheduler wait: the trace and concurrent workspace build affect
+host timing. The cold first wave spent 1,124 ms in gaps containing module
+loads, only 4.35 ms inside the driver load calls.
+
+With the second group offered 60 ms later, the early pair advanced three or
+four decode steps before the next four rows first committed. Those four took
+157–169 ms to commit and another 43–67 ms to reach server receipt. The final
+pair took 197–234 ms to commit but under 0.4 ms to reach receipt. All 80
+responses matched singleton and the server retired. No new vLLM run in this trace.
+
+### Reuse the GDN schedule per private cohort lane
+
+Ragged prefill and private two-row decode no longer rebuild the same host
+schedule at each layer. Each lane still binds its own buffers, writes its
+controls and transfers its own state. No change to kernel selection or launch
+order. On the original 2B workload, prior → candidate → candidate → prior:
+
+| C8 arrival pattern | Median wave output tok/s, prior → candidate | Median client TTFT per wave, ms |
+| --- | ---: | ---: |
+| Eight mixed prompts offered together | 192.99 → 213.23 (+10.5%) | 124.38 → 91.70 |
+| Two prompts first, six 60 ms later | 120.10 → 123.34 (+2.7%) | 186.63 → 175.41 |
+
+Both patterns improved in both orders. For simultaneous arrivals, median
+request start → first commit fell from 120.08 to 88.47 ms. All waves included;
+actual batch widths varied and workspace compilation was concurrent. All 448
+warmup and timed responses matched singleton IDs, text, usage and finish;
+all four native servers retired. Repeated GDN control uploads remain: their
+count and sizes account for 1,728 of 1,738 H→D copies in the traced ragged
+prefill. Writing only the controls read by each partition is the next A/B,
+not an assumed speedup.
+
+Fresh matched native → vLLM → vLLM → native run, simultaneous arrivals:
+**213.85 vs 314.65 output tok/s (68.0%)**. Both providers matched all 80 timed
+and 32 warmup responses. Median per-wave client TTFT was **92.01 vs 81.41 ms**;
+median inter-token interval **29.13 vs 17.24 ms**. Includes the slower split
+waves. Workspace compilation was concurrent. All four listeners closed and
+foreground processes exited 0; both vLLM servers force-stopped their engine
+child. The GPU returned to 41 MiB with no compute owner. This is equal-output
+throughput for this workload, not general vLLM parity.
+
 ## 28 Nov — source-exact native row regions (54b2c910)
 
 X2 original 0.8B/2B, configured 24GiB, active8/cohort auto,

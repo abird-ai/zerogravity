@@ -521,6 +521,7 @@ impl CudaForwardBody {
         decode_rows: Option<DecodeCohortRows<'_>>,
         device_token: Option<&Handle>,
         gate_alias: &mut BTreeMap<u32, u32>,
+        gdn: &mut Option<GdnRuntimePlan>,
     ) -> Result<(usize, usize)> {
         self.enqueue_node_inner(
             flight,
@@ -538,7 +539,7 @@ impl CudaForwardBody {
             None,
             // Cohort lanes interleave convolution/recurrence on scalar slot 1.
             GdnStateTransport::Independent,
-            &mut None,
+            gdn,
         )
         .await
     }
@@ -557,6 +558,7 @@ impl CudaForwardBody {
         gate_alias: &mut BTreeMap<u32, u32>,
         values: &CudaForwardCohortValues,
         spans: &CohortRowSpans,
+        gdn: &mut Option<GdnRuntimePlan>,
     ) -> Result<(usize, usize)> {
         self.enqueue_node_inner(
             flight,
@@ -576,7 +578,7 @@ impl CudaForwardBody {
                 spans,
             }),
             GdnStateTransport::Independent,
-            &mut None,
+            gdn,
         )
         .await
     }
