@@ -252,6 +252,8 @@ GPU-enabled desktop cross builds had verified formats and checksums.
 | `zerogravity-linux-aarch64` | ARM64 GNU, full production features (CPU, CUDA, HIP, Vulkan) |
 | `zerogravity-linux-x86_64-musl` | x86_64 static musl, CPU/Qwen3.5 and product facilities |
 | `zerogravity-linux-aarch64-musl` | ARM64 static musl, CPU/Qwen3.5 and product facilities |
+| `zerogravity-linux-x86_64-musl-vulkan` | x86_64 dynamic musl, CPU/Qwen3.5, Vulkan and product facilities |
+| `zerogravity-linux-aarch64-musl-vulkan` | ARM64 dynamic musl, CPU/Qwen3.5, Vulkan and product facilities |
 | `zerogravity-windows-x86_64.exe` | x86_64 MinGW, CPU/CUDA/HIP/Vulkan |
 | `zerogravity-windows-aarch64.exe` | ARM64 LLVM-MinGW, CPU/CUDA/Vulkan |
 | `zerogravity-macos-x86_64` | x86_64 Apple, unsigned CPU/Vulkan, shared product facilities |
@@ -332,13 +334,23 @@ nix build .#release-all
 ./scripts/build-release-artifacts.sh dist
 ```
 
+The `-musl-vulkan` binaries use the target's standard `/lib/ld-musl-<arch>.so.1`,
+not the Nix store. Install the architecture-matching musl runtime and libgcc.
+Local Vulkan needs a **musl-built** Vulkan loader and compatible ICD; neither
+is needed for CPU use. `doctor` reports loader availability; `device list`
+reports hardware, not model eligibility. A software ICD is not a substitute
+for a requested integrated or discrete GPU. To use a GNU CUDA/ROCm host, attach with
+`zerogravity mcp --stdio --connect /path/to/control.sock` (or the attached UI).
+The existing host keeps its grants, model, state and device allocations. No
+GPU SDK or second libc crosses the socket.
+
 The Nix-native package is a different artifact with a compatible runtime closure,
 not a portable ELF copied from the Nix store. On NixOS use `nix run .#zerogravity`
 or install the native package. A foreign GNU ELF may need a compatible ELF
 interpreter (for example nix-ld) before its own discovery code can execute.
 The [GitHub Actions workflow](../.github/workflows/build-binaries.yml)
 runs on pull requests, main pushes, manual dispatch and version tags.
-It builds both GNU Linux assets and all six portable cross assets using the
+It builds both GNU Linux assets and eight portable cross assets using the
 existing Nix targets, one build per target to bound hosted-runner disk and
 memory usage. The local `release-all` aggregate uses the same outputs and
 shared release metadata. The portable binaries are then run on matching
@@ -346,11 +358,11 @@ x86-64/ARM64 Linux, Windows and macOS runners, checking their checksums,
 workspace version, executable headers, compiled backends and cold startup.
 Linux GNU builds run the ABI, startup and installer checks in Debian 12; macOS runs the
 POSIX installer fixture and Windows validates the PowerShell installer.
-All eight binaries and their SHA-256 sidecars are required before publishing
+All ten binaries and their SHA-256 sidecars are required before publishing
 a matching version tag. Existing releases are not overwritten. Ordinary
 CI runs upload the individual portable/desktop and GNU artifacts without
 publishing.
-The complete eight-binary set has been assembled locally from the same
+The earlier eight-binary set was assembled locally from the same
 Rust source, with verified headers, SHA-256 sidecars and shared metadata.
 Both GNU builds meet the Debian 12 ABI baseline; the x86-64 installer
 fixture passed on the refreshed GNU artifact. Native GitHub runner execution
@@ -375,10 +387,10 @@ ZEROGRAVITY_REPO=OWNER/zerogravity ZEROGRAVITY_VERSION=0.1.0 \
 .\install.ps1 -Repository "OWNER/zerogravity" -Version "0.1.0"
 ```
 
-Linux defaults to the GNU release. To explicitly install the portable
-CPU-only musl artifact instead, use `ZEROGRAVITY_LINUX_ABI=musl` with
-the POSIX installer. An unavailable or unstartable GNU artifact is an
-error; the installer never silently substitutes a CPU-only binary.
+Linux defaults to the GNU release. Set `ZEROGRAVITY_LINUX_ABI=musl` for
+the static CPU-only asset or `ZEROGRAVITY_LINUX_ABI=musl-vulkan` for the
+dynamic musl asset. An unavailable or unstartable requested asset is an
+error; the installer never silently substitutes another variant.
 For GPU execution on NixOS prefer the native Nix package and its
 compatible runtime closure.
 

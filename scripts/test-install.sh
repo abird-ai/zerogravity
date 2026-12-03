@@ -33,9 +33,9 @@ expected="$(hash_file "$scratch/releases/$asset")"
 printf '%s  %s\n' "$expected" "$asset" > "$scratch/releases/$asset.sha256"
 
 install_binary() {
-  ZEROGRAVITY_LINUX_ABI=gnu \
+  ZEROGRAVITY_LINUX_ABI="${1:-gnu}" \
     ZEROGRAVITY_RELEASE_BASE_URL="file://$scratch/releases" \
-    ZEROGRAVITY_INSTALL_DIR="$scratch/install" \
+    ZEROGRAVITY_INSTALL_DIR="${2:-$scratch/install}" \
     "$repo/install.sh"
 }
 
@@ -66,20 +66,20 @@ if ZEROGRAVITY_VERSION=999.0.0 install_binary >/dev/null 2>&1; then
 fi
 [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
 
-# Linux GNU remains the default; CPU-only musl is an explicit asset choice.
-# Use the same executable as a transport fixture, not as ABI qualification.
+# One executable exercises installer transport, not ABI qualification.
 if [[ "$(uname -s)" == Linux ]]; then
-  cp "$bin" "$scratch/releases/$asset-musl"
-  printf '%s  %s\n' "$expected" "$asset-musl" > "$scratch/releases/$asset-musl.sha256"
-  ZEROGRAVITY_LINUX_ABI=musl \
-    ZEROGRAVITY_RELEASE_BASE_URL="file://$scratch/releases" \
-    ZEROGRAVITY_INSTALL_DIR="$scratch/musl" \
-    "$repo/install.sh"
-  [[ "$(hash_file "$scratch/musl/zerogravity")" == "$expected" ]]
-  if ZEROGRAVITY_LINUX_ABI=invalid \
-    ZEROGRAVITY_RELEASE_BASE_URL="file://$scratch/releases" \
-    ZEROGRAVITY_INSTALL_DIR="$scratch/invalid" \
-    "$repo/install.sh" >/dev/null 2>&1; then
+  for abi in musl musl-vulkan; do
+    if install_binary "$abi" >/dev/null 2>&1; then
+      echo "installer fixture: missing $abi asset was silently substituted" >&2
+      exit 1
+    fi
+    [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
+    cp "$bin" "$scratch/releases/$asset-$abi"
+    printf '%s  %s\n' "$expected" "$asset-$abi" > "$scratch/releases/$asset-$abi.sha256"
+    install_binary "$abi" "$scratch/$abi"
+    [[ "$(hash_file "$scratch/$abi/zerogravity")" == "$expected" ]]
+  done
+  if install_binary invalid "$scratch/invalid" >/dev/null 2>&1; then
     echo "installer fixture: invalid Linux ABI was wrongly accepted" >&2
     exit 1
   fi
@@ -93,16 +93,22 @@ if [[ "$(uname -s)" == Linux ]]; then
   fi
   [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
 
-  # A correctly checksummed but unstartable GNU asset must also preserve
-  # the installation and explain the explicit portable alternative.
-  printf '#!/bin/sh\nexit 1\n' > "$scratch/releases/$asset"
-  printf '%s  %s\n' "$(hash_file "$scratch/releases/$asset")" "$asset" > "$scratch/releases/$asset.sha256"
-  if failure="$(install_binary 2>&1)"; then
-    echo "installer fixture: unstartable GNU asset was accepted" >&2
-    exit 1
-  fi
-  grep -Fq 'ZEROGRAVITY_LINUX_ABI=musl' <<<"$failure"
-  [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
+  # A checksummed but unstartable dynamic asset must not trigger fallback.
+  for abi in gnu musl-vulkan; do
+    case "$abi" in
+      gnu) broken="$asset"; diagnostic='ZEROGRAVITY_LINUX_ABI=musl' ;;
+      musl-vulkan) broken="$asset-$abi"; diagnostic='native musl interpreter' ;;
+    esac
+    rm -f "$scratch/releases/$broken"
+    printf '#!/bin/sh\nexit 1\n' > "$scratch/releases/$broken"
+    printf '%s  %s\n' "$(hash_file "$scratch/releases/$broken")" "$broken" > "$scratch/releases/$broken.sha256"
+    if failure="$(install_binary "$abi" 2>&1)"; then
+      echo "installer fixture: unstartable $abi asset was accepted" >&2
+      exit 1
+    fi
+    grep -Fq "$diagnostic" <<<"$failure"
+    [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
+  done
 fi
 
 echo "POSIX installer fixture passed (install, idempotency, checksum, version, explicit Linux ABI)."

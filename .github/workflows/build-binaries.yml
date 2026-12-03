@@ -38,6 +38,8 @@ jobs:
         target:
           - linux-x86_64
           - linux-aarch64
+          - linux-x86_64-musl-vulkan
+          - linux-aarch64-musl-vulkan
           - windows-x86_64
           - windows-aarch64
           - macos-x86_64
@@ -125,6 +127,18 @@ jobs:
             asset: zerogravity-linux-aarch64-musl
             target: linux-aarch64
             gpu-backends: ""
+          - runner: ubuntu-24.04
+            arch: x86_64
+            asset: zerogravity-linux-x86_64-musl-vulkan
+            target: linux-x86_64-musl-vulkan
+            gpu-backends: vulkan
+            alpine: true
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            asset: zerogravity-linux-aarch64-musl-vulkan
+            target: linux-aarch64-musl-vulkan
+            gpu-backends: vulkan
+            alpine: true
           - runner: windows-2022
             arch: x86_64
             asset: zerogravity-windows-x86_64.exe
@@ -150,6 +164,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v6
+        if: ${{ !matrix.alpine }}
         with:
           python-version: "3.13"
       - name: Download the actual release binaries
@@ -157,7 +172,30 @@ jobs:
         with:
           name: zerogravity-release-cross-${{ matrix.target }}
           path: artifacts
+      - name: Validate dynamic musl asset on native Alpine (software Vulkan only)
+        if: matrix.alpine
+        env:
+          ASSET: ${{ matrix.asset }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          chmod 0755 "artifacts/$ASSET"
+          cp scripts/check-cli-startup.py Cargo.toml artifacts/
+          docker build -t zg-musl-smoke - <<'DOCKERFILE'
+          FROM alpine:3.23
+          RUN apk add --no-cache python3 libgcc vulkan-loader mesa-vulkan-swrast vulkan-tools
+          DOCKERFILE
+          docker run --rm -i --network none --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 \
+            --volume "$PWD/artifacts:/release:ro" --workdir /release \
+            --env ASSET --env ARCH zg-musl-smoke sh -eu <<'SH'
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR
+          vulkaninfo --summary > /tmp/vulkan-summary
+          grep -F 'DRIVER_ID_MESA_LLVMPIPE' /tmp/vulkan-summary
+          exec python3 -B check-cli-startup.py "$ASSET" --arch "$ARCH" --workspace Cargo.toml \
+            --gpu-backends="${{ matrix.gpu-backends }}" --require-vulkan-loader --verify-checksum --native-smoke --cache-smoke
+          SH
       - name: Verify checksum, native architecture and cold startup
+        if: ${{ !matrix.alpine }}
         run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum ${{ runner.os != 'Windows' && '--cache-smoke --native-smoke' || '' }}
       - name: Check POSIX installer against portable release
         if: runner.os == 'macOS'
@@ -225,6 +263,8 @@ jobs:
             zerogravity-linux-aarch64
             zerogravity-linux-x86_64-musl
             zerogravity-linux-aarch64-musl
+            zerogravity-linux-x86_64-musl-vulkan
+            zerogravity-linux-aarch64-musl-vulkan
             zerogravity-windows-x86_64.exe
             zerogravity-windows-aarch64.exe
             zerogravity-macos-x86_64
@@ -254,4 +294,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
             --title "zerogravity $GITHUB_REF_NAME" \
-            --notes "Linux, Windows and macOS binaries for x86-64 and ARM64. GNU Linux includes CPU/CUDA/ROCm/Vulkan on both architectures. Windows and macOS include target-specific compiled GPU backends; static musl is CPU-only. See PLATFORMS.txt for scope. Compiled features and native startup do not establish physical GPU qualification."
+            --notes "Linux, Windows and macOS binaries for x86-64 and ARM64. GNU Linux includes CPU/CUDA/ROCm/Vulkan on both architectures. Dynamic musl includes CPU/Vulkan; static musl is CPU-only. Windows and macOS include target-specific compiled GPU backends. See PLATFORMS.txt for scope. Compiled features and native startup do not establish physical GPU qualification."

@@ -31,8 +31,8 @@ case "$(uname -s)" in
     esac
     case "${ZEROGRAVITY_LINUX_ABI:-gnu}" in
       gnu) ;;
-      musl) ASSET="$ASSET-musl" ;;
-      *) die 'ZEROGRAVITY_LINUX_ABI must be gnu or musl' ;;
+      musl|musl-vulkan) ASSET="$ASSET-$ZEROGRAVITY_LINUX_ABI" ;;
+      *) die 'ZEROGRAVITY_LINUX_ABI must be gnu, musl, or musl-vulkan' ;;
     esac
     ;;
   Darwin)
@@ -85,6 +85,9 @@ if ! reported="$("$workdir/$ASSET" --version)"; then
   case "$ASSET" in
     zerogravity-linux-x86_64|zerogravity-linux-aarch64)
       die 'GNU binary cannot start; use the native Nix package on NixOS, or explicitly select ZEROGRAVITY_LINUX_ABI=musl for the portable CPU-only build'
+      ;;
+    *-musl-vulkan)
+      die 'dynamic musl binary cannot start; check the native musl interpreter and libgcc_s.so.1 (Vulkan also needs a compatible loader and driver)'
       ;;
     *) die 'downloaded asset fails --version' ;;
   esac

@@ -142,10 +142,13 @@ independent of model and backend selection. Deliver in coherent batches:
   fixtures now wait for actual modal dismissal, not a visible page behind it.
 - [ ] Qualify production FA2/FlashInfer selection with conforming arithmetic
   and status reporting, or a separately specified and qualified contract.
-- [ ] Add dynamic musl Vulkan distributions for compatible native musl
-  runtimes; keep static musl CPU-only. Reuse authenticated native service
-  attachment to a compatible GNU GPU process for CUDA/HIP on musl hosts,
-  without per-operator IPC or mixed libc in one process.
+- [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
+  and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
+  explicit `musl-vulkan` never falls back. Use the original authenticated
+  client for a compatible GNU host; no per-operator IPC or mixed libc.
+- [ ] Qualify actual Vulkan model output on compatible musl hardware with
+  the original model and sufficient observed capacity. ARM64 native CI and
+  physical GPU model execution are distinct from QEMU product execution.
 - [ ] Keep Windows ARM64 CPU/CUDA/Vulkan only (explicit user instruction:
   no HIP/ROCm). Windows x86-64 retains HIP. Metal remains a later separate
   backend. Include Gemma 4 consistently and complete its production routes
@@ -234,6 +237,28 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### Dynamic musl Vulkan distributions
+
+- Both optimized ELFs use `/lib/ld-musl-<arch>.so.1`, no RPATH, and import
+  only `libc.so` and `libgcc_s.so.1`. Checksums cover the final assets. The
+  explicit x86-64 installer selected and installed those exact bytes. Native
+  Alpine software-ICD CI is configured for both architectures; not run here.
+- x86-64 and AArch64 (QEMU) ran the stock musl binaries: actual loader,
+  local cache publication, exact alias refusal, authenticated daemon/MCP
+  identity and joined shutdown. Both generated the same one-token CPU GGUF
+  response as the retained Linux reference. Under build pressure admission
+  refused; both ran with unchanged settings after memory became available.
+- The x86-64 musl TUI attached to the original GNU Service on its private
+  socket. Configured and cached Qwen CPU output matched the host oracle;
+  quit cancelled admitted work, both registrations unloaded exactly once,
+  and the terminal and endpoint retired cleanly. No GPU inference claim.
+- x86-64 reported the loader unavailable when absent. With only lavapipe,
+  explicit-local Qwen Vulkan serving correctly refused the missing integrated
+  adapter. On A1 the actual CLI found the loader and Radeon 890M PCI device;
+  a separate musl RADV queue fill/fence/readback matched 1,024/1,024 words.
+  Only 46.7 MiB local VRAM was available and the GGUF was absent there. No
+  hardware model output, ARM64 hardware qualification or throughput claim.
 
 ### Windows embedded UI acquisition
 

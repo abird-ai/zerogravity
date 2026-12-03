@@ -12,37 +12,45 @@
     package,
     asset,
     binary ? "zerogravity",
+    muslInterpreter ? null,
   }:
     pkgs.runCommand "zerogravity-${asset}-distribution" {
-      nativeBuildInputs = [pkgs.coreutils];
+      nativeBuildInputs = [pkgs.coreutils] ++ lib.optional (muslInterpreter != null) pkgs.patchelf;
     } ''
       mkdir -p "$out"
       cp "${package}/bin/${binary}" "$out/${asset}"
       chmod 0755 "$out/${asset}"
+      ${lib.optionalString (muslInterpreter != null) ''
+        # The release runs on a musl system, not the build machine's Nix closure.
+        patchelf --set-interpreter ${muslInterpreter} --remove-rpath "$out/${asset}"
+      ''}
       (cd "$out" && sha256sum "${asset}" > "${asset}.sha256")
     '';
 
-  linuxX86_64 = mkCross {
-    localSystem = system;
-    crossSystem = {
-      config = "x86_64-unknown-linux-musl";
-      libc = "musl";
+  mkMusl = arch: vulkan:
+    mkCross {
+      localSystem = system;
+      crossSystem = {
+        config = "${arch}-unknown-linux-musl";
+        libc = "musl";
+      };
+      target = "${arch}-unknown-linux-musl";
+      rustFlags =
+        if vulkan
+        then "-C target-feature=-crt-static"
+        else "-C target-feature=+crt-static";
+      extraFeatures = ["product"] ++ lib.optional vulkan "vulkan";
     };
-    target = "x86_64-unknown-linux-musl";
-    rustFlags = "-C target-feature=+crt-static";
-    extraFeatures = ["product"];
-  };
-
-  linuxAarch64 = mkCross {
-    localSystem = system;
-    crossSystem = {
-      config = "aarch64-unknown-linux-musl";
-      libc = "musl";
+  linuxX86_64 = mkMusl "x86_64" false;
+  linuxAarch64 = mkMusl "aarch64" false;
+  mkMuslVulkanDist = arch:
+    mkDist {
+      package = (mkMusl arch true).package;
+      asset = "zerogravity-linux-${arch}-musl-vulkan";
+      muslInterpreter = "/lib/ld-musl-${arch}.so.1";
     };
-    target = "aarch64-unknown-linux-musl";
-    rustFlags = "-C target-feature=+crt-static";
-    extraFeatures = ["product"];
-  };
+  linuxX86_64VulkanDist = mkMuslVulkanDist "x86_64";
+  linuxAarch64VulkanDist = mkMuslVulkanDist "aarch64";
 
   windowsX86_64 = mkCross {
     localSystem = system;
@@ -161,6 +169,8 @@
         cat > "$out/PLATFORMS.txt" <<'EOF'
     zerogravity-linux-x86_64-musl: Linux x86_64 (static musl, CPU/Qwen3.5 and product facilities; no GPU backends)
     zerogravity-linux-aarch64-musl: Linux ARM64 (static musl, CPU/Qwen3.5 and product facilities; no GPU backends)
+    zerogravity-linux-x86_64-musl-vulkan: Linux x86_64 (dynamic musl, CPU/Vulkan, full product; compatible musl Vulkan loader and ICD external)
+    zerogravity-linux-aarch64-musl-vulkan: Linux ARM64 (dynamic musl, CPU/Vulkan, full product; compatible musl Vulkan loader and ICD external)
     zerogravity-windows-x86_64.exe: Windows x86_64 (GNU, CPU/CUDA/HIP/Vulkan compiled)
     zerogravity-windows-aarch64.exe: Windows ARM64 (LLVM-MinGW, CPU/CUDA/Vulkan compiled)
     zerogravity-macos-x86_64: macOS x86_64 (unsigned, CPU/Vulkan, shared product facilities)
@@ -177,6 +187,8 @@
       mkdir -p "$out"
       cp "${linuxX86_64Dist}"/zerogravity-* "$out/"
       cp "${linuxAarch64Dist}"/zerogravity-* "$out/"
+      cp "${linuxX86_64VulkanDist}"/zerogravity-* "$out/"
+      cp "${linuxAarch64VulkanDist}"/zerogravity-* "$out/"
       cp "${windowsX86_64Dist}"/zerogravity-* "$out/"
       cp "${windowsAarch64Dist}"/zerogravity-* "$out/"
       cp "${macosX86_64Dist}"/zerogravity-* "$out/"
@@ -193,6 +205,8 @@ in {
 
   dist-linux-x86_64 = linuxX86_64Dist;
   dist-linux-aarch64 = linuxAarch64Dist;
+  dist-linux-x86_64-musl-vulkan = linuxX86_64VulkanDist;
+  dist-linux-aarch64-musl-vulkan = linuxAarch64VulkanDist;
   dist-windows-x86_64 = windowsX86_64Dist;
   dist-windows-aarch64 = windowsAarch64Dist;
   dist-macos-x86_64 = macosX86_64Dist;

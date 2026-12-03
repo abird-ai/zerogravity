@@ -12,7 +12,7 @@ repo_dir="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_dir"
 
 nix_args=(--extra-experimental-features "nix-command flakes")
-echo "Building six portable and desktop cross-release outputs via crane..."
+echo "Building portable and desktop cross-release outputs via crane..."
 release_path="$(nix "${nix_args[@]}" build .#release-all --no-link --print-out-paths)"
 
 mkdir -p "$output_dir"

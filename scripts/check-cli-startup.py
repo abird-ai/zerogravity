@@ -233,6 +233,8 @@ def main():
     parser.add_argument("--workspace", type=Path, required=True)
     parser.add_argument("--gpu-backends", default="",
                         help="comma-separated expected compiled GPU backends")
+    parser.add_argument("--require-vulkan-loader", action="store_true",
+                        help="require a working Vulkan loader in this runtime environment")
     parser.add_argument("--verify-checksum", action="store_true",
                         help="verify the downloaded binary's SHA-256 sidecar before execution")
     parser.add_argument("--cache-smoke", action="store_true",
@@ -283,6 +285,9 @@ def main():
         assert "doctor" in run("--help")
         report = json.loads(run("--offline", "--interactive", "never", "doctor", "--format", "json"))
         validate_report(report, gpu_backends)
+        if args.require_vulkan_loader:
+            vulkan = next(row for row in report["checks"] if row["component"] == "vulkan")
+            assert vulkan["details"]["runtime_libraries_available"] is True, vulkan
         assert not (root / "cache").exists(), "cold diagnostics created model cache"
         if os.name == "nt":
             # Native Windows shells normally supply USERPROFILE, not HOME.
