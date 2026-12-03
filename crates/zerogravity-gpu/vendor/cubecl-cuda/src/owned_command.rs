@@ -33,7 +33,7 @@ pub use weight_upload::SourceWeightLayout;
 pub use flash_attn::{Bf16FlashAttention, Bf16FlashAttentionBindings};
 #[cfg(all(feature = "flashinfer", target_os = "linux"))]
 pub use flashinfer::{
-    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FLASHINFER_DECODE_SCRATCH_BYTES,
+    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FlashInferDecodeKind, FLASHINFER_DECODE_SCRATCH_BYTES,
 };
 
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]

@@ -1,6 +1,6 @@
 use super::{
     WIDTH,
-    test_support::{KH, ProviderCase, QH, word},
+    test_support::{KH, ProviderCase, QH, assert_sm86_midpoint, sm86_midpoint, word},
 };
 use crate::{
     cuda::test_support::CudaDiagnostic,
@@ -84,39 +84,12 @@ fn fa2_causal_overflow_status_on_nvidia() -> Result<()> {
         }
     }
 
-    // Two sparse V lanes straddle BF16 midpoints at the measured SM86 reciprocal.
     let mut query = vec![0; 18 * QH * WIDTH];
-    for head in query.chunks_exact_mut(WIDTH) {
-        head[0] = 0x3f80;
-    }
-    for (i, head) in keys.chunks_exact_mut(WIDTH).enumerate() {
-        let k = i / KH;
-        head[0] = if k == 2 {
-            0
-        } else if k == 0 || (k >= 64 && k % 8 < 2) {
-            0xbc80
-        } else {
-            0xc500
-        }; // -1/64 or -2048
-    }
-    values.fill(0);
-    for head in 0..KH {
-        let a = head * WIDTH;
-        let b = (2 * KH + head) * WIDTH;
-        values[a..a + 2].copy_from_slice(&[0x4193, 0x41af]);
-        values[b..b + 2].copy_from_slice(&[0x3d2d, 0xbcbf]);
-    }
+    sm86_midpoint(&mut query, &mut keys, &mut values);
     let (status, output) = launch(18, 80, &query, &keys, &values)?;
     assert_eq!(status, VIEW_OUT_OF_BOUNDS);
     if device.compute_capability == (8, 6) {
-        for head in 0..QH {
-            let i = (16 * QH + head) * WIDTH; // absolute row 96
-            assert_eq!(
-                [word(&output, i), word(&output, i + 1)],
-                [0x3fd7, 0x3fff],
-                "row 96, head {head}"
-            );
-        }
+        assert_sm86_midpoint(&output, 16); // base 80 + row 16
 
         // All operands are finite. For the last seven rows the carried sum overflows,
         // then the older tile rescales it by zero. A NaN denominator is not an empty row.

@@ -540,11 +540,6 @@ fn forward_prefill47_decode48_to50_compare_reference_evidence() -> Result<()> {
         std::env::var_os("ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY").is_none(),
         "ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY is a script-only alias; use ZEROGRAVITY_FLASH_ATTN_LIBRARY for this test",
     )?;
-    let prefill = if std::env::var_os("ZEROGRAVITY_FLASH_ATTN_LIBRARY").is_some() {
-        "fa2-v3"
-    } else {
-        "builtin"
-    };
     let source = env("ZG_QWEN35_MODEL_DIR")?;
     let evidence = env("ZG_QWEN35_FORWARD_PARITY_EVIDENCE")?;
     let expected = std::env::var("ZG_QWEN35_FORWARD_PARITY_EXPECTED_SHA256")
@@ -563,8 +558,19 @@ fn forward_prefill47_decode48_to50_compare_reference_evidence() -> Result<()> {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
+    // Configuration labels, not observations of individual provider launches.
+    let prefill = if std::env::var_os("ZEROGRAVITY_FLASH_ATTN_LIBRARY").is_some() {
+        "fa2-v3"
+    } else {
+        "builtin"
+    };
+    let decode = if std::env::var_os("ZEROGRAVITY_FLASHINFER_LIBRARY").is_some() {
+        "flashinfer-mma-v3"
+    } else {
+        "builtin"
+    };
     println!(
-        "QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps={} prefill={prefill} exact=true autoregressive_feedback=true two_process=true evidence_sha256={digest}",
+        "QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps={} configured_prefill={prefill} configured_decode={decode} exact=true autoregressive_feedback=true two_process=true evidence_sha256={digest}",
         receipt.parity.steps.len()
     );
     Ok(())

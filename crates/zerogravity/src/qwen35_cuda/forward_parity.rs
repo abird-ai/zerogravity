@@ -131,6 +131,17 @@ pub async fn capture_current_source_prefill47_decode48_to50_evidence(
 ) -> Result<ReferenceEvidenceReceipt> {
     const MIB: usize = 1024 * 1024;
     require_not_cancelled(cancelled)?;
+    for key in [
+        "ZEROGRAVITY_FLASH_ATTN_LIBRARY",
+        "ZEROGRAVITY_FLASHINFER_LIBRARY",
+        "ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY",
+    ] {
+        if std::env::var_os(key).is_some() {
+            return Err(Error::Malformed(format!(
+                "unset {key} for the historical reference capture"
+            )));
+        }
+    }
     // The historical reference retains all finite scopes, like the model-backed
     // fixtures. Forward execution keeps its separate 4 GiB host profile.
     let host = super::host_admission_mib(

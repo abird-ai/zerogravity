@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Exact two-process Qwen3.5 800M forward prefill47 + decode48-50 qualification.
 #
-# The checked-in capture path defines the reference procedure. Rust loaders
-# authenticate model/kernel/provider bytes; this wrapper only validates paths,
-# bundle structure, process isolation and the phase-1 evidence digest handoff.
+# Rust authenticates the model, historical native bundle and evidence. Optional
+# phase-2 attention DSOs are operator-trusted; the product loader checks the ABI.
 set -euo pipefail
 
 repo="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -28,13 +27,14 @@ Usage (resume compare only; no historical bundle required):
   bash scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh --compare-existing
 
 Default run and --preflight-only require a fresh evidence path.
---preflight-only is deliberately structural/environment-only; source, kernel
-and provider byte authentication remains owned by the Rust phase loaders.
+--preflight-only checks structure/environment; it does not load optional DSOs.
 --compare-existing requires the digest emitted by the original phase-1 process.
-Phase 2 uses product selection: builtin by default, or FA2 v3 prefill with
-ZEROGRAVITY_FLASH_ATTN_LIBRARY=/abs/trusted/libzg_flash_attn_fa2.so. Decode
-stays builtin. ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY is a script-only alias;
-never set it together with a product provider variable.
+Phase 1 never receives optional attention providers. Phase 2 uses the normal
+product selector, with builtin prefill and decode unless requested separately:
+  ZEROGRAVITY_FLASH_ATTN_LIBRARY=/abs/trusted/libzg_flash_attn_fa2.so  (FA2 v3 prefill)
+  ZEROGRAVITY_FLASHINFER_LIBRARY=/abs/trusted/libzg_flashinfer_decode.so  (MMA v3 decode)
+Set either or both product paths. ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY remains
+an FA2-only script alias; never combine it with a product provider variable.
 Legacy bundles are checked read-only during preflight and copied only for the
 normal phase-1 run into an ephemeral private directory that is removed afterward.
 USAGE
@@ -65,19 +65,21 @@ if [[ -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY && ( -v ZEROGRAVITY_FLASH_ATTN_LIB
   printf 'Conflicting FA2 qualification alias and product provider configuration\n' >&2
   exit 2
 fi
-if [[ -v ZEROGRAVITY_FLASHINFER_LIBRARY ]]; then
-  printf 'FlashInfer decode is not qualified for the SM86 reference profile\n' >&2
-  exit 2
-fi
 phase2_env=()
 prefill=builtin
+decode=builtin
 if [[ -v ZEROGRAVITY_FLASH_ATTN_LIBRARY || -v ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY ]]; then
   path=${ZEROGRAVITY_FLASH_ATTN_LIBRARY-${ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY-}}
   require_absolute 'FA2 library path' "$path" >/dev/null
-  phase2_env=("ZEROGRAVITY_FLASH_ATTN_LIBRARY=$path")
+  phase2_env+=("ZEROGRAVITY_FLASH_ATTN_LIBRARY=$path")
   prefill=fa2-v3
 fi
-unset ZEROGRAVITY_FLASH_ATTN_LIBRARY ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY
+if [[ -v ZEROGRAVITY_FLASHINFER_LIBRARY ]]; then
+  require_absolute 'FlashInfer MMA library path' "$ZEROGRAVITY_FLASHINFER_LIBRARY" >/dev/null
+  phase2_env+=("ZEROGRAVITY_FLASHINFER_LIBRARY=$ZEROGRAVITY_FLASHINFER_LIBRARY")
+  decode=flashinfer-mma-v3
+fi
+unset ZEROGRAVITY_FLASH_ATTN_LIBRARY ZEROGRAVITY_FLASHINFER_LIBRARY ZG_QWEN35_FORWARD_PARITY_FA2_LIBRARY
 
 model_dir="$(require_absolute ZG_QWEN35_MODEL_DIR "$(printenv ZG_QWEN35_MODEL_DIR || true)")"
 evidence="$(require_absolute ZG_QWEN35_FORWARD_PARITY_EVIDENCE "$(printenv ZG_QWEN35_FORWARD_PARITY_EVIDENCE || true)")"
@@ -231,11 +233,12 @@ phase2_output=$(env "${phase2_env[@]}" "${compare[@]}" forward_prefill47_decode4
   -- --ignored --exact --nocapture 2>&1) || phase2_status=$?
 printf '%s\n' "$phase2_output"
 (( phase2_status == 0 )) || exit "$phase2_status"
-receipt="QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps=4 prefill=$prefill exact=true autoregressive_feedback=true two_process=true evidence_sha256=${expected_evidence_sha,,}"
+receipt="QWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_PARITY_PASS steps=4 configured_prefill=$prefill configured_decode=$decode exact=true autoregressive_feedback=true two_process=true evidence_sha256=${expected_evidence_sha,,}"
 if [[ $(grep -Fc -- "$receipt" <<<"$phase2_output") != 1 ]]; then
   printf 'Expected one completed phase-2 comparison against the requested digest\n' >&2
   exit 2
 fi
 
 require_idle_gpu
-printf '\nQWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_SERIAL_PASS evidence=%s expected_sha256=%s\n'   "$evidence" "$ZG_QWEN35_FORWARD_PARITY_EXPECTED_SHA256"
+printf '\nQWEN35_FORWARD_CUDA_PREFILL47_DECODE48_50_SERIAL_PASS evidence=%s expected_sha256=%s configured_prefill=%s configured_decode=%s\n' \
+  "$evidence" "$ZG_QWEN35_FORWARD_PARITY_EXPECTED_SHA256" "$prefill" "$decode"

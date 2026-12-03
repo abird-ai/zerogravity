@@ -1,0 +1,178 @@
+--- a/prefill.cuh
++++ b/prefill.cuh
+@@ -41,6 +41,10 @@
+ #include "mask.cuh"
+ #include "variants.cuh"
+ namespace flashinfer {
++
++// Opt in only the bridge's explicit single-query BF16 MMA instantiation.
++template <typename KTraits>
++inline constexpr bool zg_reference_decode = false;
+
+ DEFINE_HAS_MEMBER(maybe_q_rope_offset)
+ DEFINE_HAS_MEMBER(maybe_k_rope_offset)
+@@ -555,6 +559,13 @@
+       produce_v ? KTraits::UPCAST_STRIDE_V : KTraits::UPCAST_STRIDE_K;
+   const uint32_t warp_idx = get_warp_idx<KTraits>(tid.y, tid.z), lane_idx = tid.x;
+
++  DTypeKV* tile_ptr;
++  if constexpr (zg_reference_decode<KTraits>) {
++    // Descending traversal: advance a tile-local pointer, not the caller's base.
++    if (kv_idx_base >= kv_len) return;
++    tile_ptr = *gptr + size_t(kv_idx_base) * stride_n;
++    gptr = &tile_ptr;
++  }
+   if constexpr (KTraits::SWIZZLE_MODE_KV == SwizzleMode::k128B) {
+     uint32_t kv_idx = kv_idx_base + warp_idx * 4 + lane_idx / 8;
+     // NOTE: NUM_MMA_KV * 4 / NUM_WARPS_Q = NUM_WARPS_KV * NUM_MMA_KV * 4 / num_warps
+@@ -1024,7 +1035,7 @@
+ #pragma unroll
+       for (uint32_t j = 0; j < 2; ++j) {
+         m[mma_q][j] = typename KTraits::DTypeQKAccum(-math::inf);
+-        d[mma_q][j] = 1.f;
++        d[mma_q][j] = zg_reference_decode<KTraits> ? 0.f : 1.f;
+       }
+     }
+   }
+@@ -1777,11 +1788,18 @@
+           m[mma_q][j] = max(m[mma_q][j], math::shfl_xor_sync(m[mma_q][j], 0x2));
+           m[mma_q][j] = max(m[mma_q][j], math::shfl_xor_sync(m[mma_q][j], 0x1));
+
+-          // Per-row clamp: fully masked rows (m == -inf) yield exp2(-inf) = 0, not NaN.
+-          const float m_scaled =
+-              max(m[mma_q][j] * sm_scale, -cuda::std::numeric_limits<float>::max());
+-          float o_scale = math::ptx_exp2(m_prev * sm_scale - m_scaled);
+-          d[mma_q][j] *= o_scale;
++          const float cur = m[mma_q][j];
++          float m_scaled, o_scale;
++          if constexpr (zg_reference_decode<KTraits>) {
++            m_scaled = cur == -math::inf ? 0.f : __fmul_rn(cur, sm_scale);
++            o_scale = cur == -math::inf ? 1.f : math::ptx_exp2(__fmul_rn(__fsub_rn(m_prev, cur), sm_scale));
++            d[mma_q][j] = __fmul_rn(d[mma_q][j], o_scale);
++          } else {
++            // Per-row clamp for fully masked rows.
++            m_scaled = max(cur * sm_scale, -cuda::std::numeric_limits<float>::max());
++            o_scale = math::ptx_exp2(m_prev * sm_scale - m_scaled);
++            d[mma_q][j] *= o_scale;
++          }
+ #pragma unroll
+           for (uint32_t mma_d = 0; mma_d < KTraits::NUM_MMA_D_VO_TILE; ++mma_d) {
+             o_frag[mma_q][mma_d][j * 2 + 0] *= o_scale;
+@@ -1791,14 +1809,17 @@
+           }
+ #pragma unroll
+           for (uint32_t mma_kv = 0; mma_kv < KTraits::NUM_MMA_KV; ++mma_kv) {
+-            s_frag[mma_q][mma_kv][j * 2 + 0] =
+-                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 0] * sm_scale - m_scaled);
+-            s_frag[mma_q][mma_kv][j * 2 + 1] =
+-                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 1] * sm_scale - m_scaled);
+-            s_frag[mma_q][mma_kv][j * 2 + 4] =
+-                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 4] * sm_scale - m_scaled);
+-            s_frag[mma_q][mma_kv][j * 2 + 5] =
+-                math::ptx_exp2(s_frag[mma_q][mma_kv][j * 2 + 5] * sm_scale - m_scaled);
++            auto weight = [&](float score) {
++              if constexpr (zg_reference_decode<KTraits>)
++                return math::ptx_exp2(__fmaf_rn(score, sm_scale, -m_scaled));
++              else
++                return math::ptx_exp2(score * sm_scale - m_scaled);
++            };
++            auto* w = &s_frag[mma_q][mma_kv][j * 2];
++            w[0] = weight(w[0]);
++            w[1] = weight(w[1]);
++            w[4] = weight(w[4]);
++            w[5] = weight(w[5]);
+           }
+         }
+       }
+@@ -1871,7 +1892,20 @@
+     }
+   }
+
+-  if constexpr (KTraits::AttentionVariant::use_softmax) {
++  if constexpr (zg_reference_decode<KTraits>) {
++    // FP32 denominator in logical column order; PV still consumes BF16 weights.
++#pragma unroll
++    for (uint32_t q = 0; q < KTraits::NUM_MMA_Q; ++q) {
++#pragma unroll
++      for (uint32_t tile = 0; tile < KTraits::NUM_MMA_KV; ++tile) {
++#pragma unroll
++        for (uint32_t j = 0; j < 8; ++j) {
++          auto& sum = d[q][(j % 4) / 2];
++          sum = __fadd_rn(sum, s_frag[q][tile][j]);
++        }
++      }
++    }
++  } else if constexpr (KTraits::AttentionVariant::use_softmax) {
+ #pragma unroll
+     for (uint32_t mma_q = 0; mma_q < KTraits::NUM_MMA_Q; ++mma_q) {
+ #pragma unroll
+@@ -2509,8 +2543,17 @@
+       }
+       // For single prefill, the absolute KV base is just chunk_start (no kv_indptr offset).
+       const uint32_t kv_abs_base = chunk_start;
++      auto tile_index = [=](uint32_t step) {
++        if constexpr (zg_reference_decode<KTraits>) {
++          // num_iterations is the empty final prefetch; preserve commit/wait groups.
++          return step < num_iterations ? num_iterations - 1 - step : num_iterations;
++        } else {
++          return step;
++        }
++      };
++      const uint32_t first = tile_index(0) * CTA_TILE_KV;
+       produce_kv<false, SharedMemFillMode::kNoFill, KTraits>(k_smem, &k_smem_offset_w, &k_ptr,
+-                                                             k_stride_n, 0, chunk_size, tid);
++                                                             k_stride_n, first, chunk_size, tid);
+       produce_kv_sf<false, KTraits>(&smem_storage, maybe_k_cache_sf, kv_abs_base, kv_head_idx,
+                                     k_stride_n, k_stride_h, 0, chunk_size, warp_idx, lane_idx);
+       cp_async::commit_group();
+@@ -2518,14 +2561,16 @@
+         // Shared K/V: don't preload V(0) (it would clobber K(0)); V(0) is loaded
+         // inside iter 0 after Q.K^T.
+         produce_kv<true, SharedMemFillMode::kFillZero, KTraits>(v_smem, &v_smem_offset_w, &v_ptr,
+-                                                                v_stride_n, 0, chunk_size, tid);
++                                                                v_stride_n, first, chunk_size, tid);
+         produce_kv_sf<true, KTraits>(&smem_storage, maybe_v_cache_sf, kv_abs_base, kv_head_idx,
+                                      v_stride_n, v_stride_h, 0, chunk_size, warp_idx, lane_idx);
+         cp_async::commit_group();
+       }
+
+ #pragma unroll 1
+-      for (uint32_t iter = 0; iter < num_iterations; ++iter) {
++      for (uint32_t step = 0; step < num_iterations; ++step) {
++        const uint32_t iter = tile_index(step);
++        const uint32_t next = tile_index(step + 1) * CTA_TILE_KV;
+         // Shared K/V serializes loads (no K/V prefetch overlap) -> drain fully.
+         if constexpr (KTraits::USE_KV_SHARED_SMEM) {
+           cp_async::wait_group<0>();
+@@ -2597,10 +2642,10 @@
+           cp_async::wait_group<0>();
+         } else {
+           produce_kv<false, SharedMemFillMode::kNoFill, KTraits>(
+-              k_smem, &k_smem_offset_w, &k_ptr, k_stride_n, (iter + 1) * CTA_TILE_KV, chunk_size,
++              k_smem, &k_smem_offset_w, &k_ptr, k_stride_n, next, chunk_size,
+               tid);
+           produce_kv_sf<false, KTraits>(&smem_storage, maybe_k_cache_sf, kv_abs_base, kv_head_idx,
+-                                        k_stride_n, k_stride_h, (iter + 1) * CTA_TILE_KV,
++                                        k_stride_n, k_stride_h, next,
+                                         chunk_size, warp_idx, lane_idx);
+           cp_async::commit_group();
+           cp_async::wait_group<1>();
+@@ -2636,15 +2681,15 @@
+         if constexpr (KTraits::USE_KV_SHARED_SMEM) {
+           // K(iter+1) goes into the shared buffer only after sfm*v consumed V(iter).
+           produce_kv<false, SharedMemFillMode::kNoFill, KTraits>(
+-              k_smem, &k_smem_offset_w, &k_ptr, k_stride_n, (iter + 1) * CTA_TILE_KV, chunk_size,
++              k_smem, &k_smem_offset_w, &k_ptr, k_stride_n, next, chunk_size,
+               tid);
+           cp_async::commit_group();
+         } else {
+           produce_kv<true, SharedMemFillMode::kFillZero, KTraits>(
+-              v_smem, &v_smem_offset_w, &v_ptr, v_stride_n, (iter + 1) * CTA_TILE_KV, chunk_size,
++              v_smem, &v_smem_offset_w, &v_ptr, v_stride_n, next, chunk_size,
+               tid);
+           produce_kv_sf<true, KTraits>(&smem_storage, maybe_v_cache_sf, kv_abs_base, kv_head_idx,
+-                                       v_stride_n, v_stride_h, (iter + 1) * CTA_TILE_KV, chunk_size,
++                                       v_stride_n, v_stride_h, next, chunk_size,
+                                        warp_idx, lane_idx);
+           cp_async::commit_group();
+         }

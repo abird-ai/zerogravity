@@ -424,7 +424,7 @@ pub(super) struct CudaForwardAttention {
     #[cfg(feature = "cuda-flash-attn")]
     fa2: Option<(cubecl::cuda::FlashAttentionLibrary, ResidentLease)>,
     #[cfg(feature = "cuda-flashinfer")]
-    flashinfer: Option<(cubecl::cuda::FlashInferLibrary, ResidentLease)>,
+    flashinfer: Option<(cubecl::cuda::FlashInferLibrary, Option<ResidentLease>)>,
 }
 
 impl CudaForwardAttention {
@@ -450,9 +450,27 @@ impl CudaForwardAttention {
         #[cfg(feature = "cuda-flashinfer")]
         let flashinfer = _libraries
             .flashinfer
-            .map(|(lib, bytes)| {
-                init.allocate_empty(bytes, BufferRole::Scratch)
-                    .map(|lease| (lib, lease))
+            .map(|lib| {
+                let plan = lib.plan();
+                lib.require_queue(service.pinned_cuda_queue()?)
+                    .map_err(|e| Error::State(format!("FlashInfer queue: {e}")))?;
+                let expected = cubecl::cuda::Bf16FlashInferDecode::new(
+                    plan.kind(),
+                    capacity,
+                    geometry.query_heads,
+                    geometry.kv_heads,
+                    SCALE,
+                )
+                .map_err(|e| Error::State(format!("FlashInfer geometry: {e}")))?;
+                if expected != plan {
+                    return Err(Error::State(
+                        "FlashInfer resident geometry differs from prepared plan".into(),
+                    ));
+                }
+                let scratch = (plan.scratch_bytes() != 0)
+                    .then(|| init.allocate_empty(plan.scratch_bytes(), BufferRole::Scratch))
+                    .transpose()?;
+                Ok((lib, scratch))
             })
             .transpose()?;
         #[cfg(feature = "cuda-flash-attn")]
@@ -464,11 +482,9 @@ impl CudaForwardAttention {
         #[cfg(not(feature = "cuda-flash-attn"))]
         let prefill = Builtin;
         #[cfg(feature = "cuda-flashinfer")]
-        let decode = if flashinfer.is_some() {
-            FlashInferDecode
-        } else {
-            Builtin
-        };
+        let decode = flashinfer.as_ref().map_or(Builtin, |(library, _)| {
+            FlashInferDecode(library.plan().kind())
+        });
         #[cfg(not(feature = "cuda-flashinfer"))]
         let decode = Builtin;
         Ok(Arc::new(Self {
@@ -495,7 +511,9 @@ impl CudaForwardAttention {
             #[cfg(feature = "cuda-flash-attn")]
             self.fa2.as_ref().map(|(_, lease)| lease),
             #[cfg(feature = "cuda-flashinfer")]
-            self.flashinfer.as_ref().map(|(_, lease)| lease),
+            self.flashinfer
+                .as_ref()
+                .and_then(|(_, lease)| lease.as_ref()),
         ];
         leases.into_iter().flatten()
     }
@@ -524,6 +542,25 @@ impl CudaForwardAttention {
             output,
             status,
         )?;
+        if provider != crate::AttentionProvider::Builtin
+            && provider != self.provider(operator.invocation().phase())
+        {
+            return Err(Error::State(
+                "CUDA attention provider differs from prepared phase".into(),
+            ));
+        }
+        self.enqueue_bound(provider, binding, client, query, output, status)
+    }
+
+    fn enqueue_bound(
+        &self,
+        provider: crate::AttentionProvider,
+        binding: SingleAttentionBinding,
+        client: &cubecl::client::Client,
+        query: &cubecl::server::Handle,
+        output: &cubecl::server::Handle,
+        status: &ResidentLease,
+    ) -> Result<usize> {
         match provider {
             crate::AttentionProvider::Builtin => {
                 let launch = crate::cuda::bf16_attention::Bf16CausalAttention::new(
@@ -553,8 +590,8 @@ impl CudaForwardAttention {
                 self.enqueue_fa2(binding, client, query, output, status)
             }
             #[cfg(feature = "cuda-flashinfer")]
-            crate::AttentionProvider::FlashInferDecode => {
-                self.enqueue_flashinfer(binding, client, query, output, status)
+            crate::AttentionProvider::FlashInferDecode(kind) => {
+                self.enqueue_flashinfer(kind, binding, query, output, status)
             }
         }
     }
@@ -814,8 +851,8 @@ impl CudaForwardAttention {
     #[cfg(feature = "cuda-flashinfer")]
     fn enqueue_flashinfer(
         &self,
+        kind: cubecl::cuda::FlashInferDecodeKind,
         binding: SingleAttentionBinding,
-        client: &cubecl::client::Client,
         query: &cubecl::server::Handle,
         output: &cubecl::server::Handle,
         status: &ResidentLease,
@@ -824,44 +861,41 @@ impl CudaForwardAttention {
             .flashinfer
             .as_ref()
             .ok_or_else(|| Error::State("CUDA FlashInfer not prepared".into()))?;
-        if binding.rows != 1 {
+        if binding.rows != 1 || library.plan().kind() != kind {
             return Err(Error::State(
-                "CUDA FlashInfer requires one-row decode".into(),
+                "CUDA FlashInfer requires the prepared ABI and one-row decode".into(),
             ));
         }
         let kv_len = binding
             .base
             .checked_add(1)
             .ok_or_else(|| Error::Limit("CUDA FlashInfer active prefix".into()))?;
-        let operation = cubecl::cuda::Bf16FlashInferDecode::new(
-            kv_len,
-            self.capacity,
-            self.geometry.query_heads,
-            self.geometry.kv_heads,
-            SCALE,
-        )
-        .map_err(|error| Error::State(format!("CUDA FlashInfer geometry: {error:?}")))?;
         let bindings = cubecl::cuda::Bf16FlashInferDecodeBindings {
             query: query.clone(),
             keys: binding.keys,
             values: binding.values,
             output: output.clone(),
-            scratch: scratch.handle(),
+            scratch: scratch.as_ref().map(ResidentLease::handle),
             status: status.handle(),
         };
 
         // SAFETY: the resident submission owner retains query/K/V/output/scratch/status
         // and the checked library on this pinned queue through completion or quarantine.
-        unsafe {
+        let launches = unsafe {
             self.service
                 .pinned_cuda_queue()?
-                .enqueue_bf16_flashinfer_decode(library, operation, bindings)
+                .enqueue_bf16_flashinfer_decode(library, kv_len, bindings)
         }
         .map_err(|error| Error::State(format!("CUDA FlashInfer enqueue: {error:?}")))?;
 
         // The provider checks visible scores; the certificate checks the final BF16 output.
-        certify(client, output, &status.handle(), binding.query_elements)?;
-        Ok(operation.launch_count() + 1)
+        Ok(launches
+            + certify(
+                self.service.client(),
+                output,
+                &status.handle(),
+                binding.query_elements,
+            )?)
     }
 }
 

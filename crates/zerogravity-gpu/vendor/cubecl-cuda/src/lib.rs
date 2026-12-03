@@ -46,7 +46,7 @@ pub use owned_command::{
 pub use owned_command::{Bf16FlashAttention, Bf16FlashAttentionBindings};
 #[cfg(all(feature = "flashinfer", target_os = "linux"))]
 pub use owned_command::{
-    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FLASHINFER_DECODE_SCRATCH_BYTES,
+    Bf16FlashInferDecode, Bf16FlashInferDecodeBindings, FlashInferDecodeKind, FLASHINFER_DECODE_SCRATCH_BYTES,
 };
 #[cfg(all(feature = "owned-cubin", target_os = "linux"))]
 pub use owned_command::{

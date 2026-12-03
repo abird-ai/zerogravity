@@ -122,28 +122,29 @@ head-width-256 providers. Cargo does not compile the external kernels or link
 with `nix develop .#gpu -c bash scripts/build-cuda-attention-providers.sh "$PWD/target/cuda-providers"`.
 The optional second argument selects `flash-attn` or `flashinfer`.
 
-The host can request a provider by absolute path: `ZEROGRAVITY_FLASH_ATTN_LIBRARY`
-for single-request prefill, `ZEROGRAVITY_FLASHINFER_LIBRARY` for single-request
-decode. These paths and their dependencies are trusted native code, not model or
-request options. Unset means built-in, with no optional library or scratch.
-On the Linux SM86 reference route, `run` and `serve` can use FA2 for
-single-request prefill. Decode and cohort operations remain built-in.
-The FA2 loader requires **v3**: rebuild older libraries with the command
-above. Earlier v2 builds shared a signature but could return incorrect
-BF16 results or lose a numerical fault. v3 preserves visible QK faults,
-carried-sum rounding and NaN normalization. The resident output check
-reports nonfinite results on the same status word.
+On the Linux SM86 reference route, `run` and `serve` accept two independent
+host settings. Each must be an absolute path to a trusted native library;
+its dependencies are trusted too. Neither path comes from a model or request.
 
-The corrected kernel matched the original Qwen3.5-0.8B logits and all 42
-committed state domains at frontiers 47–50 with built-in decode on SM86.
-Use `scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh --help` for the
-isolated reference comparison. The SM86 profile still refuses FlashInfer:
-its single-request SIMT decoder differs in how it orders and rounds the
-softmax and value reductions. Its standalone **v2** bridge prepares the
-partition limit on the original CUDA queue and reports nonfinite visible
-scores; neither change grants reference parity. Rebuild v1 libraries for
-standalone diagnostics. Invalid paths, stale symbols and incompatible
-providers fail at load; no silent fallback.
+| Setting | Single-request operation | Required provider |
+| --- | --- | --- |
+| `ZEROGRAVITY_FLASH_ATTN_LIBRARY` | Prefill | FlashAttention 2, v3 ABI |
+| `ZEROGRAVITY_FLASHINFER_LIBRARY` | Decode | FlashInfer tensor-core MMA, v3 ABI; four query heads per KV head |
+
+An unset phase and all cohort operations use the built-in kernel. Explicit
+selection fails at load on a stale ABI or incompatible device/geometry;
+there is no silent fallback. Rebuild older DSOs with the command above.
+FlashInfer MMA needs 96 KiB of block-local shared memory, but no global
+partition workspace or merge. Its v2 SIMT kernel remains available for
+standalone diagnostics; its softmax reduction differs from the SM86
+reference, and it is **not** a substitute for v3. On the qualified
+Qwen3.5-0.8B / RTX 3060 serving workload, built-in decode had lower client
+inter-token latency than v3. Leave the variable unset for the default.
+
+Both v3 kernels check visible raw scores. The resident output check reports
+nonfinite BF16 results on the same status word. For the original Qwen3.5-0.8B
+logits and committed-state comparison, see
+`scripts/qualify-qwen35-cuda-prefill47-decode48-50.sh --help`.
 
 ## Nix development and native checks
 

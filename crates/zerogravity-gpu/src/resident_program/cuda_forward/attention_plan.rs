@@ -25,7 +25,7 @@ pub(super) struct CheckedAttentionLibraries {
     #[cfg(feature = "cuda-flash-attn")]
     pub(super) fa2: Option<(cubecl::cuda::FlashAttentionLibrary, usize)>,
     #[cfg(feature = "cuda-flashinfer")]
-    pub(super) flashinfer: Option<(cubecl::cuda::FlashInferLibrary, usize)>,
+    pub(super) flashinfer: Option<cubecl::cuda::FlashInferLibrary>,
 }
 
 impl CudaAttentionPlan {
@@ -82,8 +82,9 @@ impl CudaAttentionPlan {
             #[cfg(feature = "cuda-flashinfer")]
             flashinfer: flashinfer
                 .map(|path| {
+                    _geometry.validate()?;
                     cubecl::cuda::Bf16FlashInferDecode::new(
-                        1,
+                        cubecl::cuda::FlashInferDecodeKind::Sm86MmaV3,
                         _capacity,
                         _geometry.query_heads,
                         _geometry.kv_heads,
@@ -105,15 +106,9 @@ impl CudaAttentionPlan {
             )));
         }
         #[cfg(feature = "cuda-flashinfer")]
-        if self.flashinfer.is_some() {
-            let reason = match _profile {
-                NumericalProfile::CudaSm86Bf16ReferenceV1 => {
-                    "FlashInfer decode differs from reference BF16 softmax-weight rounding"
-                }
-                _ => "FlashInfer not qualified for this profile",
-            };
+        if self.flashinfer.is_some() && _profile != NumericalProfile::CudaSm86Bf16ReferenceV1 {
             return Err(Error::Unsupported(format!(
-                "{FLASHINFER}: {_profile:?}: {reason}"
+                "{FLASHINFER}: {_profile:?}: SM86 MMA decode requires the SM86 BF16 reference profile"
             )));
         }
         Ok(self)
@@ -155,15 +150,14 @@ impl CudaAttentionPlan {
                 .flashinfer
                 .as_ref()
                 .map(|(path, op)| {
-                    let library = unsafe {
+                    unsafe {
                         cubecl::cuda::FlashInferLibrary::prepare(
                             path,
                             _service.pinned_cuda_queue()?,
                             *op,
                         )
                     }
-                    .map_err(|e| Error::Unsupported(format!("{FLASHINFER}: {e}")))?;
-                    Ok::<_, Error>((library, op.scratch_bytes()))
+                    .map_err(|e| Error::Unsupported(format!("{FLASHINFER}: {e}")))
                 })
                 .transpose()?,
         })
@@ -190,38 +184,118 @@ mod tests {
         assert!(CudaAttentionPlan::from_paths(512, g, None, relative()).is_err());
     }
 
+    #[cfg(feature = "cuda-flashinfer")]
+    #[test]
+    fn explicit_decode_selects_only_zero_scratch_mma_v3_on_the_exact_profile() {
+        use cubecl::cuda::FlashInferDecodeKind;
+        let g = Geometry {
+            query_heads: 12,
+            kv_heads: 3,
+            ..Geometry::qwen35_2b()
+        };
+        let decode = |cap, geometry| {
+            CudaAttentionPlan::from_paths(
+                cap,
+                geometry,
+                None,
+                Some(PathBuf::from("/configured/provider.so")),
+            )
+        };
+        for capacity in [1, 512, 32768] {
+            let plan = decode(capacity, g).unwrap();
+            assert_eq!(
+                plan.flashinfer.as_ref().unwrap().1.kind(),
+                FlashInferDecodeKind::Sm86MmaV3
+            );
+            assert!(matches!(
+                plan.clone()
+                    .for_profile(NumericalProfile::TorchCpuAvx2Bf16MixedV1),
+                Err(Error::Unsupported(_))
+            ));
+            assert_eq!(
+                plan.for_profile(NumericalProfile::CudaSm86Bf16ReferenceV1)
+                    .unwrap()
+                    .workspace_bytes(),
+                0
+            );
+        }
+        assert!(decode(0, g).is_err());
+        // Valid SIMT groups must not silently select SIMT (or builtin) for this profile.
+        assert!(
+            decode(
+                512,
+                Geometry {
+                    query_heads: 9,
+                    ..g
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            decode(
+                512,
+                Geometry {
+                    head_width: 128,
+                    ..g
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "cuda-flashinfer")]
+    #[test]
+    fn mma_padded_index_bound_and_simt_workspace_remain_distinct() {
+        use cubecl::cuda::{
+            Bf16FlashInferDecode,
+            FlashInferDecodeKind::{SimtV2, Sm86MmaV3},
+        };
+        let make = |kind, cap, q, kv| Bf16FlashInferDecode::new(kind, cap, q, kv, SCALE);
+        // MMA grid.z counts KV heads; the SIMT merge grid.y counts Q heads.
+        let limit = u16::MAX as usize;
+        assert!(make(Sm86MmaV3, 1, 4 * limit, limit).is_ok());
+        assert!(make(Sm86MmaV3, 1, 4 * (limit + 1), limit + 1).is_err());
+        assert!(make(SimtV2, 1, 4 * limit, limit).is_err());
+        // Last safe 64-key padded tile on the exact u32 NHD element boundary.
+        let max = u32::MAX as usize / 256 / 3 - 64;
+        assert_eq!(make(Sm86MmaV3, max, 12, 3).unwrap().scratch_bytes(), 0);
+        assert!(make(Sm86MmaV3, max + 1, 12, 3).is_err());
+        assert!(make(Sm86MmaV3, usize::MAX, 12, 3).is_err());
+        assert!(make(Sm86MmaV3, 512, 12, 0).is_err());
+        assert!(make(Sm86MmaV3, 512, 0, 3).is_err());
+        assert!(make(Sm86MmaV3, 512, 9, 3).is_err());
+        assert_eq!(make(SimtV2, 256, 9, 3).unwrap().scratch_bytes(), 16);
+        assert_eq!(
+            make(SimtV2, 512, 12, 3).unwrap().scratch_bytes(),
+            2 * 12 * (256 * 2 + 4)
+        );
+    }
+
     #[cfg(all(feature = "cuda-flash-attn", feature = "cuda-flashinfer"))]
     #[test]
-    fn adapter_workspace_is_phase_specific_and_only_sm86_fa2_is_admitted() {
+    fn combined_providers_price_only_fa2_prefill_workspace() {
         let g = Geometry {
             query_heads: 12,
             kv_heads: 3,
             ..Geometry::qwen35_2b()
         };
         let exact = NumericalProfile::CudaSm86Bf16ReferenceV1;
-        let adapters = |fa2, fi| CudaAttentionPlan::from_paths(512, g, fa2, fi).unwrap();
         let path = || Some(PathBuf::from("/configured/provider.so"));
         let lse = MAX_ROWS * g.query_heads * size_of::<f32>();
         let short = CudaAttentionPlan::from_paths(1, g, path(), None).unwrap();
         assert_eq!(short.workspace_bytes(), g.query_heads * size_of::<f32>());
-        let fa2 = adapters(path(), None);
-        assert!(matches!(
-            fa2.clone()
-                .for_profile(NumericalProfile::TorchCpuAvx2Bf16MixedV1),
-            Err(Error::Unsupported(_))
-        ));
-        assert_eq!(fa2.for_profile(exact).unwrap().workspace_bytes(), lse);
-        let invalid = Geometry { kv_heads: 5, ..g };
-        assert!(CudaAttentionPlan::from_paths(512, invalid, path(), None).is_err());
-        // Two 256-token chunks, each with BF16 heads and one F32 LSE per head.
-        let decode = 2 * g.query_heads * (g.head_width * 2 + 4);
-        for (fa2, bytes) in [(None, decode), (path(), lse + decode)] {
-            let plan = adapters(fa2, path());
-            assert_eq!(plan.workspace_bytes(), bytes);
+        for fi in [None, path()] {
+            let plan = CudaAttentionPlan::from_paths(512, g, path(), fi).unwrap();
             assert!(matches!(
-                plan.for_profile(exact),
+                plan.clone()
+                    .for_profile(NumericalProfile::TorchCpuAvx2Bf16MixedV1),
                 Err(Error::Unsupported(_))
             ));
+            assert_eq!(plan.for_profile(exact).unwrap().workspace_bytes(), lse);
         }
+        assert!(
+            CudaAttentionPlan::from_paths(512, Geometry { kv_heads: 5, ..g }, path(), None)
+                .is_err()
+        );
     }
 }

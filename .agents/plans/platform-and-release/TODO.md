@@ -193,20 +193,30 @@ independent of model and backend selection. Deliver in coherent batches:
   NaN V on the last partial partition and retired on its charged queue.
   Run physical diagnostics in separate processes: the compiler reservation
   is process-lifetime, not released by model shutdown.
-- [ ] Qualify FlashInfer tensor-core decode on original Qwen state before
-  admitting it. Stock SIMT differed on 283/2,048 authenticated 48-key BF16
-  words; rounding just the PV weights still differed on 250. Retain v2 as
-  a separate primitive; do not admit it for `CudaSm86Bf16ReferenceV1`.
-  A standalone specialization of FlashInfer's single-query prefill MMA
-  (GQA 4, head 256, four Q warps / one KV warp, 96 KiB shared) matched
-  38,912/38,912 builtin words over 19 SM86 cases, including the capture,
-  cancellation, 65–512 keys, zero/NaN denominators, padded and visible
-  single-head faults, and the row-96 rounding midpoint. Use
-  descending 64-key tiles, FP32 lane sums with rounded carry, BF16 PV and
-  XOR 2 then 1. Raw status covers scores, not NaN output; retain the
-  resident output check. Next: a distinct cold-prepared ABI with no
-  token-time setup, then original logits/committed state and product decode
-  latency. Operator evidence alone does not admit decode.
+- [x] Qualify explicit FlashInfer MMA v3 single-request decode on Linux SM86.
+  Stock SIMT differed on 283/2,048 authenticated BF16 words; rounding its PV
+  weights still differed on 250. Keep v2 separate; never select it for the
+  reference profile. V3 specializes FlashInfer's single-query prefill MMA
+  (GQA 4, head 256, four Q warps / one KV warp, 96 KiB shared, no global
+  scratch). Descending 64-key tiles, FP32 lane sums with rounded carry,
+  BF16 PV and final XOR 2 then 1 matched all 38,912 builtin words in 19
+  SM86 cases, including the original capture, row-96 midpoint and NaNs.
+  On original Qwen3.5-0.8B with builtin prefill, the debugger observed one
+  cold probe and 18 v3 launches on the original actor/stream: six at each
+  KV length 48, 49 and 50. All 248,320 logits and all 42 committed state
+  domains matched the authenticated reference at each frontier 47–50 with
+  actual autoregressive feedback. Joined retirement; no default or cohort
+  change. Separate resident processes passed v3 score, zero/NaN denominator,
+  NaN V, finite PV overflow and midpoint checks, v2 partition faults and FA2
+  status. Ordinary `run` refused the v2-only DSO (exit 2); with v3 it made
+  one probe and 12 enqueues on the original driver stream for 47+3 tokens.
+  Counterbalanced HTTP `serve` (C1, 47+16, 12 warmed requests/arm) kept
+  IDs, text and usage equal and all four workers joined. Median client
+  inter-token latency, builtin/v3: AB 19.62/21.52 ms, BA 20.20/22.55 ms;
+  pooled 360 intervals/provider 19.86/22.15 ms. Pooled TTFT 44.25/41.58 ms
+  with builtin prefill in both. V3 was slower on decode here: explicit
+  opt-in only, no automatic selection, kernel-time or vLLM comparison.
+  Strict optional-provider Clippy and all 13 isolated workspace phases passed.
 - [x] Add distinct dynamic musl CPU/Vulkan product distributions on x86-64
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated

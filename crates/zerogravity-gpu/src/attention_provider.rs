@@ -17,7 +17,7 @@ pub enum AttentionProvider {
     FlashAttentionFa2,
     /// Dynamically loaded FlashInfer BF16/head-256 single-request decode kernel.
     #[cfg(all(feature = "cuda-flashinfer", target_os = "linux"))]
-    FlashInferDecode,
+    FlashInferDecode(cubecl::cuda::FlashInferDecodeKind),
 }
 
 /// Phase-specific provider choice resolved during cold model preparation.
