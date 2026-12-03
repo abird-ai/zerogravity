@@ -31,9 +31,14 @@ in
       buildOutput = builtins.any (root: relative == root || lib.hasPrefix "${root}/" relative) excluded;
       packageNotice = builtins.elem base ["README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE" "LICENSE-ARM-MATH" "NOTICE"];
       packageSource = builtins.any (root: relative == root || lib.hasPrefix "${root}/" relative) sourceRoots;
+      # Cargo examples and tests also embed data outside their package trees.
+      embeddedInput =
+        builtins.match "tools/gemma4-[^/]+-reference/[^/]+[.]json" relative
+        != null
+        || builtins.match "examples/serving/[^/]+[.]yaml" relative != null;
       rootInput = builtins.elem relative ["Cargo.toml" "Cargo.lock" "rust-toolchain.toml" "README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE"];
     in
       !buildOutput
       && !webNodeModules
-      && (rootInput || (sourceTree && (craneLib.filterCargoSources path type || vendorTree || webTree || packageNotice || packageSource)));
+      && (rootInput || (sourceTree && (craneLib.filterCargoSources path type || vendorTree || webTree || packageNotice || packageSource || embeddedInput)));
   }

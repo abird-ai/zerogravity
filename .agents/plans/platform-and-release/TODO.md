@@ -312,6 +312,14 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
+### Release check source inputs
+
+- The Nix source filter now includes the Gemma reference JSON and serving
+  example YAML embedded by Cargo targets. The hosted Linux Clippy job had
+  stopped before building desktop artifacts because it could not read the
+  tokenizer JSON. The Clippy derivation's filtered source contains the
+  original inputs; this is not a native Windows or macOS execution result.
+
 ### Dynamic musl Vulkan distributions
 
 - Both optimized ELFs use `/lib/ld-musl-<arch>.so.1`, no RPATH, and import
