@@ -333,7 +333,13 @@ independent of model and backend selection. Deliver in coherent batches:
   the daemon owned GPU memory. The same Service unloaded the model; both
   processes exited 0, the endpoint retired and VRAM returned to 41 MiB.
   The scratch checker misread decimal-string usage after the successful
-  request; the wire result and cleanup were verified directly. No HIP claim.
+  request; the wire result and cleanup were verified directly.
+- On X2 the same shipped musl client, with no GPU nodes exposed, ran the
+  original Qwen3.5-0.8B on the GNU daemon's ready HIP registration
+  (gfx1151). The 47+3 request returned `<think>\nThinking` with finish
+  reason `length`. Exact unload left no registered model. Both processes
+  exited 0, the socket retired, and VRAM returned to 274,452,480 bytes.
+  This verifies service attachment, not a native musl HIP runtime or throughput.
 - x86-64 reported the loader unavailable when absent. With only lavapipe,
   explicit-local Qwen Vulkan serving correctly refused the missing integrated
   adapter. On A1 the actual CLI found the loader and Radeon 890M PCI device;
