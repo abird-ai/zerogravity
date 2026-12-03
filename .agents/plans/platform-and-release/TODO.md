@@ -221,9 +221,8 @@ independent of model and backend selection. Deliver in coherent batches:
   and ARM64. GNU remains the installer default; `musl` stays static CPU-only;
   explicit `musl-vulkan` never falls back. Use the original authenticated
   client for a compatible GNU host; no per-operator IPC or mixed libc.
-- [ ] Qualify actual Vulkan model output on compatible musl hardware with
-  the original model and sufficient observed capacity. ARM64 native CI and
-  physical GPU model execution are distinct from QEMU product execution.
+- [x] Qualify actual Vulkan model output with the x86-64 musl distribution
+  on X2 (below). ARM64 native CI and hardware model execution remain open.
 - [ ] Keep Windows ARM64 CPU/CUDA/Vulkan only (explicit user instruction:
   no HIP/ROCm). Windows x86-64 retains HIP. Metal remains a later separate
   backend. Include Gemma 4 consistently and complete its production routes
@@ -332,8 +331,14 @@ independent of model and backend selection. Deliver in coherent batches:
   explicit-local Qwen Vulkan serving correctly refused the missing integrated
   adapter. On A1 the actual CLI found the loader and Radeon 890M PCI device;
   a separate musl RADV queue fill/fence/readback matched 1,024/1,024 words.
-  Only 46.7 MiB local VRAM was available and the GGUF was absent there. No
-  hardware model output, ARM64 hardware qualification or throughput claim.
+  Only 46.7 MiB local VRAM was available and the GGUF was absent there.
+- On X2 the checksummed x86-64 release served the approved Qwen3.5-0.8B
+  GGUF with Alpine musl/RADV and only the gfx1151 render node exposed. The
+  model reported Vulkan on `0000:c6:00.0`. A greedy `/v1/completions` request
+  for `Hello` returned `,` (1 prompt + 1 output token), matching the CPU run.
+  SIGTERM joined HTTP handlers and inference workers; VRAM returned to its
+  initial 274,452,480 bytes. This qualifies x86-64 serving, not ARM64 GPU
+  execution, full-logit parity or throughput.
 
 ### Windows embedded UI acquisition
 
