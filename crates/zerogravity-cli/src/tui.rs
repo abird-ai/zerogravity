@@ -835,7 +835,7 @@ impl App {
                     "Source observations ready".into()
                 }
             }
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(cache_host, unix))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -1772,6 +1772,17 @@ impl App {
         }
         if action == LibraryAction::Load(true) && !cfg!(feature = "serve") {
             self.notice = Some("Serving not compiled".into());
+            return;
+        }
+        let cache_allowed = match action {
+            LibraryAction::Inspect => self.permissions.cache[0],
+            LibraryAction::Verify => self.permissions.cache[1],
+            LibraryAction::Alias => self.permissions.cache[2],
+            LibraryAction::Reclaim(_) => self.permissions.cache[3],
+            _ => true,
+        };
+        if matches!(key, Key::Snapshot(_)) && !cache_allowed {
+            self.notice = Some("Cache action unavailable in this UI build".into());
             return;
         }
         match (key, action) {

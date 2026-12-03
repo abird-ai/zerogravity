@@ -11,10 +11,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-#[cfg(any(
-    test,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(test, cache_host))]
 use std::time::Duration;
 use zerogravity::{
     Client, Error, control::ControlError, diagnostics::RuntimePhase, run::config::resolve_serving,
@@ -511,7 +508,7 @@ pub(crate) enum Completed {
         intent: Box<crate::pull::native::Intent>,
         message: String,
     },
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(cache_host, unix))]
     Refused {
         message: String,
         native_detail: Option<String>,
@@ -990,12 +987,11 @@ fn cache_action(
     browser: bool,
     progress: &Observer,
 ) -> ActionResult<Completed> {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     {
-        use zerogravity::{
-            cache::{ReclaimMode, ReclaimOutcome},
-            run_policy::SourceSelector,
-        };
+        #[cfg(unix)]
+        use zerogravity::cache::{ReclaimMode, ReclaimOutcome};
+        use zerogravity::run_policy::SourceSelector;
         let root = super::inventory::cache_root()?;
         let selector = SourceSelector::Snapshot(digest.to_owned());
         match action {
@@ -1050,6 +1046,7 @@ fn cache_action(
                     manifest.total_bytes()
                 )))
             }
+            #[cfg(unix)]
             CacheAction::Alias(name) => {
                 let result =
                     cancellation.wait(client.alias_cached(root.clone(), digest.into(), name))?;
@@ -1069,6 +1066,7 @@ fn cache_action(
                     }
                 )))
             }
+            #[cfg(unix)]
             CacheAction::Reclaim(apply) => {
                 let result = cancellation.wait(client.reclaim_cached(
                     root.clone(),
@@ -1107,9 +1105,25 @@ fn cache_action(
                     }),
                 }
             }
+            #[cfg(not(unix))]
+            CacheAction::Alias(name) => {
+                let _ = name;
+                Err(
+                    Error::Unsupported("Cache aliases are unavailable on this platform".into())
+                        .into(),
+                )
+            }
+            #[cfg(not(unix))]
+            CacheAction::Reclaim(apply) => {
+                let _ = apply;
+                Err(
+                    Error::Unsupported("Cache reclamation is unavailable on this platform".into())
+                        .into(),
+                )
+            }
         }
     }
-    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(cache_host))]
     {
         match action {
             CacheAction::Reclaim(apply) => {

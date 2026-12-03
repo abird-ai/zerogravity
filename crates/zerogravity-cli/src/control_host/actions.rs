@@ -146,7 +146,7 @@ impl Slot {
                 };
                 (false, Some(details), causes)
             }
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(cache_host, unix))]
             Ok(Completed::Refused {
                 message,
                 native_detail,
@@ -242,7 +242,7 @@ impl Slot {
             },
             #[cfg(acquisition_host)]
             Ok(Completed::ConfirmPull { intent, message }) => { let _ = intent; ("completed", message) },
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(cache_host, unix))]
             Ok(Completed::Refused {
                 message,
                 native_detail,

@@ -628,10 +628,7 @@ pub(super) fn submit(
                 return Err("403 Forbidden");
             }
             if runtime.is_some()
-                && !cfg!(all(
-                    feature = "cache",
-                    any(target_os = "linux", target_os = "macos")
-                ))
+                && !cfg!(cache_host)
                 && (matches!(
                     &request,
                     Request::Inspect(_)
@@ -640,6 +637,12 @@ pub(super) fn submit(
                         | Request::Reclaim { .. }
                         | Request::CheckFit { .. }
                 ) || matches!(&request, Request::Load {source,execution,..} if source.starts_with("sha256:") && execution.device.is_some()))
+            {
+                return Err("403 Forbidden");
+            }
+            if runtime.is_some()
+                && !cfg!(all(cache_host, unix))
+                && matches!(&request, Request::Alias { .. } | Request::Reclaim { .. })
             {
                 return Err("403 Forbidden");
             }

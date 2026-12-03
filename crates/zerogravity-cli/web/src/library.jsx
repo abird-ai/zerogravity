@@ -42,7 +42,7 @@ function CachedActions(props) {
   const digest = () => props.digest;
   const source = () => "sha256:" + digest();
   const request = kind => ({kind, digest:digest()});
-  const available = kind => !props.value.attached || props.value.capabilities.cache_actions?.[kind] === true;
+  const available = kind => props.value.capabilities.cache_actions?.[kind] === true;
   createEffect(() => { void props.digest; void props.observation; setPreviewReceipt(null); });
   const preview = () => {
     const receipt = previewReceipt();

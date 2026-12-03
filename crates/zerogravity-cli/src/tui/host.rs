@@ -98,10 +98,12 @@ impl Host {
     }
     pub fn allows(&self, request: &Request) -> bool {
         let permissions = self.permissions();
-        if !permissions.attached {
-            return true;
-        }
         match request {
+            Request::Inspect(_) => permissions.cache[0],
+            Request::Verify(_) => permissions.cache[1],
+            Request::Alias { .. } => permissions.cache[2],
+            Request::Reclaim { .. } => permissions.cache[3],
+            _ if !permissions.attached => true,
             Request::Invoke { .. } => permissions.run,
             Request::Unload(_) => permissions.unload,
             Request::Load {
@@ -132,10 +134,6 @@ impl Host {
             Request::Acquire { request, consent } => {
                 *consent && permissions.acquire && permissions.supports_selector(request)
             }
-            Request::Inspect(_) => permissions.cache[0],
-            Request::Verify(_) => permissions.cache[1],
-            Request::Alias { .. } => permissions.cache[2],
-            Request::Reclaim { .. } => permissions.cache[3],
             #[cfg(native_host)]
             Request::StartListener { .. } => permissions.start,
             #[cfg(native_host)]
@@ -204,10 +202,12 @@ impl Default for Permissions {
             profiles: false,
             online_browse: cfg!(acquisition_host),
             repository: cfg!(acquisition_host),
-            cache: [cfg!(all(
-                feature = "cache",
-                any(target_os = "linux", target_os = "macos")
-            )); 4],
+            cache: [
+                cfg!(cache_host),
+                cfg!(cache_host),
+                cfg!(all(cache_host, unix)),
+                cfg!(all(cache_host, unix)),
+            ],
         }
     }
 }

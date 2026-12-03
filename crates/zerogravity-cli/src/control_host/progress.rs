@@ -28,13 +28,13 @@ pub(crate) enum Stage {
     #[default]
     Starting,
     Resolving,
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     Verifying,
     Loading,
     Generating,
     #[cfg(acquisition_host)]
     Downloading,
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     Inspecting,
     Retiring,
 }
@@ -43,13 +43,13 @@ impl Stage {
         match self {
             Self::Starting => "Starting",
             Self::Resolving => "Resolving source and execution policy",
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(cache_host)]
             Self::Verifying => "Verifying payloads",
             Self::Loading => "Preparing and loading model",
             Self::Generating => "Generating",
             #[cfg(acquisition_host)]
             Self::Downloading => "Downloading",
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(cache_host)]
             Self::Inspecting => "Inspecting metadata",
             Self::Retiring => "Retiring",
         }
@@ -60,7 +60,7 @@ impl Stage {
 pub(crate) struct Progress {
     pub stage: Stage,
     pub resolved: Option<String>,
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     pub verification: Option<zerogravity::cache::VerificationProgress>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +108,7 @@ impl FinishedTask {
             Ok(Completed::Discovery(_)) => (false, "Source observations ready".into()),
             #[cfg(acquisition_host)]
             Ok(Completed::ConfirmPull { message, .. }) => (false, message.clone()),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(all(cache_host, unix))]
             Ok(Completed::Refused {
                 message,
                 native_detail,

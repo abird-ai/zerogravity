@@ -353,6 +353,22 @@ independent of model and backend selection. Deliver in coherent batches:
   initial 274,452,480 bytes. This qualifies x86-64 serving, not ARM64 GPU
   execution, full-logit parity or throughput.
 
+### Embedded Windows cache inspection
+
+- TUI and Web Models share the host's existing snapshot and partial inventory,
+  exact manifest inspection and payload verification. Cached GGUFs use the
+  original loader; listing alone does not qualify a model. Aliases and removal
+  remain unavailable on Windows; attached clients still follow host grants.
+- Windows x64 linked; strict x64 and ARM64 cross-checks passed. Wine's actual
+  Web API advertised inspect/verify, refused alias and both removal requests
+  with 403 before cache access, and left the absent cache absent. Wine refused
+  the filesystem for reads and required forced exit: native NTFS and shutdown
+  remain unqualified. No release-profile change.
+- The Linux embedded Web UI listed the original 0.8B GGUF snapshot,
+  inspected its manifest, verified all three payloads, and generated `,`
+  for raw `Hello` on CPU (1+1 tokens). Shutdown joined the loaded owner.
+  The complete isolated workspace gate passed.
+
 ### Offline cached GGUF execution
 
 - Windows CPU/Qwen builds route `run-cache` through the same verified

@@ -1,8 +1,5 @@
 //! Model detail projection over the foreground slot and original runtime owners.
-#[cfg(any(
-    acquisition_host,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(acquisition_host, cache_host))]
 use super::format;
 use super::{
     App,
@@ -68,7 +65,7 @@ fn source_relation(
     repository: &str,
     _revision: &str,
 ) -> Option<Relation> {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     if let Key::Snapshot(digest) = key {
         let source = _app.library.source(digest)?;
         return (source.provider == provider
@@ -189,7 +186,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
         if let Some(resolved) = &task.progress.resolved {
             rows.push(text(format!("Selected backend · {resolved}")));
         }
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(cache_host)]
         if let Some(progress) = task.progress.verification {
             rows.push(text(format!(
                 "Files verified · {} / {}",
@@ -283,7 +280,7 @@ pub(super) fn append(rows: &mut Vec<Line<'static>>, app: &App, key: &Key, theme:
         if let Some(resolved) = &finished.task.progress.resolved {
             rows.push(text(format!("Selected backend · {resolved}")));
         }
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(cache_host)]
         if !finished.failed
             && finished.task.progress.stage == crate::control_host::progress::Stage::Verifying
         {

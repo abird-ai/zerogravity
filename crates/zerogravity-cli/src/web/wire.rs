@@ -125,7 +125,9 @@ pub(super) fn snapshot(
         "schema": "zerogravity.control.v1",
         "capabilities": {
             "serve": cfg!(feature = "serve"),
-            "cache": cfg!(all(feature = "cache", any(target_os = "linux", target_os = "macos"))),
+            "cache": cfg!(cache_host),
+            "cache_actions": {"inspect": cfg!(cache_host), "verify": cfg!(cache_host),
+                "alias": cfg!(all(cache_host, unix)), "reclaim": cfg!(all(cache_host, unix))},
             "acquisition": cfg!(acquisition_host),
             "actions": true,
         },
@@ -170,17 +172,17 @@ pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selecti
         .collect::<std::collections::BTreeMap<_, _>>();
     let mut result = json!({"cached": [], "catalog": catalog, "partial": [], "warning": null,"partial_warning":null,
         "sources": sources, "curated": curated, "sources_available": configured.is_ok()});
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     let observation = crate::control_host::inventory::cache(runtime.control());
     // Same cold observation as Devices. A failed observation leaves
     // backend-only choices available, never an admission guarantee.
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     let inventory = observation
         .as_ref()
         .ok()
         .filter(|row| !row.cached.is_empty())
         .and_then(|_| runtime.control().devices().ok());
-    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(cache_host))]
     let inventory: Option<zerogravity::devices::Inventory> = None;
     let choices = crate::control_host::execution::for_profile(
         crate::control_host::execution::choices(
@@ -198,7 +200,7 @@ pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selecti
             })),
         })
     };
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     {
         use crate::control_host::inventory;
         match observation {
@@ -235,7 +237,7 @@ pub(super) fn models(runtime: &Runtime, selection: &crate::control_host::Selecti
             }
         }
     }
-    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(cache_host))]
     {
         let _ = runtime;
         result["warning"] = json!("Cache inspection is unavailable in this build.");
@@ -265,13 +267,13 @@ pub(super) fn action(actions: &Actions) -> (Option<Value>, Option<String>) {
             "stage": job.progress.stage,
             "elapsed_ms": job.started.elapsed().as_millis(),
         });
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(cache_host)]
         {
             let mut value = value;
             value["verification"] = json!(job.progress.verification);
             value
         }
-        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(cache_host))]
         value
     });
     (action, last_web.map(|id| id.to_string()))

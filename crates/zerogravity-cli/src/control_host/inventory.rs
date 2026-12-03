@@ -1,24 +1,24 @@
 //! Cold observations through the original cache/device authorities. No leases,
 //! execution eligibility, polling loop or alternate inventory store.
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(cache_host)]
 use zerogravity::{
     Result,
     cache::PartialSummary,
     control::{CachedModelSummary, ControlPlane},
 };
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(cache_host)]
 pub(crate) fn cache_root() -> Result<std::path::PathBuf> {
     zerogravity::cache::paths::process_root(None)
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(cache_host)]
 pub(crate) struct CacheObservation {
     pub cached: Vec<CachedModelSummary>,
     pub partial: Result<Vec<PartialSummary>>,
 }
 
-#[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+#[cfg(cache_host)]
 pub(crate) fn cache(control: ControlPlane<'_>) -> Result<CacheObservation> {
     let root = cache_root()?;
     Ok(CacheObservation {
@@ -30,10 +30,7 @@ pub(crate) fn cache(control: ControlPlane<'_>) -> Result<CacheObservation> {
 
 // A manifest may describe local or arbitrary provider labels. Only bounded,
 // conventional remote repository/revision labels cross the browser boundary.
-#[cfg(any(
-    acquisition_host,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(acquisition_host, cache_host))]
 fn remote(provider: &str) -> bool {
     matches!(
         provider,
@@ -46,10 +43,7 @@ fn remote(provider: &str) -> bool {
     )
 }
 
-#[cfg(any(
-    acquisition_host,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(acquisition_host, cache_host))]
 fn label(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 240
@@ -59,10 +53,7 @@ fn label(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-#[cfg(any(
-    acquisition_host,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(acquisition_host, cache_host))]
 pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a str {
     if remote(provider)
         && repository.len() <= 512
@@ -76,10 +67,7 @@ pub(crate) fn public_repository<'a>(provider: &str, repository: &'a str) -> &'a 
     }
 }
 
-#[cfg(any(
-    acquisition_host,
-    all(feature = "cache", any(target_os = "linux", target_os = "macos"))
-))]
+#[cfg(any(acquisition_host, cache_host))]
 pub(crate) fn public_revision<'a>(provider: &str, revision: &'a str) -> &'a str {
     if remote(provider) && label(revision) {
         revision

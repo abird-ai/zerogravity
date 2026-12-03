@@ -499,22 +499,30 @@ impl Scope {
                     add(C::Library(L::Load(false)), "Load", "l", load);
                     add(C::Library(L::Run), "Run", "p", load);
                     add(C::Details, "Details", "D", None);
-                    add(C::Library(L::Inspect), "Inspect manifest", "i", self.busy());
-                    add(C::Library(L::Verify), "Verify payloads", "v", self.busy());
-                    add(C::Library(L::Alias), "Alias", "a", self.busy());
+                    if self.permissions.attached || self.permissions.cache[0] {
+                        add(C::Library(L::Inspect), "Inspect manifest", "i", self.busy());
+                    }
+                    if self.permissions.attached || self.permissions.cache[1] {
+                        add(C::Library(L::Verify), "Verify payloads", "v", self.busy());
+                    }
+                    if self.permissions.attached || self.permissions.cache[2] {
+                        add(C::Library(L::Alias), "Alias", "a", self.busy());
+                    }
                     add(
                         C::Library(L::Load(true)),
                         "Load for Serve",
                         "Alt-s",
                         load.or((!cfg!(feature = "serve")).then_some("Serving not compiled")),
                     );
-                    add(
-                        C::Library(L::Reclaim(false)),
-                        "Removal preview",
-                        "X",
-                        self.busy(),
-                    );
-                    add(C::Library(L::Reclaim(true)), "Remove", "x", self.busy());
+                    if self.permissions.attached || self.permissions.cache[3] {
+                        add(
+                            C::Library(L::Reclaim(false)),
+                            "Removal preview",
+                            "X",
+                            self.busy(),
+                        );
+                        add(C::Library(L::Reclaim(true)), "Remove", "x", self.busy());
+                    }
                     add(C::Library(L::Execution), "Execution…", "e", self.busy());
                 }
                 Some(Key::Source { .. })

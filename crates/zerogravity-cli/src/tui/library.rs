@@ -65,7 +65,7 @@ pub(super) enum Key {
     SourceManager,
 
     #[cfg_attr(
-        not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))),
+        not(cache_host),
         allow(dead_code, reason = "checkpoint inventory is optional")
     )]
     Partial(String),
@@ -214,7 +214,7 @@ impl Rows {
 }
 #[derive(Default)]
 struct Models {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     sources: Vec<zerogravity::control::CachedModelSummary>,
     execution_choices: Vec<Choice>,
     cached: Vec<Row>,
@@ -303,7 +303,7 @@ pub(super) struct Library {
     execution_choices: Vec<Choice>,
     execution: Option<(String, Execution)>,
     cached: Rows,
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     sources: Vec<zerogravity::control::CachedModelSummary>,
     catalog: Rows,
     // At most one source list and one result page; Back never replays a provider read.
@@ -365,7 +365,7 @@ impl Library {
             execution_choices: execution::choices(&[]),
             execution: None,
             cached: Rows::default(),
-            #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(cache_host)]
             sources: Vec::new(),
             catalog: Rows::default(),
             source_list: None,
@@ -749,7 +749,7 @@ impl Library {
         true
     }
 
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     pub fn source(&self, digest: &str) -> Option<&zerogravity::control::CachedModelSummary> {
         self.sources.iter().find(|source| source.snapshot == digest)
     }
@@ -772,13 +772,13 @@ impl Library {
                 .any(|value| value == digest)
                 .then_some("Original host reports this route unavailable");
         }
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(cache_host)]
         {
             self.source(digest).and_then(|model| {
                 crate::resident::cached_route(&model.snapshot, model.source_layout).refusal()
             })
         }
-        #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(cache_host))]
         {
             let _ = digest;
             None
@@ -796,7 +796,7 @@ impl Library {
         self.execution = (execution != Execution::default()).then_some((digest, execution));
     }
     pub fn execution_choices(&self, digest: &str) -> Vec<Choice> {
-        #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(cache_host)]
         if let Some(model) = self.source(digest) {
             let route = crate::resident::cached_route(&model.snapshot, model.source_layout);
             return route.choices(&self.execution_choices);
@@ -960,7 +960,7 @@ impl Library {
                 } else {
                     models.execution_choices
                 };
-                #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+                #[cfg(cache_host)]
                 {
                     self.sources = models.sources;
                 }
@@ -1168,7 +1168,7 @@ fn source_manager(description: &str) -> Row {
 }
 
 fn models(control: ControlPlane<'_>) -> Models {
-    #[cfg(all(feature = "cache", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(cache_host)]
     {
         let result = (|| {
             let observation = crate::control_host::inventory::cache(control)?;
@@ -1272,7 +1272,7 @@ fn models(control: ControlPlane<'_>) -> Models {
             ..Default::default()
         })
     }
-    #[cfg(not(all(feature = "cache", any(target_os = "linux", target_os = "macos"))))]
+    #[cfg(not(cache_host))]
     {
         let _ = control;
         Models {

@@ -282,12 +282,16 @@ struct Browser {
 }
 impl Browser {
     fn snapshot(&self) -> Value {
+        self.get("/zg/control/snapshot")
+    }
+
+    fn get(&self, path: &str) -> Value {
         let mut stream = TcpStream::connect(self.address).unwrap();
         stream.set_read_timeout(Some(LIMIT)).unwrap();
         stream.set_write_timeout(Some(LIMIT)).unwrap();
         write!(
             stream,
-            "GET /zg/control/snapshot HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
             self.address, self.key
         )
         .unwrap();
@@ -360,7 +364,6 @@ fn automatic_webs_share_one_owner_and_preserve_independent_view_lifetimes() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn explicit_embedded_web_does_not_resolve_or_publish_a_native_namespace() {
     let fixture = Fixture::new();
@@ -371,7 +374,20 @@ fn explicit_embedded_web_does_not_resolve_or_publish_a_native_namespace() {
         &unavailable_runtime,
     );
     let browser = web.browser();
-    assert_eq!(browser.snapshot()["runtime"]["models"], json!([]));
+    let snapshot = browser.snapshot();
+    assert_eq!(snapshot["runtime"]["models"], json!([]));
+    let read = cfg!(feature = "cache");
+    let maintain = read && cfg!(unix);
+    assert_eq!(
+        snapshot["capabilities"]["cache_actions"],
+        json!({
+            "inspect": read, "verify": read, "alias": maintain, "reclaim": maintain,
+        })
+    );
+    let inventory = browser.get("/zg/control/inventory/models");
+    assert_eq!(inventory["cached"], json!([]));
+    assert_eq!(inventory["warning"].is_null(), read);
+    assert!(!fixture.host.join("cache").exists());
     assert!(!unavailable_runtime.exists());
     assert!(!fixture.endpoint.exists());
     assert!(!web.errors().contains("native control ready"));

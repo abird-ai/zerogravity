@@ -74,11 +74,7 @@ pub(crate) fn prepare(
 
 /// Cold source route observation shared by the canonical planner and
 /// both control clients. Candidate is not authenticated or admitted.
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos"),
-    any(feature = "tui", feature = "web")
-))]
+#[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CachedRoute {
     #[cfg(feature = "model-qwen35")]
@@ -92,11 +88,7 @@ pub(crate) enum CachedRoute {
         reason: &'static str,
     },
 }
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos"),
-    any(feature = "tui", feature = "web")
-))]
+#[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 impl CachedRoute {
     #[cfg(any(feature = "tui", feature = "web"))]
     pub fn label(self) -> &'static str {
@@ -181,11 +173,7 @@ impl CachedRoute {
     }
 }
 
-#[cfg(all(
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos"),
-    any(feature = "tui", feature = "web")
-))]
+#[cfg(all(cache_host, any(feature = "tui", feature = "web")))]
 pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayout) -> CachedRoute {
     match zerogravity::loading::cached_route(digest, layout) {
         #[cfg(feature = "model-qwen35")]
@@ -202,8 +190,7 @@ pub(crate) fn cached_route(digest: &str, layout: zerogravity::cache::SourceLayou
 #[cfg(all(
     test,
     feature = "model-qwen35",
-    feature = "cache",
-    any(target_os = "linux", target_os = "macos"),
+    cache_host,
     any(feature = "tui", feature = "web")
 ))]
 mod tests {
@@ -269,7 +256,12 @@ mod tests {
             ..Default::default()
         };
         assert!(cached_route("unapproved", original).refusal().is_some());
-        #[cfg(all(feature = "model-qwen35", feature = "text", feature = "hip"))]
+        #[cfg(all(
+            target_os = "linux",
+            feature = "model-qwen35",
+            feature = "text",
+            feature = "hip"
+        ))]
         assert_eq!(
             cached_route(
                 zerogravity::models::qwen_source_snapshot("qwen3.8-27b").unwrap(),
