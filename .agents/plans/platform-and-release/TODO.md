@@ -15,6 +15,11 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   builds. Windows fixtures use verified local NTFS scratch, not the hosted
   workspace volume (which can be ReFS). Actual binary/installer checks still
   require the built artifacts; tagged releases require both jobs to pass.
+  [GitHub run 47242505429](https://github.com/abird-ai/zerogravity/actions/runs/47242505429)
+  on `22c98e81` failed before native jobs: Crane omitted `examples/pipelines/*.yaml`
+  from the test source. Restored those inputs. The SDK pipeline and CLI config
+  suites passed locally with fixture lookups bound to the corrected Nix store
+  source (14/14 and 13/13). Hosted rerun and native results are still required.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

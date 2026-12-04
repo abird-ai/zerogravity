@@ -35,7 +35,7 @@ in
       embeddedInput =
         builtins.match "tools/gemma4-[^/]+-reference/[^/]+[.]json" relative
         != null
-        || builtins.match "examples/serving/[^/]+[.]yaml" relative != null;
+        || builtins.match "examples/(pipelines|serving)/[^/]+[.]yaml" relative != null;
       rootInput = builtins.elem relative ["Cargo.toml" "Cargo.lock" "rust-toolchain.toml" "README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE"];
     in
       !buildOutput
