@@ -2,9 +2,78 @@
 //! Prefill chunks may publish state only or terminal readout; decode retains
 //! each session's private committed root while sharing qualified physical work.
 use super::*;
+#[cfg(feature = "cuda-native-qualification")]
+use crate::resident_leases::ResidentReadback;
 use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, ResourceOwner};
 
+#[cfg(feature = "cuda-native-qualification")]
 impl ResidentTextModel {
+    /// Observe the actual BF16 head consumed by greedy, on the same completion.
+    pub fn diagnostic_observe_cuda_cohort_head(&mut self) {
+        self.observe_cuda_cohort_head = true;
+    }
+
+    fn with_cuda_cohort_head_reads(
+        &self,
+        mut reads: Vec<ResidentReadback>,
+        logits: Option<&ResidentLease>,
+    ) -> Result<Vec<ResidentReadback>> {
+        if self.observe_cuda_cohort_head
+            && let Some(logits) = logits
+        {
+            let row_bytes =
+                ResidentBufferLayout::new(ResidentPhysicalType::Bf16, self.inner.vocab as usize)?
+                    .bytes()?;
+            for row in 0..reads.len() {
+                reads.push(logits.readback(row * row_bytes, row_bytes)?);
+            }
+        }
+        Ok(reads)
+    }
+}
+
+#[cfg(feature = "cuda-native-qualification")]
+impl ResidentModel {
+    fn attach_cuda_cohort_heads(
+        &self,
+        read: &[Bytes],
+        prepared: &mut [PreparedInference],
+    ) -> Result<()> {
+        let width = prepared.len();
+        if let Some(heads) = read.get(width..)
+            && !heads.is_empty()
+        {
+            if heads.len() != width {
+                return Err(Error::State("CUDA cohort head readback coverage".into()));
+            }
+            let layout =
+                ResidentBufferLayout::new(ResidentPhysicalType::Bf16, self.vocab as usize)?;
+            for (lane, head) in prepared.iter_mut().zip(heads) {
+                lane.readback.logits = resident_plane_values(head, layout, layout.elements())?;
+                lane.readback.bytes += head.len();
+                lane.readback.chunk_bytes += head.len();
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ResidentTextModel {
+    fn cuda_cohort_reader_scope(self: &Arc<Self>, _emit_logits: bool) -> Result<Arc<ReaderScope>> {
+        let bytes = CALL_HOST_BYTES;
+        #[cfg(feature = "cuda-native-qualification")]
+        let bytes = if self.observe_cuda_cohort_head && _emit_logits {
+            // The BF16 transfer and retained F32 result coexist during expansion.
+            (self.inner.vocab as usize)
+                .checked_mul(size_of::<u16>() + size_of::<f32>())
+                .and_then(|head| bytes.checked_add(head))
+                .ok_or_else(|| Error::Limit("CUDA cohort head host bytes".into()))?
+        } else {
+            bytes
+        };
+        self.reader_scope(bytes)
+    }
+
     /// Compatible native cached-decode calls. Stateful CUDA kernels may internally
     /// split a wider cohort while preserving each session's private frontier/root.
     pub(super) async fn prepare_cuda_greedy_decode_cohort_admitted(
@@ -36,7 +105,7 @@ impl ResidentTextModel {
             }
             session.require_device_feedback(invocation, token)?;
             let call = self.bind_invocation(invocation, InvocationPhase::Decode, false)?;
-            scopes.push(self.reader_scope(CALL_HOST_BYTES)?);
+            scopes.push(self.cuda_cohort_reader_scope(true)?);
             requests.push(call.materialize()?);
             sessions.push(&session.inner);
         }
@@ -92,7 +161,7 @@ impl ResidentTextModel {
                 ));
             }
             let call = self.bind_invocation(invocation, InvocationPhase::Prefill, false)?;
-            scopes.push(self.reader_scope(CALL_HOST_BYTES)?);
+            scopes.push(self.cuda_cohort_reader_scope(emit_logits)?);
             requests.push(call.materialize()?);
             sessions.push(&session.inner);
         }
@@ -436,6 +505,12 @@ impl ResidentModel {
         } else {
             vec![lease_for(&workspace.leases, &submitted.status)?.readback(0, 4)?]
         };
+        #[cfg(feature = "cuda-native-qualification")]
+        let compact_reads = reads.len();
+        #[cfg(feature = "cuda-native-qualification")]
+        let reads = scopes[0]
+            .model
+            .with_cuda_cohort_head_reads(reads, submitted.logits.as_ref())?;
         let outputs = bases
             .iter()
             .copied()
@@ -451,6 +526,8 @@ impl ResidentModel {
             .collect::<Result<Vec<_>>>()?;
         let (ready, read) = flight
             .complete_cohort_with_readback(&outputs, &reads, |values| {
+                #[cfg(feature = "cuda-native-qualification")]
+                let values = &values[..compact_reads];
                 if emit_logits {
                     if values.len() != width {
                         return Err(Error::State(
@@ -520,6 +597,8 @@ impl ResidentModel {
                 "ordinary source prefill cohort packet surplus".into(),
             ));
         }
+        #[cfg(feature = "cuda-native-qualification")]
+        self.attach_cuda_cohort_heads(&read, &mut prepared)?;
         Ok(Some(PreparedResidentCohort {
             model: Arc::clone(self),
             roots,
@@ -758,6 +837,12 @@ impl ResidentModel {
             .iter()
             .map(|packet| packet.readback(0, 12))
             .collect::<Result<Vec<_>>>()?;
+        #[cfg(feature = "cuda-native-qualification")]
+        let compact_reads = reads.len();
+        #[cfg(feature = "cuda-native-qualification")]
+        let reads = scopes[0]
+            .model
+            .with_cuda_cohort_head_reads(reads, Some(submitted_logits))?;
         let outputs = bases
             .iter()
             .copied()
@@ -771,6 +856,8 @@ impl ResidentModel {
             .collect::<Result<Vec<_>>>()?;
         let (ready, read) = flight
             .complete_cohort_with_readback(&outputs, &reads, |values| {
+                #[cfg(feature = "cuda-native-qualification")]
+                let values = &values[..compact_reads];
                 if values.len() != width {
                     return Err(Error::State(
                         "ordinary source cohort packet coverage".into(),
@@ -814,6 +901,8 @@ impl ResidentModel {
                 },
             });
         }
+        #[cfg(feature = "cuda-native-qualification")]
+        self.attach_cuda_cohort_heads(&read, &mut prepared)?;
         Ok(Some(PreparedResidentCohort {
             model: Arc::clone(self),
             roots,

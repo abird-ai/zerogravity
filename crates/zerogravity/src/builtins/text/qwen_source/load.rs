@@ -1836,7 +1836,7 @@ mod cuda_paged_tests {
     }
 
     #[test]
-    #[ignore = "approved original HF cache; ordinary CUDA native decode versus singleton"]
+    #[ignore = "approved original HF cache; ordinary CUDA cohort versus singleton, full head under qualification"]
     fn native_cuda_decode_matches_singleton_state_and_continuation() {
         use crate::gpu::{InferenceReadback, ResidentTextReadback, ResidentTextSession};
         use crate::qwen35::plan::QwenForwardInvocation;
@@ -1929,21 +1929,25 @@ mod cuda_paged_tests {
             None,
         ))
         .unwrap();
+        #[cfg(feature = "qwen35-cuda-qualification")]
+        let model = {
+            let mut model = model;
+            Arc::get_mut(&mut model)
+                .unwrap()
+                .diagnostic_observe_cuda_cohort_head();
+            model
+        };
         let compare = async {
             let mut expected = Vec::with_capacity(width);
             for prefill in &prefills {
                 let mut reference = model.session().await.unwrap();
                 let mut call = prefill.clone();
                 let mut steps = Vec::with_capacity(4);
-                for step in 0..4 {
+                for _ in 0..4 {
                     let full = singleton(&mut reference, &call).await;
                     assert_eq!(full.logits.len(), 248_320);
                     let (id, max) = crate::numerics::greedy_finite(&full.logits).unwrap();
-                    steps.push((
-                        (id, max.to_bits()),
-                        state_hashes(&reference).await,
-                        (step == 3).then(|| full.logits.clone()),
-                    ));
+                    steps.push(((id, max.to_bits()), state_hashes(&reference).await, full));
                     call = decode(call.frontier(), id);
                 }
                 expected.push(steps);
@@ -1955,6 +1959,13 @@ mod cuda_paged_tests {
                 );
             }
 
+            let check_head = |row: usize, step: usize, read: &InferenceReadback| {
+                let label = format!("B{width} row{row} step{step} cohort head");
+                #[cfg(feature = "qwen35-cuda-qualification")]
+                exact_words(&expected[row][step].2.logits, &read.logits, &label);
+                #[cfg(not(feature = "qwen35-cuda-qualification"))]
+                assert!(read.logits.is_empty(), "{label}: expected compact packet");
+            };
             let mut sessions = Vec::with_capacity(width);
             for _ in &prefills {
                 sessions.push(model.session().await.unwrap());
@@ -1980,7 +1991,10 @@ mod cuda_paged_tests {
                 .into_iter()
                 .zip(reads)
                 .enumerate()
-                .map(|(row, (lane, read))| (row, lane, read.device_token.as_ref().unwrap().clone()))
+                .map(|(row, (lane, read))| {
+                    check_head(row, 0, &read);
+                    (row, lane, read.device_token.as_ref().unwrap().clone())
+                })
                 .collect();
             for step in 0..4 {
                 if (1..=2).contains(&step) {
@@ -2012,17 +2026,18 @@ mod cuda_paged_tests {
                         )
                         .unwrap();
                     assert_eq!(reads.len(), width);
-                    for ((_, _, packet), read) in lanes.iter_mut().zip(reads) {
+                    for ((row, _, packet), read) in lanes.iter_mut().zip(reads) {
+                        check_head(*row, step, &read);
                         *packet = read.device_token.as_ref().unwrap().clone();
                     }
                 }
                 for (row, lane, packet) in &mut lanes {
                     let frontier = prefills[*row].frontier() + step;
                     let label = format!("B{width} row{row} step{step} frontier{frontier}");
-                    let (token, domains, logits) = &expected[*row][step];
-                    if let Some(logits) = logits {
+                    let (token, domains, full) = &expected[*row][step];
+                    if step == 3 {
                         let read = singleton(lane, &decode(frontier - 1, packet.id)).await;
-                        exact_words(logits, &read.logits, &label);
+                        exact_words(&full.logits, &read.logits, &label);
                     } else {
                         assert_eq!(*token, (packet.id, packet.max_bits), "{label} token/max");
                     }

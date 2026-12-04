@@ -31,6 +31,13 @@ Architecture: [Astra high shared/family/model boundary review](../pipeline-compo
 
 ## Uncommitted
 
+- [x] Compare the actual fused CUDA head, not just its greedy result. On SM86,
+  0.8B B2 (47/46 prompt tokens), 0.8B B4 (48/49) and 2B B8 (47/46)
+  matched singleton bits for every lane’s 248,320 logits on ragged prefill
+  and both decode calls. All 42 state domains and the subsequent singleton
+  continuation matched. Qualification reads the BF16 head on the original
+  completion; ordinary serving keeps the 12-byte greedy packet. This is a
+  same-implementation differential, not independent reference parity.
 - [ ] A/B the shared eight-row BF16 projection on original 2B decode (MLP
   gate/up 4.64 ms, vocab 3.49 ms per traced step). Preserve arithmetic and
   status semantics; use the existing state check and mixed C8 vLLM workload.

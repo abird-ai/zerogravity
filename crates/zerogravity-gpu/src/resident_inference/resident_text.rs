@@ -117,6 +117,8 @@ pub struct ResidentTextModel {
     contract: NumericalContract,
     admission: ResidentTextAdmission,
     state_policy: ResidentStatePolicy,
+    #[cfg(all(feature = "cuda-cublas", feature = "cuda-native-qualification"))]
+    observe_cuda_cohort_head: bool,
     #[cfg(feature = "cuda-cublas")]
     prefill_projection_classes:
         Option<crate::resident_program::cuda_forward::PrefillProjectionClasses>,
@@ -451,6 +453,8 @@ impl ResidentModel {
             contract,
             admission,
             state_policy: ResidentStatePolicy::Contiguous,
+            #[cfg(all(feature = "cuda-cublas", feature = "cuda-native-qualification"))]
+            observe_cuda_cohort_head: false,
             #[cfg(feature = "cuda-cublas")]
             prefill_projection_classes: None,
             _source_owner: None,
@@ -629,6 +633,8 @@ impl ResidentModel {
             contract: NumericalContract::CudaSm86Bf16ReferenceV1,
             admission,
             state_policy,
+            #[cfg(feature = "cuda-native-qualification")]
+            observe_cuda_cohort_head: false,
             prefill_projection_classes,
             _source_owner: Some(source_owner),
         }))
