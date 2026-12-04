@@ -898,7 +898,17 @@ Implementation remains behind the ordered parity/baseline prerequisites above.
 
 ## Committed
 
-### Validate immutable CUDA GDN schedules at preparation
+### Share warp fragment loads with 32-row prefill tiles
+
+- SM86 ordered, interleaved-pair and rounded-segment K32 wide projections reuse
+  the K64 warp loads. No change to the reduction sequence, global tile staging,
+  status or output layout; other tiles keep their previous load policy.
+- All three affected GEMM families passed the physical output/guard checks.
+  Original 0.8B logits/all 42 domains remained exact at frontiers 47–50; the
+  1,022–1,024 CPU-reference metrics and greedy IDs were unchanged. Both joined.
+  [Long-prefill trace, A/B and vLLM](../../docs/CURRENT_BASELINE.md#warp-loads-for-32-row-projection-tiles).
+
+### d33ac407 — Validate immutable CUDA GDN schedules at preparation
 
 - Retain the convolution/recurrent split on the unbound plan. Each bind still
   checks actual handle presence, physical extents and distinct state owners.

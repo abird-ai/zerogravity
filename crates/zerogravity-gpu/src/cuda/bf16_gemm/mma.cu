@@ -5,6 +5,7 @@ __device__ __forceinline__ void gemm_body(
     const unsigned short* w, const unsigned short* x, unsigned short* y,
     unsigned* status, GemmShape s, unsigned short* shared) {
     constexpr int STRIDE = 40, STAGE = (64 + BN) * STRIDE, FRAGMENTS = BN / 8;
+    constexpr bool MATRIX_LOADS = BN == 32;
     const unsigned lane = threadIdx.x % 32, warp = threadIdx.x / 32;
     const unsigned row = lane / 4, pair = (lane % 4) * 2;
     const unsigned long long base_m = static_cast<unsigned long long>(blockIdx.x) * 64;
@@ -27,13 +28,12 @@ __device__ __forceinline__ void gemm_body(
         }
         #pragma unroll
         for (unsigned kk = 0; kk < 32; kk += 16) {
-            const auto* a = sw + (warp * 16 + row) * STRIDE + kk + pair;
-            const unsigned a0 = pack(a), a1 = pack(a + 8 * STRIDE);
-            const unsigned a2 = pack(a + 8), a3 = pack(a + 8 * STRIDE + 8);
+            unsigned a0, a1, a2, a3;
+            load_fragment_a<MATRIX_LOADS>(sw + warp * 16 * STRIDE + kk, lane, STRIDE, a0, a1, a2, a3);
             #pragma unroll
             for (unsigned j = 0; j < FRAGMENTS; ++j) {
-                const auto* b = sx + (j * 8 + row) * STRIDE + kk + pair;
-                const unsigned b0 = pack(b), b1 = pack(b + 8);
+                unsigned b0, b1;
+                load_fragment_b<MATRIX_LOADS>(sx + j * 8 * STRIDE + kk, lane, STRIDE, b0, b1);
                 if (MODE == 1 && second_group) {
                     mma_fragment(second[j], a0, a1, a2, a3, b0, b1);
                 } else {

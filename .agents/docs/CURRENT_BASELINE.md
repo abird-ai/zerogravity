@@ -28,6 +28,25 @@ PyTorch clock initialization before readiness. All four final servers exited 0;
 vLLM force-stopped its engine child and warned about a semaphore on each exit.
 GPU returned to 41 MiB with no compute process.
 
+### Warp loads for 32-row projection tiles
+
+Two warmed 1,022+1 traces on the same built-in path each recorded 10,249
+kernels in a 296–298 ms span (258 ms executing, no dropped records). Ordered,
+segmented and interleaved wide BF16 GEMMs took 143 ms combined; causal
+attention took 54 ms. The 64-token chunks use 32-row projection tiles, not
+the 64-row tile previously optimized for packed cohorts.
+
+Using warp matrix loads on those 32-row tiles kept the same reduction order.
+On the 1,022+3 workload above, each uninstrumented pair favored the change:
+299.91 → 296.41 ms and 300.76 → 296.65 ms (control → candidate, order reversed).
+Pooled first-token latency fell **300.55 → 296.53 ms (1.3%)**; completion fell
+331.79 → 327.57 ms. A fresh candidate/vLLM comparison measured **298.64 vs
+82.10 ms** to first token and **330.07 vs 93.35 ms** to completion. Workspace
+compilation ran on separate cores of the same host. All 56 responses across
+both comparisons matched IDs, text, usage and finish. Every listener closed
+and process exited 0; vLLM force-stopped its engine child and warned about a
+semaphore on each exit. No general throughput or parity claim.
+
 ## 3 Dec — L5 CUDA, original Qwen3.5-0.8B, C1
 
 Builtin ZeroGravity (`6dcc5462`) delivered **49.81 output tok/s** on the RTX

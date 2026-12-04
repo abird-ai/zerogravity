@@ -99,6 +99,30 @@ __device__ __forceinline__ void matrix_fragment_b(
         : "=r"(b0), "=r"(b1) : "r"(address) : "memory");
 }
 
+template<bool MATRIX_LOADS>
+__device__ __forceinline__ void load_fragment_a(
+    const unsigned short* tile, unsigned lane, unsigned stride,
+    unsigned& a0, unsigned& a1, unsigned& a2, unsigned& a3) {
+    if (MATRIX_LOADS) {
+        matrix_fragment_a(tile, lane, stride, a0, a1, a2, a3);
+    } else {
+        const auto* a = tile + (lane / 4) * stride + (lane % 4) * 2;
+        a0 = pack(a); a1 = pack(a + 8 * stride);
+        a2 = pack(a + 8); a3 = pack(a + 8 * stride + 8);
+    }
+}
+template<bool MATRIX_LOADS>
+__device__ __forceinline__ void load_fragment_b(
+    const unsigned short* tile, unsigned lane, unsigned stride,
+    unsigned& b0, unsigned& b1) {
+    if (MATRIX_LOADS) {
+        matrix_fragment_b(tile, lane, stride, b0, b1);
+    } else {
+        const auto* b = tile + (lane / 4) * stride + (lane % 4) * 2;
+        b0 = pack(b); b1 = pack(b + 8);
+    }
+}
+
 template<int BN, bool MATRIX_LOADS = false>
 __device__ __forceinline__ void gemm_ordered_k64_body(
     const unsigned short* w, const unsigned short* x, unsigned short* y,
@@ -125,22 +149,11 @@ __device__ __forceinline__ void gemm_ordered_k64_body(
         #pragma unroll
         for (unsigned kk = 0; kk < 64; kk += 16) {
             unsigned a0, a1, a2, a3;
-            if (MATRIX_LOADS) {
-                matrix_fragment_a(sw + warp * 16 * STRIDE + kk, lane, STRIDE, a0, a1, a2, a3);
-            } else {
-                const auto* a = sw + (warp * 16 + row) * STRIDE + kk + pair;
-                a0 = pack(a); a1 = pack(a + 8 * STRIDE);
-                a2 = pack(a + 8); a3 = pack(a + 8 * STRIDE + 8);
-            }
+            load_fragment_a<MATRIX_LOADS>(sw + warp * 16 * STRIDE + kk, lane, STRIDE, a0, a1, a2, a3);
             #pragma unroll
             for (unsigned j = 0; j < FRAGMENTS; ++j) {
                 unsigned b0, b1;
-                if (MATRIX_LOADS) {
-                    matrix_fragment_b(sx + j * 8 * STRIDE + kk, lane, STRIDE, b0, b1);
-                } else {
-                    const auto* b = sx + (j * 8 + row) * STRIDE + kk + pair;
-                    b0 = pack(b); b1 = pack(b + 8);
-                }
+                load_fragment_b<MATRIX_LOADS>(sx + j * 8 * STRIDE + kk, lane, STRIDE, b0, b1);
                 mma_fragment(d[j], a0, a1, a2, a3, b0, b1);
             }
         }
