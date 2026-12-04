@@ -320,6 +320,16 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
+### 84cc09f2 — select and exercise the packaged Windows product
+
+- All 13 private-network workspace phases passed. Both Windows CLI/editor
+  test targets cross-linked; the other four release suites cross-checked on
+  x64. Local ARM64 product distribution built (SHA-256
+  `fa4ff34d4c85a93eb3024fa8f112a20c0eab0dfda34d403e51f86b678e54a56d`),
+  verified as PE32+ ARM64/UCRT with no external unwinder. Its filtered source
+  predates only a test-only `pull_object.rs` lint cleanup. The x64 distribution
+  and both native artifact executions were not completed locally.
+
 ### 950aa75d — bind Windows editor draft readback
 
 - Hold the private draft directory through the edit. Check the returned file's

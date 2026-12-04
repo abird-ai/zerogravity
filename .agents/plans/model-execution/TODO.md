@@ -700,8 +700,33 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   history tail of original Conv4, while recurrent/KV retain their logical mappings.
   Recovered the original HF CPU archive on L5 at
   `$XDG_STATE_HOME/abird/zerogravity/qwen-ordinary-large-rHMls4mk/original-calls-r1`.
-  No independent 27B CUDA-contract archive or authorized local generator was found;
-  the CPU comparison remains `same_contract_reference=false`.
+  The CPU comparison remains `same_contract_reference=false`. For the first
+  real 47-row 27B call on SM86, HF input RMS matched 240,640/240,640 BF16
+  words. The native B/A projection matched all 4,512 words against independent
+  per-K320 BF16-rounded reductions (Triton dot, FP64 dot rounded at each
+  boundary, and Torch with reduced-precision reduction disabled). Default
+  upstream `F.linear` differed on 1,188 words for both packed and separate
+  projections. This identifies a reduction-policy difference, not a reason to
+  change native arithmetic or treat ordinary HF CUDA as the same contract.
+  An independent Transformers 5.20.2 / Torch 2.14.0+cu130 eager CUDA forward
+  on SM86 now covers the actual 27B source at revision `1d4bf0f2`: prefill47
+  and two producer-greedy decodes. Streamed all 851 authenticated BF16 text
+  parameters through a single weight window; weights never supplied by the
+  candidate. Captured 248,320 logits and all 112 domains per frontier in
+  `$XDG_STATE_HOME/abird/zerogravity/qualification/hf-cuda-27b-47plus2.NUa3uXe3/`.
+  The manifest SHA-256 is `50b3d7fe760f2164b72f137ac1781e302b7a00d771dc92982a8f112d4fc85543`;
+  `raw.bin` contains 387 records (475,708,416 bytes). No new tolerance.
+  Native and HF-CUDA independently selected `343,288,830` at frontiers
+  47/48/49. Against HF-CUDA energy, full-logit NMSE was
+  `0.000160199/0.000135733/0.000136982`; all-state NMSE was
+  `0.000583498/0.000576848/0.000549270`. Maximum absolute state difference
+  was 7.5 at each frontier. Immutable priors, joined shutdown and GPU retirement
+  passed. CPU replay: `bash "${XDG_STATE_HOME:-$HOME/.local/state}/abird/zerogravity/qualification/native-hf-cross-27b-47plus2.niv0SDu8/compare.sh"`.
+  Full logits, Conv3, recurrent and
+  active KV were compared with explicit layout conversion. At prefill, the
+  first layer already differs in 6,373/30,720 Conv3 words. Independently check
+  its grouped QKV projection and recurrent update under the declared SM86
+  arithmetic before attributing a model bug or claiming exact-contract parity.
   The grouped GDN tile copied canonical Conv3 as `[frame, channel]` instead
   of `[channel, frame]`. Gather and scatter now keep the three frames of
   each channel together; only the existing native-state transport transposes.
