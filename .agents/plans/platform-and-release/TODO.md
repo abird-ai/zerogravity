@@ -35,6 +35,13 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   tests now give only their synthetic CLI subprocesses a fixed, read-only
   memory/cgroup view. They run the same binary, admission and inference as
   before; all four passed with `/sys` hidden. No production override.
+  On both Windows runners 3/5 `fabric_artifacts` cases failed opening the
+  cache with Win32 error 5. Reopen the held directory with explicit NT
+  directory semantics and request only enumeration or flush rights. Preserve
+  exact names, inode checks, private DACLs and mandatory flush; report the
+  denied operation and original OS error. The fabric and three cache suites
+  cross-linked on both architectures. Native NTFS execution is still open;
+  the prior CI logs do not identify which operation was denied.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

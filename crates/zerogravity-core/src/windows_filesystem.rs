@@ -44,6 +44,29 @@ fn unsupported(message: &'static str) -> io::Error {
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+// Keep conditional OS errors (e.g. lookup miss and collision) untouched. On a
+// denied cache operation retain the original OS error as the diagnostic source.
+fn denied_at(operation: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    #[derive(Debug)]
+    struct Denied(&'static str, io::Error);
+    impl std::fmt::Display for Denied {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}: {}", self.0, self.1)
+        }
+    }
+    impl std::error::Error for Denied {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.1)
+        }
+    }
+    move |error| {
+        if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            io::Error::new(error.kind(), Denied(operation, error))
+        } else {
+            error
+        }
+    }
+}
 fn status(value: NTSTATUS) -> io::Result<()> {
     if value == STATUS_SUCCESS {
         Ok(())
@@ -244,10 +267,13 @@ pub unsafe fn allocation_unit(file: &File) -> io::Result<u64> {
 /// Open only the drive root by name. Every remaining path component must be
 /// opened relative to its held parent. UNC/device paths are not local NTFS.
 pub fn volume_root(path: &Path) -> io::Result<(File, Components<'_>)> {
-    let (file, components) = open_drive(path)?;
+    let (file, components) = open_drive(path).map_err(denied_at("open NTFS drive root"))?;
     // SAFETY: open_drive opens a synchronous directory handle.
-    unsafe { allocation_unit(&file)? };
-    if !metadata(&file)?.directory {
+    unsafe { allocation_unit(&file) }.map_err(denied_at("query NTFS volume"))?;
+    if !metadata(&file)
+        .map_err(denied_at("inspect NTFS drive root"))?
+        .directory
+    {
         return Err(invalid("Windows drive root is not a directory"));
     }
     Ok((file, components))
@@ -300,6 +326,37 @@ fn reopen(file: &File, access: u32) -> io::Result<File> {
     }
     // SAFETY: successful call returned one newly owned handle.
     Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+// An empty NT name reopens the object relative to its own handle. Select a
+// directory explicitly (including the drive root), never a volume/device open.
+fn reopen_directory(directory: &File, access: u32) -> io::Result<File> {
+    let name = UNICODE_STRING::default();
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: directory.as_raw_handle(),
+        ObjectName: &name,
+        Attributes: OBJ_DONT_REPARSE,
+        ..Default::default()
+    };
+    let mut handle = null_mut();
+    let mut ios = IO_STATUS_BLOCK::default();
+    // SAFETY: live directory and name; synchronous open returns one owned handle.
+    status(unsafe {
+        NtOpenFile(
+            &mut handle,
+            access | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            &attributes,
+            &mut ios,
+            SHARE,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    })?;
+    let reopened = unsafe { File::from_raw_handle(handle) };
+    if metadata(&reopened)?.identity != metadata(directory)?.identity {
+        return Err(invalid("Windows directory capability changed"));
+    }
+    Ok(reopened)
 }
 
 /// Independent synchronous cursor on the same held inode. Used for positioned
@@ -374,8 +431,9 @@ pub fn open_child(
         create,
         open_or_create,
         SHARE,
-    )?;
-    let info = metadata(&file)?;
+    )
+    .map_err(denied_at("NtCreateFile (cache child)"))?;
+    let info = metadata(&file).map_err(denied_at("inspect NTFS cache child"))?;
     // Long-name directory record (not a short DOS name, folded lookup, or
     // normalized handle pathname) binds the exact name to the opened inode.
     require_kind(kind, info.directory)?;
@@ -527,11 +585,9 @@ impl Entries {
     }
 
     fn new(directory: &File, filter: Option<Vec<u16>>) -> io::Result<Self> {
-        let reopened = reopen(directory, READ)?;
-        if metadata(&reopened)?.identity != metadata(directory)?.identity {
-            return Err(invalid("Windows directory capability changed"));
-        }
-        Ok(Self::from_handle(reopened, filter))
+        let cursor = reopen_directory(directory, FILE_LIST_DIRECTORY)
+            .map_err(denied_at("reopen NTFS directory for enumeration"))?;
+        Ok(Self::from_handle(cursor, filter))
     }
 
     /// Owned synchronous directory cursor. The caller must not enumerate a
@@ -578,7 +634,7 @@ impl Entries {
         if matches!(result, STATUS_NO_MORE_FILES | STATUS_NO_SUCH_FILE) {
             return Ok(false);
         }
-        status(result)?;
+        status(result).map_err(denied_at("NtQueryDirectoryFile"))?;
         self.used = ios.Information;
         self.offset = 0;
         if self.used == 0 || self.used > size_of_val(self.buffer.as_ref()) {
@@ -698,11 +754,10 @@ pub unsafe fn try_lock(file: &File, exclusive: bool) -> io::Result<bool> {
 pub fn sync_directory(directory: &File) -> io::Result<()> {
     // Normal metadata+storage flush. Do not pretend unsupported directory
     // durability succeeded, and do not require a privileged volume flush.
-    let writable = reopen(directory, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES)?;
-    if metadata(&writable)?.identity != metadata(directory)?.identity {
-        return Err(invalid("Windows directory flush binding changed"));
-    }
-    writable.sync_all()
+    reopen_directory(directory, FILE_ADD_FILE)
+        .map_err(denied_at("reopen NTFS directory for flush"))?
+        .sync_all()
+        .map_err(denied_at("flush NTFS directory"))
 }
 
 /// Handle-relative no-replace hardlink or native atomic rename. The caller
