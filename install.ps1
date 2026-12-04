@@ -42,8 +42,9 @@ try {
     Invoke-WebRequest -UseBasicParsing -Uri "$($ReleaseBaseUrl.TrimEnd('/'))/$Asset" -OutFile $File
     Invoke-WebRequest -UseBasicParsing -Uri "$($ReleaseBaseUrl.TrimEnd('/'))/$Asset.sha256" -OutFile $Sidecar
 
-    $Expected = ((Get-Content -LiteralPath $Sidecar -Raw).Trim() -split "\s+")[0].ToLowerInvariant()
-    if ($Expected -notmatch '^[0-9a-f]{64}$') { throw "Invalid SHA-256 sidecar." }
+    $Record = '\A[ \t]*([0-9a-fA-F]{64})[ \t]+' + [regex]::Escape($Asset) + '[ \t]*\r?\n?\z'
+    if ([IO.File]::ReadAllText($Sidecar) -cnotmatch $Record) { throw "Invalid SHA-256 sidecar." }
+    $Expected = $Matches[1].ToLowerInvariant()
     $Actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($Expected -ne $Actual) { throw "SHA-256 mismatch; refusing to install." }
 

@@ -227,19 +227,41 @@ jobs:
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
             --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test configuration --test config_cli --test process --test ui_attach
-      - name: Validate PowerShell installer syntax
+      - name: Check PowerShell installer against Windows release
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: python
+        env:
+          ASSET: ${{ matrix.asset }}
         run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile(
-            (Resolve-Path install.ps1).Path, [ref]$tokens, [ref]$errors
-          ) | Out-Null
-          if ($errors.Count -gt 0) {
-            $errors | Format-List | Out-String | Write-Error
-            exit 1
-          }
+          import filecmp, os, shutil, subprocess, tempfile, threading
+          from functools import partial
+          from http.server import HTTPServer, SimpleHTTPRequestHandler
+          from pathlib import Path
+
+          asset = os.environ['ASSET']
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              binary = root / asset
+              sidecar = root / (asset + '.sha256')
+              for path in (binary, sidecar):
+                  shutil.copyfile(Path('artifacts') / path.name, path)
+              handler = partial(SimpleHTTPRequestHandler, directory=tmp)
+              with HTTPServer(('127.0.0.1', 0), handler) as server:
+                  threading.Thread(target=server.serve_forever, daemon=True).start()
+                  cmd = ['pwsh', '-NoProfile', '-File', 'install.ps1', '-InstallDir', root / 'bin',
+                         '-ReleaseBaseUrl', f'http://127.0.0.1:{server.server_port}']
+                  try:
+                      subprocess.run(cmd, check=True)
+                      assert filecmp.cmp(root / 'bin' / 'zerogravity.exe', binary, shallow=False)
+                      record = sidecar.read_text()
+                      for invalid, reason in ((record.replace(asset, asset.upper()), 'Invalid SHA-256 sidecar.'),
+                                              ('0' * 64 + '  ' + asset, 'SHA-256 mismatch')):
+                          sidecar.write_text(invalid)
+                          failure = subprocess.run(cmd, capture_output=True, text=True)
+                          assert failure.returncode and reason in failure.stderr, failure
+                      assert filecmp.cmp(root / 'bin' / 'zerogravity.exe', binary, shallow=False)
+                  finally:
+                      server.shutdown()
 
   release:
     name: Publish a GitHub Release only for matching version tags
@@ -283,7 +305,7 @@ jobs:
               test -f "$asset"
               test -f "$asset.sha256"
               # Bind each sidecar to exactly its corresponding release asset.
-              test "$(sha256sum "$asset")" = "$(cat "$asset.sha256")"
+              sha256sum "$asset" | cmp - "$asset.sha256"
             done
           )
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

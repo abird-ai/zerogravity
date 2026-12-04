@@ -315,6 +315,15 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
+### Bind bootstrap checksums to the selected asset
+
+- Both installers require one SHA-256 record naming the selected asset exactly
+  before executing it. Release publication compares the sidecar bytes with
+  `sha256sum` output. This detects packaging mistakes, not an untrusted origin.
+- The real POSIX install and Linux PowerShell refusal checks passed. Windows
+  x64/ARM64 CI now runs the installer against the produced executable; native
+  execution and the common Windows product release remain unqualified locally.
+
 ### 025edd1a — Windows configuration and profile publication
 
 - Saves stage owner-private bytes and atomically rename within the held

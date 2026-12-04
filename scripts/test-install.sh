@@ -46,11 +46,23 @@ env -u ZEROGRAVITY_LINUX_ABI \
 [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
 [[ "$("$scratch/install/zerogravity" --version)" == "$("$bin" --version)" ]]
 
-# The second run must be idempotent.
+# Hex case and CRLF do not change the checksum.
+printf '%s  %s\r\n' "$(printf %s "$expected" | tr 'a-f' 'A-F')" "$asset" > "$scratch/releases/$asset.sha256"
 install_binary
 [[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
 
-# An attacker-corrupted checksum must be rejected without changing the installation.
+# A matching digest alone must not authorize a different name or extra record.
+for record in "$expected" "$expected  ${asset/zerogravity/ZeroGravity}" \
+              "$expected  $asset extra" "$expected  $asset"$'\n'"$expected  $asset"; do
+  printf '%s\n' "$record" > "$scratch/releases/$asset.sha256"
+  if failure="$(install_binary 2>&1)"; then
+    echo "installer fixture: malformed sidecar was accepted: $record" >&2
+    exit 1
+  fi
+  grep -Fq 'invalid checksum sidecar' <<<"$failure"
+done
+
+# A checksum mismatch must be rejected without changing the installation.
 printf '%064d  %s\n' 0 "$asset" > "$scratch/releases/$asset.sha256"
 if install_binary >/dev/null 2>&1; then
   echo "installer fixture: corrupt checksum was wrongly accepted" >&2

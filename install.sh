@@ -74,9 +74,14 @@ printf 'Downloading zerogravity %s...\n' "$ASSET"
 curl --fail --silent --show-error --location "${BASE_URL%/}/$ASSET" --output "$workdir/$ASSET"
 curl --fail --silent --show-error --location "${BASE_URL%/}/$ASSET.sha256" --output "$workdir/$ASSET.sha256"
 
-expected="$(awk 'NR == 1 {print $1; exit}' "$workdir/$ASSET.sha256" | tr 'A-F' 'a-f')"
-[ "${#expected}" -eq 64 ] || die 'invalid checksum sidecar'
-case "$expected" in *[!0-9a-f]*) die 'invalid checksum sidecar' ;; esac
+expected="$(LC_ALL=C awk -v asset="$ASSET" '
+  NR == 1 {
+    sub(/\r$/, "")
+    if (NF == 2 && $2 == asset && length($1) == 64 && $1 ~ /^[0-9a-fA-F]+$/)
+      digest = tolower($1)
+  }
+  END { if (NR != 1 || length(digest) != 64) exit 1; print digest }
+' "$workdir/$ASSET.sha256")" || die 'invalid checksum sidecar'
 actual="$(hash_file "$workdir/$ASSET" | tr 'A-F' 'a-f')"
 [ "$actual" = "$expected" ] || die 'SHA-256 mismatch, refusing to install'
 
