@@ -17,8 +17,16 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   left the exit code unset or stale. Require exit zero and one identity line
   before replacement. PowerShell 7.6.5 on Linux verified install, replace,
   idempotence and preservation on version, identity, exit and checksum errors.
-- [ ] Resolve and revalidate the macOS release cache import on Intel and ARM64:
-  the valid `Café.txt` snapshot link failed with `ELOOP` before publication.
+- [ ] Run the corrected macOS import and remaining release checks on native
+  Intel and ARM64. The overlap scan opened `snapshots/<commit>/Café.txt`
+  with both `O_SYMLINK` and `O_NOFOLLOW`. The former opens
+  the link itself; [XNU rejects the latter on a symlink](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.140.69/bsd/vfs/vfs_subr.c#L8314-L8316).
+  Select `O_SYMLINK` instead of `O_NOFOLLOW` for that metadata handle. Other
+  opens, descriptor identity/mount checks and the release fixture are unchanged.
+  Both Mac foundation jobs now select the existing importer tests independently
+  of release builds. Both test binaries cross-linked; Linux import, alias
+  refusal and daemon/MCP smoke passed. Native APFS and the subsequent Mac
+  installer remain unverified.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

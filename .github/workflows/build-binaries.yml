@@ -140,11 +140,14 @@ jobs:
             throw "Native fixtures require local NTFS: $scratch is on $($volume.DriveType) $($volume.DriveFormat)"
           }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "TMP=$scratch", "TEMP=$scratch", "TMPDIR=$scratch"
-      - name: Exercise Darwin configuration, peer and endpoint lifetimes
+      - name: Exercise Darwin configuration, native transport and local import
         if: runner.os == 'macOS'
         run: |
           cargo fetch --locked
-          cargo test --locked --offline --no-fail-fast --no-default-features -p zerogravity --features native --test configuration --test native --test process
+          failed=0
+          cargo test --locked --offline --no-fail-fast --no-default-features -p zerogravity --features native --test configuration --test native --test process || failed=1
+          cargo test --locked --offline --no-default-features -p zerogravity-artifacts --features cache --lib cache::import_hf::source::tests:: || failed=1
+          exit "$failed"
       - name: Exercise Windows foreground input, transactions and attached product hosts
         if: runner.os == 'Windows'
         shell: pwsh

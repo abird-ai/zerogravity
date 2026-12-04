@@ -49,16 +49,13 @@ fn metadata_flags(kind: FileType) -> OFlags {
     }
     #[cfg(target_os = "macos")]
     {
-        // Event-only open: observe metadata without reading the payload.
-        let flags = OFlags::from_bits_retain(libc::O_EVTONLY as _)
-            | OFlags::NOFOLLOW
-            | OFlags::CLOEXEC
-            | OFlags::NONBLOCK;
-        if kind == FileType::Symlink {
-            flags | OFlags::SYMLINK
+        // O_SYMLINK opens the link itself; adding O_NOFOLLOW makes XNU reject it with ELOOP.
+        let leaf = if kind == FileType::Symlink {
+            OFlags::SYMLINK
         } else {
-            flags
-        }
+            OFlags::NOFOLLOW
+        };
+        OFlags::from_bits_retain(libc::O_EVTONLY as _) | leaf | OFlags::CLOEXEC | OFlags::NONBLOCK
     }
 }
 
@@ -785,7 +782,9 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(1);
-            let base = std::env::temp_dir().join(format!(
+            // Darwin TMPDIR may start at /var, a link. Supply a real test parent.
+            let scratch = std::env::temp_dir().canonicalize().unwrap();
+            let base = scratch.join(format!(
                 "zerogravity-hf-source-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
