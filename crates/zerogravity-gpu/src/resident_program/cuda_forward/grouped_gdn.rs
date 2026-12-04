@@ -4,7 +4,7 @@ use crate::{
     cuda::{
         gdn::{
             GdnRuntimeBuffer as B, GdnRuntimePartition, GdnRuntimePlan,
-            head_tile::{HeadCopy, HeadGroups},
+            head_tile::{HEAD_WIDTH, HeadCopy, HeadGroups},
             state_transport::{
                 CONV_ELEMENTS, RECURRENT_ELEMENTS, StateCopy, StateTransport, plane_handle,
             },
@@ -132,7 +132,9 @@ impl CudaForwardBody {
             return Err(Error::State("CUDA grouped convolution state layout".into()));
         };
         let groups = self.cold().layout().groups();
-        let layout = ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.channels() * 3)?;
+        const HISTORY: usize = 3;
+        let layout =
+            ResidentBufferLayout::new(ResidentPhysicalType::F32, groups.channels() * HISTORY)?;
         prior.require_layout(layout)?;
         candidate.require_layout(layout)?;
         self.write_gdn_controls(runtime.controls())?;
@@ -141,6 +143,20 @@ impl CudaForwardBody {
         let view = runtime.convolution_state();
         let native = plane_handle(cache, view.offset(), view.bytes())?;
         let state_tile = self.cold().gdn_conv_tile()?.handle();
+        // Canonical [channel, frame] on both sides; only StateTransport transposes.
+        let copy_history = |first, full: &Handle, scatter| {
+            copy_segments(
+                client,
+                groups,
+                first,
+                1,
+                HEAD_WIDTH * HISTORY,
+                false,
+                full,
+                &state_tile,
+                scatter,
+            )
+        };
         let handles = self.gdn_internal_handles()?;
         let get = |role| {
             handles
@@ -184,17 +200,7 @@ impl CudaForwardBody {
                 get(B::ConvWeights)?,
                 false,
             )?;
-            dispatches += copy_segments(
-                client,
-                groups,
-                first,
-                3,
-                128,
-                false,
-                &prior.handle,
-                &state_tile,
-                false,
-            )?;
+            dispatches += copy_history(first, &prior.handle, false)?;
             StateTransport::prepare(
                 self.cold().service(),
                 StateCopy::ConvIn,
@@ -234,17 +240,7 @@ impl CudaForwardBody {
                 self.cold().status(),
             )?
             .launch(self.cold().service())?;
-            dispatches += 1 + copy_segments(
-                client,
-                groups,
-                first,
-                3,
-                128,
-                false,
-                &candidate.handle,
-                &state_tile,
-                true,
-            )?;
+            dispatches += 1 + copy_history(first, &candidate.handle, true)?;
         }
         debug_assert_eq!(state_tile.size_in_used(), (CONV_ELEMENTS * 4) as u64);
         for (handle, elements) in [(&full_conv, outputs[0]), (&full_z, outputs[1])] {

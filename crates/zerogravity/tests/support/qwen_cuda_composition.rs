@@ -31,11 +31,6 @@ fn large_source_prefill_and_decode() -> Result<()> {
             bytes: 768 * MIB as u64,
         }],
     )?;
-    let original = json_file(
-        &reference.join("reference.json"),
-        "f226ad211bc3ded7377046ef777186950ae3d2a0c3957449da7e5e5066f958cf",
-        16 * MIB,
-    )?;
     let expected = Expected::open_pinned(
         &reference,
         "Qwen/Qwen3.8-27B",
@@ -43,9 +38,6 @@ fn large_source_prefill_and_decode() -> Result<()> {
         None,
         false,
     )?;
-    let calls = original["calls"]
-        .as_array()
-        .ok_or_else(|| fail("original calls"))?;
     block_on(async {
         let now = Instant::now();
         let model = Model::load(
@@ -66,29 +58,24 @@ fn large_source_prefill_and_decode() -> Result<()> {
             model.model_profile().value_heads()
         );
         let result: Result<()> = async {
-            ensure(original["repository"] == model.source_metadata().repository
-                && original["revision"] == model.source_metadata().revision
-                && model.model_profile().key_heads() == 16
+            let metadata = model.source_metadata();
+            expected.require_source_identity(metadata.repository, metadata.revision)?;
+            ensure(model.model_profile().key_heads() == 16
                 && model.model_profile().value_heads() == 48, "approved grouped source")?;
             let mut session = model.session().await?;
             let mut selected = None;
-            for (step, call) in calls.iter().take(3).enumerate() {
-                ensure(call["repeat"] == 0 && call["case"] == 0 && call["call"] == step,
-                    "original first trajectory")?;
-                let expected_call = expected
-                    .calls()
-                    .iter()
-                    .find(|candidate| candidate.key() == (0, 0, step))
-                    .ok_or_else(|| fail("original expected call"))?;
-                let ids: Vec<u32> = call["input_ids"].as_array().ok_or_else(|| fail("original IDs"))?
-                    .iter().map(|id| id.as_u64().and_then(|n| u32::try_from(n).ok())
-                        .ok_or_else(|| fail("original token"))).collect::<Result<_>>()?;
-                ensure(expected_call.input_ids == ids, "shared reference call identity")?;
+            for (step, call) in expected.calls().iter().take(3).enumerate() {
+                ensure(call.key() == (0, 0, step), "original first trajectory")?;
+                let ids = call.input_ids.as_slice();
                 if let Some(previous) = selected { ensure(ids == [previous], "genuine greedy feedback")?; }
                 let prior = session.snapshot();
-                let before = state_digest(&prior.read_domains().await?)?;
+                let domains = prior.read_domains().await?;
+                let before = state_digest(&domains)?;
+                let history: BTreeMap<_, _> = domains.into_iter()
+                    .filter(|(slot, _)| step != 0 && matches!(slot, StateSlot::Conv(_)))
+                    .collect();
                 let now = Instant::now();
-                let output = session.forward(if step == 0 { InvocationPhase::Prefill } else { InvocationPhase::Decode }, &ids, true).await?;
+                let output = session.forward(if step == 0 { InvocationPhase::Prefill } else { InvocationPhase::Decode }, ids, true).await?;
                 ensure(output.logits.len() == model.model_profile().vocabulary_size()
                     && output.logits.iter().all(|x| x.is_finite()), "complete finite logits")?;
                 let token = output.logits.iter().enumerate().fold((0, f32::NEG_INFINITY),
@@ -98,9 +85,22 @@ fn large_source_prefill_and_decode() -> Result<()> {
                 let state = session.snapshot().read_domains().await?;
                 ensure(state.len() == model.model_profile().state_domains()
                     && state.iter().all(|(_, words)| words.iter().any(|&x| x != 0.0)), "all composed state domains populated")?;
+                if step != 0 {
+                    ensure(ids.len() == 1 && !history.is_empty(), "single-token history shift")?;
+                    for (slot, old) in history {
+                        let (_, new) = state.iter().find(|(key, _)| *key == slot)
+                            .ok_or_else(|| fail("missing committed convolution history"))?;
+                        ensure(old.len() == new.len() && old.len().is_multiple_of(3), "Conv3 extent")?;
+                        for (channel, (a, b)) in old.chunks_exact(3).zip(new.chunks_exact(3)).enumerate() {
+                            if a[1].to_bits() != b[0].to_bits() || a[2].to_bits() != b[1].to_bits() {
+                                return Err(fail(format!("{slot:?} channel {channel}: decode did not shift Conv3 by one frame")));
+                            }
+                        }
+                    }
+                }
                 let state_hash = state_digest(&state)?;
                 let metrics = expected.measure_cuda_cross_profile(
-                    expected_call,
+                    call,
                     &output.logits,
                     &state,
                     model.context_capacity_tokens(),
@@ -112,10 +112,10 @@ fn large_source_prefill_and_decode() -> Result<()> {
                     "frontier and cross-profile numerical energy",
                 )?;
                 println!("CUDA_COMPOSITION_CALL step={step} selected={token} expected={} domains={} prior_unchanged=true state_sha256={state_hash} cpu_logit_words={} cpu_logit_nmse={} cpu_logit_max_abs={} cpu_state_words={} cpu_state_nmse={} cpu_state_max_abs={} runtime_checked_kv_tail_words={} elapsed_ms={} cross_profile=true same_contract_reference=false vendor_bitwise_parity=false full_reference_acceptance=false",
-                    call["selected"], state.len(), metrics.logits.words, metrics.logits.nmse(), metrics.logits.max_abs,
+                    call.selected, state.len(), metrics.logits.words, metrics.logits.nmse(), metrics.logits.max_abs,
                     metrics.state.words, metrics.state.nmse(), metrics.state.max_abs, metrics.state_tail_words,
                     now.elapsed().as_millis());
-                ensure(call["selected"] == token, "independent original greedy IDs")?;
+                ensure(call.selected == token, "independent original greedy IDs")?;
             }
             Ok(())
         }.await;
