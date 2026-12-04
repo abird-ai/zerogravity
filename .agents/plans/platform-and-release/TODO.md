@@ -328,6 +328,18 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
+### POSIX bootstrap installation postconditions
+
+- Linux `file://` comparisons with `50cf62c9` reproduced three independent
+  failures: empty or multiline `--version` accepted, identical non-executable
+  bytes reported as installed, and `mv` placing a file inside a directory
+  named `zerogravity`. Native Mac CI had not reached the installer.
+- Verify the complete identity record and process exit before replacement.
+  Reuse only an executable with the expected bytes; refuse directory targets
+  and stage the final basename on the installation filesystem. The portable
+  fixture checks refusal preserves the previous install and leaves no nested
+  file; matching executable reinstalls retain the inode.
+
 ### 50cf62c9 / d1969224 — Native symlink and installer probes
 
 - [Run 47287917068](https://github.com/abird-ai/zerogravity/actions/runs/47287917068):

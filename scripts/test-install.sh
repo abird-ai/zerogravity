@@ -16,8 +16,14 @@ case "$(uname -s):$(uname -m)" in
   *) echo "installer fixture not supported for this machine; use an eligible native runner" >&2; exit 1 ;;
 esac
 
-scratch="$(mktemp -d)"
-trap 'rm -rf "$scratch"' EXIT
+scratch_base="$(cd -- "${TMPDIR:-/tmp}" && pwd -P)"
+scratch="$(mktemp -d "$scratch_base/zg-test-install.XXXXXX")"
+cleanup() {
+  case "$scratch" in
+    "$scratch_base"/zg-test-install.??????) rm -rf -- "$scratch" ;;
+  esac
+}
+trap cleanup EXIT
 mkdir -p "$scratch/releases" "$scratch/install"
 cp "$bin" "$scratch/releases/$asset"
 
@@ -48,8 +54,15 @@ env -u ZEROGRAVITY_LINUX_ABI \
 
 # Hex case and CRLF do not change the checksum.
 printf '%s  %s\r\n' "$(printf %s "$expected" | tr 'a-f' 'A-F')" "$asset" > "$scratch/releases/$asset.sha256"
+installed="$scratch/install/zerogravity"
+ln "$installed" "$scratch/first-install"
 install_binary
-[[ "$(hash_file "$scratch/install/zerogravity")" == "$expected" ]]
+[[ "$installed" -ef "$scratch/first-install" ]]
+
+# Identical bytes with lost execute permission are not a usable installation.
+chmod 0644 "$installed"
+install_binary
+[[ -x "$installed" && "$(hash_file "$installed")" == "$expected" ]]
 
 # A matching digest alone must not authorize a different name or extra record.
 for record in "$expected" "$expected  ${asset/zerogravity/ZeroGravity}" \
@@ -123,4 +136,47 @@ if [[ "$(uname -s)" == Linux ]]; then
   done
 fi
 
-echo "POSIX installer fixture passed (install, idempotency, checksum, version, explicit Linux ABI)."
+# Probe stdout and exit status independently using a small checksummed asset.
+cat > "$scratch/releases/$asset" <<'SH'
+#!/bin/sh
+printf '%b' "$ZG_TEST_IDENTITY"
+exit "$ZG_TEST_EXIT"
+SH
+printf '%s  %s\n' "$(hash_file "$scratch/releases/$asset")" "$asset" > "$scratch/releases/$asset.sha256"
+probe() {
+  ZG_TEST_IDENTITY="$1" ZG_TEST_EXIT="${2:-0}" install_binary gnu "${3:-$scratch/install}"
+}
+
+ln "$installed" "$scratch/previous"
+for identity in '' 'other v1\n' 'zerogravity v\n' 'zerogravity v \n' \
+                'zerogravity v1\nextra\n' 'zerogravity v1\n\n' 'zerogravity v1\000x\n'; do
+  if failure="$(probe "$identity" 2>&1)"; then
+    echo "installer fixture: malformed identity accepted: $identity" >&2
+    exit 1
+  fi
+  grep -Fq 'unexpected version string' <<<"$failure"
+done
+if probe 'zerogravity v1\n' 7 >/dev/null 2>&1; then
+  echo 'installer fixture: version probe exit status ignored' >&2
+  exit 1
+fi
+[[ "$installed" -ef "$scratch/previous" && -x "$installed" && "$(hash_file "$installed")" == "$expected" ]]
+
+mkdir -p "$scratch/blocked/zerogravity" "$scratch/linked"
+ln -s "$scratch/blocked/zerogravity" "$scratch/linked/zerogravity"
+for dir in "$scratch/blocked" "$scratch/linked"; do
+  if failure="$(probe 'zerogravity v1\n' 0 "$dir" 2>&1)"; then
+    echo 'installer fixture: directory destination accepted' >&2
+    exit 1
+  fi
+  grep -Fq 'destination is a directory' <<<"$failure"
+done
+[[ -L "$scratch/linked/zerogravity" && -d "$scratch/blocked/zerogravity" ]]
+[[ -z "$(ls -A "$scratch/blocked/zerogravity")" ]]
+
+# No semver parser: keep the reported label and accept an ordinary CRLF or EOF.
+for ending in '\r\n' ''; do
+  ZEROGRAVITY_VERSION=1-rc+build probe "zerogravity v1-rc+build$ending" 0 "$scratch/valid"
+done
+
+echo "POSIX installer fixture passed (install, executable repair, destination, checksum, version, explicit Linux ABI)."
