@@ -30,6 +30,11 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   is required. Windows editor drafts and release enablement remain open.
   Desktop CI now finishes independent integration suites even if one fails;
   setup/fetch failures still stop the job and any failed suite keeps it red.
+  In the Linux Nix sandbox `/sys/fs/cgroup` is absent: production correctly
+  refuses CPU inference with unknown availability. The four `run_unified`
+  tests now give only their synthetic CLI subprocesses a fixed, read-only
+  memory/cgroup view. They run the same binary, admission and inference as
+  before; all four passed with `/sys` hidden. No production override.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

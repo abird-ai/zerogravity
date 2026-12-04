@@ -98,16 +98,25 @@ const COMMON: [&str; 11] = [
     "--device",
     "cpu:0",
 ];
-fn run(root: &Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_zerogravity"))
-        .args(args)
-        .current_dir(root)
+fn fixture_cli(root: &Path) -> Command {
+    let binary = env!("CARGO_BIN_EXE_zerogravity");
+    let mut cmd = match std::env::var_os("ZG_TEST_RUN_UNIFIED_WRAPPER") {
+        Some(wrapper) => {
+            let mut cmd = Command::new(wrapper);
+            cmd.arg(binary);
+            cmd
+        }
+        None => Command::new(binary),
+    };
+    cmd.current_dir(root)
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
-        .env("HF_TOKEN", "invalid\nnever-used")
-        .output()
-        .unwrap()
+        .env("HF_TOKEN", "invalid\nnever-used");
+    cmd
+}
+fn run(root: &Path, args: &[&str]) -> std::process::Output {
+    fixture_cli(root).args(args).output().unwrap()
 }
 fn passed(output: std::process::Output) -> Vec<u8> {
     assert!(
@@ -164,11 +173,8 @@ fn actual_same_cpu_inference_local_alias_config_xdg_and_cached_provider_forms() 
         )),
         baseline
     );
-    let mut child = Command::new(env!("CARGO_BIN_EXE_zerogravity"))
+    let mut child = fixture_cli(&f.0)
         .args([&["run", "./model.gguf"][..], no_prompt].concat())
-        .current_dir(&f.0)
-        .env("HOME", &f.0)
-        .env("XDG_CACHE_HOME", f.0.join("cache"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -685,7 +691,13 @@ fn run_dry_run_decision_trace_and_forced_refusal_stay_read_only() {
     // A forced refusal still prints the full exclusion trace before failing.
     let refused = run(
         &f.0,
-        &["run", "run.yaml", "--dry-run", "--headroom", "100GiB"],
+        &[
+            "run",
+            "run.yaml",
+            "--dry-run",
+            "--headroom",
+            &u64::MAX.to_string(),
+        ],
     );
     assert_eq!(refused.status.code(), Some(2));
     assert!(!f.0.join("not-created").exists());

@@ -59,10 +59,28 @@
       '';
     });
 
+  # Linux builders omit /sys/fs/cgroup. Supply a complete observation only to
+  # synthetic run_unified CLI children, including their fresh admission reads.
+  runUnifiedHost = pkgs.runCommand "zerogravity-run-unified-host" {} ''
+    mkdir -p "$out/cgroup/job"
+    printf 'MemTotal: 8388608 kB\nMemAvailable: 6291456 kB\n' > "$out/meminfo"
+    echo '1 2 0:3 / /sys/fs/cgroup ro - cgroup2 cgroup2 rw' > "$out/mountinfo"
+    echo '0::/job' > "$out/membership"
+    echo 4294967296 > "$out/cgroup/job/memory.max"
+    echo 536870912 > "$out/cgroup/job/memory.current"
+  '';
   tests = craneLib.cargoTest (commonArgs
     // {
       inherit cargoArtifacts;
       cargoExtraArgs = workspace.qualityArgs;
+    }
+    // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+      ZG_TEST_RUN_UNIFIED_WRAPPER = pkgs.writeShellScript "zerogravity-run-unified" ''
+        export LD_PRELOAD=${pkgs.libredirect}/lib/libredirect.so
+        host=${runUnifiedHost}
+        export NIX_REDIRECTS="/proc/meminfo=$host/meminfo:/proc/self/mountinfo=$host/mountinfo:/proc/self/cgroup=$host/membership:/sys/fs/cgroup=$host/cgroup"
+        exec "$@"
+      '';
     });
   clippy = craneLib.cargoClippy (commonArgs
     // {
