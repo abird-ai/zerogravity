@@ -9,39 +9,16 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
-- [ ] Qualify configuration/profile create, replace and editor drafts on native
-  Windows NTFS before enabling the common Windows release profile. Windows
-  and macOS x64/ARM64 source tests now run independently of Nix and artifact
-  builds. Windows fixtures use verified local NTFS scratch, not the hosted
-  workspace volume (which can be ReFS). Actual binary/installer checks still
-  require the built artifacts; tagged releases require both jobs to pass.
-  [GitHub run 47242505429](https://github.com/abird-ai/zerogravity/actions/runs/47242505429)
-  on `22c98e81` failed before native jobs: Crane omitted `examples/pipelines/*.yaml`
-  from the test source. Restored those inputs. The SDK pipeline and CLI config
-  suites passed locally with fixture lookups bound to the corrected Nix store
-  source (14/14 and 13/13). [Hosted run 47251647509](https://github.com/abird-ai/zerogravity/actions/runs/47251647509)
-  passed the configuration/profile SDK test on all four desktop runners.
-  Both Macs then failed native transport (14 final HTTP shutdown errors,
-  one oversized-header write race each). Let Hyper complete its one-shot
-  HTTP driver and drop the owned socket without a second half-close. The
-  header-limit test now requires 431 at the actual limit. Linux native,
-  control and process tests passed, including the 431 case under forced
-  socket backpressure. Both Mac architectures cross-linked; a native rerun
-  is required. Windows editor drafts and release enablement remain open.
-  Desktop CI now finishes independent integration suites even if one fails;
-  setup/fetch failures still stop the job and any failed suite keeps it red.
-  In the Linux Nix sandbox `/sys/fs/cgroup` is absent: production correctly
-  refuses CPU inference with unknown availability. The four `run_unified`
-  tests now give only their synthetic CLI subprocesses a fixed, read-only
-  memory/cgroup view. They run the same binary, admission and inference as
-  before; all four passed with `/sys` hidden. No production override.
-  On both Windows runners 3/5 `fabric_artifacts` cases failed opening the
-  cache with Win32 error 5. Reopen the held directory with explicit NT
-  directory semantics and request only enumeration or flush rights. Preserve
-  exact names, inode checks, private DACLs and mandatory flush; report the
-  denied operation and original OS error. The fabric and three cache suites
-  cross-linked on both architectures. Native NTFS execution is still open;
-  the prior CI logs do not identify which operation was denied.
+- [ ] Qualify editor drafts on native Windows NTFS before enabling the common
+  Windows release profile. Hosted configuration/profile lifecycle passed;
+  the CLI external-editor test still runs only on Unix.
+- [ ] Verify the corrected PowerShell installer against the actual x64/ARM64
+  Windows binaries. Run `--version` to completion: `Select-Object -First 1`
+  left the exit code unset or stale. Require exit zero and one identity line
+  before replacement. PowerShell 7.6.5 on Linux verified install, replace,
+  idempotence and preservation on version, identity, exit and checksum errors.
+- [ ] Resolve and revalidate the macOS release cache import on Intel and ARM64:
+  the valid `Café.txt` snapshot link failed with `ELOOP` before publication.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -345,6 +322,19 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### d8e07e05 — Hosted desktop foundations
+
+- [Run 47273911868](https://github.com/abird-ai/zerogravity/actions/runs/47273911868)
+  passed the Linux Nix quality gate, all four desktop foundations, all builds
+  and all Linux binary checks. Darwin native transport passed 15/15 per arch;
+  Windows `fabric_artifacts` passed 5/5 per arch on local NTFS. Desktop
+  artifact checks remained red; no release was published.
+- [Earlier Nix failure](https://github.com/abird-ai/zerogravity/actions/runs/47242505429):
+  restored pipeline YAML to Crane test inputs. [Subsequent failures](https://github.com/abird-ai/zerogravity/actions/runs/47251647509):
+  confined a cgroup fixture to Nix CLI test children; removed the redundant
+  Darwin HTTP half-close; narrowed Windows handle-relative directory reopens.
+  Native jobs run independently of builds; any failed suite keeps its job red.
 
 ### Bind bootstrap checksums to the selected asset
 

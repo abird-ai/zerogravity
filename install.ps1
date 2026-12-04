@@ -48,8 +48,10 @@ try {
     $Actual = (Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($Expected -ne $Actual) { throw "SHA-256 mismatch; refusing to install." }
 
-    $Line = (& $File --version | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or $Line -notmatch '^zerogravity v(.+)$') {
+    # Stopping the pipeline after its first line can leave $LASTEXITCODE stale.
+    $Line = & $File --version
+    if ($LASTEXITCODE -ne 0) { throw "Downloaded binary failed --version (exit $LASTEXITCODE)." }
+    if ($Line -isnot [string] -or $Line -cnotmatch '^zerogravity v(.+)$') {
         throw "Downloaded binary does not identify itself as zerogravity."
     }
     $ReportedVersion = $Matches[1].Trim()
