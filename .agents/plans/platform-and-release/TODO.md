@@ -12,21 +12,18 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 - [ ] Qualify editor drafts on native Windows NTFS before enabling the common
   Windows release profile. Hosted configuration/profile lifecycle passed;
   the CLI external-editor test still runs only on Unix.
-- [ ] Verify the corrected PowerShell installer against the actual x64/ARM64
-  Windows binaries. Run `--version` to completion: `Select-Object -First 1`
-  left the exit code unset or stale. Require exit zero and one identity line
-  before replacement. PowerShell 7.6.5 on Linux verified install, replace,
-  idempotence and preservation on version, identity, exit and checksum errors.
-- [ ] Run the corrected macOS import and remaining release checks on native
-  Intel and ARM64. The overlap scan opened `snapshots/<commit>/Café.txt`
-  with both `O_SYMLINK` and `O_NOFOLLOW`. The former opens
-  the link itself; [XNU rejects the latter on a symlink](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.140.69/bsd/vfs/vfs_subr.c#L8314-L8316).
-  Select `O_SYMLINK` instead of `O_NOFOLLOW` for that metadata handle. Other
-  opens, descriptor identity/mount checks and the release fixture are unchanged.
-  Both Mac foundation jobs now select the existing importer tests independently
-  of release builds. Both test binaries cross-linked; Linux import, alias
-  refusal and daemon/MCP smoke passed. Native APFS and the subsequent Mac
-  installer remain unverified.
+- [ ] Verify destination quota admission, snapshot publication, alias refusals,
+  daemon/MCP shutdown and the POSIX installer on Intel and ARM64 macOS.
+  Both release binaries at `50cf62c9` selected the 19-byte `Café.txt` blob
+  but refused the destination allocation profile before opening a transaction.
+  [Apple libc](https://github.com/apple-oss-distributions/Libc/blob/Libc-1698.140.3/emulated/statvfs.c#L33-L38)
+  exposes the preferred I/O size as `statvfs.f_bsize`. Read the fundamental
+  block size from `fstatfs` on the held root instead; do not change the 4 KiB
+  reservation unit or rewrite a stored policy. Both Mac foundation jobs also
+  run the existing CLI dry-run/apply/reopen tests. Those tests and the full
+  cache/daemon smoke passed on Linux; the allocation regression cross-linked
+  on both Mac architectures. The original logs did not record either runner's
+  sizes; corrected native artifact checks are pending.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -330,6 +327,16 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### 50cf62c9 / d1969224 — Native symlink and installer probes
+
+- [Run 47287917068](https://github.com/abird-ai/zerogravity/actions/runs/47287917068):
+  all builds, Linux/Nix checks and the actual Windows x64/ARM64 PowerShell
+  installs passed. The installer waits for `--version` to exit before checking
+  the status and identity; checksum and refused replacement cases remain gated.
+- Both Mac runners passed all 11 source import tests. `O_SYMLINK` alone opens
+  the metadata link without following it; [XNU rejects `O_NOFOLLOW` on that link](https://github.com/apple-oss-distributions/xnu/blob/xnu-11417.140.69/bsd/vfs/vfs_subr.c#L8314-L8316).
+  The separate destination quota refusal kept the Mac artifact jobs red.
 
 ### d8e07e05 — Hosted desktop foundations
 

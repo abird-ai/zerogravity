@@ -184,6 +184,7 @@ pub enum CommitOutcome {
     },
 }
 
+/// Filesystem allocation units for quota accounting, not preferred I/O sizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FilesystemProfile {
     pub block_bytes: u64,

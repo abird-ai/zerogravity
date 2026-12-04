@@ -145,8 +145,12 @@ jobs:
         run: |
           cargo fetch --locked
           failed=0
-          cargo test --locked --offline --no-fail-fast --no-default-features -p zerogravity --features native --test configuration --test native --test process || failed=1
-          cargo test --locked --offline --no-default-features -p zerogravity-artifacts --features cache --lib cache::import_hf::source::tests:: || failed=1
+          cargo test --locked --offline --no-fail-fast --no-default-features -p zerogravity -p zerogravity-cli \
+            --features zerogravity/native,zerogravity-cli/cache --test configuration --test native --test process --test cache_import || failed=1
+          cargo test --locked --offline --no-default-features -p zerogravity-artifacts --features cache --lib -- \
+            cache::import_hf::source::tests:: \
+            apfs_allocation_profile_uses_fundamental_block_size \
+            quota_profile_refuses_unqualified_or_zero_allocation_units || failed=1
           exit "$failed"
       - name: Exercise Windows foreground input, transactions and attached product hosts
         if: runner.os == 'Windows'

@@ -104,6 +104,8 @@ pub(crate) fn require_mount_at(parent: &File, name: &CStr, expected: u64) -> Res
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
+use macos::allocation_profile;
+#[cfg(target_os = "macos")]
 pub(crate) use macos::{mount_id, require_mount_at};
 
 pub use crate::validate_relative_path;
@@ -695,7 +697,7 @@ fn pin_payload(parent: &File, name: &str, file: File) -> Result<File> {
     Ok(file)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn allocation_profile(file: &File) -> Result<(u64, u64)> {
     let stat = os(rustix::fs::fstatvfs(file))?;
     Ok((stat.f_bsize, stat.f_frsize))
@@ -829,6 +831,20 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apfs_allocation_profile_uses_fundamental_block_size() {
+        let fixture = Fixture::new();
+        let root = RootDir::open(&fixture.0, false).unwrap();
+        let vfs = fs::fstatvfs(root.as_fd()).unwrap();
+        assert_eq!(
+            root.allocation_profile().unwrap(),
+            (vfs.f_frsize, vfs.f_frsize),
+            "Darwin statvfs preferred I/O size: {}",
+            vfs.f_bsize
+        );
     }
 
     #[cfg(target_os = "macos")]

@@ -332,10 +332,9 @@ fn checked_filesystem(block_bytes: u64, fragment_bytes: u64) -> Result<Filesyste
         || !block_bytes.is_power_of_two()
         || !fragment_bytes.is_power_of_two()
     {
-        return Err(Error::Unsupported(
-            "A1 cache quota requires a local filesystem allocation profile at most 4096 bytes"
-                .into(),
-        ));
+        return Err(Error::Unsupported(format!(
+            "cache quota requires power-of-two allocation units of at most {UNIT} bytes; observed block={block_bytes}, fragment={fragment_bytes} bytes"
+        )));
     }
     Ok(FilesystemProfile {
         block_bytes,

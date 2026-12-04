@@ -25,6 +25,13 @@ fn local_volume(file: BorrowedFd<'_>) -> Result<fs::StatFs> {
     Ok(stat)
 }
 
+pub(super) fn allocation_profile(file: &File) -> Result<(u64, u64)> {
+    // Darwin statvfs.f_bsize is statfs.f_iosize (preferred I/O), not allocation.
+    // statfs.f_bsize is the fundamental block size, also exposed as statvfs.f_frsize.
+    let unit = u64::from(local_volume(file.as_fd())?.f_bsize);
+    Ok((unit, unit))
+}
+
 pub(crate) fn mount_id(file: BorrowedFd<'_>) -> Result<u64> {
     let id = fsid(local_volume(file)?.f_fsid);
     if id == 0 {
