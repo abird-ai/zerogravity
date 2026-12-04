@@ -61,6 +61,12 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     .unwrap();
     assert_eq!((automatic.cohort_width, automatic.device_mib), (None, None));
     missing.create(INITIAL.as_bytes()).unwrap();
+    #[cfg(windows)]
+    let owner = zerogravity_core::windows_filesystem::PrivateOwner::current().unwrap();
+    #[cfg(windows)]
+    owner
+        .require_private(&std::fs::File::open(&path).unwrap())
+        .unwrap();
     assert!(missing.create(INITIAL.as_bytes()).is_err());
     let first = ConfigFile::open(path.clone()).unwrap();
     let peer = ConfigFile::open(path.clone()).unwrap();
@@ -92,6 +98,8 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
     after
         .edit(|draft| {
+            #[cfg(windows)]
+            owner.require_private(&std::fs::File::open(draft)?)?;
             std::fs::write(
                 draft,
                 r#"schema: zerogravity.pipeline.v2

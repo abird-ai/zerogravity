@@ -759,7 +759,7 @@ fn activation_publication(error: atomic_file::PublicationError) -> ControlError 
         atomic_file::PublicationError::Unknown(error) => activation_unknown(error),
     }
 }
-fn activation_sync(file: &File, parent: &File) -> Result<()> {
+fn activation_sync(file: &File, parent: &atomic_file::ParentLock) -> Result<()> {
     file.sync_all()
         .map_err(|error| activation_unknown(crate::Error::Io(error)))?;
     atomic_file::sync_parent(parent).map_err(activation_unknown)
@@ -1018,7 +1018,7 @@ fn preparation_publication(error: atomic_file::PublicationError) -> ControlError
     feature = "cache",
     any(target_os = "linux", target_os = "macos")
 ))]
-fn preparation_sync(file: &File, parent: &File) -> Result<()> {
+fn preparation_sync(file: &File, parent: &atomic_file::ParentLock) -> Result<()> {
     file.sync_all()
         .map_err(|error| preparation_unknown(crate::Error::Io(error)))?;
     atomic_file::sync_parent(parent).map_err(preparation_unknown)
@@ -1186,7 +1186,7 @@ fn check_key(scope: &str, key: &str) -> Result<()> {
 fn io(error: std::io::Error) -> ControlError {
     crate::Error::Io(error).into()
 }
-fn sync(file: &File, parent: &File) -> Result<()> {
+fn sync(file: &File, parent: &atomic_file::ParentLock) -> Result<()> {
     file.sync_all()
         .map_err(|error| unknown(crate::Error::Io(error)))?;
     atomic_file::sync_parent(parent).map_err(unknown)

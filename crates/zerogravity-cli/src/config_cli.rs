@@ -419,63 +419,22 @@ fn edit(client: &Client, file: &ConfigurationSnapshot) -> Result<()> {
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("EDITOR").filter(|v| !v.is_empty()))
         .unwrap_or_else(|| "vi".into());
-    let draft = EditorDraft::new(file.bytes())?;
-    let status = Command::new(editor).arg(&draft.0).status()?;
-    if !status.success() {
-        return Err(Error::State(
-            "editor exited unsuccessfully; configuration unchanged".into(),
-        ));
-    }
-    // Only the process-local draft is read directly; native publication retains
-    // the exact pre-editor document observation and validates before replacing.
-    let candidate = zerogravity::configuration::ConfigFile::open(draft.0.clone())?;
-    if !candidate.exists() {
-        return Err(bad("editor removed configuration draft"));
-    }
-    wait(client.settings(file.target().clone()).update(
-        file.clone(),
-        SettingChange::Replace(candidate.bytes().to_vec()),
-    ))?;
+    let change = file.edit_draft(|path| {
+        if Command::new(editor).arg(path).status()?.success() {
+            Ok(())
+        } else {
+            Err(Error::State(
+                "editor exited unsuccessfully; configuration unchanged".into(),
+            ))
+        }
+    })?;
+    wait(
+        client
+            .settings(file.target().clone())
+            .update(file.clone(), change),
+    )?;
     saved(file);
     Ok(())
-}
-
-struct EditorDraft(PathBuf);
-impl EditorDraft {
-    fn new(bytes: &[u8]) -> Result<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        for _ in 0..64 {
-            let path = std::env::temp_dir().join(format!(
-                ".zg-config-{}-{}.yaml",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed),
-            ));
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&path) {
-                Ok(mut file) => {
-                    let draft = Self(path);
-                    file.write_all(bytes)?;
-                    file.sync_all()?;
-                    return Ok(draft);
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-        Err(Error::State("configuration staging name exhausted".into()))
-    }
-}
-impl Drop for EditorDraft {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
 }
 
 fn line() -> Result<Option<String>> {

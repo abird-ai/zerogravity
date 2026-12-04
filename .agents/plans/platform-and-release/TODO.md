@@ -9,10 +9,10 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
-- [ ] Resume the private-network workspace gate at `sdk` through `tooling`
-  for the Windows log writer and CUDA schedule batch. `source`, `gpu` and
-  `cpu` passed. Stopped at SDK startup near the turn limit with 2.8 GiB of
-  build volume space left; no full-gate pass. No physical rerun needed.
+- [ ] Resume the isolated document-publication gate at `serving` through
+  `tooling`; the first seven phases through `cpu-product` passed. With only
+  2.7 GiB on the build volume, use a fresh temporary target overlay per phase.
+  Native Windows configuration/profile publication also remains unqualified.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -317,7 +317,23 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows private operational logs
+### Windows configuration and profile publication
+
+- Saves stage owner-private bytes and atomically rename within the held
+  directory. Stale checks and removal use that same directory; removal
+  checks and deletes the same file handle. A failed preflight flush leaves
+  the document alone; failure after mutation reports `publication_unknown`.
+  CLI and SDK editors share one temporary draft and optimistic publication.
+- Strict Windows x64/ARM64 checks and Linux config/profile lifecycles passed.
+  The x64 Windows CLI under Wine read a config, refused a save whose staging
+  ACL was not private (old bytes intact, no staging file) and removed a
+  named profile with a successful directory flush. Native NTFS create,
+  replacement and draft ACL checks remain open; no release feature change.
+
+### b054c701 — Windows private operational logs
+
+- The remaining ten private-network workspace phases passed for the log writer
+  and CUDA schedule continuation, including native UI, release PTY and installer.
 
 - TUI, Web and explicit file logging create protected owner-only destinations
   and inspect the actual opened handles before use. Existing unsafe roots or

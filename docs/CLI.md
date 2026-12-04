@@ -234,7 +234,14 @@ An explicit positional model selects a fresh direct route while retaining
 run policy defaults; explicit `--model` with a configured entrypoint
 retains the existing override contract. Use `config edit` for local YAML
 editing; typed set/unset validates and atomically replaces the document.
-Profile creation and copy never overwrite existing profiles.
+Profile creation and copy never overwrite existing profiles. On Windows,
+new documents and editor drafts use an owner-only DACL. A save flushes the
+staged contents, renames within the selected directory, then flushes the
+held directory; removal also flushes the directory. A failed preflight
+flush leaves the document unchanged.
+`publication_unknown` means the change may already be visible but removal
+or the final flush could not be confirmed. Reread before retrying. A
+successful flush is not a universal power-loss guarantee.
 
 ## Cold diagnostics and pipeline structure
 

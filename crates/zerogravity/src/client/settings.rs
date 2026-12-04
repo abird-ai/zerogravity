@@ -123,6 +123,14 @@ impl ConfigurationSnapshot {
     pub fn bytes(&self) -> &[u8] {
         self.file.bytes()
     }
+    /// Edit a local draft without locking or changing the observed document.
+    /// Submit the result with this snapshot to validate and publish it.
+    pub fn edit_draft(
+        &self,
+        editor: impl FnOnce(&Path) -> crate::Result<()>,
+    ) -> crate::Result<SettingChange> {
+        self.file.edited_bytes(editor).map(SettingChange::Replace)
+    }
     pub fn document(&self) -> crate::Result<ConfigDocument> {
         crate::pipelines::parse_document(self.file.bytes())
     }

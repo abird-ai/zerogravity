@@ -16,6 +16,8 @@ pub use document::{
     ThemeMode, UiDoc, UiSwitch,
 };
 pub(crate) use yaml::parse_document_node;
+#[cfg(windows)]
+pub(crate) use yaml::read_document_file;
 pub use yaml::{MAX_CONFIG_BYTES, load_document, parse_document, read_document_bytes};
 pub use zerogravity_core::pipeline::{
     ApiRoute, ChatContextPolicy, ComponentContract, ComponentRegistry, Config, ModelInstance,

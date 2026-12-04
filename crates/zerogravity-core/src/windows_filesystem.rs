@@ -333,6 +333,7 @@ pub enum Access {
     Read,
     Write,
     ReadWrite,
+    ReadWriteDelete,
     ReadAppend,
     ReadDelete,
     Metadata,
@@ -347,6 +348,7 @@ impl Access {
             Self::ReadAppend => FILE_GENERIC_READ | (FILE_GENERIC_WRITE & !FILE_WRITE_DATA),
             Self::ReadDelete => READ | DELETE,
             Self::ReadWrite => READ | FILE_GENERIC_WRITE,
+            Self::ReadWriteDelete => READ | FILE_GENERIC_WRITE | DELETE,
             Self::Metadata => META,
             Self::Delete => META | DELETE | FILE_WRITE_ATTRIBUTES,
         }
@@ -720,29 +722,56 @@ pub unsafe fn link_or_rename(
     if replace && !rename {
         return Err(invalid("hardlink replacement is unsupported"));
     }
-    // Both native records have the same header layout and variable UTF-16
-    // leaf. Their first union is zero for no-replace.
+    let (class, flags) = match (rename, replace) {
+        (true, true) => (
+            FileRenameInformationEx,
+            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS,
+        ),
+        (true, false) => (FileRenameInformation, 0),
+        (false, _) => (FileLinkInformation, 0),
+    };
+    // SAFETY: synchronous mutation handle and bounded leaf checked above.
+    unsafe { set_name(source, parent, &wide, class, flags) }
+}
+
+/// Same-directory rename with ordinary Windows sharing semantics; no copy fallback.
+///
+/// # Safety
+/// Source must be a synchronous mutation handle to the exact staged file.
+pub unsafe fn rename_file(
+    source: &File,
+    parent: &File,
+    name: &OsStr,
+    replace: bool,
+) -> io::Result<()> {
+    let wide = leaf(name)?;
+    // SAFETY: ordinary class uses the low byte as ReplaceIfExists.
+    unsafe {
+        set_name(
+            source,
+            parent,
+            &wide,
+            FileRenameInformation,
+            u32::from(replace),
+        )
+    }
+}
+
+unsafe fn set_name(
+    source: &File,
+    parent: &File,
+    wide: &[u16],
+    class: FILE_INFORMATION_CLASS,
+    flags: u32,
+) -> io::Result<()> {
+    // Both native records have the same header layout and variable UTF-16 leaf.
     const HEADER: usize = offset_of!(FILE_RENAME_INFORMATION, FileName);
     const _: () = assert!(HEADER == offset_of!(FILE_LINK_INFORMATION, FileName));
     let mut storage = [0u64; 72];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
-    let class = if rename {
-        if replace {
-            FileRenameInformationEx
-        } else {
-            FileRenameInformation
-        }
-    } else {
-        FileLinkInformation
-    };
-    // SAFETY: aligned, zeroed storage large enough for the native header and
-    // checked leaf. The kernel only consumes the initialized length.
+    // SAFETY: aligned storage for the header and <=255 UTF-16 units from leaf().
     unsafe {
-        (*info).Anonymous.Flags = if replace {
-            FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS
-        } else {
-            0
-        };
+        (*info).Anonymous.Flags = flags;
         (*info).RootDirectory = parent.as_raw_handle();
         (*info).FileNameLength = (wide.len() * 2) as u32;
         std::ptr::copy_nonoverlapping(
@@ -821,4 +850,59 @@ pub unsafe fn remove_name(file: File) -> io::Result<bool> {
         )
     })?;
     Ok(false)
+}
+
+/// Pin an explicitly selected directory against rename/removal, with write
+/// access for its eventual flush. No cache volume/allocation/name admission.
+/// Missing write access fails before mutation; existing ACLs are not repaired.
+pub fn open_pinned_directory(path: &Path) -> io::Result<File> {
+    let directory = OpenOptions::new()
+        .access_mode(FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    if !disk_info(&directory)?.Directory {
+        return Err(invalid("parent is not a directory"));
+    }
+    Ok(directory)
+}
+
+/// Cooperative lock inode: no reparse traversal, rename/delete sharing or
+/// hardlink redirection. Existing objects are inspected, never ACL-repaired.
+pub fn open_lock_file(directory: &File, name: &OsStr) -> io::Result<File> {
+    let owner = PrivateOwner::current()?;
+    let file = open_pinned(
+        directory,
+        name,
+        OpenKind::File,
+        Access::ReadWrite,
+        Some(&owner),
+        true,
+    )?;
+    if disk_info(&file)?.NumberOfLinks != 1 {
+        return Err(invalid("cooperative lock must have one link"));
+    }
+    Ok(file)
+}
+
+/// Exclusive creation with an owner-only DACL, checked on the actual handle.
+/// Returns a synchronous, rename-capable file; the name must be a valid leaf.
+pub fn create_private_file(directory: &File, name: &OsStr) -> io::Result<File> {
+    let owner = PrivateOwner::current()?;
+    let file = relative_open(
+        directory,
+        &mut leaf(name)?,
+        OpenKind::File,
+        Access::ReadWriteDelete,
+        Some(&owner),
+        false,
+        SHARE,
+    )?;
+    if let Err(error) = owner.require_private(&file) {
+        // SAFETY: newly created synchronous DELETE handle; cleanup the exact
+        // object even when the filesystem did not honor its private descriptor.
+        let _ = unsafe { remove_name(file) };
+        return Err(error);
+    }
+    Ok(file)
 }

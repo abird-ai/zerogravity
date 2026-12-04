@@ -118,14 +118,19 @@ pub fn read_document_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     if !metadata.is_file() || bytes == 0 || bytes > MAX_CONFIG_BYTES as u64 {
         return Err(Error::Limit("pipeline config size limit".into()));
     }
-    // Recheck after read: the source can change between metadata and read.
-    let mut bytes = Vec::new();
-    let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
+    read_document_file(&fs::File::open(path)?)
+}
+
+/// Read bounded bytes from the held file's current cursor, without reopening.
+pub(crate) fn read_document_file(file: &fs::File) -> Result<Vec<u8>> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(Error::Malformed(
             "configuration must be a regular file".into(),
         ));
     }
+    // Recheck after read: another writer can change a shared file.
+    let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.is_empty() || bytes.len() > MAX_CONFIG_BYTES {
