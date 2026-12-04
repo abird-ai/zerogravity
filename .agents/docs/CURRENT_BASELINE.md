@@ -5,6 +5,29 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 4 Dec — L5 CUDA, 1,022-token prefill at C1
+
+On the original 0.8B populated CPU-reference prompt, built-in CUDA and vLLM
+both returned `580, 324, 264`, identical text, 1,022+3 usage and length finish
+on every request. The resident logits/state comparison is recorded at `558f399d`.
+
+| Warmed client median (ms) | First token | Complete response |
+| --- | ---: | ---: |
+| ZeroGravity built-in (`d33ac407`) | 291.91 | 321.75 |
+| vLLM 0.33.0 | 81.94 | 92.96 |
+
+Same SM86, original BF16 snapshot, greedy HTTP completions, one active request,
+context 2,048. Native/vLLM/vLLM/native order; two warmups then five timed
+requests per process. Native reported zero cached input tokens; vLLM prefix
+caching was disabled. About 210 ms of the 229 ms median response gap occurs
+before the first token: profile long prefill before tuning decode for this case.
+These are client latencies, not kernel times or a general throughput ratio.
+
+Only the complete series contributes: an earlier vLLM process failed in
+PyTorch clock initialization before readiness. All four final servers exited 0;
+vLLM force-stopped its engine child and warned about a semaphore on each exit.
+GPU returned to 41 MiB with no compute process.
+
 ## 3 Dec — L5 CUDA, original Qwen3.5-0.8B, C1
 
 Builtin ZeroGravity (`6dcc5462`) delivered **49.81 output tok/s** on the RTX
