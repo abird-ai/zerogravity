@@ -59,7 +59,7 @@
       libc = "msvcrt";
     };
     target = "x86_64-pc-windows-gnu";
-    extraFeatures = ["cuda" "hip" "vulkan" "serve"];
+    extraFeatures = ["cuda" "hip" "vulkan" "product"];
   };
 
   # LLVM/MinGW UCRT supports the Rust Windows ARM64 gnullvm target.
@@ -75,7 +75,7 @@
     target = "aarch64-pc-windows-gnullvm";
     # Embed the MinGW unwinder; the Windows system UCRT remains external.
     rustFlags = "-C target-feature=+crt-static";
-    extraFeatures = ["cuda" "vulkan" "serve"];
+    extraFeatures = ["cuda" "vulkan" "product"];
     nativeBuildInputs = [
       llvmMingw
       (pkgs.writeShellScriptBin "windres" ''

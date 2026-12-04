@@ -9,21 +9,13 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
-- [ ] Qualify editor drafts on native Windows NTFS before enabling the common
-  Windows release profile. Hosted configuration/profile lifecycle passed;
-  the CLI external-editor test still runs only on Unix.
-- [ ] Verify destination quota admission, snapshot publication, alias refusals,
-  daemon/MCP shutdown and the POSIX installer on Intel and ARM64 macOS.
-  Both release binaries at `50cf62c9` selected the 19-byte `Café.txt` blob
-  but refused the destination allocation profile before opening a transaction.
-  [Apple libc](https://github.com/apple-oss-distributions/Libc/blob/Libc-1698.140.3/emulated/statvfs.c#L33-L38)
-  exposes the preferred I/O size as `statvfs.f_bsize`. Read the fundamental
-  block size from `fstatfs` on the held root instead; do not change the 4 KiB
-  reservation unit or rewrite a stored policy. Both Mac foundation jobs also
-  run the existing CLI dry-run/apply/reopen tests. Those tests and the full
-  cache/daemon smoke passed on Linux; the allocation regression cross-linked
-  on both Mac architectures. The original logs did not record either runner's
-  sizes; corrected native artifact checks are pending.
+- [ ] Qualify the common Windows `product` releases on native x64 and ARM64
+  NTFS. Both recipes select acquisition, serving, daemon/MCP, TUI and Web;
+  ARM64 excludes HIP. The independent foundations job tests the source CLI.
+  After checksum/header and cold startup checks, the portable job replays the
+  editor transaction, offline cache reopen, acquisition refusals and attached
+  product lifecycle against the downloaded executable, then tests installation.
+  The previous green `serve` binaries are not evidence for this profile.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -327,6 +319,22 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### 950aa75d — bind Windows editor draft readback
+
+- Hold the private draft directory through the edit. Check the returned file's
+  exact name, identity and protected owner-only DACL; read and unlink by handle.
+  No publication after a failed editor, malformed YAML or unsafe replacement.
+  The external editor transaction passed on Linux and both Windows CLI/test PE
+  pairs cross-linked. Native NTFS execution is tracked above.
+
+### fd69afdb / 5d85d4c2 — qualify Mac release imports and installation
+
+- [x] [Run 47315759940](https://github.com/abird-ai/zerogravity/actions/runs/47315759940)
+  passed on Intel and ARM64 macOS: APFS allocation/refusal and CLI dry-run/apply/reopen,
+  checksummed binary snapshot publication and alias refusal, attached daemon/MCP
+  shutdown and the POSIX installer. The 4 KiB allocation guard is unchanged.
+  Both prior-profile Windows executables and installers also passed.
 
 ### POSIX bootstrap installation postconditions
 

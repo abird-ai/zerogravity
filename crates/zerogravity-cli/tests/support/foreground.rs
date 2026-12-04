@@ -1,4 +1,7 @@
 //! Send foreground cancellation to just the child under test, with stdin still open.
+#[path = "cli_binary.rs"]
+mod cli_binary;
+
 use std::{
     process::{Child, Command},
     thread::{self, JoinHandle},
@@ -6,7 +9,7 @@ use std::{
 };
 
 pub(super) fn command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
+    let mut command = cli_binary::command();
     command.env("PYTHONDONTWRITEBYTECODE", "1");
     #[cfg(windows)]
     {

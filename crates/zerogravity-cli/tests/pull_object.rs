@@ -1,6 +1,9 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
+
 use std::process::Command;
 fn binary() -> Command {
-    let mut c = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
+    let mut c = cli_binary::command();
     c.env("OBJECT_TEST_TOKEN", "invalid\ncredential")
         .env("HF_TOKEN", "invalid\ncredential");
     c
@@ -88,11 +91,12 @@ fn canonical_object_preview_uses_stdin_not_secret_paths_on_windows() {
     assert!(!root.exists());
 }
 
-#[cfg(all(feature = "acquisition", target_os = "linux"))]
+#[cfg(all(feature = "acquisition", any(target_os = "linux", windows)))]
 mod enabled {
     use super::*;
     use std::fs;
     use std::io::{Cursor, Write};
+    #[cfg(unix)]
     use std::os::unix::fs::{DirBuilderExt, symlink};
     use std::path::PathBuf;
     use std::process::{Output, Stdio};
@@ -110,6 +114,7 @@ mod enabled {
     const DISK: u64 = 16 * 1024 * 1024 * 1024;
     struct Fixture {
         root: PathBuf,
+        #[cfg(unix)]
         url: PathBuf,
         cache: PathBuf,
     }
@@ -121,8 +126,12 @@ mod enabled {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
+            #[cfg(unix)]
             fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            #[cfg(windows)]
+            fs::create_dir(&root).unwrap();
             Self {
+                #[cfg(unix)]
                 url: root.join("url-input"),
                 cache: root.join("absent-cache"),
                 root,
@@ -264,6 +273,7 @@ mod enabled {
             assert!(!f.cache.exists());
         }
     }
+    #[cfg(unix)]
     #[test]
     fn dry_run_validates_local_signed_url_without_network_credentials_or_cache() {
         let f = Fixture::new();
@@ -291,6 +301,7 @@ mod enabled {
         assert!(!String::from_utf8_lossy(&out.stdout).contains("DO_NOT_ECHO"));
         assert!(!f.cache.exists());
     }
+    #[cfg(unix)]
     #[test]
     fn url_input_is_regular_bounded_single_line_and_origin_bound() {
         let f = Fixture::new();
@@ -329,9 +340,10 @@ mod enabled {
         assert!(!f.cache.exists());
     }
     #[test]
-    fn offline_hit_and_miss_never_read_fifo_stdin_token_or_client() {
+    fn offline_hit_and_miss_do_not_read_url_or_credentials() {
         let f = Fixture::new();
         let id = f.seed();
+        #[cfg(unix)]
         rustix::fs::mknodat(
             rustix::fs::CWD,
             &f.url,
@@ -341,8 +353,12 @@ mod enabled {
         )
         .unwrap();
         let mut c = f.command();
+        #[cfg(unix)]
+        let url = f.url.as_os_str();
+        #[cfg(windows)]
+        let url = std::ffi::OsStr::new("-");
         c.args(["--offline", "--snapshot", &id, "--url-file"])
-            .arg(&f.url)
+            .arg(url)
             .args(["--token-env", "OBJECT_TEST_TOKEN"]);
         let out = run(c, None);
         assert!(
@@ -364,7 +380,7 @@ mod enabled {
         assert!(run(c, None).status.success());
         let mut c = f.command();
         c.args(["--offline", "--snapshot", "missing", "--url-file"])
-            .arg(&f.url)
+            .arg(url)
             .args(["--token-env", "OBJECT_TEST_TOKEN"]);
         let out = run(c, None);
         assert_eq!(out.status.code(), Some(2));

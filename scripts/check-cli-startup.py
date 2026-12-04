@@ -266,6 +266,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="zg-release-startup-") as scratch:
         root = Path(scratch).resolve()
         environment = {key: value for key, value in os.environ.items() if key not in SDK_ENV}
+        if os.name == "nt":
+            # A hosted compiler's PATH must not supply missing distribution DLLs.
+            system = Path(environment["SYSTEMROOT"])
+            environment["PATH"] = os.pathsep.join(map(str, (system / "System32", system)))
         environment.update(
             HOME=str(root), XDG_CONFIG_HOME=str(root / "config"),
             XDG_CACHE_HOME=str(root / "cache"), XDG_DATA_HOME=str(root / "data"),

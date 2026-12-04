@@ -263,6 +263,21 @@ jobs:
       - name: Verify checksum, native architecture and cold startup
         if: ${{ !matrix.alpine }}
         run: python scripts/check-cli-startup.py artifacts/${{ matrix.asset }} --arch ${{ matrix.arch }} --workspace Cargo.toml --gpu-backends="${{ matrix.gpu-backends }}" --verify-checksum ${{ runner.os != 'Windows' && '--cache-smoke --native-smoke' || '' }}
+      - name: Exercise the packaged Windows product on local NTFS
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NATIVE_TARGET: ${{ matrix.arch }}-pc-windows-msvc
+          ASSET: ${{ matrix.asset }}
+        run: |
+          $env:ZG_RELEASE_TEST_BINARY = (Resolve-Path -LiteralPath "artifacts/$env:ASSET").Path
+          rustup target add $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fetch --locked --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --no-fail-fast --target $env:NATIVE_TARGET `
+            -p zerogravity-cli --no-default-features --features cpu,model-qwen35,text,product `
+            --test config_cli --test cache_manage --test pull_object --test process --test ui_attach
       - name: Check POSIX installer against portable release
         if: runner.os == 'macOS'
         shell: bash

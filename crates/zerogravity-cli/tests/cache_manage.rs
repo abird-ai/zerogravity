@@ -1,7 +1,10 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
+
 use std::process::Command;
 
 fn binary() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
+    let mut command = cli_binary::command();
     // Maintenance must never create or validate an acquisition client.
     command.env("HF_TOKEN", "invalid\ncredential");
     command.env("GITHUB_TOKEN", "invalid\ncredential");
