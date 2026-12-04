@@ -84,6 +84,9 @@ struct Document {
     schema: String,
     status: String,
     repository: String,
+    #[cfg(all(test, feature = "qwen35-cuda-qualification"))]
+    #[serde(default)]
+    revision: String,
     members: Vec<Member>,
     records: Vec<Record>,
     calls: Vec<Call>,
@@ -236,7 +239,7 @@ impl Expected {
                 && doc.calls.len() == calls_count
                 && doc.records.len() == records_count
                 && doc.prompts.len() == if populated { cases } else { 0 }
-                && doc.numerical_profile == "TorchCpuAvx2Bf16MixedV1"
+                && doc.numerical_profile == scope::ORIGINAL_CPU_PROFILE
                 && doc.original_full_forward
                 && doc.all_original_source_and_mapped_bytes_unchanged,
             "text-invocation original scope",
@@ -407,6 +410,13 @@ impl Expected {
             "text-invocation same approved source members",
         )?;
         self.require_geometry(config)
+    }
+    #[cfg(all(test, feature = "qwen35-cuda-qualification"))]
+    pub fn require_source_identity(&self, repository: &str, revision: &str) -> Result<()> {
+        need(
+            self.doc.repository == repository && self.doc.revision == revision,
+            "forward source identity matches original archive",
+        )
     }
     pub fn unchanged(&self) -> Result<()> {
         need(

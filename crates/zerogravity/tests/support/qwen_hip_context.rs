@@ -48,7 +48,7 @@ impl ContextReference {
                 _ => panic!("source model"),
             }
         );
-        assert_eq!(r.numerical_profile, "TorchCpuAvx2Bf16MixedV1");
+        assert_eq!(r.numerical_profile, scope::ORIGINAL_CPU_PROFILE);
         assert!(
             r.original_full_forward
                 && r.all_original_source_and_mapped_bytes_unchanged

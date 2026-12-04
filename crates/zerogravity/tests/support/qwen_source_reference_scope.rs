@@ -1,6 +1,9 @@
 //! Original-reference testcase schedules, not production capability metadata.
 use zerogravity::{Error, Result};
 
+// Wire spelling in the original v1 CPU archives, independent of Rust variant names.
+pub const ORIGINAL_CPU_PROFILE: &str = "TorchCpuBf16Avx2MixedSourceV1";
+
 #[derive(Clone, Copy)]
 pub struct ReferenceScope {
     pub layers: usize,

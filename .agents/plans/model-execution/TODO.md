@@ -713,10 +713,17 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   public serving through16K. These SDK cells remain serving/continuation evidence only;
   L5 does retain the 0.8B original-HF **CPU** archive at
   `$XDG_STATE_HOME/abird/zerogravity/qwen-context-serving-8SXpaZGt/source-contexts-original-r2-08`.
-  Its 1K case is 1,022 prompt tokens plus two decode calls. The retained full logits
-  and all42 state records at those three frontiers verified against their recorded
-  digests and replay. Use these bytes for a cross-profile comparison; they are
-  not a same-contract CUDA oracle. No new capture needed for that comparison. **32K changed the admission conclusion rather than
+  The SM86 resident comparison now follows 1,022 original prompt tokens and two
+  CUDA-greedy decode calls. At frontiers 1022/1023/1024 all 248,320 logits and
+  all 42 state domains were finite. Against the original HF CPU archive, logit
+  NMSE was 0.000109/0.000089/0.000108; state NMSE was 0.000145/0.000145/0.000144
+  (squared error divided by CUDA energy). Maximum absolute errors were 0.1875
+  for logits and 0.3125 for state. These are cross-profile measurements,
+  not a tolerance or a same-contract CUDA oracle. The resident
+  run, ordinary CUDA HTTP and vLLM 0.33.0 HTTP all selected `580, 324, 264`;
+  the two servers returned identical text/usage/finish and retired. The v1
+  archive reader uses the producer's original profile spelling, independent
+  of the current Rust variant. **32K changed the admission conclusion rather than
   closing execution:** the retained qualifier now accepts32768.0.8B32K entered the test
   twice and was externally SIGKILLed after~20s each with clean residue. A temporary
   assertion that2B32K must refuse exposed a stale assumption: public `QwenCuda` load

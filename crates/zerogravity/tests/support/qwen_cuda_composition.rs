@@ -135,6 +135,87 @@ fn large_source_prefill_and_decode() -> Result<()> {
     })
 }
 
+#[test]
+#[ignore = "owned CUDA, original 0.8B full-forward source and pinned populated CPU archive; cross-profile diagnostic"]
+fn populated_1k_cross_profile() -> Result<()> {
+    ensure(!cfg!(debug_assertions), "release composition required")?;
+    let source = env("ZG_QWEN35_MODEL_DIR")?;
+    let reference = env("ZG_QWEN35_POPULATED_REFERENCE")?;
+    let expected = Expected::open_pinned(
+        &reference,
+        "Qwen/Qwen3.5-0.8B",
+        "17f638e6617a8251342aa96b24d08819f865a6bdd8df96ed29d6bdac2e5c4016",
+        None,
+        true,
+    )?;
+    block_on(async {
+        let model = Model::load(
+            Device::cuda(0).map_err(|e| fail(e.to_string()))?,
+            &source,
+            1024,
+            qwen35_cuda::HOST_MIB,
+            qwen35_cuda::PROVIDER_MIB * MIB,
+            (qwen35_cuda::DEVICE_MIB * MIB) as u64,
+            None,
+        )
+        .await?;
+        let result: Result<()> = async {
+            let metadata = model.source_metadata();
+            expected.require_source_identity(metadata.repository, metadata.revision)?;
+            let geometry = model.model_profile();
+            ensure(
+                expected.domain_count() == geometry.state_domains()
+                    && expected.plane_count() == 2 * geometry.layer_count()
+                    && metadata.hidden_width == geometry.hidden_size(),
+                "archive and authenticated model geometry",
+            )?;
+            let mut session = model.session().await?;
+            let source_identity = model.plan().source().source_identity();
+            ensure(session.binding().frontier() == 0, "fresh unseeded root")?;
+            let mut selected = None;
+            let mut same_input_history = true;
+            for call in expected.calls().iter().filter(|c| c.repeat == 0 && c.case == 0) {
+                ensure(session.binding().frontier() == call.position as u64,
+                    "actual original pre-call frontier")?;
+                // Never teacher-force CPU output after CUDA's greedy path diverges.
+                let ids = if call.phase == "decode" {
+                    std::slice::from_ref(selected.as_ref().ok_or_else(|| fail("missing CUDA feedback"))?)
+                } else {
+                    call.input_ids.as_slice()
+                };
+                same_input_history &= ids == call.input_ids;
+                let output = session.forward(
+                    if call.phase == "prefill" { InvocationPhase::Prefill } else { InvocationPhase::Decode },
+                    ids,
+                    call.checkpoint,
+                ).await?;
+                let frontier = session.binding().frontier();
+                ensure(frontier == (call.position + call.rows) as u64
+                    && session.binding().source() == source_identity,
+                    "actual committed frontier and original source")?;
+                if call.checkpoint {
+                    let state = session.snapshot().read_domains().await?;
+                    let metrics = expected.measure_cuda_cross_profile(
+                        call, &output.logits, &state, model.context_capacity_tokens(),
+                    )?;
+                    let (token, _) = zerogravity::numerics::greedy_finite(&output.logits)?;
+                    selected = Some(token);
+                    println!("CUDA_POPULATED_CHECKPOINT frontier={frontier} selected={token} expected={} same_input_history={same_input_history} domains={} logit_words={} logit_nmse={} logit_max_abs={} state_words={} state_nmse={} state_max_abs={}",
+                        call.selected, state.len(), metrics.logits.words, metrics.logits.nmse(),
+                        metrics.logits.max_abs, metrics.state.words, metrics.state.nmse(), metrics.state.max_abs);
+                }
+            }
+            ensure(session.binding().frontier() == 1024, "actual final 1K frontier")?;
+            expected.unchanged()
+        }.await;
+        let closed = model.shutdown().await;
+        println!(
+            "CUDA_POPULATED_CLOSED trajectory={result:?} joined_shutdown={closed:?} feedback=cuda_greedy cross_profile=true full_reference_acceptance=false"
+        );
+        result.and(closed)
+    })
+}
+
 #[cfg(feature = "serve")]
 #[path = "qwen_cuda_serving.rs"]
 mod serving;
