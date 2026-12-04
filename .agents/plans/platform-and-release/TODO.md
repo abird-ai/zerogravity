@@ -9,10 +9,8 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
-- [ ] Resume the isolated document-publication gate at `serving` through
-  `tooling`; the first seven phases through `cpu-product` passed. With only
-  2.7 GiB on the build volume, use a fresh temporary target overlay per phase.
-  Native Windows configuration/profile publication also remains unqualified.
+- [ ] Qualify configuration/profile create, replace and editor drafts on native
+  Windows NTFS before enabling the common Windows release profile.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -317,7 +315,7 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Windows configuration and profile publication
+### 025edd1a — Windows configuration and profile publication
 
 - Saves stage owner-private bytes and atomically rename within the held
   directory. Stale checks and removal use that same directory; removal
@@ -329,6 +327,8 @@ independent of model and backend selection. Deliver in coherent batches:
   ACL was not private (old bytes intact, no staging file) and removed a
   named profile with a successful directory flush. Native NTFS create,
   replacement and draft ACL checks remain open; no release feature change.
+- All 13 isolated workspace phases passed across the original run and its
+  continuation, including serving, native UI, acquisition, release and tooling.
 
 ### b054c701 — Windows private operational logs
 
