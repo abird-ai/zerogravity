@@ -81,6 +81,7 @@ name = "zerogravity"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dev-dependencies]
+zerogravity-core = { path = "../zerogravity-core", features = ["windows-filesystem"] }
 windows-sys = { version = "0.61", features = ["Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]

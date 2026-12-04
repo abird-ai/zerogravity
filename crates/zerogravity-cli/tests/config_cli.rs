@@ -1,3 +1,9 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
+#[cfg(any(unix, windows))]
+#[path = "support/config_editor.rs"]
+mod config_editor;
+
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -41,7 +47,7 @@ impl Drop for Root {
     }
 }
 fn binary(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_zerogravity"));
+    let mut cmd = cli_binary::command();
     cmd.env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_CACHE_HOME", root.join("cache"))
@@ -272,36 +278,67 @@ fn config_profile_lifecycle_is_cold_and_refuses_invalid_edits() {
     assert!(!base.join("profiles/travel.yaml").exists());
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert!(!root.join("cache").exists());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let editor = root.join("editor");
-        let execute = |body: &str| {
-            std::fs::write(&editor, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o700)).unwrap();
-            binary(root)
-                .env("EDITOR", &editor)
-                .args(["config", "edit"])
-                .output()
-                .unwrap()
-        };
-        assert!(
-            !execute("printf 'schema: wrong\\n' > \"$1\"")
-                .status
-                .success()
-        );
-        assert!(
-            !execute("printf 'schema: zerogravity.pipeline.v2\\n' > \"$1\"; exit 1")
-                .status
-                .success()
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), before);
-        assert!(execute("printf '# edited\\nschema: zerogravity.pipeline.v2\\nui:\\n  color: never\\n' > \"$1\"").status.success());
-        assert!(
-            std::fs::read_to_string(&file)
-                .unwrap()
-                .starts_with("# edited")
-        );
-        pass(root, &["config", "validate"]);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn external_editor_transaction() {
+    if let Some(draft) = std::env::var_os("ZG_TEST_EDITOR_DRAFT") {
+        config_editor::edit(Path::new(&draft));
+        return;
     }
+    let root = Root(std::env::temp_dir().join(format!("zg config editor {}", std::process::id())));
+    std::fs::create_dir(&root.0).unwrap();
+    let drafts = root.0.join("drafts");
+    std::fs::create_dir(&drafts).unwrap();
+    let editor = config_editor::launcher(&root.0);
+    let source = root.0.join("config/abird/zerogravity/config.yaml");
+    pass(&root.0, &["config", "init"]);
+    for (action, error) in [
+        ("write", None),
+        ("invalid", Some("invalid bounded pipeline YAML schema")),
+        ("cancel", Some("editor exited unsuccessfully")),
+        ("replace", None),
+        #[cfg(windows)]
+        ("inherited", Some("Windows object is not owner-private")),
+    ] {
+        let before = std::fs::read(&source).unwrap();
+        let bytes = if action == "invalid" {
+            "schema: [\n".into()
+        } else {
+            format!("# {action}\nschema: zerogravity.pipeline.v2\n")
+        };
+        let out = binary(&root.0)
+            .env("EDITOR", &editor)
+            .env("TMPDIR", &drafts)
+            .env("TMP", &drafts)
+            .env("TEMP", &drafts)
+            .env("ZG_TEST_EDITOR_EXE", std::env::current_exe().unwrap())
+            .env("ZG_TEST_EDITOR_SOURCE", &source)
+            .env("ZG_TEST_EDITOR_ACTION", action)
+            .env("ZG_TEST_EDITOR_BYTES", &bytes)
+            .args(["config", "edit"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        // An editor launch/setup failure must not pass a negative case.
+        assert!(
+            stderr.contains("fixture finished edit"),
+            "{action}: {out:?}"
+        );
+        let expected = if let Some(error) = error {
+            assert_eq!(out.status.code(), Some(2), "{action}: {stderr}");
+            assert!(stderr.contains(error), "{action}: {stderr}");
+            before
+        } else {
+            assert!(out.status.success(), "{action}: {stderr}");
+            bytes.into_bytes()
+        };
+        assert_eq!(config_editor::read_private(&source), expected, "{action}");
+        assert!(
+            drafts.read_dir().unwrap().next().is_none(),
+            "leaked draft after {action}"
+        );
+    }
+    pass(&root.0, &["config", "validate"]);
 }

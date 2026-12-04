@@ -1,13 +1,17 @@
 //! Cooperative parent locking and atomic, synced publication into an existing directory.
 use crate::{Error, Result};
+#[cfg(not(windows))]
+use std::fs;
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 #[cfg(windows)]
 use zerogravity_core::windows_filesystem as native;
+#[cfg(windows)]
+mod windows_draft;
 
 #[cfg(not(unix))]
 pub(crate) const LOCK_NAME: &str = ".config-lock";
@@ -143,21 +147,55 @@ static NEXT: AtomicU64 = AtomicU64::new(0);
 pub(crate) struct Temporary {
     pub(crate) path: PathBuf,
     file: Option<File>,
+    // While an editor owns the draft name, keep its parent instead of the old inode.
+    #[cfg(windows)]
+    draft_directory: Option<windows_draft::Directory>,
 }
 impl Temporary {
     /// Editors can reopen or atomically replace this YAML draft.
     pub(crate) fn yaml(parent: &Path, bytes: &[u8]) -> Result<Self> {
         #[cfg(windows)]
-        let directory = native::open_pinned_directory(parent)?;
+        let directory = windows_draft::Directory::create(parent)?;
+        #[cfg(windows)]
+        let parent = &directory.path;
         #[cfg(windows)]
         let open = |p: &Path| {
-            native::create_private_file(&directory, p.file_name().expect("generated draft name"))
+            native::create_private_file(
+                directory.handle(),
+                p.file_name().expect("generated draft name"),
+            )
         };
         #[cfg(not(windows))]
         let open = create_private;
         let mut draft = Self::create(parent, true, bytes, open)?;
         draft.file.take();
+        #[cfg(windows)]
+        {
+            draft.draft_directory = Some(directory);
+        }
         Ok(draft)
+    }
+
+    #[cfg(windows)]
+    fn bind_returned_name(&mut self) -> io::Result<()> {
+        if self.file.is_none()
+            && let Some(directory) = &self.draft_directory
+        {
+            self.file =
+                Some(directory.returned(self.path.file_name().expect("generated draft name"))?);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn returned_draft(&mut self) -> Result<&File> {
+        self.bind_returned_name()?;
+        let file = self.file();
+        self.draft_directory
+            .as_ref()
+            .expect("editor draft")
+            .check_file(file)?;
+        Ok(file)
     }
 
     fn file(&self) -> &File {
@@ -183,6 +221,8 @@ impl Temporary {
                     let staged = Self {
                         path,
                         file: Some(file),
+                        #[cfg(windows)]
+                        draft_directory: None,
                     };
                     let mut file = staged.file();
                     file.write_all(bytes)?;
@@ -202,11 +242,15 @@ impl Drop for Temporary {
             return;
         }
         #[cfg(windows)]
-        if let Some(file) = self.file.take() {
-            // SAFETY: exact synchronous DELETE handle, never a reopened pathname.
-            let _ = unsafe { native::remove_name(file) };
-            return;
+        {
+            // Editor errors still need cleanup, but never unlink by unchecked path.
+            let _ = self.bind_returned_name();
+            if let Some(file) = self.file.take() {
+                // SAFETY: exact synchronous DELETE handle (also used for any read).
+                let _ = unsafe { native::remove_name(file) };
+            }
         }
+        #[cfg(not(windows))]
         let _ = fs::remove_file(&self.path);
     }
 }

@@ -145,7 +145,15 @@ impl ConfigFile {
     pub(crate) fn edited_bytes(&self, editor: impl FnOnce(&Path) -> Result<()>) -> Result<Vec<u8>> {
         let staged = Temporary::yaml(&std::env::temp_dir(), self.bytes())?;
         editor(&staged.path)?;
-        read_optional(&staged.path)?.ok_or_else(|| bad("editor removed configuration draft"))
+        #[cfg(windows)]
+        {
+            let mut staged = staged;
+            pipelines::read_document_file(staged.returned_draft()?)
+        }
+        #[cfg(not(windows))]
+        {
+            read_optional(&staged.path)?.ok_or_else(|| bad("editor removed configuration draft"))
+        }
     }
 
     fn require_current(&self, #[cfg(windows)] directory: &fs::File) -> Result<()> {
