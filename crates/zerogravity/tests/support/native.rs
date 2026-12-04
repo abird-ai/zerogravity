@@ -276,7 +276,12 @@ pub async fn incompatible_version(fixture: &Fixture, mut discovery: Value) {
     let endpoint = Endpoint::new(fixture.root.join("future.sock")).unwrap();
     discovery["version"] = 2.into();
     let serving = discovery_peer(&endpoint, discovery);
-    assert!(bounded(Connection::connect(&endpoint)).await.is_err());
+    assert!(matches!(
+        bounded(Connection::connect(&endpoint)).await,
+        Err(zerogravity::native::Error::Protocol(
+            "unsupported_native_version"
+        ))
+    ));
     drop(bounded(serving).await.unwrap());
 }
 

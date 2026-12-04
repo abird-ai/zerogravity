@@ -19,7 +19,15 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   on `22c98e81` failed before native jobs: Crane omitted `examples/pipelines/*.yaml`
   from the test source. Restored those inputs. The SDK pipeline and CLI config
   suites passed locally with fixture lookups bound to the corrected Nix store
-  source (14/14 and 13/13). Hosted rerun and native results are still required.
+  source (14/14 and 13/13). [Hosted run 47251647509](https://github.com/abird-ai/zerogravity/actions/runs/47251647509)
+  passed the configuration/profile SDK test on all four desktop runners.
+  Both Macs then failed native transport (14 final HTTP shutdown errors,
+  one oversized-header write race each). Let Hyper complete its one-shot
+  HTTP driver and drop the owned socket without a second half-close. The
+  header-limit test now requires 431 at the actual limit. Linux native,
+  control and process tests passed, including the 431 case under forced
+  socket backpressure. Both Mac architectures cross-linked; a native rerun
+  is required. Windows editor drafts and release enablement remain open.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

@@ -262,8 +262,9 @@ fn drive(
     error: &mut Option<hyper::Error>,
     cx: &mut Context<'_>,
 ) {
+    // As in exchange(), drop the owned IO once HTTP finishes; no half-close.
     if let Some(connection) = driver.as_mut()
-        && let Poll::Ready(result) = connection.as_mut().poll(cx)
+        && let Poll::Ready(result) = connection.poll_without_shutdown(cx)
     {
         *driver = None;
         *error = result.err();

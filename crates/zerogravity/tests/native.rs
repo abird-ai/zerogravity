@@ -398,11 +398,12 @@ async fn protocol_authorization_context_and_bounds_precede_native_effects() {
     )
     .await;
     assert_eq!(response.status, 413);
-    let oversized = format!(
-        "GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\nX-Padding: {}\r\n\r\n",
-        "x".repeat(64 * 1024)
-    );
-    let response = raw(&endpoint, oversized.as_bytes()).await;
+    // At the 8 KiB limit the unfinished header must be refused without another
+    // byte. Don't race a larger write against the server's legitimate close.
+    let mut oversized =
+        b"GET /zg/v1/info HTTP/1.1\r\nHost: zerogravity.local\r\nX-Padding: ".to_vec();
+    oversized.resize(8 * 1024, b'x');
+    let response = raw(&endpoint, &oversized).await;
     assert_eq!(response.status, 431);
     assert!(
         client

@@ -227,9 +227,9 @@ async fn exchange(
             drop(sender);
             Ok((parts.status, value))
         };
-        // Both futures stay in the caller's scope. Dropping a wait drops its IO;
-        // the server's accepted native operations retain their own lifetime.
-        let (received, driven) = tokio::join!(receive, connection);
+        // Drive HTTP to completion, then close the owned one-shot socket by drop.
+        // A redundant SHUT_WR can fail on Darwin after the peer has closed.
+        let (received, driven) = tokio::join!(receive, connection.without_shutdown());
         let result = received?;
         driven.map_err(http_error)?;
         Ok(result)
