@@ -110,6 +110,62 @@ jobs:
           path: artifacts/
           if-no-files-found: error
 
+  desktop-foundations:
+    name: Native desktop foundations (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            arch: x86_64
+          - runner: windows-11-arm
+            arch: aarch64
+          - runner: macos-15-intel
+            arch: x86_64
+          - runner: macos-15
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - &windows-ntfs-temp
+        name: Select local NTFS scratch for Windows fixtures
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The hosted workspace drive can be ReFS. Rust, Python and child processes must agree.
+          $scratch = (Get-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'Temp')).FullName
+          $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($scratch))
+          if ($volume.DriveType -ne 'Fixed' -or $volume.DriveFormat -ne 'NTFS') {
+            throw "Native fixtures require local NTFS: $scratch is on $($volume.DriveType) $($volume.DriveFormat)"
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "TMP=$scratch", "TEMP=$scratch", "TMPDIR=$scratch"
+      - name: Exercise Darwin configuration, peer and endpoint lifetimes
+        if: runner.os == 'macOS'
+        run: |
+          cargo fetch --locked
+          cargo test --locked --offline --no-default-features -p zerogravity --features native --test configuration --test native --test process
+      - name: Exercise Windows foreground input, transactions and attached product hosts
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NATIVE_TARGET: ${{ matrix.arch }}-pc-windows-msvc
+        run: |
+          rustup target add $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo fetch --locked --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
+            -p zerogravity-cli --features cpu,model-qwen35,text,acquisition --bin zerogravity -- `
+            windows_input_preserves_buffered_lines_and_joins_cancelled_pipe windows_foreground_pause_resume_cancel_restores_modes_and_redirected_input
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
+            -p zerogravity --lib operational::writer::tests::private_live_sessions_rotate_and_retain_closed_history -- --exact
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
+            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
+            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test configuration --test config_cli --test process --test ui_attach
+
   native-platform-tests:
     name: Validate portable binary (${{ matrix.asset }})
     needs: build
@@ -163,6 +219,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - *windows-ntfs-temp
       - uses: actions/setup-python@v6
         if: ${{ !matrix.alpine }}
         with:
@@ -201,32 +258,6 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash scripts/test-install.sh artifacts/${{ matrix.asset }}
-      - name: Exercise Darwin peer and endpoint lifetimes
-        if: runner.os == 'macOS'
-        run: |
-          cargo fetch --locked
-          cargo test --locked --offline --no-default-features -p zerogravity --features native --test native --test process
-      - name: Exercise Windows foreground input, transactions and attached product hosts
-        if: runner.os == 'Windows'
-        shell: pwsh
-        env:
-          NATIVE_TARGET: ${{ matrix.arch }}-pc-windows-msvc
-          TMP: ${{ runner.temp }}
-        run: |
-          rustup target add $env:NATIVE_TARGET
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo fetch --locked --target $env:NATIVE_TARGET
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
-            -p zerogravity-cli --features cpu,model-qwen35,text,acquisition --bin zerogravity -- `
-            windows_input_preserves_buffered_lines_and_joins_cancelled_pipe windows_foreground_pause_resume_cancel_restores_modes_and_redirected_input
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
-            -p zerogravity --lib operational::writer::tests::private_live_sessions_rotate_and_retain_closed_history -- --exact
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
-            -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
-            --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test configuration --test config_cli --test process --test ui_attach
       - name: Check PowerShell installer against Windows release
         if: runner.os == 'Windows'
         shell: python
@@ -266,7 +297,7 @@ jobs:
   release:
     name: Publish a GitHub Release only for matching version tags
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, linux-gnu, native-platform-tests]
+    needs: [build, linux-gnu, desktop-foundations, native-platform-tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

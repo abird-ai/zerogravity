@@ -10,7 +10,11 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 ## Uncommitted
 
 - [ ] Qualify configuration/profile create, replace and editor drafts on native
-  Windows NTFS before enabling the common Windows release profile.
+  Windows NTFS before enabling the common Windows release profile. Windows
+  and macOS x64/ARM64 source tests now run independently of Nix and artifact
+  builds. Windows fixtures use verified local NTFS scratch, not the hosted
+  workspace volume (which can be ReFS). Actual binary/installer checks still
+  require the built artifacts; tagged releases require both jobs to pass.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
