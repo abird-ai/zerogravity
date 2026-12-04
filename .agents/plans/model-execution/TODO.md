@@ -711,8 +711,12 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   SIGKILLed during Rust compilation before test entry; residue/GPU/kernel checks were
   clean and one cached retry passed (~62s).2B16K passed directly (~76s), closing current
   public serving through16K. These SDK cells remain serving/continuation evidence only;
-  the independent populated all42 archive is absent on L5, so do not upgrade them to
-  same-contract numerical closure. **32K changed the admission conclusion rather than
+  L5 does retain the 0.8B original-HF **CPU** archive at
+  `$XDG_STATE_HOME/abird/zerogravity/qwen-context-serving-8SXpaZGt/source-contexts-original-r2-08`.
+  Its 1K case is 1,022 prompt tokens plus two decode calls. The retained full logits
+  and all42 state records at those three frontiers verified against their recorded
+  digests and replay. Use these bytes for a cross-profile comparison; they are
+  not a same-contract CUDA oracle. No new capture needed for that comparison. **32K changed the admission conclusion rather than
   closing execution:** the retained qualifier now accepts32768.0.8B32K entered the test
   twice and was externally SIGKILLed after~20s each with clean residue. A temporary
   assertion that2B32K must refuse exposed a stale assumption: public `QwenCuda` load
