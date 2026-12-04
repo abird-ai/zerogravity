@@ -28,6 +28,8 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   control and process tests passed, including the 431 case under forced
   socket backpressure. Both Mac architectures cross-linked; a native rerun
   is required. Windows editor drafts and release enablement remain open.
+  Desktop CI now finishes independent integration suites even if one fails;
+  setup/fetch failures still stop the job and any failed suite keeps it red.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

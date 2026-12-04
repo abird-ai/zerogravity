@@ -144,7 +144,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           cargo fetch --locked
-          cargo test --locked --offline --no-default-features -p zerogravity --features native --test configuration --test native --test process
+          cargo test --locked --offline --no-fail-fast --no-default-features -p zerogravity --features native --test configuration --test native --test process
       - name: Exercise Windows foreground input, transactions and attached product hosts
         if: runner.os == 'Windows'
         shell: pwsh
@@ -155,16 +155,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo fetch --locked --target $env:NATIVE_TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = $false
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity-cli --features cpu,model-qwen35,text,acquisition --bin zerogravity -- `
             windows_input_preserves_buffered_lines_and_joins_cancelled_pipe windows_foreground_pause_resume_cancel_restores_modes_and_redirected_input
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
           cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity --lib operational::writer::tests::private_live_sessions_rotate_and_retain_closed_history -- --exact
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked --offline --target $env:NATIVE_TARGET --no-default-features `
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          cargo test --locked --offline --no-fail-fast --target $env:NATIVE_TARGET --no-default-features `
             -p zerogravity-artifacts -p zerogravity -p zerogravity-cli --features zerogravity-cli/product `
             --test cache_windows --test cache_source_bridge --test verified_shards --test fabric_artifacts --test pull_object --test configuration --test config_cli --test process --test ui_attach
+          if ($failed -or $LASTEXITCODE -ne 0) { exit 1 }
 
   native-platform-tests:
     name: Validate portable binary (${{ matrix.asset }})
