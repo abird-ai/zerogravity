@@ -97,6 +97,14 @@ the source, physical owner, state/root, completion or cancellation contracts.
   choosing between prepared BF16 projections and lane-shared GDN preparation;
   the old two-reduction trace does not measure the selected tile. GDN input
   packing/widen/column copies totaled under 2 ms in the previous prefill trace.
+- [x] Batch the off-diagonal TRTRI products across independent matrices on
+  the inspected rocBLAS 7.2.4 path. Keep the two diagonal inversions, original
+  multiply order and distinct TRSM-EX solves; use existing packed padding for
+  the temporary and restore it to zero. The `d03afce1` C8 prefill trace spent
+  24.35 ms across 4,608 per-head products. The factor and both solutions matched
+  on 35,389,440 FP32 words over 12 head/cohort geometries. In a separate ordinary
+  screen, factor-only C8 47+1 TTFT improved **193.94 → 177.37 ms**, and 47+3
+  throughput improved **85.17 → 91.29 output tok/s**. No extra device memory.
 - [x] Prepare exact FP32 SiLU values for all finite BF16 gates on native
   gfx1151. Conv4, FFN and GDN retain their distinct BF16 rounding boundaries.
   Meter the optional lookup, preserve private/packed admission and use direct

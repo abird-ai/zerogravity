@@ -1,4 +1,5 @@
 //! Public STRTRI + supplied-inverse TRSM-EX, for one packed diagonal block.
+mod two_block;
 use super::{Api, Provider, ROCBLAS_WORKSPACE_BYTES, RocBlasUnitLowerSolve, checked, failure};
 use cubecl_core::server::ServerError;
 use cubecl_hip_sys::{hipMemsetAsync, hipStream_t};
@@ -56,7 +57,7 @@ pub(crate) struct FactoredApi {
     stop_query: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
 }
 
-fn inspected_query_mapping(maps: &str, symbols: [usize; 4]) -> bool {
+fn inspected_query_mapping(maps: &str, symbols: &[usize]) -> bool {
     maps.lines().any(|line| {
         // One executable file mapping must contain every queried entry point.
         let Some((range, rest)) = line.split_once(' ') else {
@@ -113,7 +114,7 @@ impl Provider {
         let Some(slot) = self.factored_geometries.iter_mut().find(|s| s.is_none()) else {
             return Ok(false);
         };
-        if op.order > PANEL_LD || !api.inspected_query_build() {
+        if op.order > PANEL_LD || !api.inspected_query_build(self.api) {
             return Ok(false);
         }
         op.factored_extents()?;
@@ -152,7 +153,7 @@ impl FactoredApi {
         }
     }
 
-    fn inspected_query_build(self) -> bool {
+    fn inspected_query_build(self, api: Api) -> bool {
         // Null operands in workspace() rely on the inspected 7.2.4 query paths.
         // Its version API reports only "5.2.0.". Identify the backing ELF of
         // the loader's actual function pointers, not a potentially retargeted
@@ -160,11 +161,12 @@ impl FactoredApi {
         let symbols = [
             self.trtri as usize,
             self.trsm as usize,
+            api.sgemm_batched as usize,
             self.start_query as usize,
             self.stop_query as usize,
         ];
         std::fs::read_to_string("/proc/self/maps")
-            .is_ok_and(|maps| inspected_query_mapping(&maps, symbols))
+            .is_ok_and(|maps| inspected_query_mapping(&maps, &symbols))
     }
 
     unsafe fn invert(
@@ -269,10 +271,22 @@ impl FactoredApi {
                 "hipMemsetAsync(rocBLAS packed factor)",
                 hipMemsetAsync(factor, 0, bytes, stream),
             )?;
-            checked(
-                self.invert(handle, op, lower, factor),
-                "strtri_strided_batched",
-            )
+            if op.order == 2 * two_block::BLOCK {
+                two_block::invert(
+                    self.trtri,
+                    api.sgemm_batched,
+                    handle,
+                    stream,
+                    op,
+                    lower.cast(),
+                    factor.cast(),
+                )
+            } else {
+                checked(
+                    self.invert(handle, op, lower, factor),
+                    "strtri_strided_batched",
+                )
+            }
         }
     }
 
