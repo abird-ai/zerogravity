@@ -9,16 +9,10 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 
 ## Uncommitted
 
-- [ ] Qualify the common Windows `product` releases on native x64 and ARM64
-  NTFS. Both recipes select acquisition, serving, daemon/MCP, TUI and Web;
-  ARM64 excludes HIP. The independent foundations job tests the source CLI.
-  After checksum/header and cold startup checks, the portable job replays the
-  editor transaction, offline cache reopen, acquisition refusals and attached
-  product lifecycle against the downloaded executable, then tests installation.
-  [Run 47356535243](https://github.com/abird-ai/zerogravity/actions/runs/47356535243)
-  qualified the ARM64 `product` and installer at `9a9b4ccf`. Both x64 editor
-  jobs failed at the same rename; the x64 installer did not run. Requalify
-  the repaired artifacts on both native runners before closing.
+Desktop `product` binaries and installers passed on all four native runners
+([hosted qualification](#f6e7b1a0--qualify-the-windows-product-on-native-ntfs)).
+Windows local HF import, by-name aliases/exchange and reclamation remain
+unsupported. ARM64 Windows excludes HIP. Packaging is not physical GPU qualification.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -30,12 +24,11 @@ independent of model and backend selection. Deliver in coherent batches:
   local GGUF generation and HTTP inference with joined retirement passed.
   Original Qwen Safetensors CPU route remains unsupported. No model fetch.
   Gemma 4 remains last.
-- [ ] Port desktop filesystem/cache publication, cold host admission,
-  process signals and authenticated native transport through small shared
-  platform primitives. Reuse acquisition, serving and MCP owners rather
-  than creating desktop-specific execution stacks. Preserve handle-relative
-  traversal, no-replace/exchange publication, private peer authorization and
-  joined shutdown. Enable the common product profile when these routes work.
+- [x] Port the supported desktop cache, cold host admission, process signals and
+  authenticated native transport through shared platform primitives; enable the
+  common product profile. Keep handle-relative access, no-replace/exchange
+  where supported, private peer authorization and joined shutdown. Historical
+  implementation checkpoints below precede hosted qualification.
   Shared artifact cache/acquisition, facade and CLI now compile on Intel
   and ARM64 macOS. Release profiles select acquisition. Darwin uses the
   existing POSIX owner with exact directory-entry spelling checks on local
@@ -233,7 +226,8 @@ independent of model and backend selection. Deliver in coherent batches:
   explicit `musl-vulkan` never falls back. Use the original authenticated
   client for a compatible GNU host; no per-operator IPC or mixed libc.
 - [x] Qualify actual Vulkan model output with the x86-64 musl distribution
-  on X2 (below). ARM64 native CI and hardware model execution remain open.
+  on X2 (below). Native ARM64 Alpine CI passed with software Vulkan; ARM64
+  hardware model execution remains open.
 - [ ] Keep Windows ARM64 CPU/CUDA/Vulkan only (explicit user instruction:
   no HIP/ROCm). Windows x86-64 retains HIP. Metal remains a later separate
   backend. Include Gemma 4 consistently and complete its production routes
@@ -323,8 +317,18 @@ independent of model and backend selection. Deliver in coherent batches:
 
 ## Committed
 
-### Keep the Windows editor's directory pinned without blocking child renames
+### f6e7b1a0 — qualify the Windows product on native NTFS
 
+- [x] [Run 47483753577](https://github.com/abird-ai/zerogravity/actions/runs/47483753577):
+  23 jobs passed, none failed. Only tag publication was skipped. Both Windows
+  source jobs passed the editor transaction and exact-name/identity cleanup.
+  The downloaded [x64](https://github.com/abird-ai/zerogravity/actions/runs/47483753577/job/145573036622)
+  and [ARM64](https://github.com/abird-ai/zerogravity/actions/runs/47483753577/job/145573036528)
+  executables each passed checksum, architecture, cold startup, all 14 packaged
+  CLI cases on local NTFS, and actual PowerShell installation. Linux GNU/musl,
+  both Macs and workspace quality passed. No release was published.
+- [Previous run](https://github.com/abird-ai/zerogravity/actions/runs/47356535243):
+  ARM64 passed; x64 failed the editor rename in both jobs and skipped installation.
 - On Server 2022 WinPE x64 (`20348.587`), `MoveFileExW` on NTFS succeeded
   without `DELETE` on the held parent, failed with error 32 after adding only
   `DELETE`, and succeeded again after closing it. Sharing delete on the first
