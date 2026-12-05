@@ -4,7 +4,7 @@ Author: Project owner
 Co-authors: GPT-6.2
 Owner: @pvl
 Decision: 24 Nov 2026
-Scheduling update: 28 Nov 2026 — foundations then parallel backend/adapter lanes
+Scheduling update: 5 Dec 2026 — foundations, then Linux x86-64 backend delivery
 
 **One execution fabric. Native models first. Mature operators wherever possible.
 Compiled execution where it earns its place.**
@@ -30,25 +30,23 @@ availability claims belong to measured status.
 | 1. Foundations | Shared execution, provider, source, state, memory and control contracts | Accepted native consumers and optional compiled-region seam; preserve the bounded exit |
 | 2. CLI, TUI and Web | One usable product/control surface and public serving | UX-11D accepted: actual native package and complete assembled qualification |
 | 2.4. Programmable stack foundations | Reusable Service/SDK, typed programming contracts, durable operations and safe live ownership | PS-F1/F2/F3 common foundation exit; later lanes can extend the same contracts independently |
-| 3. ROCm — parallel lane | Match or beat optimized vLLM on AMD | Matched qualified native source-model serving workloads |
-| 4. CUDA — parallel lane | Match or beat optimized vLLM on NVIDIA | Matched qualified native source-model serving workloads |
-| 5. Vulkan | Native backend feature/correctness and performance parity | Real-model execution and measured native Vulkan competitiveness |
+| 3. Linux x86-64 ROCm | Match or beat optimized vLLM on AMD | Matched qualified native source-model serving workloads |
+| 4. Linux x86-64 CUDA | Match or beat optimized vLLM on NVIDIA | Matched qualified native source-model serving workloads |
+| 5. Linux x86-64 Vulkan | Native backend feature/correctness and performance parity | Real-model execution and measured native Vulkan competitiveness |
 | 6. Compiled providers | Optional MIGraphX, TensorRT, IREE and ONNX Runtime | Real supported models or closed regions, measured benefit, original ownership |
 
-**28 Nov user scheduling decision:** finish UX-11D acceptance, then complete
-[PS-F1/F2/F3](programmable-service/IMPLEMENTATION_PHASES.md). After that bounded
-shared foundation exit, ROCm parity, CUDA parity, SDK-hosted MCP/native
-attachment and capability lanes may proceed independently. A backend campaign
-does not wait for another backend's parity result or for MCP implementation.
-Full composition, optimization, checkpoint expansion and arbitrary-code
-isolation are separate consumers, not prerequisites for reopening parity.
+**5 Dec delivery priority:** UX-11D and [PS-F1/F2/F3](programmable-service/IMPLEMENTATION_PHASES.md)
+are accepted on their qualified paths. Direct the next implementation and hardware
+qualification work to Linux x86-64: ROCm first (X2/gfx1151), CUDA next (L5/SM86),
+then Vulkan. This is a priority order, not a dependency between backend implementations.
+Use the existing per-backend numerical and lifecycle checks; benchmark qualified
+paths against their matched baseline. Keep the Renoir/gfx90c launch hold.
 
-This replaces the earlier ROCm-before-CUDA scheduling requirement. Existing
-phase numbers identify scopes; phases 3 and 4 are now parallel. Vulkan and
-concrete third-party compiler integrations retain later priority. Native
-command capture, mature operator libraries and native optimization remain in
-their backend lanes. Accepted foundations/UX work and historical measurements
-remain accepted within their actual scopes.
+Maintain the [qualified Windows and macOS foundations](platform-and-release/TODO.md):
+reproducible builds, clean dependency/link boundaries, installers and existing
+native product checks. Fix regressions there; defer additional desktop features
+and physical desktop GPU parity. Do not gate Linux delivery on either. Optional
+compiled providers and broader service capabilities retain their own later exits.
 
 Common interface/resource/state changes have one integration owner. Each
 lane retains its correctness-before-performance requirements, explicit holds,

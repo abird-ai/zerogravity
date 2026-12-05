@@ -1,18 +1,14 @@
 # Plan queue
 
-**Current delivery order:** UX-11D accepted → [programmable-stack foundations PS-F1/F2/F3](programmable-service/IMPLEMENTATION_PHASES.md) → parallel ROCm, CUDA, MCP/native attachment and capability lanes. Vulkan and optional compiled providers retain later priority. The [full implementation plan](FULL_IMPLEMENTATION_PLAN.md) supersedes older serial ordering; owning TODOs and source/quality/lifetime constraints remain authoritative.
+**Current delivery priority:** shared foundations accepted on their qualified paths. Focus on **Linux x86-64: ROCm, CUDA, then Vulkan**. Keep Windows and macOS builds, dependency isolation, installers and existing native smoke tests green; defer desktop feature parity. See the [delivery order](FULL_IMPLEMENTATION_PLAN.md#delivery-order).
 
-The historical queue narratives and P-level labels below preserve owner scopes, not a competing delivery order. UX-11D and the bounded programmable-service foundation are accepted. Ready parallel lanes now advance through their existing owners according to the full plan. Other icebox items and explicit holds are unchanged.
+Historical queue narratives and P-level labels preserve owner scopes, not a competing delivery order. UX-11D and PS-F1/F2/F3 are accepted on their qualified paths. Icebox items and explicit holds are unchanged.
 
 Current source, tests, and this queue are authoritative; Git retains retired history.
 Cross-window entrypoint: [3 Dec desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
 [history and all owning open work](../docs/DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md),
 [next-agent prompt](../docs/NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md).
-The active user-priority platform-and-release item now governs this continuation:
-desktop product/transport, optional CUDA provider decoupling, dynamic musl
-Vulkan/GNU attachment, Gemma 4 last; Windows ARM64 no HIP. Recovered
-7318982e APFS acquisition, both optimized Mac builds, affected regressions
-and refreshed musl cache smoke passed. The broader original lanes remain.
+The [platform checklist](platform-and-release/TODO.md) records the subsequent hosted desktop qualification. It is a maintenance baseline, not a prerequisite for further Linux backend work.
 Full takeover context: [30 Nov native-transfer recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [complete history/open-work companion](../docs/PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) and [next-agent prompt](../docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md). Signed transfer controls at 196f5e05 and serialized TUI/Web ownership at 04afb525 are accepted. Attached TUI Models/Devices, configured/cached loading and cache maintenance now pass the final isolated gate (3,123/0/127, 382 suites, 520.619s) and the actual cached CPU two-load PTY lifecycle. Attached Discover uses the same native owners for fixed-host browsing, pinned metadata and exact-observation source editing. The TUI also pages read-only host checkpoints and controls the exact live download with independent authority. Attached TUI acquisition, named profiles, one-shot profile runs, exact SDK run handles and portable host metadata are now qualified. Discover uses local Back history and explicit provider search. GGUF filename-tag selection extends original host acquisition without a new transfer or loading path; see the [live PS-M checklist](programmable-service/TODO.md#ps-m--sdk-hosted-mcp-and-native-attachment) for remaining consumers.
 The Phase 1 exit pack links the complete dated history, Phase 2.1
 UX-1 entry, original design and plan/open-work/Git inventories. The previous
@@ -731,7 +727,7 @@ activating held routes; vLLM comparison is owner-deferred for now.
 - [~] P2 model-execution — @pvl — current Qwen CUDA forward owns source-real fused 2/4/8-row contiguous+paged transport, complete-domain prefix reuse, event-backed/multi-flight primitives, retained stateless + multi-token attention/GDN prefill, reduced 4/8-row GDN layout selection and bounded paired-page KV gather with fused inactive-tail fill. Latest matched opt1 short-wave is135.236 tok/s contiguous/132.949 paged (~1.7% wall-time gap); current68-token refill is169.837/160.919 tok/s. Rejected A/B mechanics are retained dormant rather than deleted: lane regroup, copy+tail-zero,17 BF16 GEMM strategies (including restored terms64 shared-row, paired-boundary and K64 weight-cache variants), recurrent tiled transpose and GDN occupancy variants, with zero production consumers. The restoration sweep also repairs default/qualification/CUDA-native test cfg drift; the largest native-qualification lane is external-SIGKILL incomplete. Public graph serving deliberately remains Native. Large same-contract CUDA numerical acceptance still depends on approved references; populated small HIP and resident27B work remain separate. X2 is shared: preserve other owners and verify only ZeroGravity's incremental resource delta retires — [details](model-execution/TODO.md)
 - [~] P2 model-acquisition — @pvl — [details](model-acquisition/TODO.md)
 
-- [~] platform-and-release — @pvl — user-priority product/platform parity, CUDA provider separation and musl support; Gemma 4 last — [details](platform-and-release/TODO.md)
+- [~] platform-and-release — @pvl — maintain qualified desktop artifacts and clean dependencies; prioritize Linux x86-64 backend delivery; Gemma 4 last — [details](platform-and-release/TODO.md)
 
 ## Icebox
 

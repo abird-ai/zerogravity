@@ -12,7 +12,9 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
 Desktop `product` binaries and installers passed on all four native runners
 ([hosted qualification](#f6e7b1a0--qualify-the-windows-product-on-native-ntfs)).
 Windows local HF import, by-name aliases/exchange and reclamation remain
-unsupported. ARM64 Windows excludes HIP. Packaging is not physical GPU qualification.
+unsupported. ARM64 Windows excludes HIP. Maintain these builds, dependency
+boundaries, installers and basic native behavior. Defer new desktop features and
+physical GPU parity; they do not gate [Linux x86-64 backend delivery](../FULL_IMPLEMENTATION_PLAN.md#delivery-order).
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:

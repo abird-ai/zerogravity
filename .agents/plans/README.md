@@ -1,6 +1,6 @@
 # Plans
 
-**Current delivery order:** UX-11D accepted → [programmable-stack foundations PS-F1/F2/F3 accepted on qualified native scope](programmable-service/IMPLEMENTATION_PHASES.md) → ready parallel ROCm, CUDA, MCP/native attachment and capability lanes. Vulkan and optional compiled providers retain later priority. The [full implementation plan](FULL_IMPLEMENTATION_PLAN.md) supersedes older serial ordering; owning TODOs and source/quality/lifetime constraints remain authoritative.
+**Current delivery priority:** shared foundations accepted on their qualified paths. Focus on **Linux x86-64: ROCm, CUDA, then Vulkan**. Keep Windows and macOS builds, dependency isolation, installers and existing native smoke tests green; defer desktop feature parity. See the [delivery order](FULL_IMPLEMENTATION_PLAN.md#delivery-order).
 
 This folder is the agent planning entry point. Start here, then work from
 `TODO.md`. Git is the authoritative history (author, time, diff, provenance sha);
@@ -12,14 +12,8 @@ Repository naming follows the short canonical vocabulary in
 [TERMINOLOGY.md](../docs/TERMINOLOGY.md). New code must name the engineering
 concept rather than historical qualification shorthand.
 
-**Current user-priority continuation (3 Dec):** platform-and-release
-desktop cache/acquisition and authenticated local transport/product parity,
-then optional CUDA FlashAttention/FlashInfer availability/selection,
-dynamic musl Vulkan and existing GNU GPU service attachment, Gemma 4 last.
-Windows ARM64 excludes HIP/ROCm. The general independent lanes below remain
-intact; the live owning plans govern the actual pending work.
-
-Cross-window continuation starts at the [3 Dec comprehensive desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
+For accepted desktop scope, see the [platform checklist](platform-and-release/TODO.md).
+The earlier desktop work is documented in the [3 Dec comprehensive desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
 [exact continuation history and current open-work companion](../docs/DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md)
 and [next-agent prompt](../docs/NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md).
 The recovered APFS/acquisition implementation at 7318982e is intact;
