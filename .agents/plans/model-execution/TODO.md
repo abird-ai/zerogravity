@@ -95,6 +95,12 @@ the source, physical owner, state/root, completion or cancellation contracts.
   projection-to-Conv4/GDN boundary (repeated packing, materialization and
   private Conv4); measure populated-root decode separately. Fewer launches
   alone did not remove the arithmetic or close the gap.
+- [x] Use native FP32 on the normal-valued path inside the gfx1151 cached GDN
+  tile. Products and sums still round separately, in the same 16-term subtotals
+  and eight-term carry. Exceptional cases retain the original arithmetic.
+  The physical tile differential passed, including signed zero and gradual
+  underflow. On top of the host range change, C8 47+16 improved **134.17 →
+  143.21 output tok/s**; median delivered interval **48.08 → 43.81 ms**.
 - [x] Remove quadratic host alias validation from resident flights. Resolve
   each live lease once, then sort physical ranges and reject overlapping
   neighbors. Preserve disjoint priors, candidates, workspace and the separate

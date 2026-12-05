@@ -39,6 +39,18 @@ fn normal(x: f32) -> bool {
 fn normal_or_zero(x: f32) -> bool {
     normal(x) || (u32::reinterpret(x) & 0x7fffffffu32) == 0u32
 }
+/// A normal product of normal operands needs no denormal emulation. In
+/// particular, don't use the FMA's +0 addend to determine a zero product's sign.
+#[allow(dead_code)]
+#[cube]
+pub(crate) fn mul_normal(a: f32, b: f32) -> f32 {
+    let product = fma(a, b, 0.0f32);
+    if normal(a) && normal(b) && normal(product) {
+        product
+    } else {
+        mul(a, b)
+    }
+}
 #[cube]
 pub(crate) fn add_normal(a: f32, b: f32) -> f32 {
     // Normal operands/results are independent of device denormal modes.

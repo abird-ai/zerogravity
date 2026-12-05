@@ -93,6 +93,12 @@ fn private_decode_matches_source() {
             input[2 * W + 5] = -0.0;
             input[3 * W + 5] = 1.0; // Produces 1 - (0.8 * 0.8), not an FMA.
         }
+        if case == Case::Cached {
+            // Two normal operands, subnormal decay product; a zero key leaves
+            // it observable in next even on devices that flush native products.
+            input[W * W] = f32::MIN_POSITIVE;
+            k[W] = 0.0;
+        }
         if case == Case::Bf16Overflow {
             // No nonfinite inputs or intermediate FP32 results. Only rounding
             // the final query reduction to BF16 turns this column into +inf.
@@ -223,6 +229,11 @@ fn private_decode_matches_source() {
             assert_eq!(output[1], 0, "query subtotal");
             assert_eq!(&output[2..4], &[0x3f82_0000, 0x3f80_0000], "BF16 ties");
             assert_eq!(state[W + 4], 1, "retained subnormal");
+            assert_eq!(
+                state[W * W],
+                (f32::MIN_POSITIVE * 0.73).to_bits(),
+                "decay underflow"
+            );
             assert_eq!(state[2 * W + 5], 0x8000_0000, "negative zero");
             assert_eq!(state[3 * W + 5], 0x3eb8_51ea, "separate mul/add");
         }

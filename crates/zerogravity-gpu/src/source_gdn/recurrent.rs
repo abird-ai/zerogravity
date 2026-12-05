@@ -1,7 +1,10 @@
 //! Closed original GDN operation; no family traversal or state publication.
 //! Canonical recurrence is FP32[head,key,value], full Conv4 stays independent.
 use crate::program_kernels::NONFINITE_VALUE;
-use crate::source_arithmetic::{add, bf16, div, finite, fused, mul, source_bf16, sub};
+use crate::source_arithmetic::{
+    add, add_normal, bf16, div, finite, fused, mul, mul_normal, mul_then_add_normal, source_bf16,
+    sub,
+};
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -561,10 +564,15 @@ pub(crate) fn key_reduce(
 
 /// Fold the original eight subtotals in source order, one column per value.
 #[cube]
-fn tile_carry(partials: &Shared<[f32]>, column: usize) -> f32 {
+fn tile_carry(partials: &Shared<[f32]>, column: usize, #[comptime] guarded: bool) -> f32 {
     let mut carry = 0.0f32;
     for block in 0..8usize {
-        carry = add(carry, partials[block * 32usize + column]);
+        let subtotal = partials[block * 32usize + column];
+        carry = if comptime!(guarded) {
+            add_normal(carry, subtotal)
+        } else {
+            add(carry, subtotal)
+        };
     }
     carry
 }
@@ -595,7 +603,8 @@ pub(crate) fn key_reduce_subtotals(
     partials[lane] = subtotal;
     sync_cube();
     if lane < 32usize && at < values {
-        store_key_reduction(output, status, at, tile_carry(&partials, lane), round_bf16);
+        let carry = tile_carry(&partials, lane, false);
+        store_key_reduction(output, status, at, carry, round_bf16);
     }
 }
 
@@ -635,16 +644,16 @@ pub(crate) fn cached_update_tile(
     let mut subtotal = 0.0f32;
     for i in 0..16usize {
         let x = prior[first_state + i * 128usize];
-        let decayed = mul(x, decay_h);
+        let decayed = mul_normal(x, decay_h);
         decayed_tile[i * 256usize + lane] = decayed;
-        subtotal = add(subtotal, mul(decayed, key[first_key + i]));
+        subtotal = mul_then_add_normal(decayed, key[first_key + i], subtotal);
         invalid |= !finite(x) || !finite(decayed);
     }
     partials[lane] = subtotal;
     sync_cube();
     if lane < 32usize {
-        let memory = tile_carry(&partials, column);
-        let delta = mul(sub(value[at], memory), beta[head]);
+        let memory = tile_carry(&partials, column, true);
+        let delta = mul_normal(sub(value[at], memory), beta[head]);
         deltas[column] = delta;
         invalid |= !finite(memory) || !finite(delta);
     }
@@ -654,9 +663,9 @@ pub(crate) fn cached_update_tile(
     let mut query_subtotal = 0.0f32;
     for i in 0..16usize {
         let k = first_key + i;
-        let y = add(decayed_tile[i * 256usize + lane], mul(key[k], delta));
+        let y = mul_then_add_normal(key[k], delta, decayed_tile[i * 256usize + lane]);
         next[first_state + i * 128usize] = y;
-        query_subtotal = add(query_subtotal, mul(y, query[k]));
+        query_subtotal = mul_then_add_normal(y, query[k], query_subtotal);
         invalid |= !finite(y);
     }
     if invalid {
@@ -665,7 +674,7 @@ pub(crate) fn cached_update_tile(
     partials[lane] = query_subtotal;
     sync_cube();
     if lane < 32usize {
-        store_key_reduction(core, status, at, tile_carry(&partials, column), true);
+        store_key_reduction(core, status, at, tile_carry(&partials, column, true), true);
     }
 }
 
