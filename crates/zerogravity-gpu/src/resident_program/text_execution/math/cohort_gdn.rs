@@ -185,14 +185,15 @@ impl Cold {
             activated,
             gate,
             ba,
-            &packed_prior,
-            &packed_next,
+            GdnState::Chunk {
+                prior: &packed_prior,
+                next: &packed_next,
+            },
             output,
             parameters,
             geometry,
             rows,
             lanes,
-            InvocationPhase::Prefill,
             method,
             |slot, n| arena.view(&scratch, slot, n),
         )?;

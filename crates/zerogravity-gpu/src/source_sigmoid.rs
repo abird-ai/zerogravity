@@ -63,12 +63,15 @@ pub(crate) fn call(
     status: &[Atomic<u32>],
     elements: u32,
 ) {
-    let i = ABSOLUTE_POS;
-    if i < elements as usize {
+    // Grid Y enumerates independent calls, each with its own vector/scalar tail.
+    let local =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    if local < elements as usize {
+        let i = usize::cast_from(CUBE_POS_Y) * elements as usize + local;
         let x = input[i];
         let e_input = neg(x);
         let mut e = crate::source_sleef::exp(e_input);
-        if i >= elements as usize / 32usize * 32usize {
+        if local >= elements as usize / 32usize * 32usize {
             e = crate::source_transcendentals::source_exp(e_input, shifted[i], tables);
         }
         let y = bf16(div(1.0f32, add(1.0f32, e)));

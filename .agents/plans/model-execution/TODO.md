@@ -91,12 +91,20 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  After exact activation lookup and host/cached arithmetic fixes, C8 47+3
-  TTFT is **191.70 vs. 84.40 ms** and C8 47+16 delivered token interval is
-  **42.01 vs. 15.51 ms**. Localize the remaining populated-root step before
-  choosing between prepared BF16 projections and lane-shared GDN preparation;
-  the old two-reduction trace does not measure the selected tile. GDN input
-  packing/widen/column copies totaled under 2 ms in the previous prefill trace.
+  C8 47+3 TTFT is **175.78 vs. 84.40 ms** for pinned vLLM; 47+16 delivered
+  token interval **33.07 vs. 15.51 ms**. Target the actual BF16 projection
+  arithmetic / matrix layout: `d03afce1` spent 17.88 ms per cached step on the
+  187 GEMMs vs. 0.73 ms on adjacent pack/widen/column copies. Preserve original
+  summation order, not just BF16 output type. At M3584 N8 K1024 the stock
+  hipBLASLt 128×48 tile was slower and changed output bits; do not select it.
+- [x] Batch cached GDN preparation and epilogue over aligned V2 decode requests.
+  The recurrent tiles still consume immutable private priors and write disjoint
+  candidates. Preserve the per-call sigmoid tail and sticky failure status;
+  no new scratch or catalogue specialization. Across ten offered waves per arm,
+  C8 47+16 improved **154.86 → 189.53 output tok/s**, median delivered interval
+  **41.94 → 33.07 ms**, compact step 2,816 → 1,682 dispatches. Grouped-vs-private
+  operator across nine geometries, original C1/C8 full logits/state and
+  withheld append and all 13 isolated workspace phases passed. [Serving comparison and C1 limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-batched-triangular-factors-and-cached-gdn-original-08b).
 - [x] Batch the off-diagonal TRTRI products across independent matrices on
   the inspected rocBLAS 7.2.4 path. Keep the two diagonal inversions, original
   multiply order and distinct TRSM-EX solves; use existing packed padding for

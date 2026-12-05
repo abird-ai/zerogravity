@@ -41,8 +41,11 @@ pub(crate) fn normal_vector(
     status: &[Atomic<u32>],
     #[comptime] elements: usize,
 ) {
-    let i = ABSOLUTE_POS;
-    if i < elements {
+    // X covers the prepared vector width; Y optionally repeats that vector.
+    let local =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    if local < elements {
+        let i = usize::cast_from(CUBE_POS_Y) * elements + local;
         let x = input[i];
         let bits = u32::reinterpret(x) & 0x7fffffffu32;
         if bits <= 0x42ae0000u32 {

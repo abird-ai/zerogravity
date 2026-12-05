@@ -401,10 +401,10 @@ impl Cold {
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
-            if let Some(scratch) = &buffers.gdn
-                && matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
+            if matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
+                && (buffers.gdn.is_some() || (decode && self.layout.native_row_regions()))
             {
-                let count = self.packed_gdn_node(flight, node, first, &maps, buffers, scratch)?;
+                let count = self.gdn_cohort_node(flight, node, first, &maps, buffers)?;
                 dispatches = dispatches
                     .checked_add(count)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;

@@ -5,6 +5,66 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: batched triangular factors and cached GDN, original 0.8B
+
+Four unprofiled ordinary server loads on gfx1151, `d03afce1` / selected /
+selected / `d03afce1`. Original BF16 source, context 1,024, 24 GiB. One warmup
+and five timed waves per workload per load. Medians use every offered wave;
+TTFT is the within-wave p95. The pinned vLLM 0.33.0+rocm72 results below are
+from the previous matched inputs and settings, not rerun in this comparison.
+
+| Requests | Input + output | TTFT, before → selected (ms) | Output tok/s, before → selected | vLLM output tok/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 47+1 | 194.85 → 175.65 | 40.12 → 44.29 | — |
+| 8 | 47+3 | 193.67 → 175.78 | 85.92 → 98.35 | 208.66 |
+| 8 | 47+16 | **192.82 → 175.58** | **154.86 → 189.53** | 405.02 |
+| 1 | 47+1 | 53.16 → 51.34 | 17.97 → 18.69 | — |
+| 1 | 47+3 | 49.92 → 51.18 | 31.07 → 30.66 | 48.05 |
+| 1 | 47+16 | 53.29 → 50.11 | 41.10 → 41.40 | 95.59 |
+
+C8 47+16 improved **22.4%**, with median delivered token interval **41.94 →
+33.07 ms** (prior vLLM **15.51 ms**). All ten waves per arm ran at full width
+for all sixteen forwards. Three shorter C8 waves split and are included. C1
+47+3 was **1.3% slower** in this comparison; C1 47+16 delivered interval was
+essentially unchanged (22.19 → 22.17 ms). IDs, text hashes, usage and finish
+reasons matched on all 540 timed native responses.
+
+A clean kernel trace on `d03afce1` separated two costs. In C8 47+1 prefill,
+rocBLAS 7.2.4 finished the packed triangular factors by issuing two independent
+32×32 SGEMMs per head: 4,608 launches in 18 regions, spanning 24.35 ms (10.79 ms
+in kernels). The new provider uses the same diagonal inversions and batches the
+two off-diagonal products; neither TRSM-EX solve changes. In 15 populated C8
+steps the GDN region occupied a median 15.53 ms per step, of which the private
+recurrent tiles used just 3.30 ms on average. The new path batches coefficients,
+sigmoid, decay, Q/K normalization, RMS and gating around those unchanged tiles.
+Sigmoid's scalar tail still starts at each request's own boundary. This uses
+existing scratch; it does not gather, share or transpose recurrent roots.
+
+In the factor-only serving screen, C8 47+1 TTFT went **193.94 → 177.37 ms**
+and 47+3 throughput **85.17 → 91.29 output tok/s**. The physical operator
+matched on **35,389,440 FP32 words**, including the full factor padding and
+both original RHS results, at 16/32/48 heads and widths 1/2/4/8. Grouped
+sigmoid and decay separately matched private calls at all nine combinations
+of 16/32/48 heads and widths 2/4/8, including sticky failure status.
+
+A fresh capture of the combined path matched the accepted reference on 26
+full-vocabulary logit digests, 2,184 state-domain digests and 52 token/max-bit
+pairs across C1 and distinct C8 lanes, cached continuation and split 7+40.
+Withholding the append preserved 336 prior domains. C8 still has 187 projection
+GEMMs per forward. Compact cached dispatches fell **2,816 → 1,682**; compact
+prefill stayed at 4,601 planner commands (the factor change is inside rocBLAS).
+All ordinary servers joined, sockets closed and X2 returned to idle with no KFD
+owners and 260,395,008 bytes VRAM.
+
+**Remaining cost:** the 187 BF16 projection GEMMs used **17.88 ms** per C8
+cached step in the control trace (15.08 ms body, 2.80 ms vocabulary head).
+Adjacent pack, widen and column placement together used 0.73 ms. A separate
+physical screen of hipBLASLt's stock 128×48 tile (solution 4372) at M=3584,
+N=8, K=1024 failed exact output: 47/28,672 words differed on finite fractional
+inputs and 13,824/28,672 on K-order cancellation. It was also slower on warm
+reused operands. No provider change selected. These are control localization
+and one rejected operator, not a timing breakdown of the selected server.
+
 ## 5 Dec — X2 ROCm: prefill and cached decode, original Qwen3.5-0.8B
 
 Original BF16 model on gfx1151, context 1,024, 24 GiB native budget. Four

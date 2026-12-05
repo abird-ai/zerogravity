@@ -7,6 +7,8 @@ use super::{
 use std::{collections::BTreeMap, sync::Arc};
 use zerogravity_core::{Error, Result};
 mod body;
+#[cfg(test)]
+mod cached_gdn_tests;
 mod cohort;
 mod cold;
 #[cfg(test)]

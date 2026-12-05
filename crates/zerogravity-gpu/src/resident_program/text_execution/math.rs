@@ -8,6 +8,17 @@ pub(super) use cohort_gdn::{cohort_gdn_kernels, cohort_gdn_words};
 use cubecl::{prelude::*, server::Handle};
 use zerogravity_core::accelerator::program::{InvocationPhase, SourceGdnGeometry, SourceParameter};
 
+pub(super) enum GdnState<'a> {
+    Chunk {
+        prior: &'a Handle,
+        next: &'a Handle,
+    },
+    Cached {
+        priors: &'a [Handle],
+        candidates: &'a [Handle],
+    },
+}
+
 pub(super) fn arg(h: &Handle, n: usize) -> BufferArg {
     unsafe { BufferArg::from_raw_parts(h.clone(), n) }
 }
@@ -191,10 +202,22 @@ impl Cold {
         output: &Handle,
         elements: usize,
     ) -> Result<usize> {
+        self.sigmoid_calls(input, output, elements, 1)
+    }
+    fn sigmoid_calls(
+        &self,
+        input: &Handle,
+        output: &Handle,
+        call_words: usize,
+        calls: usize,
+    ) -> Result<usize> {
         let table = self.table(1, 72 * 8)?;
         let status = self.status_view()?;
         let cap = self.scratch[layout::SIGMOID_SHIFT].bytes() / 8;
-        if elements == 0 || cap == 0 {
+        let elements = call_words
+            .checked_mul(calls)
+            .ok_or_else(|| Error::Limit("text-execution sigmoid calls".into()))?;
+        if elements == 0 || cap == 0 || (calls != 1 && elements > cap) {
             return Err(Error::State("text-execution sigmoid extent".into()));
         }
         // Use the original bounded shift scratch for all independent elements.
@@ -216,16 +239,19 @@ impl Cold {
                     arg(&shifted, n),
                     n as u32,
                 );
+                // Grouped cached calls fit one tile. Preserve each original
+                // call's scalar tail even when adjacent calls fill a wave.
+                let span = n / calls;
                 crate::source_sigmoid::call::launch_unchecked(
                     self.service.client(),
-                    grid(n),
+                    CubeCount::Static(span.div_ceil(32) as u32, calls as u32, 1),
                     dim(),
                     arg(&input, n),
                     arg(&table, 72),
                     arg(&shifted, n),
                     arg(&output, n),
                     arg(&status, 1),
-                    n as u32,
+                    span as u32,
                 );
             }
             count += 2;
@@ -252,14 +278,18 @@ impl Cold {
             activated,
             gate,
             ba,
-            prior,
-            next,
+            match mode {
+                InvocationPhase::Prefill => GdnState::Chunk { prior, next },
+                InvocationPhase::Decode => GdnState::Cached {
+                    priors: std::slice::from_ref(prior),
+                    candidates: std::slice::from_ref(next),
+                },
+            },
             output,
             parameters,
             geometry,
             rows,
             1,
-            mode,
             self.chunk_solve,
             |i, words| self.s(i, words),
         )
@@ -268,23 +298,30 @@ impl Cold {
     // Callers supply the same logical scratch roles, from the cold arena for
     // one request or the priced cohort arena for multiple private sequences.
     #[allow(clippy::too_many_arguments)]
-    fn gdn_with_scratch(
+    pub(super) fn gdn_with_scratch(
         &self,
         flight: &crate::resident_leases::ResidentSubmission<'_>,
         activated: &Handle,
         gate: &Handle,
         ba: &Handle,
-        prior: &Handle,
-        next: &Handle,
+        state: GdnState<'_>,
         output: &Handle,
         parameters: &[SourceParameter],
         geometry: SourceGdnGeometry,
         rows_per_lane: usize,
         lanes: usize,
-        mode: InvocationPhase,
         method: crate::source_gdn::chunk::execution::NativeSolve,
         scratch: impl Fn(usize, usize) -> Result<Handle>,
     ) -> Result<usize> {
+        if let GdnState::Cached { priors, candidates } = &state
+            && (rows_per_lane != 1
+                || !matches!(lanes, 1 | 2 | 4 | 8)
+                || (lanes != 1 && !self.layout.native_row_regions())
+                || priors.len() != lanes
+                || candidates.len() != lanes)
+        {
+            return Err(Error::State("cached GDN private state coverage".into()));
+        }
         let rows = rows_per_lane * lanes;
         let kh = geometry.key_heads;
         let vh = geometry.value_heads;
@@ -332,16 +369,16 @@ impl Cold {
         // 16 heads and odd rows), not by the size of the pooled activation.
         let lane_coeff = rows_per_lane * vh;
         let mut count = 2;
-        for lane in 0..lanes {
-            let offset = lane * lane_coeff * 4;
-            count += self.sigmoid(
-                &subview(&beta_input, offset, lane_coeff * 4)?,
-                &subview(&beta, offset, lane_coeff * 4)?,
-                lane_coeff,
-            )?;
-        }
-        match mode {
-            InvocationPhase::Prefill => {
+        match state {
+            GdnState::Chunk { prior, next } => {
+                for lane in 0..lanes {
+                    let offset = lane * lane_coeff * 4;
+                    count += self.sigmoid(
+                        &subview(&beta_input, offset, lane_coeff * 4)?,
+                        &subview(&beta, offset, lane_coeff * 4)?,
+                        lane_coeff,
+                    )?;
+                }
                 let q = scratch(layout::QUERY, n)?;
                 let k = scratch(layout::KEY, n)?;
                 let v = scratch(layout::VALUE, n)?;
@@ -408,12 +445,17 @@ impl Cold {
                     }),
                 )?;
             }
-            InvocationPhase::Decode => {
-                if rows != 1 {
-                    return Err(Error::State("text-execution cached GDN row count".into()));
-                }
+            GdnState::Cached { priors, candidates } => {
+                count += self.sigmoid_calls(&beta_input, &beta, vh, lanes)?;
+                // A cohort reuses the consumed beta input as its larger decay vector.
+                let decay = if lanes == 1 {
+                    self.s(layout::DECAY, vh)?
+                } else {
+                    beta_input
+                };
                 count += self.cached_gdn(
-                    geometry, activated, prior, next, &beta, &decay_log, &normal, &core, &status,
+                    geometry, activated, priors, candidates, &beta, &decay_log, &normal, &decay,
+                    &core, &status,
                 )?;
             }
         }
@@ -472,17 +514,19 @@ impl Cold {
         Ok(count)
     }
 
-    // One private cached row. Prefill/chunk keeps its distinct source formula.
+    // Prepare independent head rows together; the state transition still uses
+    // one immutable prior and one private candidate per member.
     #[allow(clippy::too_many_arguments)]
     fn cached_gdn(
         &self,
         geometry: SourceGdnGeometry,
         activated: &Handle,
-        prior: &Handle,
-        next: &Handle,
+        priors: &[Handle],
+        candidates: &[Handle],
         beta: &Handle,
         decay_log: &Handle,
         normal: &Handle,
+        decay: &Handle,
         core: &Handle,
         status: &Handle,
     ) -> Result<usize> {
@@ -493,55 +537,59 @@ impl Cold {
         let channels = (2 * kh + vh) * 128;
         let state = vh * 16384;
         let client = self.service.client();
-        let decay = self.s(layout::DECAY, vh)?;
-        let q = self.s(layout::QUERY, width)?;
-        let k = self.s(layout::KEY, width)?;
+        let lanes = priors.len();
+        let q = self.s(layout::QUERY, lanes * width)?;
+        let k = self.s(layout::KEY, lanes * width)?;
         let launch_inputs = || unsafe {
             crate::source_standalone_exp::normal_vector::launch_unchecked(
                 client,
-                grid(vh),
+                CubeCount::Static(vh.div_ceil(32) as u32, lanes as u32, 1),
                 dim(),
-                arg(decay_log, vh),
+                arg(decay_log, lanes * vh),
                 arg(normal, 256),
-                arg(&decay, vh),
+                arg(decay, lanes * vh),
                 arg(status, 1),
                 vh,
             );
             r::normalize_qk_plane32::launch_unchecked(
                 client,
-                CubeCount::Static(vh as u32, 1, 1),
+                CubeCount::Static((lanes * vh) as u32, 1, 1),
                 dim(),
-                arg(activated, channels),
-                arg(&q, width),
-                arg(&k, width),
+                arg(activated, lanes * channels),
+                arg(&q, lanes * width),
+                arg(&k, lanes * width),
                 arg(status, 1),
-                1u32,
+                lanes as u32,
                 kh,
                 vh,
                 true,
             );
         };
         if self.layout.native_row_regions() {
-            let value = subview(activated, 2 * kh * 128 * 4, width * 4)?;
             launch_inputs();
-            unsafe {
-                r::cached_update_tile::launch_unchecked(
-                    client,
-                    CubeCount::Static((vh * 4) as u32, 1, 1),
-                    CubeDim::new_1d(256),
-                    arg(prior, state),
-                    arg(&decay, vh),
-                    arg(&k, width),
-                    arg(&value, width),
-                    arg(beta, vh),
-                    arg(&q, width),
-                    arg(next, state),
-                    arg(core, width),
-                    arg(status, 1),
-                );
+            for (lane, (prior, next)) in priors.iter().zip(candidates).enumerate() {
+                let row = |h, words| subview(h, lane * words * 4, words * 4);
+                let value = subview(activated, (lane * channels + 2 * kh * 128) * 4, width * 4)?;
+                unsafe {
+                    r::cached_update_tile::launch_unchecked(
+                        client,
+                        CubeCount::Static((vh * 4) as u32, 1, 1),
+                        CubeDim::new_1d(256),
+                        arg(prior, state),
+                        arg(&row(decay, vh)?, vh),
+                        arg(&row(&k, width)?, width),
+                        arg(&value, width),
+                        arg(&row(beta, vh)?, vh),
+                        arg(&row(&q, width)?, width),
+                        arg(next, state),
+                        arg(&row(core, width)?, width),
+                        arg(status, 1),
+                    );
+                }
             }
-            return Ok(3);
+            return Ok(2 + lanes);
         }
+        let (prior, next) = (&priors[0], &candidates[0]);
         let decayed = self.s(layout::DECAYED, state)?;
         let memory = self.s(layout::MEMORY, width)?;
         let delta = self.s(layout::DELTA, width)?;
@@ -552,7 +600,7 @@ impl Cold {
                 grid(state),
                 dim(),
                 arg(prior, state),
-                arg(&decay, vh),
+                arg(decay, vh),
                 arg(&decayed, state),
                 arg(status, 1),
                 state,

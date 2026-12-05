@@ -1,5 +1,5 @@
-//! Bind one packed prefill op to the cohort's original flight. State roots
-//! are borrowed in member order; no packed scratch is a publishable output.
+//! Bind GDN to the original cohort flight. Roots stay in member order;
+//! only prefill uses a packed temporary state.
 use super::*;
 use crate::resident_program::StateBuffers;
 use cubecl::server::{IoError, ServerError};
@@ -62,14 +62,13 @@ impl Cold {
         }
     }
 
-    pub(super) fn packed_gdn_node(
+    pub(super) fn gdn_cohort_node(
         &self,
         flight: &Flight<'_>,
         node: &PlanNode,
         descriptor: &SourceOperator,
         maps: &[BTreeMap<StateSlot, &StateBinding>],
         buffers: &CohortBuffers,
-        scratch: &ResidentLease,
     ) -> Result<usize> {
         let SourceOperatorKind::GatedDelta { domain, geometry } = descriptor.kind() else {
             unreachable!("validated packed GDN")
@@ -77,11 +76,6 @@ impl Cold {
         let width = maps.len();
         let call = descriptor.invocation();
         let rows = call.tokens().len();
-        let method = self
-            .packed_solves
-            .get(&(width * geometry.value_heads))
-            .copied()
-            .ok_or_else(|| Error::State("packed GDN solve was not prepared".into()))?;
         let ins = descriptor.input_elements()?;
         let outs = descriptor.output_elements()?;
         let ([a, gate, ba], [o], [a_n, gate_n, ba_n], [o_n]) = (
@@ -115,14 +109,63 @@ impl Cold {
             priors.push(p.handle.clone());
             candidates.push(c.handle.clone());
         }
+        let (a, gate, ba, out) = (
+            value(*a, *a_n)?,
+            value(*gate, *gate_n)?,
+            value(*ba, *ba_n)?,
+            value(*o, *o_n)?,
+        );
+        if call.phase() == InvocationPhase::Decode {
+            let vh = geometry.value_heads;
+            let values = vh * 128;
+            if rows != 1
+                || *a_n != (geometry.key_heads * 2 + vh) * 128
+                || *gate_n != values
+                || *ba_n != 2 * vh
+                || *o_n != values
+                || descriptor.parameters().len() != 3
+            {
+                return Err(Error::State("cached cohort GDN one-row geometry".into()));
+            }
+            for root in priors.iter().chain(&candidates) {
+                crate::resident_program::BufferRange::new(root)?
+                    .require_exact_len(vh * 16384 * 4)?;
+            }
+            return self.gdn_with_scratch(
+                flight,
+                &a,
+                &gate,
+                &ba,
+                super::super::math::GdnState::Cached {
+                    priors: &priors,
+                    candidates: &candidates,
+                },
+                &out,
+                descriptor.parameters(),
+                geometry,
+                rows,
+                width,
+                self.chunk_solve,
+                |slot, n| self.s(slot, n),
+            );
+        }
+        let scratch = buffers
+            .gdn
+            .as_ref()
+            .ok_or_else(|| Error::State("packed GDN scratch absent".into()))?;
+        let method = self
+            .packed_solves
+            .get(&(width * geometry.value_heads))
+            .copied()
+            .ok_or_else(|| Error::State("packed GDN solve was not prepared".into()))?;
         self.gdn_prefill_cohort(
             flight,
-            &value(*a, *a_n)?,
-            &value(*gate, *gate_n)?,
-            &value(*ba, *ba_n)?,
+            &a,
+            &gate,
+            &ba,
             &priors,
             &candidates,
-            &value(*o, *o_n)?,
+            &out,
             descriptor.parameters(),
             geometry,
             rows,
