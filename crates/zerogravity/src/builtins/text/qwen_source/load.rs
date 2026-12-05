@@ -572,6 +572,7 @@ pub(crate) fn load_router(
             "prepared prefix policy differs",
         ));
     }
+    let unequal_decode = resident.supports_unequal_decode_frontiers();
     let model = Arc::new(Model {
         resident: Mutex::new(Some(resident)),
         #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
@@ -607,7 +608,7 @@ pub(crate) fn load_router(
                     },
                     prefill_quantum: 64,
                     unequal_prefill: false,
-                    unequal_decode: true,
+                    unequal_decode,
                     cohort_width: profile.cohort_width,
                     cohorts: Cohorts::Fused {
                         widths: if profile.cohort_width == 8 {

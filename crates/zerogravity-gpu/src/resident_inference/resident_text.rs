@@ -781,6 +781,11 @@ impl ResidentTextModel {
         Err(Error::Unsupported("source prefill cohort backend".into()))
     }
 
+    /// HIP's mixed-operator cohort requires aligned decode frontiers; CUDA's does not.
+    pub fn supports_unequal_decode_frontiers(&self) -> bool {
+        !self.contract.uses_torch_mixed_operators()
+    }
+
     /// Compact readout and committed-token feedback are part of the selected
     /// original native route, not of a host-side generation loop.
     fn supports_device_greedy(&self) -> bool {
@@ -996,11 +1001,9 @@ impl ResidentTextSession {
         self.model.supports_device_greedy()
     }
 
-    /// HIP's current cohort is aligned; CUDA can accept distinct decode
-    /// frontiers. This constraint is independent of the readout format.
     pub fn decode_frontiers_compatible(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.model, &other.model)
-            && (!self.model.contract.uses_torch_mixed_operators()
+            && (self.model.supports_unequal_decode_frontiers()
                 || self.binding().frontier() == other.binding().frontier())
     }
 

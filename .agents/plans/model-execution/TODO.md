@@ -93,6 +93,11 @@ the source, physical owner, state/root, completion or cancellation contracts.
   projections; don't change the scheduler to address private per-layer work.
   Re-profile the selected prefill before further changes; the old trace locates
   work but no longer measures the ordinary path.
+- [x] Honor the prepared executor's frontier contract when forming decode waves.
+  Original 0.8B gfx1151 serving completed 0/8 requests on alternating 46/47
+  prompts before the fix; afterwards 40/40 timed simultaneous and 40/40
+  staggered requests matched their respective singletons through three commits.
+  CUDA keeps unequal-frontier decode; no new scheduler or retry policy.
 - [x] Reuse the packed triangular factor within one native GDN prefill chunk.
   Both original-shape RHS solves, copybacks and finite checks remain. Borrow
   dead private scratch on the original actor/stream. Cold-check the loaded
