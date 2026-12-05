@@ -5,6 +5,40 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 5 Dec — X2 ROCm: cached recurrent update, original Qwen3.5-0.8B
+
+Same gfx1151, original BF16 source, native V2, 47-token prompt, context 1,024,
+24 GiB requested device budget and eight available sessions. Each server used
+one warmup and three timed waves per cell. Control/tile/tile/control order;
+pooled median output tokens/s over six timed waves per arm:
+
+| Concurrent requests | Output tokens/request | Five-stage control | Closed tile | Change |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 3 | 24.51 | 25.04 | +2.2% |
+| 8 | 3 | 51.64 | 53.70 | +4.0% |
+| 1 | 16 | 35.40 | 36.99 | +4.5% |
+| 8 | 16 | 96.40 | 107.95 | +12.0% |
+
+All 216 timed requests matched IDs, output-text hash, usage and length finish.
+The C8 waves had actual eight-row execution. Each cached token used 72 fewer
+dispatches per request (four per GDN layer); scratch admission was unchanged.
+At C8 47+16 the measured ranges were 95.84–96.57 vs 107.78–108.22 tok/s.
+This A/B isolates the native decode change; it does not time other models.
+
+The selected path retains the scalar implementation outside native gfx1151 V2.
+Against the control, all 248,320 logit words and 42 state domains per lane had
+matching digests after cached decode at C1 and eight distinct C8 lanes. Restored
+checkpoint continuation matched at frontier 8. The 48-value-head differential
+qualified the operator, not the full 27B model.
+
+Fresh comparison, final selector then pinned vLLM `0.33.0+rocm72`, same 47+3
+workload, one warmup and three timed waves per cell: native/vLLM **24.94/46.79**
+output tok/s at C1 and **54.07/206.57** at C8. Median time to first token for
+the slowest request in each C8 wave was **327/84 ms**. Both served identical
+output; vLLM remains faster. Not a counterbalanced provider comparison. All
+accepted servers exited zero with listeners closed, no KFD owners, GPU idle
+and VRAM back at the initial 260,395,008 bytes.
+
 ## 4 Dec — L5 CUDA, 1,022-token prefill at C1
 
 On the original 0.8B populated CPU-reference prompt, built-in CUDA and vLLM

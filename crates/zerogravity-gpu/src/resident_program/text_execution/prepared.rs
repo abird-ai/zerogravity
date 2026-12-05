@@ -216,7 +216,6 @@ pub(super) fn kernels(
                 let kh = g.key_heads;
                 let vh = g.value_heads;
                 let values = vh * 128;
-                let state = vh * 16384;
                 add!(
                     super::kernels::repeat_qkv::RepeatQkv,
                     32,
@@ -273,54 +272,71 @@ pub(super) fn kernels(
                     vh,
                     true
                 );
-                add!(
-                    crate::source_gdn::recurrent::decayed::Decayed,
-                    32,
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    state,
-                    false
-                );
-                for round in [false, true] {
+                if l.native_row_regions() {
                     add!(
-                        crate::source_gdn::recurrent::key_reduce::KeyReduce,
+                        crate::source_gdn::recurrent::cached_update_tile::CachedUpdateTile,
+                        256,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b()
+                    );
+                } else {
+                    let state = vh * 16384;
+                    add!(
+                        crate::source_gdn::recurrent::decayed::Decayed,
                         32,
                         b(),
                         b(),
                         b(),
                         b(),
-                        values,
-                        round
+                        state,
+                        false
+                    );
+                    for round in [false, true] {
+                        add!(
+                            crate::source_gdn::recurrent::key_reduce::KeyReduce,
+                            32,
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            values,
+                            round
+                        );
+                    }
+                    add!(
+                        crate::source_gdn::recurrent::delta::Delta,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        kh,
+                        values
+                    );
+                    add!(
+                        crate::source_gdn::recurrent::state_update::StateUpdate,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        kh,
+                        state,
+                        false
                     );
                 }
-                add!(
-                    crate::source_gdn::recurrent::delta::Delta,
-                    32,
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    (),
-                    kh,
-                    values
-                );
-                add!(
-                    crate::source_gdn::recurrent::state_update::StateUpdate,
-                    32,
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    kh,
-                    state,
-                    false
-                );
                 let bf16 = d.parameters()[2].kind
                     == zerogravity_core::encoding::StoredTensorEncoding::Scalar(
                         zerogravity_core::encoding::ScalarDType::Bf16,

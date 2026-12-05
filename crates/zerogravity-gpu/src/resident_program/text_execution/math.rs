@@ -244,7 +244,6 @@ impl Cold {
         let channels = (2 * kh + vh) * 128;
         let n = rows * width;
         let coeff = rows * vh;
-        let state = vh * 16384;
         let client = self.service.client();
         let status = self.status_view()?;
         let a = self.parameter(&parameters[0])?;
@@ -349,100 +348,9 @@ impl Cold {
                 if rows != 1 {
                     return Err(Error::State("text-execution cached GDN row count".into()));
                 }
-                let decay = self.s(layout::DECAY, vh)?;
-                let q = self.s(layout::QUERY, width)?;
-                let k = self.s(layout::KEY, width)?;
-                let decayed = self.s(layout::DECAYED, state)?;
-                let memory = self.s(layout::MEMORY, width)?;
-                let delta = self.s(layout::DELTA, width)?;
-                use crate::source_gdn::recurrent as r;
-                unsafe {
-                    crate::source_standalone_exp::normal_vector::launch_unchecked(
-                        client,
-                        grid(vh),
-                        dim(),
-                        arg(&decay_log, vh),
-                        arg(&normal, 256),
-                        arg(&decay, vh),
-                        arg(&status, 1),
-                        vh,
-                    );
-                    r::normalize_qk_plane32::launch_unchecked(
-                        client,
-                        CubeCount::Static(vh as u32, 1, 1),
-                        dim(),
-                        arg(activated, channels),
-                        arg(&q, width),
-                        arg(&k, width),
-                        arg(&status, 1),
-                        1u32,
-                        kh,
-                        vh,
-                        true,
-                    );
-                    r::decayed::launch_unchecked(
-                        client,
-                        grid(state),
-                        dim(),
-                        arg(prior, state),
-                        arg(&decay, vh),
-                        arg(&decayed, state),
-                        arg(&status, 1),
-                        state,
-                        false,
-                    );
-                    r::key_reduce::launch_unchecked(
-                        client,
-                        grid(width),
-                        dim(),
-                        arg(&decayed, state),
-                        arg(&k, width),
-                        arg(&memory, width),
-                        arg(&status, 1),
-                        width,
-                        false,
-                    );
-                    r::delta::launch_unchecked(
-                        client,
-                        grid(width),
-                        dim(),
-                        arg(activated, channels),
-                        arg(&memory, width),
-                        arg(&beta, vh),
-                        arg(&delta, width),
-                        arg(&status, 1),
-                        1u32,
-                        kh,
-                        width,
-                    );
-                    r::state_update::launch_unchecked(
-                        client,
-                        grid(state),
-                        dim(),
-                        arg(&decayed, state),
-                        arg(&k, width),
-                        arg(&delta, width),
-                        arg(activated, channels),
-                        arg(&beta, vh),
-                        arg(next, state),
-                        arg(&status, 1),
-                        kh,
-                        state,
-                        false,
-                    );
-                    r::key_reduce::launch_unchecked(
-                        client,
-                        grid(width),
-                        dim(),
-                        arg(next, state),
-                        arg(&q, width),
-                        arg(&core, width),
-                        arg(&status, 1),
-                        width,
-                        true,
-                    );
-                }
-                count += 7;
+                count += self.cached_gdn(
+                    geometry, activated, prior, next, &beta, &decay_log, &normal, &core, &status,
+                )?;
             }
         }
         let normalized = self.s(layout::NORMAL, n)?;
@@ -496,6 +404,146 @@ impl Cold {
             count += 1;
         }
         Ok(count)
+    }
+
+    // One private cached row. Prefill/chunk keeps its distinct source formula.
+    #[allow(clippy::too_many_arguments)]
+    fn cached_gdn(
+        &self,
+        geometry: SourceGdnGeometry,
+        activated: &Handle,
+        prior: &Handle,
+        next: &Handle,
+        beta: &Handle,
+        decay_log: &Handle,
+        normal: &Handle,
+        core: &Handle,
+        status: &Handle,
+    ) -> Result<usize> {
+        use crate::source_gdn::recurrent as r;
+        let kh = geometry.key_heads;
+        let vh = geometry.value_heads;
+        let width = vh * 128;
+        let channels = (2 * kh + vh) * 128;
+        let state = vh * 16384;
+        let client = self.service.client();
+        let decay = self.s(layout::DECAY, vh)?;
+        let q = self.s(layout::QUERY, width)?;
+        let k = self.s(layout::KEY, width)?;
+        let launch_inputs = || unsafe {
+            crate::source_standalone_exp::normal_vector::launch_unchecked(
+                client,
+                grid(vh),
+                dim(),
+                arg(decay_log, vh),
+                arg(normal, 256),
+                arg(&decay, vh),
+                arg(status, 1),
+                vh,
+            );
+            r::normalize_qk_plane32::launch_unchecked(
+                client,
+                CubeCount::Static(vh as u32, 1, 1),
+                dim(),
+                arg(activated, channels),
+                arg(&q, width),
+                arg(&k, width),
+                arg(status, 1),
+                1u32,
+                kh,
+                vh,
+                true,
+            );
+        };
+        if self.layout.native_row_regions() {
+            let value = subview(activated, 2 * kh * 128 * 4, width * 4)?;
+            launch_inputs();
+            unsafe {
+                r::cached_update_tile::launch_unchecked(
+                    client,
+                    CubeCount::Static((vh * 4) as u32, 1, 1),
+                    CubeDim::new_1d(256),
+                    arg(prior, state),
+                    arg(&decay, vh),
+                    arg(&k, width),
+                    arg(&value, width),
+                    arg(beta, vh),
+                    arg(&q, width),
+                    arg(next, state),
+                    arg(core, width),
+                    arg(status, 1),
+                );
+            }
+            return Ok(3);
+        }
+        let decayed = self.s(layout::DECAYED, state)?;
+        let memory = self.s(layout::MEMORY, width)?;
+        let delta = self.s(layout::DELTA, width)?;
+        launch_inputs();
+        unsafe {
+            r::decayed::launch_unchecked(
+                client,
+                grid(state),
+                dim(),
+                arg(prior, state),
+                arg(&decay, vh),
+                arg(&decayed, state),
+                arg(status, 1),
+                state,
+                false,
+            );
+            r::key_reduce::launch_unchecked(
+                client,
+                grid(width),
+                dim(),
+                arg(&decayed, state),
+                arg(&k, width),
+                arg(&memory, width),
+                arg(status, 1),
+                width,
+                false,
+            );
+            r::delta::launch_unchecked(
+                client,
+                grid(width),
+                dim(),
+                arg(activated, channels),
+                arg(&memory, width),
+                arg(beta, vh),
+                arg(&delta, width),
+                arg(status, 1),
+                1u32,
+                kh,
+                width,
+            );
+            r::state_update::launch_unchecked(
+                client,
+                grid(state),
+                dim(),
+                arg(&decayed, state),
+                arg(&k, width),
+                arg(&delta, width),
+                arg(activated, channels),
+                arg(beta, vh),
+                arg(next, state),
+                arg(status, 1),
+                kh,
+                state,
+                false,
+            );
+            r::key_reduce::launch_unchecked(
+                client,
+                grid(width),
+                dim(),
+                arg(next, state),
+                arg(&q, width),
+                arg(core, width),
+                arg(status, 1),
+                width,
+                true,
+            );
+        }
+        Ok(7)
     }
 }
 // Flatten only independent RMS groups; each launch retains the existing bound.

@@ -89,19 +89,20 @@ the source, physical owner, state/root, completion or cancellation contracts.
   incremental device-kernel sum/8-output step, BF16 BBS18.43ms,
   two GDN key reductions12.86ms, vs 1.66ms at C1. First-output C8
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
-  rejected; diagnostic only, see CURRENT_BASELINE. Next candidate:
-  closed source-exact private-state recurrent region, coalesced
-  head/value tiles retaining decayed elements locally through memory
-  reduction, delta, next-state update and query reduction. Preserve
-  each sequential 16-term subtotal and eight-subtotal carry order,
-  separately rounded decay/product/add, BF16 boundary and all status
-  predicates; no reassociation or FMA. Use original flight, private
-  prior/candidate handles and state commit, no new scheduler/state.
-  First prove exact bits/status and failure/initial/cached semantics,
-  then C1/C8 real native A/B with accepted retirement before selection.
-  A materially different whole-region design, not a repeat of the
-  rejected direct-private cohort or standalone subtotals selector.
-  Follow with prefill temporal/attention/projection measurements.
+  rejected; diagnostic only. Next: profile temporal prefill, attention and
+  projections under ordinary serving; distinguish first-token latency from
+  cached decode. Keep model comparisons matched to the source and workload.
+- [x] Close the cached GDN update on Linux gfx1151 native V2. Each workgroup
+  keeps 32 value columns of one private head in local memory from decay to
+  final query reduction. Preserve the original eight ordered 16-term sums,
+  FP32 operation boundaries, BF16 core rounding, sticky status, immutable prior
+  and completion. Other profiles keep the scalar path; prefill is unchanged.
+  Actual X2 differential passed on two and 48 value heads. On original 0.8B,
+  control and selected V2 matched all 248,320 logits and 42 state domains per
+  lane at C1 and distinct-lane C8; checkpoint continuation also matched. The
+  [counterbalanced serving A/B](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-cached-recurrent-update-original-qwen35-08b)
+  improved C8 47+16 from 96.40 to 107.95 output tok/s. All 13 isolated
+  workspace phases passed. No 2B/27B performance or device-memory savings claim.
 - [ ] Phase 4 (CUDA): connect existing owned cuBLAS/cuBLASLt provider to ordinary
   resident projection/compatible dense products, not just reference diagnostics.
   Preserve existing native tensor-core/CUTLASS primitives; resolve fused lane

@@ -559,6 +559,16 @@ pub(crate) fn key_reduce(
     }
 }
 
+/// Fold the original eight subtotals in source order, one column per value.
+#[cube]
+fn tile_carry(partials: &Shared<[f32]>, column: usize) -> f32 {
+    let mut carry = 0.0f32;
+    for block in 0..8usize {
+        carry = add(carry, partials[block * 32usize + column]);
+    }
+    carry
+}
+
 /// 256 threads per workgroup: eight independent key subtotals for 32
 /// adjacent values. Coalesced state reads; one shared-memory barrier;
 /// unchanged sequential eight-term carry, rounding and status.
@@ -585,11 +595,77 @@ pub(crate) fn key_reduce_subtotals(
     partials[lane] = subtotal;
     sync_cube();
     if lane < 32usize && at < values {
-        let mut carry = 0.0f32;
-        for block in 0..8usize {
-            carry = add(carry, partials[block * 32usize + lane]);
-        }
-        store_key_reduction(output, status, at, carry, round_bf16);
+        store_key_reduction(output, status, at, tile_carry(&partials, lane), round_bf16);
+    }
+}
+
+/// Closed cached recurrence for one private row; no initial/chunk semantics.
+/// Launch exactly four 256-thread cubes per head. State is `[head,128,128]`
+/// (key-major), key/value/query/core are `[head,128]`, decay/beta are `[head]`.
+/// The caller owns all views through completion; next/core must be disjoint
+/// from the inputs and each other. Only the caller may publish `next`.
+#[allow(clippy::manual_range_contains)]
+#[cube(launch_unchecked)]
+pub(crate) fn cached_update_tile(
+    prior: &[f32],
+    decay: &[f32],
+    key: &[f32],
+    value: &[f32],
+    beta: &[f32],
+    query: &[f32],
+    next: &mut [f32],
+    core: &mut [f32],
+    status: &[Atomic<u32>],
+) {
+    let tile = usize::cast_from(CUBE_POS_X);
+    let lane = usize::cast_from(UNIT_POS);
+    let column = lane % 32usize;
+    let at = tile * 32usize + column;
+    let head = tile / 4usize;
+    let first_key = head * 128usize + (lane / 32usize) * 16usize;
+    let first_state = first_key * 128usize + at % 128usize;
+    let decay_h = decay[head];
+    let mut invalid = decay_h < 0.0f32 || decay_h > 1.0f32;
+
+    // Each lane owns 16 decayed elements across the delta broadcast. Use
+    // striped LDS, not an addressable private array that can spill to scratch.
+    let mut decayed_tile = Shared::<[f32]>::new_slice(4096usize);
+    let mut partials = Shared::<[f32]>::new_slice(256usize);
+    let mut deltas = Shared::<[f32]>::new_slice(32usize);
+    let mut subtotal = 0.0f32;
+    for i in 0..16usize {
+        let x = prior[first_state + i * 128usize];
+        let decayed = mul(x, decay_h);
+        decayed_tile[i * 256usize + lane] = decayed;
+        subtotal = add(subtotal, mul(decayed, key[first_key + i]));
+        invalid |= !finite(x) || !finite(decayed);
+    }
+    partials[lane] = subtotal;
+    sync_cube();
+    if lane < 32usize {
+        let memory = tile_carry(&partials, column);
+        let delta = mul(sub(value[at], memory), beta[head]);
+        deltas[column] = delta;
+        invalid |= !finite(memory) || !finite(delta);
+    }
+    // All eight subtotals have been consumed; partials can now be reused.
+    sync_cube();
+    let delta = deltas[column];
+    let mut query_subtotal = 0.0f32;
+    for i in 0..16usize {
+        let k = first_key + i;
+        let y = add(decayed_tile[i * 256usize + lane], mul(key[k], delta));
+        next[first_state + i * 128usize] = y;
+        query_subtotal = add(query_subtotal, mul(y, query[k]));
+        invalid |= !finite(y);
+    }
+    if invalid {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    partials[lane] = query_subtotal;
+    sync_cube();
+    if lane < 32usize {
+        store_key_reduction(core, status, at, tile_carry(&partials, column), true);
     }
 }
 
@@ -678,3 +754,6 @@ pub(crate) fn initial_core(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
