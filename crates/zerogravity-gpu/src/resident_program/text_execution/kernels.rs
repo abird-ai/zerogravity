@@ -104,54 +104,120 @@ pub(super) fn convolution(
 ) {
     let c = ABSOLUTE_POS;
     if c < channels {
-        let stride = channels + gates;
+        for t in 0..rows as usize {
+            convolution_frame(
+                packed,
+                previous,
+                weights,
+                activated,
+                gate,
+                proposed,
+                status,
+                rows,
+                initialized,
+                channels,
+                gates,
+                c,
+                t,
+            );
+        }
+    }
+}
+
+/// Temporal windows overlap only in immutable input. Give each output time/channel
+/// a unit, without interleaving sessions or changing the private history layout.
+#[cube(launch_unchecked)]
+pub(super) fn convolution_rows(
+    packed: &[f32],
+    previous: &[f32],
+    weights: &[f32],
+    activated: &mut [f32],
+    gate: &mut [f32],
+    proposed: &mut [f32],
+    status: &[Atomic<u32>],
+    rows: u32,
+    initialized: u32,
+    #[comptime] channels: usize,
+    #[comptime] gates: usize,
+) {
+    let at = ABSOLUTE_POS;
+    if at < rows as usize * channels {
+        convolution_frame(
+            packed,
+            previous,
+            weights,
+            activated,
+            gate,
+            proposed,
+            status,
+            rows,
+            initialized,
+            channels,
+            gates,
+            at % channels,
+            at / channels,
+        );
+    }
+}
+
+#[cube]
+fn convolution_frame(
+    packed: &[f32],
+    previous: &[f32],
+    weights: &[f32],
+    activated: &mut [f32],
+    gate: &mut [f32],
+    proposed: &mut [f32],
+    status: &[Atomic<u32>],
+    rows: u32,
+    initialized: u32,
+    #[comptime] channels: usize,
+    #[comptime] gates: usize,
+    c: usize,
+    t: usize,
+) {
+    let stride = channels + gates;
+    if t == 0usize {
+        // Includes the oldest prior word, even though it is no longer a tap.
         for j in 0..4usize {
             let x = previous[c * 4usize + j];
             if !source_bf16(x) || (initialized == 0u32 && u32::reinterpret(x) != 0u32) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
         }
-        for t in 0..rows as usize {
-            // Keep the four independent products and left-associated source sum.
-            let mut values = Array::<f32>::new(4usize);
-            for j in 0..4usize {
-                let combined = t + j + 1usize;
-                let x = if combined < 4usize {
-                    previous[c * 4usize + combined]
-                } else {
-                    packed[(combined - 4usize) * stride + c]
-                };
-                let w = weights[c * 4usize + j];
-                values[j] = mul(x, w);
-                if !source_bf16(x) || !source_bf16(w) {
-                    status[0].fetch_or(NONFINITE_VALUE);
-                }
-            }
-            let raw = bf16(add(
-                add(add(values[0usize], values[1usize]), values[2usize]),
-                values[3usize],
-            ));
-            let y = bf16(crate::source_sleef::silu(raw));
-            activated[t * channels + c] = y;
-            if !finite(y) {
-                status[0].fetch_or(NONFINITE_VALUE);
-            }
-            if c < gates {
-                let z = packed[t * stride + channels + c];
-                gate[t * gates + c] = z;
-                if !source_bf16(z) {
-                    status[0].fetch_or(NONFINITE_VALUE);
-                }
-            }
+    }
+    let mut values = Array::<f32>::new(4usize);
+    for j in 0..4usize {
+        let combined = t + j + 1usize;
+        let x = if combined < 4usize {
+            previous[c * 4usize + combined]
+        } else {
+            packed[(combined - 4usize) * stride + c]
+        };
+        let w = weights[c * 4usize + j];
+        values[j] = mul(x, w);
+        if !source_bf16(x) || !source_bf16(w) {
+            status[0].fetch_or(NONFINITE_VALUE);
         }
-        for j in 0..4usize {
-            let combined = rows as usize + j;
-            let x = if combined < 4usize {
-                previous[c * 4usize + combined]
-            } else {
-                packed[(combined - 4usize) * stride + c]
-            };
+        // The final frame's four unweighted taps are the complete next history.
+        if t + 1usize == rows as usize {
             proposed[c * 4usize + j] = x;
+        }
+    }
+    let raw = bf16(add(
+        add(add(values[0usize], values[1usize]), values[2usize]),
+        values[3usize],
+    ));
+    let y = bf16(crate::source_sleef::silu(raw));
+    activated[t * channels + c] = y;
+    if !finite(y) {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    if c < gates {
+        let z = packed[t * stride + channels + c];
+        gate[t * gates + c] = z;
+        if !source_bf16(z) {
+            status[0].fetch_or(NONFINITE_VALUE);
         }
     }
 }

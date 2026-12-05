@@ -501,10 +501,22 @@ impl Cold {
                 let prior = b.prior.handles();
                 let next = b.candidate.handles();
                 let weights = self.parameter(&d.parameters()[0])?;
+                let temporal = self.layout.native_row_regions()
+                    && d.invocation().phase() == InvocationPhase::Prefill;
+                let launch = if temporal {
+                    kernels::convolution_rows::launch_unchecked
+                } else {
+                    kernels::convolution::launch_unchecked
+                };
+                let elements = if temporal {
+                    rows * g.qkv_channels
+                } else {
+                    g.qkv_channels
+                };
                 unsafe {
-                    kernels::convolution::launch_unchecked(
+                    launch(
                         client,
-                        grid(g.qkv_channels),
+                        grid(elements),
                         dim(),
                         arg(&inputs[0], input_lengths[0]),
                         arg(&prior[0], g.qkv_channels * 4),
@@ -550,8 +562,6 @@ impl Cold {
                 let gammak = self.parameter(&d.parameters()[1])?;
                 let freq = self.table(3, 32 * 4)?;
                 let table = self.trig_table()?;
-                let angles = self.s(layout::ANGLES, 32)?;
-                let trig = self.s(layout::TRIG, 64)?;
                 unsafe {
                     kernels::split_attention::launch_unchecked(
                         client,
@@ -579,6 +589,56 @@ impl Cold {
                         crate::source_rms::Gamma::OnePlusRaw,
                     )?;
                 }
+                if self.layout.native_row_regions()
+                    && d.invocation().phase() == InvocationPhase::Prefill
+                {
+                    use crate::source_rotary::kernels as rotary;
+                    let span = d.invocation().tokens();
+                    if rows != span.len() || base != span.base() {
+                        return Err(Error::State(
+                            "prefill rotary requires one token span".into(),
+                        ));
+                    }
+                    let width = g.attention.width;
+                    let half = g.rotary_dimensions / 2;
+                    // NORMAL is idle throughout QkRmsRotaryGated. Borrow a checked
+                    // view of its admitted MAX_ROWS * max_query_heads * width capacity.
+                    let words = rows * g.rotary_dimensions;
+                    let trig = self.s(layout::NORMAL, words)?;
+                    unsafe {
+                        rotary::prefill_trig::launch_unchecked(
+                            client,
+                            grid(rows * half),
+                            dim(),
+                            arg(&freq, half),
+                            arg(&table, crate::source_trig::cpu::TABLES.len()),
+                            arg(&trig, words),
+                            arg(&status, 1),
+                            span.base() as u32,
+                            half,
+                        );
+                        for (norm, target, heads) in
+                            [(&normq, &outputs[0], qh), (&normk, &outputs[1], kh)]
+                        {
+                            let elements = rows * heads * width;
+                            rotary::apply_copy_rows::launch_unchecked(
+                                client,
+                                grid(rows * heads * (width - half)),
+                                dim(),
+                                arg(norm, elements),
+                                arg(&trig, words),
+                                arg(target, elements),
+                                arg(&status, 1),
+                                width,
+                                heads,
+                                half,
+                            );
+                        }
+                    }
+                    return Ok(count + 3);
+                }
+                let angles = self.s(layout::ANGLES, 32)?;
+                let trig = self.s(layout::TRIG, 64)?;
                 let aligned_decode = rows > 1
                     && d.invocation().phase() == InvocationPhase::Decode
                     && d.invocation().tokens().len() == 1;

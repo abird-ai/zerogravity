@@ -1,4 +1,4 @@
-//! Explicit split-half arithmetic profiles; caller owns the non-rotary tail.
+//! Explicit split-half arithmetic profiles. Only `apply_copy_rows` also writes the tail.
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_arithmetic::*;
 use cubecl::prelude::*;
@@ -74,6 +74,11 @@ pub(crate) fn apply_fp32_fma_batched(
     }
 }
 
+#[cube]
+fn angle(frequency: f32, position: u32) -> f32 {
+    mul(frequency, f32::cast_from(position))
+}
+
 #[cube(launch_unchecked)]
 pub(crate) fn angles(
     frequencies: &[f32],
@@ -83,7 +88,26 @@ pub(crate) fn angles(
 ) {
     let i = ABSOLUTE_POS;
     if i < half {
-        output[i] = mul(frequencies[i], f32::cast_from(position));
+        output[i] = angle(frequencies[i], position);
+    }
+}
+
+/// One contiguous token span; no host positions or flattened cohort index.
+#[cfg(feature = "hip-source")]
+#[cube(launch_unchecked)]
+pub(crate) fn prefill_trig(
+    frequencies: &[f32],
+    table: &[u32],
+    trig: &mut [f32],
+    status: &[Atomic<u32>],
+    base: u32,
+    #[comptime] half: usize,
+) {
+    let i = ABSOLUTE_POS;
+    if i < trig.len() / 2usize {
+        let position = base + u32::cast_from(i / half);
+        let x = angle(frequencies[i % half], position);
+        crate::source_trig::cpu::store_sincos(x, table, trig, status, i);
     }
 }
 
@@ -188,16 +212,61 @@ pub(crate) fn apply(
         let pair = i % (rotation / 2usize);
         let first = head * width + pair;
         let second = first + rotation / 2usize;
-        let a = input[first];
-        let b = input[second];
-        let sin = bf16(trig[pair * 2usize]);
-        let cos = bf16(trig[pair * 2usize + 1usize]);
-        let x = bf16(add(bf16(mul(a, cos)), bf16(mul(neg(b), sin))));
-        let y = bf16(add(bf16(mul(b, cos)), bf16(mul(a, sin))));
-        output[first] = x;
-        output[second] = y;
-        if !source_bf16(a) || !source_bf16(b) || !finite(x) || !finite(y) {
-            status[0].fetch_or(NONFINITE_VALUE);
+        apply_pair(input, trig, output, status, first, second, pair);
+    }
+}
+
+#[cube]
+fn apply_pair(
+    input: &[f32],
+    trig: &[f32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    first: usize,
+    second: usize,
+    pair: usize,
+) {
+    let a = input[first];
+    let b = input[second];
+    let sin = bf16(trig[pair * 2usize]);
+    let cos = bf16(trig[pair * 2usize + 1usize]);
+    let x = bf16(add(bf16(mul(a, cos)), bf16(mul(neg(b), sin))));
+    let y = bf16(add(bf16(mul(b, cos)), bf16(mul(a, sin))));
+    output[first] = x;
+    output[second] = y;
+    if !source_bf16(a) || !source_bf16(b) || !finite(x) || !finite(y) {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+}
+
+/// [token, head, width], one trig row per token. First `half` lanes write
+/// two results; each remaining lane performs one checked, unrounded tail copy.
+#[cfg(feature = "hip-source")]
+#[cube(launch_unchecked)]
+pub(crate) fn apply_copy_rows(
+    input: &[f32],
+    trig: &[f32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    #[comptime] width: usize,
+    #[comptime] heads: usize,
+    #[comptime] half: usize,
+) {
+    let i = ABSOLUTE_POS;
+    let head = i / (width - half);
+    if head < output.len() / width {
+        let lane = i % (width - half);
+        let first = head * width + lane;
+        let second = first + half;
+        if lane < half {
+            let pair = head / heads * half + lane;
+            apply_pair(input, trig, output, status, first, second, pair);
+        } else {
+            let value = input[second];
+            output[second] = value;
+            if !source_bf16(value) {
+                status[0].fetch_or(NONFINITE_VALUE);
+            }
         }
     }
 }

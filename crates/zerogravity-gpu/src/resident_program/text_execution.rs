@@ -9,6 +9,8 @@ use zerogravity_core::{Error, Result};
 mod body;
 mod cohort;
 mod cold;
+#[cfg(test)]
+mod convolution_tests;
 #[cfg(all(
     feature = "hardware-abort-probe",
     feature = "qwen-source-qualification"

@@ -180,6 +180,23 @@ pub(super) fn kernels(
                     g.qkv_channels,
                     g.z_channels
                 );
+                if l.native_row_regions() {
+                    add!(
+                        super::kernels::convolution_rows::ConvolutionRows,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        (),
+                        g.qkv_channels,
+                        g.z_channels
+                    );
+                }
                 for rows in [2usize, 4, 8] {
                     add!(
                         super::kernels::convolution_cohort::ConvolutionCohort,
@@ -408,7 +425,32 @@ pub(super) fn kernels(
                     b(),
                     32usize
                 );
+                if l.native_row_regions() {
+                    add!(
+                        crate::source_rotary::kernels::prefill_trig::PrefillTrig,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        g.rotary_dimensions / 2
+                    );
+                }
                 for heads in [qh, kh] {
+                    if l.native_row_regions() {
+                        add!(
+                            crate::source_rotary::kernels::apply_copy_rows::ApplyCopyRows,
+                            32,
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            g.attention.width,
+                            heads,
+                            g.rotary_dimensions / 2
+                        );
+                    }
                     let n = heads * 256;
                     out.extend(rms_kernels(
                         256,

@@ -165,14 +165,24 @@ pub(crate) fn sincos_angles(
 ) {
     let i = ABSOLUTE_POS;
     if i < half {
-        let x = angles[i];
-        if (u32::reinterpret(x) & 0x7f800000u32) != 0x7f800000u32 {
-            trig[i * 2] = value(x, table, false);
-            trig[i * 2 + 1] = value(x, table, true);
-        } else {
-            status[0].fetch_or(crate::program_kernels::NONFINITE_VALUE);
-            trig[i * 2] = 0.0f32;
-            trig[i * 2 + 1] = 0.0f32;
-        }
+        store_sincos(angles[i], table, trig, status, i);
+    }
+}
+
+#[cube]
+pub(crate) fn store_sincos(
+    x: f32,
+    table: &[u32],
+    trig: &mut [f32],
+    status: &[Atomic<u32>],
+    i: usize,
+) {
+    if (u32::reinterpret(x) & 0x7f800000u32) != 0x7f800000u32 {
+        trig[i * 2] = value(x, table, false);
+        trig[i * 2 + 1] = value(x, table, true);
+    } else {
+        status[0].fetch_or(crate::program_kernels::NONFINITE_VALUE);
+        trig[i * 2] = 0.0f32;
+        trig[i * 2 + 1] = 0.0f32;
     }
 }

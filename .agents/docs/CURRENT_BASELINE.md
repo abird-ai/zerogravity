@@ -5,6 +5,40 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 5 Dec — X2 ROCm: first-token latency, original Qwen3.5-0.8B
+
+Native gfx1151 V2, control `a1d50cf8` vs. batched rotary and time-parallel
+Conv4 prefill. Same 47-token prompt, context 1,024, 24 GiB configured budget,
+auto cohort width 8. Four fresh servers in control/candidate/candidate/control
+order; one warmup and five timed waves per cell per server. Medians over ten
+timed waves per arm; TTFT is the wave's p95 client time to first token.
+
+| Concurrency | Output tokens/request | TTFT, control → selected (ms) | Output tok/s, control → selected |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 69.14 → 61.14 | 14.01 → 15.74 |
+| 1 | 3 | 69.35 → 61.84 | 24.97 → 26.48 |
+| 8 | 1 | 331.18 → 283.56 | 23.85 → 27.71 |
+| 8 | 3 | **329.67 → 282.29** | **53.86 → 60.23** |
+
+The C8 47+3 TTFT ranges were 326.81–331.05 ms vs. 280.42–285.22 ms. A
+separate rotary-only run followed by the combined run measured 299.91 vs.
+281.47 ms, at the same dispatch count. All 540 timed native requests across
+six server loads matched IDs, output-text hash, usage and finish reason. One
+actual eight-row prefill fell from 20,585 to 7,193 counted dispatches; all 187
+shared matrix projections and the following cached step (2,816 dispatches)
+were unchanged. Both paths matched all 248,320 logits, the compact greedy
+result, and all 42 state domains per lane after prefill and one cached step
+at C1/C8. Eight distinct lanes also matched on a split 7+40 prefill, so the
+second chunk exercised populated histories and rotary positions starting at 7.
+No change in admission or scratch size. No 2B/27B performance claim.
+
+Fresh pinned vLLM comparison, same 47+3 workload, selected native then vLLM
+(`0.33.0+rocm72`), five timed waves per cell: **27.28 vs. 46.40** output tok/s
+at C1, **60.29 vs. 215.31** at C8. C8 p95 TTFT was **281.47 vs. 79.77 ms**.
+Outputs matched; this was sequential, not a counterbalanced provider comparison.
+All seven servers exited zero, listeners closed, no KFD owners, and VRAM
+returned to the original 260,395,008 bytes.
+
 ## 5 Dec — X2 ROCm: cached recurrent update, original Qwen3.5-0.8B
 
 Same gfx1151, original BF16 source, native V2, 47-token prompt, context 1,024,

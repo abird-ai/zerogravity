@@ -89,9 +89,22 @@ the source, physical owner, state/root, completion or cancellation contracts.
   incremental device-kernel sum/8-output step, BF16 BBS18.43ms,
   two GDN key reductions12.86ms, vs 1.66ms at C1. First-output C8
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
-  rejected; diagnostic only. Next: profile temporal prefill, attention and
-  projections under ordinary serving; distinguish first-token latency from
-  cached decode. Keep model comparisons matched to the source and workload.
+  rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
+  projections; don't change the scheduler to address private per-layer work.
+  Next independent target: native GDN chunk solves rebuild the same triangular
+  factor for two distinct RHS. On the old C8 47+1 trace the second factorization
+  used 5,184 dispatches / 13.52 ms of GPU execution. Test reuse within one
+  private chunk, retaining both original-shape solves, FP32 arithmetic and
+  finite checks. Validate output bits and uninstrumented TTFT; kernel time is
+  not a serving gain.
+- [x] Reduce original 0.8B prefill latency on Linux gfx1151 native V2. Batch
+  contiguous rotary positions per private prompt and compute independent Conv4
+  token/channel windows in parallel. Reuse existing scratch, source arithmetic
+  and publication; leave decode and other profiles unchanged. C8 47+3 client
+  TTFT fell **329.67 → 282.29 ms**; rotary alone reached 299.91 ms. Full logits,
+  greedy packets and all state matched after prefill, continuation and split
+  prefill at nonzero base. Both operator differentials and the 13-phase
+  isolated workspace gate passed. [Matched serving results](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-first-token-latency-original-qwen35-08b).
 - [x] Close the cached GDN update on Linux gfx1151 native V2. Each workgroup
   keeps 32 value columns of one private head in local memory from decay to
   final query reduction. Preserve the original eight ordered 16-term sums,
