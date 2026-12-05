@@ -1,5 +1,6 @@
 //! Padded64 source chunk arithmetic, distinct from cached single-row recurrence.
-//! Grouped inputs [row,head,128], internal vectors [head,64,128], key-major state.
+//! Active vectors are lane-major `[lane,row,head,128]`; internal padded vectors
+//! are `[lane*head,64,128]`. State stacks complete key-major private matrices.
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_arithmetic::{add, bf16, div, finite, fused, mul, source_bf16, sub};
 use crate::source_standalone_exp::negative::{add64, lane as exp};
@@ -15,6 +16,13 @@ pub(crate) mod prepared;
     feature = "hardware-abort-probe"
 ))]
 mod physical;
+
+/// Convert an internal `(flattened head, padded row)` to the active source
+/// layout. Only call for active rows: padding is never read from the next lane.
+#[cube]
+fn active_group(batch: usize, row: usize, rows: u32, #[comptime] heads: usize) -> usize {
+    ((batch / heads) * (rows as usize) + row) * heads + batch % heads
+}
 
 #[cube(launch_unchecked)]
 pub(crate) fn normalize(
@@ -111,15 +119,16 @@ pub(crate) fn beta_vectors(
     #[comptime] heads: usize,
 ) {
     let at = ABSOLUTE_POS;
-    if at < heads * 64usize * 128usize {
+    if at < k_beta.len() {
         let h = at / 8192usize;
         let t = (at / 128usize) % 64usize;
         let d = at % 128usize;
         let mut kb = 0.0f32;
         let mut vb = 0.0f32;
         if t < usize::cast_from(rows) {
-            let b = beta[t * heads + h];
-            let v = value[(t * heads + h) * 128usize + d];
+            let group = active_group(h, t, rows, heads);
+            let b = beta[group];
+            let v = value[group * 128usize + d];
             kb = mul(key[at], b);
             vb = mul(v, b);
             if !source_bf16(b) || b < 0.0f32 || b > 1.0f32 || !source_bf16(v) {
@@ -144,12 +153,12 @@ pub(crate) fn cumulative(
     #[comptime] heads: usize,
 ) {
     let h = ABSOLUTE_POS;
-    if h < heads {
+    if h < output.len() / 64usize {
         let mut sum = f64::reinterpret(table[1usize]);
         for t in 0..64usize {
             let mut x = 0.0f32;
             if t < usize::cast_from(rows) {
-                x = decay[t * heads + h];
+                x = decay[active_group(h, t, rows, heads)];
             }
             if !finite(x) || x > 0.0f32 {
                 status[0].fetch_or(NONFINITE_VALUE);
@@ -176,9 +185,9 @@ pub(crate) fn decays(
     final_exponents: &mut [f32],
     chunk_decay: &mut [f32],
     status: &[Atomic<u32>],
-    #[comptime] heads: usize,
 ) {
     let at = ABSOLUTE_POS;
+    let heads = chunk_decay.len();
     if at < heads * 4096usize {
         let h = at / 4096usize;
         let t = (at / 64usize) % 64usize;
@@ -252,10 +261,9 @@ pub(crate) fn decay_vectors(
     decayed_query: &mut [f32],
     decayed_key: &mut [f32],
     status: &[Atomic<u32>],
-    #[comptime] heads: usize,
 ) {
     let at = ABSOLUTE_POS;
-    if at < heads * 8192usize {
+    if at < decayed_key.len() {
         let d = exponents[at / 128usize];
         let b = mul(beta_key[at], d);
         let q = mul(query[at], d);
@@ -535,7 +543,7 @@ pub(crate) fn core_epilogue(
     #[comptime] heads: usize,
 ) {
     let at = ABSOLUTE_POS;
-    if at < heads * 8192usize {
+    if at < core.len() {
         let h = at / 8192usize;
         let row = (at / 128usize) % 64usize;
         let col = at % 128usize;
@@ -543,7 +551,7 @@ pub(crate) fn core_epilogue(
         core[at] = y;
         if row < usize::cast_from(rows) {
             let out = bf16(y);
-            output[(row * heads + h) * 128usize + col] = out;
+            output[active_group(h, row, rows, heads) * 128usize + col] = out;
             if !finite(out) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }

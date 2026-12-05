@@ -1,8 +1,10 @@
 //! Independent invocations sharing one text-execution activation traversal.
 //! Projections use their existing multi-row primitive; stateful operators retain
 //! each session's private state and position.
+mod gdn;
 use super::{
     cold::{Cold, view},
+    layout::word_bytes as bytes,
     math::{arg, dim, grid},
     *,
 };
@@ -31,6 +33,7 @@ pub(crate) struct CohortBuffers {
     slots: Vec<ResidentLease>,
     packed: ResidentLease,
     projection: [ResidentLease; 3],
+    gdn: Option<ResidentLease>,
     selected: Option<ResidentLease>,
     pub(crate) logits: Option<ResidentLease>,
     extra: Vec<ResidentLease>,
@@ -50,12 +53,6 @@ impl CohortBuffers {
     ) -> Result<Handle> {
         view(cold.value_lease_in(&self.slots, id)?, 0, bytes(words)?)
     }
-}
-
-fn bytes(words: usize) -> Result<usize> {
-    words
-        .checked_mul(4)
-        .ok_or_else(|| Error::Limit("text cohort word extent".into()))
 }
 
 /// Resident weights can revisit a bounded token tile without a source reload.
@@ -233,10 +230,28 @@ impl Cold {
         let logits = (logits_bytes != 0)
             .then(|| allocate(logits_bytes, BufferRole::Output))
             .transpose()?;
+        // One arena reused between ordered GDN nodes. The original flight pins
+        // it with Write access; neither prior nor candidate borrows its backing.
+        let gdn = if let Some(plan) = self.layout.packed_gdn
+            && calls[0].phase() == InvocationPhase::Prefill
+            && rows > 1
+        {
+            let packet_reserve = if emit_logits { width * 12 } else { 0 };
+            self.try_gdn_scratch(
+                plan,
+                rows,
+                width,
+                layout::sum([extra_bytes, packet_reserve])?,
+            )?
+        } else {
+            None
+        };
+        extra.extend(gdn.iter().cloned());
         Ok(Some(CohortBuffers {
             slots,
             packed,
             projection,
+            gdn,
             selected,
             logits,
             extra,
@@ -383,6 +398,15 @@ impl Cold {
                     .checked_add(
                         self.convolution_decode_cohort(node, first, &maps, width, base, buffers)?,
                     )
+                    .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
+                continue;
+            }
+            if let Some(scratch) = &buffers.gdn
+                && matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
+            {
+                let count = self.packed_gdn_node(flight, node, first, &maps, buffers, scratch)?;
+                dispatches = dispatches
+                    .checked_add(count)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }

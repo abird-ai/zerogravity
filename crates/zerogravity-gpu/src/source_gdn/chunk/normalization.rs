@@ -1,4 +1,5 @@
-//! One 32-unit cube per `[head, padded row]`. Inputs are `[row, head, 128]`.
+//! One 32-unit cube per `[lane*head, padded row]`.
+use super::active_group;
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_arithmetic::{add, div, finite, mul, source_bf16};
 use cubecl::prelude::*;
@@ -18,7 +19,7 @@ pub(crate) fn normalize_plane32(
     let t = at % 64usize;
     let dst = at * 128usize;
     if t < usize::cast_from(rows) {
-        let src = (t * heads + at / 64usize) * 128usize;
+        let src = active_group(at / 64usize, t, rows, heads) * 128usize;
         let mut qs = 0.0f32;
         let mut ks = 0.0f32;
         for block in 0..4usize {

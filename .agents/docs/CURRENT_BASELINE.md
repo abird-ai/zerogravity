@@ -5,6 +5,49 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 5 Dec — X2 ROCm: cross-request GDN prefill, original Qwen3.5-0.8B
+
+`ff44be23` vs. one prefill chunk per GDN layer across independent requests.
+Same 47-token prompt, context 1,024, 24 GiB and original BF16 source. Four
+fresh ordinary servers, control/packed/packed/control; one warmup and five
+timed waves per cell and load. Medians include every offered wave; TTFT is
+the wave's p95. The final allocation check is measured separately below.
+
+| Concurrency | Outputs/request | TTFT, control → packed (ms) | Output tok/s, control → packed |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 57.03 → 57.92 | 16.76 → 16.60 |
+| 1 | 3 | 58.89 → 58.22 | 27.30 → 27.64 |
+| 8 | 1 | 250.11 → 239.46 | 31.49 → 32.75 |
+| 8 | 3 | **248.04 → 238.86** | **65.79 → 67.67** |
+
+All 360 timed responses matched; two packed 47+3 waves split and are included.
+Compact C8 prefill fell from 7,337 to 4,601 planner commands; cached decode
+stayed at 2,816. The reduction bought about **9 ms**, not parity: pinned vLLM
+`0.33.0+rocm72` previously served the same C8 47+3 at **82.15 ms / 208.83
+output tok/s**. Both instrumented servers exited nonzero under rocprof; their
+traces are localization only. Across 18 GDN regions the device work fell from
+66.30 to 57.16 ms, and inter-kernel gaps inside those regions from 38.70 to
+23.11 ms. In packed prefill, the 187 BF16 projections still took 35.56 ms and
+the 144 private Conv4 kernels 24.01 ms.
+
+C1 and distinct C8 requests matched all 26 full-vocabulary logit digests,
+2,184 state-domain digests and 52 token/max-bit pairs at 47/48 and on split
+7+40 prefill. Withholding the append left all 336 prior domains unchanged.
+The four vendor GEMM shapes, factor panels and both FP32 solves matched
+per-lane calls at widths 2/4/8 and 16/32/48 heads (82,575,360 FP32 words);
+no larger-model speed claim.
+
+The selected build also confirms the optional arena's allocation with the
+HIP actor before submitting work. One separate fresh load, five waves per
+cell: C8 47+1 **240.48 ms / 32.79 tok/s**, C8 47+3 **236.23 ms / 67.94
+tok/s**, C1 47+3 **58.85 ms / 27.41 tok/s**. At an 8,466 MiB total budget
+all five C8 47+1 waves retained width eight and used the 7,337-command private
+route. No physical OOM was induced. The selected build matched 40/40 timed
+simultaneous 46/47+3 requests. Before the allocation check, the same math
+also passed 40/40 staggered requests and the full-state comparison. All
+ordinary servers retired,
+listeners closed, X2 idle with no KFD owners and 260,395,008 bytes VRAM.
+
 ## 5 Dec — X2 ROCm: GDN prefill, original Qwen3.5-0.8B
 
 A = `8d363d3a`; B = factor each private triangular matrix once, solve its two

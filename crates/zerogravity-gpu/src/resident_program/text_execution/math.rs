@@ -1,8 +1,10 @@
 //! Borrowed source operations; admission, flights and roots remain caller-owned.
+mod cohort_gdn;
 use super::{
     cold::{Cold, view},
     *,
 };
+pub(super) use cohort_gdn::{cohort_gdn_kernels, cohort_gdn_words};
 use cubecl::{prelude::*, server::Handle};
 use zerogravity_core::accelerator::program::{InvocationPhase, SourceGdnGeometry, SourceParameter};
 
@@ -238,6 +240,45 @@ impl Cold {
         rows: usize,
         mode: InvocationPhase,
     ) -> Result<usize> {
+        self.gdn_with_scratch(
+            flight,
+            activated,
+            gate,
+            ba,
+            prior,
+            next,
+            output,
+            parameters,
+            geometry,
+            rows,
+            1,
+            mode,
+            self.chunk_solve,
+            |i, words| self.s(i, words),
+        )
+    }
+
+    // Callers supply the same logical scratch roles, from the cold arena for
+    // one request or the priced cohort arena for multiple private sequences.
+    #[allow(clippy::too_many_arguments)]
+    fn gdn_with_scratch(
+        &self,
+        flight: &crate::resident_leases::ResidentSubmission<'_>,
+        activated: &Handle,
+        gate: &Handle,
+        ba: &Handle,
+        prior: &Handle,
+        next: &Handle,
+        output: &Handle,
+        parameters: &[SourceParameter],
+        geometry: SourceGdnGeometry,
+        rows_per_lane: usize,
+        lanes: usize,
+        mode: InvocationPhase,
+        method: crate::source_gdn::chunk::execution::NativeSolve,
+        scratch: impl Fn(usize, usize) -> Result<Handle>,
+    ) -> Result<usize> {
+        let rows = rows_per_lane * lanes;
         let kh = geometry.key_heads;
         let vh = geometry.value_heads;
         let width = vh * 128;
@@ -251,10 +292,10 @@ impl Cold {
         let gamma = self.parameter(&parameters[2])?;
         let normal = self.table(0, 256 * 4)?;
         let a_exp = self.s(layout::A_EXP, vh)?;
-        let beta_input = self.s(layout::BETA_INPUT, coeff)?;
-        let beta = self.s(layout::BETA, coeff)?;
-        let decay_log = self.s(layout::LOG_DECAY, coeff)?;
-        let core = self.s(layout::CORE, n)?;
+        let beta_input = scratch(layout::BETA_INPUT, coeff)?;
+        let beta = scratch(layout::BETA, coeff)?;
+        let decay_log = scratch(layout::LOG_DECAY, coeff)?;
+        let core = scratch(layout::CORE, n)?;
         unsafe {
             crate::source_standalone_exp::normal_vector::launch_unchecked(
                 client,
@@ -280,12 +321,23 @@ impl Cold {
                 vh,
             );
         }
-        let mut count = 2 + self.sigmoid(&beta_input, &beta, coeff)?;
+        // Sigmoid's vector/scalar tail is defined by the original call (e.g.
+        // 16 heads and odd rows), not by the size of the pooled activation.
+        let lane_coeff = rows_per_lane * vh;
+        let mut count = 2;
+        for lane in 0..lanes {
+            let offset = lane * lane_coeff * 4;
+            count += self.sigmoid(
+                &subview(&beta_input, offset, lane_coeff * 4)?,
+                &subview(&beta, offset, lane_coeff * 4)?,
+                lane_coeff,
+            )?;
+        }
         match mode {
             InvocationPhase::Prefill => {
-                let q = self.s(layout::QUERY, n)?;
-                let k = self.s(layout::KEY, n)?;
-                let v = self.s(layout::VALUE, n)?;
+                let q = scratch(layout::QUERY, n)?;
+                let k = scratch(layout::KEY, n)?;
+                let v = scratch(layout::VALUE, n)?;
                 unsafe {
                     super::kernels::repeat_qkv::launch_unchecked(
                         client,
@@ -300,7 +352,12 @@ impl Cold {
                         vh,
                     );
                 }
-                let g = crate::source_gdn::chunk::execution::Geometry::new(rows, vh)?;
+                use crate::source_gdn::chunk::execution::Geometry;
+                let g = if lanes == 1 {
+                    Geometry::new(rows_per_lane, vh)?
+                } else {
+                    Geometry::cohort(rows_per_lane, vh, lanes)?
+                };
                 let out = g
                     .output_words()
                     .into_iter()
@@ -308,14 +365,14 @@ impl Cold {
                     .map(|(i, n)| match i {
                         17 => Ok(next.clone()),
                         18 => Ok(core.clone()),
-                        _ => self.s(layout::CHUNK.start + i, n),
+                        _ => scratch(layout::CHUNK.start + i, n),
                     })
                     .collect::<Result<Vec<_>>>()?;
                 let temp = g
                     .scratch_words()
                     .into_iter()
                     .enumerate()
-                    .map(|(i, n)| self.s(layout::CHUNK_SCRATCH.start + i, n))
+                    .map(|(i, n)| scratch(layout::CHUNK_SCRATCH.start + i, n))
                     .collect::<Result<Vec<_>>>()?;
                 let rare = self.table(4, 128 * 8)?;
                 let inputs = [&q, &k, &v, &beta, &decay_log, prior];
@@ -336,7 +393,7 @@ impl Cold {
                 count += 1 + crate::source_gdn::chunk::execution::launch_with_dense(
                     client, g, self.guarded_triangular, inputs, outputs, temp,
                     &normal, &rare, &status,
-                    (geometry.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2).then_some(self.chunk_solve),
+                    (geometry.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2).then_some(method),
                     dense.as_ref().map(|dense| move |command: crate::dense::Command<'_>| {
                         // SAFETY: the original flight and shared chunk validate all views,
                         // scratch and private state remain retained through completion.
@@ -353,7 +410,7 @@ impl Cold {
                 )?;
             }
         }
-        let normalized = self.s(layout::NORMAL, n)?;
+        let normalized = scratch(layout::NORMAL, n)?;
         let bf16_gamma = parameters[2].kind
             == zerogravity_core::encoding::StoredTensorEncoding::Scalar(
                 zerogravity_core::encoding::ScalarDType::Bf16,

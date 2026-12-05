@@ -9,7 +9,8 @@ mod tests;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Geometry {
     rows: usize,
-    heads: usize,
+    heads: usize, // per sequence, also the prepared kernel specialization
+    lanes: usize,
 }
 impl Geometry {
     pub(crate) fn new(rows: usize, heads: usize) -> Result<Self> {
@@ -18,28 +19,40 @@ impl Geometry {
                 "source chunk GDN row/head geometry".into(),
             ));
         }
-        Ok(Self { rows, heads })
+        Ok(Self {
+            rows,
+            heads,
+            lanes: 1,
+        })
+    }
+    /// Active rows never cross a sequence boundary. Only the outer batch of
+    /// independent head matrices grows; the dense M/N/K and padded order do not.
+    pub(crate) fn cohort(rows: usize, heads: usize, lanes: usize) -> Result<Self> {
+        if !matches!(lanes, 2 | 4 | 8) {
+            return Err(Error::Unsupported("source chunk GDN cohort width".into()));
+        }
+        Ok(Self {
+            lanes,
+            ..Self::new(rows, heads)?
+        })
+    }
+    fn batches(self) -> usize {
+        self.lanes * self.heads
     }
     pub(crate) fn solve(self) -> UnitLowerSolve {
         UnitLowerSolve {
             order: 64, // padded chunk, not active rows
             rhs_columns: 128,
-            batches: self.heads,
+            batches: self.batches(),
         }
     }
     pub(crate) fn input_words(self) -> [usize; 6] {
-        let v = self.rows * self.heads * 128;
-        [
-            v,
-            v,
-            v,
-            self.rows * self.heads,
-            self.rows * self.heads,
-            self.heads * 16384,
-        ]
+        let coeff = self.rows * self.batches();
+        let v = coeff * 128;
+        [v, v, v, coeff, coeff, self.batches() * 16384]
     }
     pub(crate) fn output_words(self) -> [usize; 19] {
-        let h = self.heads;
+        let h = self.batches();
         [
             h * 8192,
             h * 8192,
@@ -63,7 +76,7 @@ impl Geometry {
         ]
     }
     pub(crate) fn scratch_words(self) -> [usize; 2] {
-        [self.heads * 64; 2]
+        [self.batches() * 64; 2]
     }
 }
 
@@ -161,7 +174,13 @@ pub(crate) fn launch_with_dense(
             ));
         }
     }
-    let h = g.heads;
+    if g.lanes != 1 && native_solve.is_none() {
+        return Err(Error::Unsupported(
+            "cohort GDN requires native V2 chunk".into(),
+        ));
+    }
+    let h = g.batches();
+    let heads = g.heads;
     let rows = g.rows as u32;
     let dim = CubeDim::new_1d(32);
     let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
@@ -205,7 +224,7 @@ pub(crate) fn launch_with_dense(
             f(o[1], h * 8192),
             status_arg(),
             rows,
-            h,
+            heads,
         );
         beta_vectors::launch_unchecked(
             client,
@@ -218,7 +237,7 @@ pub(crate) fn launch_with_dense(
             f(o[3], h * 8192),
             status_arg(),
             rows,
-            h,
+            heads,
         );
         cumulative::launch_unchecked(
             client,
@@ -229,7 +248,7 @@ pub(crate) fn launch_with_dense(
             f(o[4], h * 64),
             status_arg(),
             rows,
-            h,
+            heads,
         );
         decays::launch_unchecked(
             client,
@@ -243,7 +262,6 @@ pub(crate) fn launch_with_dense(
             f(s[1], h * 64),
             f(o[13], h),
             status_arg(),
-            h,
         );
         if let Some(dense) = &mut dense {
             dense(Command::Gemm {
@@ -296,12 +314,13 @@ pub(crate) fn launch_with_dense(
             f(o[11], h * 8192),
             f(o[12], h * 8192),
             status_arg(),
-            h,
         );
         if let Some(method) = native_solve {
             let dense = dense.as_mut().expect("validated dense provider");
             let geometry = g.solve();
-            crate::program_kernels::checked_copy_words(h, 8192, 8192, 8192)?;
+            // Both RHS copies and their certificates use the original bounded
+            // per-sequence word grid. The solves themselves span *all* batches.
+            let tile = crate::program_kernels::checked_copy_words(heads, 8192, 8192, 8192)?;
             // o[14] is disjoint private scratch, dead until the first prior-product
             // GEMM below. That overwrite follows both factor reads on this stream.
             let factor = (method == NativeSolve::Factored).then_some(o[14]);
@@ -314,40 +333,45 @@ pub(crate) fn launch_with_dense(
                 count += 1;
             }
             for (input, rhs) in [(o[3], o[9]), (o[8], o[10])] {
-                crate::program_kernels::copy_strided_words::launch_unchecked(
-                    client,
-                    grid(h * 8192),
-                    dim,
-                    f(input, h * 8192),
-                    f(rhs, h * 8192),
-                    status_arg(),
-                    0u32,
-                    0u32,
-                    8192u32,
-                    8192u32,
-                    h,
-                    8192usize,
-                    true,
-                );
+                for lane in 0..g.lanes {
+                    let offset = (lane * tile) as u32;
+                    crate::program_kernels::copy_strided_words::launch_unchecked(
+                        client,
+                        grid(tile),
+                        dim,
+                        f(input, h * 8192),
+                        f(rhs, h * 8192),
+                        status_arg(),
+                        offset,
+                        offset,
+                        8192u32,
+                        8192u32,
+                        heads,
+                        8192usize,
+                        true,
+                    );
+                }
                 dense(Command::Solve {
                     geometry,
                     lower: o[6],
                     rhs,
                     factor,
                 })?;
-                crate::program_kernels::certify_finite_strided::launch_unchecked(
-                    client,
-                    grid(h * 8192),
-                    dim,
-                    f(rhs, h * 8192),
-                    status_arg(),
-                    0u32,
-                    8192u32,
-                    h,
-                    8192usize,
-                );
+                for lane in 0..g.lanes {
+                    crate::program_kernels::certify_finite_strided::launch_unchecked(
+                        client,
+                        grid(tile),
+                        dim,
+                        f(rhs, h * 8192),
+                        status_arg(),
+                        (lane * tile) as u32,
+                        8192u32,
+                        heads,
+                        8192usize,
+                    );
+                }
             }
-            count += 5;
+            count += 4 * g.lanes + 1;
         } else {
             let triangular = if guarded_triangular {
                 triangular_guarded::launch_unchecked
@@ -421,7 +445,7 @@ pub(crate) fn launch_with_dense(
                 f(o[18], g.rows * h * 128),
                 status_arg(),
                 rows,
-                h,
+                heads,
             );
             count += 1;
         } else {

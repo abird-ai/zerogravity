@@ -34,6 +34,12 @@ fn chunk_geometry_tracks_active_output_and_full_private_state() {
             assert_eq!(g.scratch_words(), [heads * 64; 2]);
         }
     }
+    let single = Geometry::new(47, 16).unwrap();
+    let packed = Geometry::cohort(47, 16, 8).unwrap();
+    assert_eq!(packed.solve().batches, 128);
+    assert_eq!(packed.input_words(), single.input_words().map(|n| n * 8));
+    assert_eq!(packed.output_words(), single.output_words().map(|n| n * 8));
+    assert_eq!(active_group(17, 2, 47, 16), (47 + 2) * 16 + 1); // lane 1, token 2, head 1
     for (rows, heads) in [
         (0, 16),
         (65, 16),

@@ -98,8 +98,8 @@ impl RocBlasUnitLowerSolve {
 }
 
 impl Provider {
-    /// A native set prepares one geometry; a different geometry retains the
-    /// original solve. Never invalidate an earlier flight's prepared calls.
+    /// Query each independent batch geometry before use. Never evict a live
+    /// geometry: a full table retains ordinary TRSM for subsequent shapes.
     pub(crate) fn prepare_factored_solve(
         &mut self,
         op: RocBlasUnitLowerSolve,
@@ -107,9 +107,12 @@ impl Provider {
         let Some(api) = self.factored else {
             return Ok(false);
         };
-        if let Some(prepared) = self.factored_geometry {
-            return Ok(op == prepared);
+        if self.factored_geometries.contains(&Some(op)) {
+            return Ok(true);
         }
+        let Some(slot) = self.factored_geometries.iter_mut().find(|s| s.is_none()) else {
+            return Ok(false);
+        };
         if op.order > PANEL_LD || !api.inspected_query_build() {
             return Ok(false);
         }
@@ -117,7 +120,7 @@ impl Provider {
         if unsafe { api.workspace(self.handle as *mut c_void, op)? } > ROCBLAS_WORKSPACE_BYTES {
             return Ok(false);
         }
-        self.factored_geometry = Some(op);
+        *slot = Some(op);
         Ok(true)
     }
 
@@ -126,7 +129,7 @@ impl Provider {
         op: RocBlasUnitLowerSolve,
     ) -> Result<FactoredApi, ServerError> {
         self.factored
-            .filter(|_| self.factored_geometry == Some(op))
+            .filter(|_| self.factored_geometries.contains(&Some(op)))
             .ok_or_else(|| failure("rocBLAS factored geometry not preflighted"))
     }
 }

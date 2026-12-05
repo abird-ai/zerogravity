@@ -28,6 +28,8 @@ pub struct ResidentTextInventory {
     pub source_weight_bytes: usize,
     pub resident_weight_bytes: usize,
     pub workspace_bytes: usize,
+    /// Optional packed prefill high-water mark. Not owned by cold initialization.
+    pub cohort_gdn_scratch_bytes: usize,
     pub root_bytes: usize,
     pub root_count: usize,
     pub state_reserve_bytes: usize,
@@ -67,22 +69,28 @@ impl Admission {
         max_sessions: usize,
         budget: crate::hip::native::HipSourceBudget,
     ) -> Result<Self> {
-        Self::with_budget_and_native_policy(
+        Self::with_cohort(
             source,
             plan,
             max_sessions,
             budget,
             crate::hip::native::HipSourceNativePolicy::Fallback,
+            0,
         )
     }
-    pub(crate) fn with_budget_and_native_policy(
+    pub(crate) fn with_cohort(
         source: VerifiedTensorSource,
         plan: Arc<ForwardPlan>,
         max_sessions: usize,
         budget: crate::hip::native::HipSourceBudget,
         native_policy: crate::hip::native::HipSourceNativePolicy,
+        cohort_width: usize,
     ) -> Result<Self> {
-        if !(1..=64).contains(&max_sessions) || source.source_identity() != plan.source() {
+        if !(1..=64).contains(&max_sessions)
+            || !matches!(cohort_width, 0 | 4 | 8)
+            || cohort_width > max_sessions
+            || source.source_identity() != plan.source()
+        {
             return Err(Error::State(
                 "text-execution original source/session population".into(),
             ));
@@ -158,7 +166,7 @@ impl Admission {
         let state_reserve_bytes = root_bytes
             .checked_mul(root_count)
             .ok_or_else(|| Error::Limit("text-execution root reserve extent".into()))?;
-        let (_, native_device) =
+        let (native_host, native_device) =
             crate::hip::native::source_preparation_upper_bytes_for(native_policy);
         let fixed_device_bytes = layout::sum([
             layout.preflight.owned_bytes()? - source_weight_bytes,
@@ -183,6 +191,23 @@ impl Admission {
             // source-page transport is resident; its bytes are already priced.
             layout.preflight.source_bytes = 0;
         }
+        let cold_device_bytes = layout::sum([
+            layout.preflight.owned_bytes()?,
+            state_reserve_bytes,
+            native_device,
+        ])?;
+        // Select the optional optimization only after ordinary weight placement
+        // and the complete configured root population have been priced.
+        layout.prepare_packed_gdn(
+            cohort_width,
+            budget
+                .model_device_bytes()
+                .checked_sub(cold_device_bytes)
+                .ok_or_else(|| {
+                    Error::State("text-execution weight placement exceeds model budget".into())
+                })?,
+        )?;
+        let cohort_gdn_scratch_bytes = layout.packed_gdn.map_or(0, |gdn| gdn.arena_bytes);
         let layout = Arc::new(layout);
         let mut operands = BTreeMap::new();
         for d in layout.matrices.values() {
@@ -199,8 +224,6 @@ impl Admission {
         for p in layout.parameters.values() {
             source.bind_declared_parameter(p)?;
         }
-        let (native_host, native_device) =
-            crate::hip::native::source_preparation_upper_bytes_for(native_policy);
         let root_planes = layout
             .preflight
             .states
@@ -237,11 +260,7 @@ impl Admission {
                 host_limit,
             ));
         }
-        let model_device_upper_bytes = layout::sum([
-            layout.preflight.owned_bytes()?,
-            state_reserve_bytes,
-            native_device,
-        ])?;
+        let model_device_upper_bytes = layout::sum([cold_device_bytes, cohort_gdn_scratch_bytes])?;
         let (context_device_bytes, physical_device_upper_bytes) =
             budget.inventory(model_device_upper_bytes)?;
         let inventory = ResidentTextInventory {
@@ -251,6 +270,7 @@ impl Admission {
             source_weight_bytes,
             resident_weight_bytes: layout.preflight.source_bytes,
             workspace_bytes: layout.preflight.owned_bytes()? - layout.preflight.source_bytes,
+            cohort_gdn_scratch_bytes,
             root_bytes,
             root_count,
             state_reserve_bytes,
@@ -292,17 +312,32 @@ impl Admission {
             self.source.reserve_workspace(1024 * 1024)?,
         ))
     }
-    /// Freeze one method for the prepared model. Every actual chunk geometry must
+    fn solve_method(
+        service: &Arc<ResidentService>,
+        native: &crate::hip::native::PreparedSourceNative,
+        chunk: ChunkGeometry,
+    ) -> Result<NativeSolve> {
+        use crate::hip::dense::{packed_factor_bytes, solve_op};
+        let solve = chunk.solve();
+        Ok(
+            if packed_factor_bytes(solve)? == chunk.output_words()[14] * size_of::<f32>()
+                && native.rocblas_factored_solve_available(service, solve_op(solve)?)?
+            {
+                NativeSolve::Factored
+            } else {
+                NativeSolve::Direct
+            },
+        )
+    }
+
+    /// Freeze one singleton method for the prepared model. Every actual chunk geometry must
     /// fit its original temporary and the attached provider's existing workspace.
     fn chunk_solve(
         &self,
         service: &Arc<ResidentService>,
         native: &crate::hip::native::PreparedSourceNative,
     ) -> Result<NativeSolve> {
-        use crate::hip::{
-            dense::{packed_factor_bytes, solve_op},
-            native::HipSourceNativePolicy,
-        };
+        use crate::hip::native::HipSourceNativePolicy;
         use zerogravity_core::numerics::NumericalProfile;
         if self.native_policy != HipSourceNativePolicy::Gfx1151
             || self.layout.plan.numerical_profile() != NumericalProfile::HipRocBlasBf16MixedV2
@@ -310,16 +345,10 @@ impl Admission {
             return Ok(NativeSolve::Direct);
         }
         let mut last_heads = None;
-        for node in self.layout.plan.nodes() {
-            if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
-                && let SourceOperatorKind::GatedDelta { geometry, .. } = descriptor.kind()
-                && last_heads != Some(geometry.value_heads)
-            {
+        for geometry in self.layout.gdn_geometries() {
+            if last_heads != Some(geometry.value_heads) {
                 let chunk = ChunkGeometry::new(layout::MAX_ROWS, geometry.value_heads)?;
-                let solve = chunk.solve();
-                if packed_factor_bytes(solve)? != chunk.output_words()[14] * size_of::<f32>()
-                    || !native.rocblas_factored_solve_available(service, solve_op(solve)?)?
-                {
+                if Self::solve_method(service, native, chunk)? == NativeSolve::Direct {
                     return Ok(NativeSolve::Direct);
                 }
                 last_heads = Some(geometry.value_heads);
@@ -330,6 +359,31 @@ impl Admission {
         } else {
             NativeSolve::Direct
         })
+    }
+
+    // Packed methods are independent of the singleton choice and are probed
+    // only during cold preparation. All layers reuse the same batch geometry.
+    fn packed_solves(
+        &self,
+        service: &Arc<ResidentService>,
+        native: &crate::hip::native::PreparedSourceNative,
+    ) -> Result<BTreeMap<usize, NativeSolve>> {
+        let mut methods = BTreeMap::new();
+        if let Some(packed) = self.layout.packed_gdn {
+            for geometry in self.layout.gdn_geometries() {
+                for width in [2, 4, 8].into_iter().filter(|w| *w <= packed.max_width) {
+                    let batches = geometry.value_heads * width;
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        methods.entry(batches)
+                    {
+                        let chunk =
+                            ChunkGeometry::cohort(layout::MAX_ROWS, geometry.value_heads, width)?;
+                        entry.insert(Self::solve_method(service, native, chunk)?);
+                    }
+                }
+            }
+        }
+        Ok(methods)
     }
 
     pub(crate) async fn prepare(
@@ -371,6 +425,7 @@ impl Admission {
         } else {
             NativeSolve::Direct
         };
+        let packed_solves = self.packed_solves(&service, &native)?;
         let mut pending = Vec::new();
         for operand in self.operands.values() {
             operand.require_capability(&service)?;
@@ -526,6 +581,7 @@ impl Admission {
             frame,
             guarded_triangular: self.guarded_triangular,
             chunk_solve,
+            packed_solves,
             source: self.source,
             layout: self.layout,
             service,
@@ -558,6 +614,7 @@ impl Admission {
 pub(in crate::resident_program) struct Cold {
     pub(super) guarded_triangular: bool,
     pub(super) chunk_solve: NativeSolve,
+    pub(super) packed_solves: BTreeMap<usize, NativeSolve>,
     pub(super) frame: Arc<crate::resident_leases::frame_checkpoint::ResidentFrameCheckpoint>,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,

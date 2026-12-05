@@ -396,12 +396,13 @@ impl ResidentModel {
             ObservationSupport::AtProducer,
         )?;
         let native_policy = crate::hip::native::source_native_policy(&device)?;
-        let admission = program::Admission::with_budget_and_native_policy(
+        let admission = program::Admission::with_cohort(
             source.clone(),
             plan,
             max_sessions,
             budget,
             native_policy,
+            cohort_width,
         )?;
         let prepared = program::prepare(device, admission, source_owner, cancelled).await?;
         require_prepared_text(&executable, &prepared.program)?;

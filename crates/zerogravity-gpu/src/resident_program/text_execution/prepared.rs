@@ -105,6 +105,7 @@ pub(super) fn kernels(
             crate::source_rms::prepared::kernels(client, width, groups, mode, residual)
         }
     };
+    let mut packed_heads = std::collections::BTreeSet::new();
     for node in l.plan.nodes() {
         let PlanOperation::SourceOperatorTemplate { descriptor: d, .. } = &node.operation else {
             unreachable!()
@@ -233,6 +234,11 @@ pub(super) fn kernels(
                 let kh = g.key_heads;
                 let vh = g.value_heads;
                 let values = vh * 128;
+                if l.packed_gdn.is_some() && packed_heads.insert(vh) {
+                    // Lane count and active length are runtime data. Only the
+                    // model's actual head geometry specializes the packed kernels.
+                    out.extend(super::math::cohort_gdn_kernels(client, vh)?);
+                }
                 add!(
                     super::kernels::repeat_qkv::RepeatQkv,
                     32,

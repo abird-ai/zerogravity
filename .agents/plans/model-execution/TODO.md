@@ -91,8 +91,20 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Re-profile the selected prefill before further changes; the old trace locates
-  work but no longer measures the ordinary path.
+  After batching GDN, C8 47+3 remains 236 ms vs. vLLM's 82 ms. Target the
+  projection-to-Conv4/GDN boundary (repeated packing, materialization and
+  private Conv4); measure populated-root decode separately. Fewer launches
+  alone did not remove the arithmetic or close the gap.
+- [x] Batch native gfx1151 GDN prefill over independent request × head groups;
+  preserve the ordered private histories and candidate roots. Cold-prepare
+  actual solve geometries and charge the optional arena only after ordinary
+  buffers and roots fit. Tight-quota C8 retained its width on the private
+  fallback. At C8 47+3 the counterbalanced pre-allocation-check comparison
+  improved **248.04 → 238.86 ms**, **65.79 → 67.67 output tok/s**. Selected
+  build, separate load: **236.23 ms / 67.94 tok/s**. State, full logits, split
+  append/retry and vendor batch arithmetic passed on the unchanged math.
+  All 13 isolated workspace phases passed on the selected build.
+  [Serving comparison and profile limits](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-cross-request-gdn-prefill-original-qwen35-08b).
 - [x] Honor the prepared executor's frontier contract when forming decode waves.
   Original 0.8B gfx1151 serving completed 0/8 requests on alternating 46/47
   prompts before the fix; afterwards 40/40 timed simultaneous and 40/40

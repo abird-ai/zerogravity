@@ -202,30 +202,31 @@ impl ResidentModel {
             .iter()
             .map(|candidate| candidate.bindings().to_vec())
             .collect::<Vec<_>>();
-        let buffers = {
+        let (packets, buffers) = {
             let workspace = self.workspace.lock().await;
             if !workspace.program.is_forward_source() {
                 return Err(Error::State(
                     "HIP cohort reached another resident model".into(),
                 ));
             }
+            // Mandatory readout takes precedence over optional packed scratch.
+            let packets = if compact {
+                if width * 12 > self.service.remaining_capacity()? {
+                    return Ok(None);
+                }
+                (0..width)
+                    .map(|_| self.service.allocate_uninitialized(12, BufferRole::Output))
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
             let Some(buffers) = workspace
                 .program
                 .text_execution_cohort_buffers(requests, emit_logits)?
             else {
                 return Ok(None);
             };
-            buffers
-        };
-        let packets = if compact {
-            if width * 12 > self.service.remaining_capacity()? {
-                return Ok(None);
-            }
-            (0..width)
-                .map(|_| self.service.allocate_uninitialized(12, BufferRole::Output))
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            Vec::new()
+            (packets, buffers)
         };
         let ticket = self.service.queue().submit(
             self.service.budget(),

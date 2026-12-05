@@ -198,7 +198,12 @@ impl ComputeStorage for GpuStorage {
         unsafe {
             let mut ptr: *mut ::std::os::raw::c_void = std::ptr::null_mut();
             let status = cubecl_hip_sys::hipMalloc(&mut ptr, size as usize);
-
+            if status == cubecl_hip_sys::hipError_t_hipErrorOutOfMemory {
+                return Err(IoError::OutOfMemory {
+                    size,
+                    backtrace: BackTrace::capture(),
+                });
+            }
             checked("hipMalloc", status)?;
 
             self.memory.insert(id, (ptr, size));

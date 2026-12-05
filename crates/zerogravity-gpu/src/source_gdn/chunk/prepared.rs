@@ -76,8 +76,7 @@ pub(crate) fn kernels_with_dense(
         b(),
         b(),
         b(),
-        b(),
-        heads
+        b()
     );
     if native_products {
         kernel!(super::gram_epilogue::GramEpilogue, b(), b(), b(), b());
@@ -94,8 +93,7 @@ pub(crate) fn kernels_with_dense(
         b(),
         b(),
         b(),
-        b(),
-        heads
+        b()
     );
     if native_solve {
         kernel!(

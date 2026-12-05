@@ -1,9 +1,9 @@
 //! Allocation-free lowering of the original CPU-arithmetic source template.
 use super::*;
 use zerogravity_core::accelerator::program::{
-    GdnContract, NumericalProfile, SourceAttentionMask, SourceGamma, SourceOperatorKind,
-    SourceParameter, SourceRowSelection, SourceTensor, StandaloneExpProfile, ValueStorageBinding,
-    ValueStorageLimits, ValueStorageRetention, ValueStorageReusePolicy,
+    GdnContract, NumericalProfile, SourceAttentionMask, SourceGamma, SourceGdnGeometry,
+    SourceOperatorKind, SourceParameter, SourceRowSelection, SourceTensor, StandaloneExpProfile,
+    ValueStorageBinding, ValueStorageLimits, ValueStorageRetention, ValueStorageReusePolicy,
 };
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 
@@ -31,6 +31,56 @@ pub(super) const CHUNK: std::ops::Range<usize> = 25..44;
 pub(super) const CHUNK_SCRATCH: std::ops::Range<usize> = 44..46;
 pub(super) const ATTENTION: std::ops::Range<usize> = 46..53;
 
+/// Optional per-flight prefill arena, priced after resident weights and all roots.
+#[derive(Clone, Copy)]
+pub(super) struct PackedGdn {
+    pub max_width: usize,
+    pub arena_bytes: usize,
+    headroom: usize,
+    largest: SourceGdnGeometry,
+}
+impl PackedGdn {
+    fn price(
+        largest: SourceGdnGeometry,
+        rows: usize,
+        max_width: usize,
+        headroom: usize,
+    ) -> Result<Option<Self>> {
+        for width in [8, 4, 2].into_iter().filter(|w| *w <= max_width) {
+            let arena_bytes = word_bytes(super::math::cohort_gdn_words(rows, width, largest)?)?;
+            if arena_bytes <= headroom {
+                return Ok(Some(Self {
+                    max_width: width,
+                    arena_bytes,
+                    headroom,
+                    largest,
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(super) fn flight_bytes(
+        self,
+        rows: usize,
+        width: usize,
+        mandatory: usize,
+        available: usize,
+    ) -> Result<Option<usize>> {
+        if width > self.max_width {
+            return Ok(None);
+        }
+        let bytes = word_bytes(super::math::cohort_gdn_words(rows, width, self.largest)?)?;
+        if bytes > self.arena_bytes {
+            return Err(Error::State("packed GDN exceeds prepared arena".into()));
+        }
+        Ok(
+            (bytes <= self.headroom.saturating_sub(mandatory) && bytes <= available)
+                .then_some(bytes),
+        )
+    }
+}
+
 pub(super) struct Layout {
     pub plan: Arc<ForwardPlan>,
     pub bindings: Vec<ValueStorageBinding>,
@@ -41,7 +91,14 @@ pub(super) struct Layout {
     pub max_columns: usize,
     pub projection_scratch_words: usize,
     pub vocabulary: usize,
+    pub packed_gdn: Option<PackedGdn>,
     pub preflight: ResidentPreflight,
+}
+
+pub(super) fn word_bytes(words: usize) -> Result<usize> {
+    words
+        .checked_mul(size_of::<u32>())
+        .ok_or_else(|| Error::Limit("text cohort word extent".into()))
 }
 
 pub(super) fn aligned(bytes: usize) -> Result<usize> {
@@ -78,6 +135,33 @@ fn insert<T: PartialEq + Clone>(
 impl Layout {
     pub(super) fn native_row_regions(&self) -> bool {
         self.plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
+    }
+
+    pub(super) fn gdn_geometries(&self) -> impl Iterator<Item = SourceGdnGeometry> + '_ {
+        self.plan.nodes().iter().filter_map(|node| {
+            if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
+                && let SourceOperatorKind::GatedDelta { geometry, .. } = descriptor.kind()
+            {
+                Some(geometry)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// Width is a serving capability; model geometry comes from the original plan.
+    /// A smaller packed width (or none) never reduces the ordinary cohort width.
+    pub(super) fn prepare_packed_gdn(&mut self, max_width: usize, headroom: usize) -> Result<()> {
+        let rows = MAX_ROWS.min(self.plan.prefix_capacity());
+        if self.native_row_regions() && rows >= 2 && max_width >= 2 {
+            // After Q/K repetition, every arena region scales with value_heads.
+            let largest = self
+                .gdn_geometries()
+                .max_by_key(|g| g.value_heads)
+                .ok_or_else(|| Error::State("text-execution GDN geometry absent".into()))?;
+            self.packed_gdn = PackedGdn::price(largest, rows, max_width, headroom)?;
+        }
+        Ok(())
     }
 
     pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {
@@ -448,6 +532,7 @@ impl Layout {
             max_columns,
             projection_scratch_words,
             vocabulary,
+            packed_gdn: None,
             preflight,
         })
     }

@@ -234,7 +234,8 @@ pub(crate) struct Provider {
     unresolved: bool,
     pointer_mode: SetPointerMode,
     factored: Option<factored::FactoredApi>,
-    factored_geometry: Option<RocBlasUnitLowerSolve>,
+    // Bounded cold metadata, not a restriction on ordinary TRSM geometries.
+    factored_geometries: [Option<RocBlasUnitLowerSolve>; 8],
 }
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -267,7 +268,7 @@ impl Provider {
         Ok(Self {
             library: Some(library),
             factored,
-            factored_geometry: None,
+            factored_geometries: [None; 8],
             handle: 0,
             api,
             create,
