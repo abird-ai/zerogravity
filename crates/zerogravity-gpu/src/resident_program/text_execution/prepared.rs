@@ -176,10 +176,12 @@ pub(super) fn kernels(
                     b(),
                     b(),
                     b(),
+                    b(),
                     (),
                     (),
                     g.qkv_channels,
-                    g.z_channels
+                    g.z_channels,
+                    l.silu_lookup
                 );
                 if l.native_row_regions() {
                     add!(
@@ -192,10 +194,12 @@ pub(super) fn kernels(
                         b(),
                         b(),
                         b(),
+                        b(),
                         (),
                         (),
                         g.qkv_channels,
-                        g.z_channels
+                        g.z_channels,
+                        l.silu_lookup
                     );
                 }
                 for rows in [2usize, 4, 8] {
@@ -223,10 +227,12 @@ pub(super) fn kernels(
                         b(),
                         b(),
                         b(),
+                        b(),
                         (),
                         rows,
                         g.qkv_channels,
-                        g.z_channels
+                        g.z_channels,
+                        l.silu_lookup
                     );
                 }
             }
@@ -385,7 +391,9 @@ pub(super) fn kernels(
                         b(),
                         b(),
                         b(),
-                        bf16
+                        b(),
+                        bf16,
+                        l.silu_lookup
                     );
                 } else {
                     add!(
@@ -532,8 +540,10 @@ pub(super) fn kernels(
                     b(),
                     b(),
                     b(),
+                    b(),
                     (),
-                    width
+                    width,
+                    l.silu_lookup
                 );
             }
             SourceOperatorKind::EmbeddingRows => {

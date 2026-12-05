@@ -1,5 +1,6 @@
 //! Runtime-row transports and source BF16 arithmetic. No state publication.
 use crate::program_kernels::NONFINITE_VALUE;
+use crate::source_activation::silu_bf16;
 use crate::source_arithmetic::{add, bf16, finite, mul, neg, source_bf16};
 use cubecl::prelude::*;
 
@@ -72,15 +73,17 @@ pub(super) fn silu_mul(
     input: &[f32],
     output: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     rows: u32,
     #[comptime] width: usize,
+    #[comptime] lookup: bool,
 ) {
     let i = ABSOLUTE_POS;
     if i < rows as usize * width {
         let at = i / width * (width * 2usize) + i % width;
         let x = input[at];
         let y = input[at + width];
-        let z = bf16(mul(bf16(crate::source_sleef::silu(x)), y));
+        let z = bf16(mul(bf16(silu_bf16(x, table, lookup)), y));
         output[i] = z;
         if !source_bf16(x) || !source_bf16(y) || !finite(z) {
             status[0].fetch_or(NONFINITE_VALUE);
@@ -97,10 +100,12 @@ pub(super) fn convolution(
     gate: &mut [f32],
     proposed: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     rows: u32,
     initialized: u32,
     #[comptime] channels: usize,
     #[comptime] gates: usize,
+    #[comptime] lookup: bool,
 ) {
     let c = ABSOLUTE_POS;
     if c < channels {
@@ -113,10 +118,12 @@ pub(super) fn convolution(
                 gate,
                 proposed,
                 status,
+                table,
                 rows,
                 initialized,
                 channels,
                 gates,
+                lookup,
                 c,
                 t,
             );
@@ -135,10 +142,12 @@ pub(super) fn convolution_rows(
     gate: &mut [f32],
     proposed: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     rows: u32,
     initialized: u32,
     #[comptime] channels: usize,
     #[comptime] gates: usize,
+    #[comptime] lookup: bool,
 ) {
     let at = ABSOLUTE_POS;
     if at < rows as usize * channels {
@@ -150,10 +159,12 @@ pub(super) fn convolution_rows(
             gate,
             proposed,
             status,
+            table,
             rows,
             initialized,
             channels,
             gates,
+            lookup,
             at % channels,
             at / channels,
         );
@@ -169,10 +180,12 @@ fn convolution_frame(
     gate: &mut [f32],
     proposed: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     rows: u32,
     initialized: u32,
     #[comptime] channels: usize,
     #[comptime] gates: usize,
+    #[comptime] lookup: bool,
     c: usize,
     t: usize,
 ) {
@@ -208,7 +221,7 @@ fn convolution_frame(
         add(add(values[0usize], values[1usize]), values[2usize]),
         values[3usize],
     ));
-    let y = bf16(crate::source_sleef::silu(raw));
+    let y = bf16(silu_bf16(raw, table, lookup));
     activated[t * channels + c] = y;
     if !finite(y) {
         status[0].fetch_or(NONFINITE_VALUE);
@@ -248,10 +261,12 @@ pub(super) fn convolution_cohort(
     n6: &mut [f32],
     n7: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     initialized: u32,
     #[comptime] rows: usize,
     #[comptime] channels: usize,
     #[comptime] gates: usize,
+    #[comptime] lookup: bool,
 ) {
     let at = ABSOLUTE_POS;
     if at < rows * channels {
@@ -315,7 +330,7 @@ pub(super) fn convolution_cohort(
             add(add(values[0usize], values[1usize]), values[2usize]),
             values[3usize],
         ));
-        let y = bf16(crate::source_sleef::silu(raw));
+        let y = bf16(silu_bf16(raw, table, lookup));
         activated[row * channels + c] = y;
         if !finite(y) {
             status[0].fetch_or(NONFINITE_VALUE);

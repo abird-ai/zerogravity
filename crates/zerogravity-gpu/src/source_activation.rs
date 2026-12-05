@@ -54,7 +54,33 @@ pub(crate) fn gated(
 ) {
     let i = ABSOLUTE_POS;
     if i < elements {
-        output[i] = gated_value(normalized[i], gate[i], status, bf16_gamma);
+        let x = gate[i];
+        output[i] = gated_value(
+            normalized[i],
+            x,
+            crate::source_sleef::silu(x),
+            status,
+            bf16_gamma,
+        );
+    }
+}
+
+/// The native table holds FP32 SiLU results, before any consumer's BF16 store.
+/// Invalid gates are rejected by the caller; preserve positive overflow from Conv4.
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+#[cube]
+pub(crate) fn silu_bf16(x: f32, table: &[f32], #[comptime] lookup: bool) -> f32 {
+    if comptime!(lookup) {
+        let bits = u32::reinterpret(x);
+        if source_bf16(x) {
+            table[(bits >> 16u32) as usize]
+        } else if bits == 0x7f800000u32 {
+            x
+        } else {
+            f32::reinterpret(0x7fc00000u32)
+        }
+    } else {
+        crate::source_sleef::silu(x)
     }
 }
 
@@ -67,11 +93,20 @@ pub(crate) fn gated_rows(
     gate: &[f32],
     output: &mut [f32],
     status: &[Atomic<u32>],
+    table: &[f32],
     #[comptime] bf16_gamma: bool,
+    #[comptime] lookup: bool,
 ) {
     let i = ABSOLUTE_POS;
     if i < output.len() {
-        output[i] = gated_value(normalized[i], gate[i], status, bf16_gamma);
+        let x = gate[i];
+        output[i] = gated_value(
+            normalized[i],
+            x,
+            silu_bf16(x, table, lookup),
+            status,
+            bf16_gamma,
+        );
     }
 }
 
@@ -79,6 +114,7 @@ pub(crate) fn gated_rows(
 fn gated_value(
     normalized: f32,
     gate: f32,
+    silu: f32,
     status: &[Atomic<u32>],
     #[comptime] bf16_gamma: bool,
 ) -> f32 {
@@ -86,8 +122,7 @@ fn gated_value(
     if comptime!(bf16_gamma) {
         n = bf16(n);
     }
-    let g = crate::source_sleef::silu(gate);
-    let y = bf16(mul(n, g));
+    let y = bf16(mul(n, silu));
     if !source_bf16(gate) || !finite(y) {
         status[0].fetch_or(NONFINITE_VALUE);
     }

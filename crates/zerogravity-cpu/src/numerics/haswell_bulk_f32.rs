@@ -137,19 +137,8 @@ fn not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
 
 /// Validate this thread's source arithmetic controls without changing them.
 pub fn verify_environment() -> Result<()> {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut controls = 0u32;
-        // SAFETY: read-only control instruction writes one valid stack word.
-        unsafe {
-            std::arch::asm!("stmxcsr [{at}]", at = in(reg) &mut controls,
-                options(nostack, preserves_flags));
-        }
-        // Ignore sticky exception flags; require masked exceptions, RNE and
-        // gradual underflow. Never change the caller's floating-point policy.
-        if controls & 0xffc0 == 0x1f80 {
-            return Ok(());
-        }
+    if zerogravity_core::numerics::source_f32_environment() {
+        return Ok(());
     }
     Err(Error::Unsupported(
         "Haswell bulk F32 requires x86_64 RNE/masked/noFTZ/noDAZ controls".into(),

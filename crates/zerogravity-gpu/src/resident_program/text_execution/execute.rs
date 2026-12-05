@@ -525,10 +525,12 @@ impl Cold {
                         arg(&outputs[1], output_lengths[1]),
                         arg(&next[0], g.qkv_channels * 4),
                         arg(&status, 1),
+                        self.silu_table_arg()?,
                         rows as u32,
                         u32::from(base != 0),
                         g.qkv_channels,
                         g.z_channels,
+                        self.layout.silu_lookup,
                     );
                 }
                 Ok(1)
@@ -853,8 +855,10 @@ impl Cold {
                         arg(&inputs[0], rows * width * 2),
                         arg(&outputs[0], rows * width),
                         arg(&status, 1),
+                        self.silu_table_arg()?,
                         rows as u32,
                         width,
+                        self.layout.silu_lookup,
                     );
                 }
                 Ok(1)

@@ -52,37 +52,12 @@ pub use softmax::softmax_f32_lastdim_avx2;
 
 use crate::accelerator::SourceIdentity;
 use crate::{Error, Result};
+use zerogravity_core::numerics::sleef::{
+    exp_finite_lane as sleef_exp_finite_lane, silu_finite_lane,
+};
 
 const SPAN: usize = 16;
 const MAX_ELEMENTS: usize = 1_048_576;
-
-// Private lane of SLEEF's vector exp; not an aten.exp/provider implementation.
-fn sleef_exp_finite_lane(input: f32) -> f32 {
-    // Source applies these masks after arithmetic. Finite-only inputs permit
-    // early selection, avoiding the SIMD indefinite-integer conversion cases.
-    if input < -104.0 {
-        return 0.0;
-    }
-    if input > 100.0 {
-        return f32::INFINITY;
-    }
-    let quotient = (input * f32::from_bits(0x3fb8_aa3b)).round_ties_even() as i32;
-    let quotient_f32 = quotient as f32;
-    let remainder = quotient_f32.mul_add(-f32::from_bits(0x3f31_7200), input);
-    let remainder = quotient_f32.mul_add(-f32::from_bits(0x35bf_be8e), remainder);
-    let polynomial = f32::from_bits(0x3950_2bda)
-        .mul_add(remainder, f32::from_bits(0x3ab6_96c9))
-        .mul_add(remainder, f32::from_bits(0x3c08_88a6))
-        .mul_add(remainder, f32::from_bits(0x3d2a_aa7a))
-        .mul_add(remainder, f32::from_bits(0x3e2a_aaab))
-        .mul_add(remainder, f32::from_bits(0x3f00_0000));
-    let unscaled = 1.0 + (remainder * remainder).mul_add(polynomial, remainder);
-    let first_exponent = quotient >> 1;
-    let second_exponent = quotient - first_exponent;
-    let first_scale = f32::from_bits(((first_exponent + 127) as u32) << 23);
-    let second_scale = f32::from_bits(((second_exponent + 127) as u32) << 23);
-    (unscaled * first_scale) * second_scale
-}
 
 /// Source-bound private FP32 SiLU proposal for one contiguous vector span.
 /// Exact BF16-widened finite inputs only; positive length divisible16 excludes
@@ -109,7 +84,8 @@ pub fn silu_bf16_widened_f32_contiguous16(
     }
     let output = input
         .iter()
-        .map(|&value| value / (1.0 + sleef_exp_finite_lane(-value)))
+        .copied()
+        .map(silu_finite_lane)
         .collect::<Vec<_>>();
     if output.iter().any(|value| !value.is_finite()) {
         return Err(Error::Malformed("nonfinite pinned CPU SiLU output".into()));

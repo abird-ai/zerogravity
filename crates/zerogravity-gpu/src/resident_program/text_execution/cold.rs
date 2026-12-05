@@ -39,11 +39,45 @@ pub struct ResidentTextInventory {
     pub host_upper_bytes: usize,
 }
 
+struct SiluTable {
+    bytes: Vec<u8>,
+    host: WindowWorkspace,
+}
+impl SiluTable {
+    fn prepare(source: &VerifiedTensorSource, mandatory: u64) -> Result<Option<Self>> {
+        // Synchronous: check and consume every FP lane on this thread, before
+        // selecting any kernel. Async initialization only copies the frozen bits.
+        if !zerogravity_core::numerics::source_f32_environment() {
+            return Ok(None);
+        }
+        let host = match source.reserve_workspace(SILU_HOST_BYTES) {
+            Ok(host) => host,
+            Err(Error::Resource(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // The quota includes other models. After acquiring our optional grant,
+        // leave the original load envelope available; do not spend its headroom.
+        if source
+            .workspace_limit_bytes()?
+            .saturating_sub(source.workspace_reserved_bytes()?)
+            < mandatory
+        {
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(SILU_TABLE_BYTES);
+        for word in zerogravity_core::numerics::sleef::silu_bf16_words() {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        Ok(Some(Self { bytes, host }))
+    }
+}
+
 pub(crate) struct Admission {
     pub(super) budget: crate::hip::native::HipSourceBudget,
     pub(super) native_policy: crate::hip::native::HipSourceNativePolicy,
     guarded_triangular: bool,
     greedy_width: Option<usize>,
+    silu_table: Option<SiluTable>,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,
     pub(super) operands: BTreeMap<String, Arc<PreparedBf16Projection>>,
@@ -198,17 +232,14 @@ impl Admission {
         ])?;
         // Select the optional optimization only after ordinary weight placement
         // and the complete configured root population have been priced.
-        layout.prepare_packed_gdn(
-            cohort_width,
-            budget
-                .model_device_bytes()
-                .checked_sub(cold_device_bytes)
-                .ok_or_else(|| {
-                    Error::State("text-execution weight placement exceeds model budget".into())
-                })?,
-        )?;
+        let headroom = budget
+            .model_device_bytes()
+            .checked_sub(cold_device_bytes)
+            .ok_or_else(|| {
+                Error::State("text-execution weight placement exceeds model budget".into())
+            })?;
+        layout.prepare_packed_gdn(cohort_width, headroom)?;
         let cohort_gdn_scratch_bytes = layout.packed_gdn.map_or(0, |gdn| gdn.arena_bytes);
-        let layout = Arc::new(layout);
         let mut operands = BTreeMap::new();
         for d in layout.matrices.values() {
             let m = source.bind_declared_matrix(d)?;
@@ -260,7 +291,24 @@ impl Admission {
                 host_limit,
             ));
         }
-        let model_device_upper_bytes = layout::sum([cold_device_bytes, cohort_gdn_scratch_bytes])?;
+        let silu_table = if SILU_HOST_BYTES as u64 <= host_limit - host_upper_bytes as u64
+            && layout.silu_lookup_fits(cohort_width, headroom)?
+        {
+            SiluTable::prepare(&source, host_upper_bytes as u64)?
+        } else {
+            None
+        };
+        if silu_table.is_some() {
+            layout.enable_silu_lookup()?;
+        }
+        let lookup = usize::from(layout.silu_lookup);
+        let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
+        let model_device_upper_bytes = layout::sum([
+            cold_device_bytes,
+            cohort_gdn_scratch_bytes,
+            lookup * SILU_TABLE_BYTES,
+        ])?;
+        let layout = Arc::new(layout);
         let (context_device_bytes, physical_device_upper_bytes) =
             budget.inventory(model_device_upper_bytes)?;
         let inventory = ResidentTextInventory {
@@ -284,6 +332,7 @@ impl Admission {
             native_policy,
             guarded_triangular: native_policy.prefers_guarded_triangular(),
             greedy_width,
+            silu_table,
             source,
             layout,
             operands,
@@ -471,13 +520,17 @@ impl Admission {
                 )
             })
             .collect::<Result<Vec<_>>>()?;
-        let tables = super::tables()
+        let mut tables = super::tables()
             .into_iter()
             .map(|mut b| {
                 b.resize(layout::aligned(b.len())?, 0);
                 init.upload_bytes(&b, BufferRole::ImmutableWeights)
             })
             .collect::<Result<Vec<_>>>()?;
+        if let Some(table) = self.silu_table {
+            init.retain_completion_owner(Arc::new(table.host))?;
+            tables.push(init.upload_bytes(&table.bytes, BufferRole::ImmutableWeights)?);
+        }
         let packed = init.allocate_empty(
             layout::aligned(layout::MAX_ROWS * self.layout.max_columns * 2)?,
             BufferRole::Scratch,
@@ -636,6 +689,15 @@ pub(in crate::resident_program) struct Cold {
     pub(super) values: Vec<DeviceBuffer>,
     pub(super) accesses: Vec<(ResidentLease, DeviceAccess)>,
     _metadata: WindowWorkspace,
+}
+impl Cold {
+    pub(super) fn silu_table(&self) -> Result<cubecl::server::Handle> {
+        if self.layout.silu_lookup {
+            self.table(SILU_TABLE_INDEX, SILU_TABLE_BYTES)
+        } else {
+            self.zero_view()
+        }
+    }
 }
 pub(crate) struct Pending {
     cold: Arc<Cold>,

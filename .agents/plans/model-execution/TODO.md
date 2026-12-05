@@ -91,10 +91,21 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  After batching GDN, C8 47+3 remains 236 ms vs. vLLM's 82 ms. Target the
-  projection-to-Conv4/GDN boundary (repeated packing, materialization and
-  private Conv4); measure populated-root decode separately. Fewer launches
-  alone did not remove the arithmetic or close the gap.
+  After exact activation lookup and host/cached arithmetic fixes, C8 47+3
+  TTFT is **191.70 vs. 84.40 ms** and C8 47+16 delivered token interval is
+  **42.01 vs. 15.51 ms**. Localize the remaining populated-root step before
+  choosing between prepared BF16 projections and lane-shared GDN preparation;
+  the old two-reduction trace does not measure the selected tile. GDN input
+  packing/widen/column copies totaled under 2 ms in the previous prefill trace.
+- [x] Prepare exact FP32 SiLU values for all finite BF16 gates on native
+  gfx1151. Conv4, FFN and GDN retain their distinct BF16 rounding boundaries.
+  Meter the optional lookup, preserve private/packed admission and use direct
+  arithmetic if the table or host FP controls do not fit the contract. Selected
+  vs. `a8d12235` in counterbalanced ordinary serving: C8 47+16 **116.36 →
+  154.96 output tok/s**; C8 47+3 TTFT **238.10 → 191.70 ms**. Full BF16 domain,
+  full logits, distinct-lane state and withheld append passed. Final cold guard
+  retained the table at 24 GiB (C8 47+16 **154.32 tok/s**); all 13 workspace
+  phases passed. [Matched results and limitations](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-prefill-and-cached-decode-original-qwen35-08b).
 - [x] Use native FP32 on the normal-valued path inside the gfx1151 cached GDN
   tile. Products and sums still round separately, in the same 16-term subtotals
   and eight-term carry. Exceptional cases retain the original arithmetic.

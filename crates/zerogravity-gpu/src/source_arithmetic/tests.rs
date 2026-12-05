@@ -1,5 +1,8 @@
 use std::{path::PathBuf, process::Command, time::SystemTime};
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+mod silu_lookup;
+
 fn plain(source: &str) -> String {
     source
         .split("#[cfg(")

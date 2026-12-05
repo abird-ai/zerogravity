@@ -684,10 +684,12 @@ impl Cold {
                 arg(n(6), state_words),
                 arg(n(7), state_words),
                 arg(&status, 1),
+                self.silu_table_arg()?,
                 u32::from(base != 0),
                 width,
                 g.qkv_channels,
                 g.z_channels,
+                self.layout.silu_lookup,
             );
         }
         Ok(1)

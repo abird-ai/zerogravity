@@ -30,6 +30,13 @@ impl Cold {
     pub(super) fn table(&self, index: usize, bytes: usize) -> Result<Handle> {
         view(&self.tables[index], 0, bytes)
     }
+    pub(super) fn silu_table_arg(&self) -> Result<BufferArg> {
+        let table = self.silu_table()?;
+        Ok(arg(
+            &table,
+            table.size_in_used() as usize / size_of::<f32>(),
+        ))
+    }
     pub(super) fn trig_table(&self) -> Result<Handle> {
         self.table(2, std::mem::size_of_val(&crate::source_trig::cpu::TABLES))
     }
@@ -436,7 +443,9 @@ impl Cold {
                     arg(gate, n),
                     arg(output, n),
                     arg(&status, 1),
+                    self.silu_table_arg()?,
                     bf16_gamma,
+                    self.layout.silu_lookup,
                 );
             }
             return Ok(count + 1);

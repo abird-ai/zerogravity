@@ -1,7 +1,27 @@
 //! Source arithmetic and activation coding, independent of weight storage or readiness.
+pub mod sleef;
 pub use crate::accelerator::program::StandaloneExpProfile;
 use crate::encoding::{QuantScheme, ScalarDType, StoredTensorEncoding};
 use crate::{Error, Result};
+
+/// This thread has masked exceptions, nearest-even rounding and gradual underflow.
+/// Only x86-64 MXCSR is verified. Ignore sticky arithmetic flags; never set controls.
+pub fn source_f32_environment() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let mut controls = 0u32;
+        // SAFETY: read-only control instruction writes one valid stack word.
+        unsafe {
+            std::arch::asm!("stmxcsr [{at}]", at = in(reg) &mut controls,
+                options(nostack, preserves_flags));
+        }
+        controls & 0xffc0 == 0x1f80
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        false
+    }
+}
 
 /// Mathematical precision carried in F32 storage, independent of weight codec.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -22,6 +22,9 @@ fn temporal_convolution_rows_match_source() {
     let client = cubecl::Device::Hip(device).client();
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
+    let table_words: Vec<_> = zerogravity_core::numerics::sleef::silu_bf16_words().collect();
+    let table = client.create_from_slice(u32::as_bytes(&table_words));
+    let dummy = upload(&[0.0]);
 
     // Ragged channels, unequal gate width, distinct token / tap / channel data.
     const C: usize = 67;
@@ -109,10 +112,16 @@ fn temporal_convolution_rows_match_source() {
                     arg(&outputs[1], lengths[1]),
                     arg(&outputs[2], HISTORY),
                     arg(&status, 1),
+                    if candidate {
+                        arg(&table, table_words.len())
+                    } else {
+                        arg(&dummy, 1)
+                    },
                     rows as u32,
                     u32::from(initialized),
                     C,
                     G,
+                    candidate,
                 );
             }
             let expected = seed

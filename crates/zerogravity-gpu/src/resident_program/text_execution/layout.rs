@@ -92,6 +92,7 @@ pub(super) struct Layout {
     pub projection_scratch_words: usize,
     pub vocabulary: usize,
     pub packed_gdn: Option<PackedGdn>,
+    pub silu_lookup: bool,
     pub preflight: ResidentPreflight,
 }
 
@@ -160,6 +161,41 @@ impl Layout {
                 .max_by_key(|g| g.value_heads)
                 .ok_or_else(|| Error::State("text-execution GDN geometry absent".into()))?;
             self.packed_gdn = PackedGdn::price(largest, rows, max_width, headroom)?;
+        }
+        Ok(())
+    }
+
+    /// The immutable lookup must not displace an otherwise admissible cohort.
+    /// Bound the extensions in `cohort_buffers` for its largest active width:
+    /// SSA slots, packed input, three projection buffers, selected input, logits, packets.
+    pub(super) fn silu_lookup_fits(&self, width: usize, headroom: usize) -> Result<bool> {
+        if !self.native_row_regions() {
+            return Ok(false);
+        }
+        let mandatory = if width == 0 {
+            12 // singleton greedy packet
+        } else {
+            let per_lane = sum([
+                self.preflight.value_bytes,
+                MAX_ROWS * self.max_columns * 2,
+                3 * word_bytes(self.projection_scratch_words)?,
+                word_bytes(self.max_columns)?,
+                word_bytes(self.vocabulary)?,
+                12,
+            ])?;
+            per_lane
+                .checked_mul(width)
+                .ok_or_else(|| Error::Limit("text cohort extension bound".into()))?
+        };
+        let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
+        Ok(sum([mandatory, arena, SILU_TABLE_BYTES])? <= headroom)
+    }
+
+    pub(super) fn enable_silu_lookup(&mut self) -> Result<()> {
+        self.silu_lookup = true;
+        self.preflight.parameter_bytes = sum([self.preflight.parameter_bytes, SILU_TABLE_BYTES])?;
+        if let Some(packed) = &mut self.packed_gdn {
+            packed.headroom -= SILU_TABLE_BYTES;
         }
         Ok(())
     }
@@ -533,6 +569,7 @@ impl Layout {
             projection_scratch_words,
             vocabulary,
             packed_gdn: None,
+            silu_lookup: false,
             preflight,
         })
     }

@@ -5,6 +5,57 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 5 Dec — X2 ROCm: prefill and cached decode, original Qwen3.5-0.8B
+
+Original BF16 model on gfx1151, context 1,024, 24 GiB native budget. Four
+fresh ordinary servers, `a8d12235` / selected / selected / `a8d12235`; one
+warmup and five timed waves per cell per load. TTFT is the median wave p95.
+Output tok/s is the median per-wave rate, including split waves.
+Pinned vLLM `0.33.0+rocm72` ran separately with the same inputs and five timed
+waves per cell, prefix caching off, eight sequences and 25% of 96 GiB.
+
+| Offered requests | Input + output | TTFT, before → selected (ms) | Output tok/s, before → selected | vLLM TTFT (ms) / output tok/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 47+1 | 58.30 → 53.00 | 16.47 → 18.06 | — |
+| 1 | 47+3 | 57.11 → 53.28 | 27.81 → 29.87 | 44.42 / 48.05 |
+| 1 | 47+16 | 59.18 → 52.30 | 37.71 → 41.23 | 44.58 / 95.59 |
+| 8 | 47+1 | 238.69 → 194.86 | 32.93 → 40.06 | — |
+| 8 | 47+3 | **238.10 → 191.70** | **67.72 → 86.11** | 84.40 / 208.66 |
+| 8 | 47+16 | **237.22 → 192.70** | **116.36 → 154.96** | 83.44 / 405.02 |
+
+At C8 47+16 the median client token interval fell **57.10 → 42.01 ms**; vLLM
+measured **15.51 ms**. All 540 timed native responses matched. Two control
+47+16 waves and one selected 47+1 wave split; none were dropped. At actual
+width eight the compact prefill and cached step still cost 4,601 and 2,816
+planner commands respectively. The gain did not require fewer launches.
+
+Three changes account for the result. First, resolve each physical range once
+per alias check, then sort the ranges rather than looking up every pair.
+Second, use native FP32 for normal cached GDN products and sums without contracting the two
+operations; retain the exact fallback at numerical boundaries. Third, prepare
+SiLU once for the finite BF16 input domain, keeping FP32 results so Conv4,
+FFN and GDN each round at their original boundary. The 256 KiB lookup is
+optional; weights, roots and cohort capacity take precedence. In separate
+single-load C8 47+16 screens the successive throughputs were **116.64 →
+134.17 → 143.21 → 155.01 tok/s**; do not pool them with the table.
+
+The lookup matched the original HIP arithmetic on all **65,280 finite BF16
+encodings**. The selected build matched the control on 26 full-vocabulary
+logit digests, 2,184 state-domain digests and 52 token/max-bit pairs, including
+distinct C8 lanes, cached continuation and split 7+40. Dropping the unpublished
+append left all 336 prior domains unchanged. At 8,466 MiB the private route
+kept width eight and the original 7,337 prefill dispatches. This is 0.8B native
+equivalence, not cross-provider bit parity or a 2B/27B speed claim.
+
+A final cold-only guard leaves headroom for the original host load after charging
+the optional 768 KiB, including other models' live reservations. In a separate
+24 GiB run, the guarded release retained the same table-enabled inventory and
+measured **85.63 tok/s** at C8 47+3 and **154.32 tok/s**, **193.38 ms** TTFT,
+**42.02 ms** delivered interval at C8 47+16. All five timed waves per C8 cell
+ran at width eight. The counterbalanced table, state comparisons and tight run
+above preceded that guard; the kernel and table bytes did not change. Servers
+joined, listeners closed and X2 returned to idle with 260,395,008 bytes VRAM.
+
 ## 5 Dec — X2 ROCm: cross-request GDN prefill, original Qwen3.5-0.8B
 
 `ff44be23` vs. one prefill chunk per GDN layer across independent requests.
