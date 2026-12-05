@@ -15,7 +15,10 @@ Contracts: [P00–P23 roadmap](../IMPLEMENTATION_ROADMAP.md),
   After checksum/header and cold startup checks, the portable job replays the
   editor transaction, offline cache reopen, acquisition refusals and attached
   product lifecycle against the downloaded executable, then tests installation.
-  The previous green `serve` binaries are not evidence for this profile.
+  [Run 47356535243](https://github.com/abird-ai/zerogravity/actions/runs/47356535243)
+  qualified the ARM64 `product` and installer at `9a9b4ccf`. Both x64 editor
+  jobs failed at the same rename; the x64 installer did not run. Requalify
+  the repaired artifacts on both native runners before closing.
 
 User-priority release parity (2 Dec): use one product feature profile,
 independent of model and backend selection. Deliver in coherent batches:
@@ -319,6 +322,23 @@ independent of model and backend selection. Deliver in coherent batches:
 - [ ] Preserve one GPU-library service/queue/quarantine owner and cold generic-plan admission through packaging changes; verify actual final downstream links, not only compiler/type checks.
 
 ## Committed
+
+### Keep the Windows editor's directory pinned without blocking child renames
+
+- On Server 2022 WinPE x64 (`20348.587`), `MoveFileExW` on NTFS succeeded
+  without `DELETE` on the held parent, failed with error 32 after adding only
+  `DELETE`, and succeeded again after closing it. Sharing delete on the first
+  handle was not sufficient: the rename's parent open did not share delete.
+- Hold a read/traverse pin while editing. For cleanup keep a metadata handle
+  alive while opening the exact name for deletion; require the original volume
+  and file ID. Refuse a replacement or case alias. No recursive deletion,
+  retry loop, or change to returned-file ACL checks or config publication.
+- The original CLI/editor pair reproduced error 32 at the rename. On the same
+  WinPE kernel under LocalService on NTFS, the repaired CLI passed the real
+  editor transaction and left no drafts; SDK identity/spelling refusals and
+  exact cleanup passed. ARM64 cross-linked only. The full private-network
+  workspace gate passed all 13 phases. These are not hosted release binary
+  or installer results.
 
 ### 84cc09f2 — select and exercise the packaged Windows product
 

@@ -235,8 +235,9 @@ run policy defaults; explicit `--model` with a configured entrypoint
 retains the existing override contract. Use `config edit` for local YAML
 editing; typed set/unset validates and atomically replaces the document.
 Profile creation and copy never overwrite existing profiles. On Windows,
-new documents and editor drafts use an owner-only DACL. Set `VISUAL` or
-`EDITOR` to an executable that waits for the edit to finish. It may write
+new documents and editor drafts use an owner-only DACL. Editing requires a
+temporary directory where the caller can create and list subdirectories.
+Set `VISUAL` or `EDITOR` to an executable that waits for the edit to finish. It may write
 in place or replace the draft, but a replacement must preserve its protected
 owner-only DACL. An invalid draft or nonzero editor exit leaves the original
 unchanged. A save flushes the staged contents, renames within the selected

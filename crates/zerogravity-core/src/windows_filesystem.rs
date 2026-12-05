@@ -434,24 +434,22 @@ pub fn open_child(
     )
     .map_err(denied_at("NtCreateFile (cache child)"))?;
     let info = metadata(&file).map_err(denied_at("inspect NTFS cache child"))?;
-    // Long-name directory record (not a short DOS name, folded lookup, or
-    // normalized handle pathname) binds the exact name to the opened inode.
     require_kind(kind, info.directory)?;
-    let mut entries = Entries::new(parent, Some(wide))?;
-    let mut found = false;
-    for entry in &mut entries {
+    require_entry(parent, name, wide, info.identity.1)?;
+    Ok(file)
+}
+
+// Long-name directory record, not a short DOS name or folded lookup.
+fn require_entry(parent: &File, name: &OsStr, wide: Vec<u16>, inode: u64) -> io::Result<()> {
+    for entry in Entries::new(parent, Some(wide))? {
         let entry = entry?;
-        if entry.name == name && entry.inode == info.identity.1 {
-            found = true;
-            break;
+        if entry.name == name && entry.inode == inode {
+            return Ok(());
         }
     }
-    if !found {
-        return Err(invalid(
-            "Windows filesystem entry spelling or identity changed",
-        ));
-    }
-    Ok(file)
+    Err(invalid(
+        "Windows filesystem entry spelling or identity changed",
+    ))
 }
 
 /// Open a synchronous, no-follow disk entry without sharing rename/delete.
@@ -907,12 +905,55 @@ pub unsafe fn remove_name(file: File) -> io::Result<bool> {
     Ok(false)
 }
 
+fn pin_exact_for_removal(
+    parent: &File,
+    name: &OsStr,
+    kind: OpenKind,
+) -> io::Result<(File, FileInfo)> {
+    let file = open_pinned(parent, name, kind, Access::ReadDelete, None, false)?;
+    let info = metadata(&file)?;
+    require_entry(parent, name, leaf(name)?, info.identity.1)?;
+    Ok((file, info))
+}
+
+/// Exclusive synchronous read/DELETE handle to the exact long name and inode.
+pub fn open_exact_file_for_removal(parent: &File, name: &OsStr) -> io::Result<File> {
+    Ok(pin_exact_for_removal(parent, name, OpenKind::File)?.0)
+}
+
+/// Retire only the empty directory still bound to this exact parent and name.
+/// Consumes the original no-delete-share pin; other pins can prevent removal.
+/// As with `remove_name`, `false` means legacy disposition was used.
+pub fn remove_pinned_directory(parent: &File, name: &OsStr, pin: File) -> io::Result<bool> {
+    // The pin itself forbids a DELETE reopen. Bridge its close with a live ID
+    // witness: shares DELETE and requests no share-tracked data/delete access.
+    let witness = reopen_directory(&pin, FILE_READ_ATTRIBUTES)?;
+    drop(pin);
+    let (file, info) = pin_exact_for_removal(parent, name, OpenKind::Directory)?;
+    if info.identity != metadata(&witness)?.identity {
+        return Err(invalid("Windows directory was replaced"));
+    }
+    drop(witness);
+    // SAFETY: exclusive synchronous DELETE handle pins the checked name and ID.
+    unsafe { remove_name(file) }
+}
+
 /// Pin an explicitly selected directory against rename/removal, with write
 /// access for its eventual flush. No cache volume/allocation/name admission.
 /// Missing write access fails before mutation; existing ACLs are not repaired.
 pub fn open_pinned_directory(path: &Path) -> io::Result<File> {
+    pin_directory(path, FILE_ADD_FILE)
+}
+
+/// Pin a parent for exclusive subdirectory creation and exact-name cleanup.
+/// Require listing up front, before leaving anything in the namespace.
+pub fn pin_subdirectory_parent(path: &Path) -> io::Result<File> {
+    pin_directory(path, FILE_ADD_SUBDIRECTORY | FILE_LIST_DIRECTORY)
+}
+
+fn pin_directory(path: &Path, access: u32) -> io::Result<File> {
     let directory = OpenOptions::new()
-        .access_mode(FILE_TRAVERSE | FILE_ADD_FILE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE | access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;

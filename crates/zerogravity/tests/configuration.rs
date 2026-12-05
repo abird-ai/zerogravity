@@ -9,6 +9,39 @@ impl Drop for Root {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn editor_directory_cleanup_requires_original_name_and_identity() {
+    use zerogravity_core::windows_filesystem as disk;
+
+    let path = std::env::temp_dir().join(format!("zg-editor-pin-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let root = Root(path);
+    let parent = disk::pin_subdirectory_parent(&root.0).unwrap();
+    std::fs::create_dir(root.0.join("draft")).unwrap();
+    std::fs::create_dir(root.0.join("other")).unwrap();
+    let pin = || {
+        disk::open_pinned(
+            &parent,
+            "draft".as_ref(),
+            disk::OpenKind::Directory,
+            disk::Access::Read,
+            None,
+            false,
+        )
+        .unwrap()
+    };
+    // Either the identity or the spelling alone could match. Neither suffices.
+    for wrong in ["other", "DRAFT"] {
+        assert!(disk::remove_pinned_directory(&parent, wrong.as_ref(), pin()).is_err());
+        assert!(root.0.join("draft").is_dir());
+        assert!(root.0.join("other").is_dir());
+    }
+    disk::remove_pinned_directory(&parent, "draft".as_ref(), pin()).unwrap();
+    assert!(!root.0.join("draft").exists());
+    assert!(root.0.join("other").is_dir());
+}
+
 #[test]
 fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     let root = Root(std::env::temp_dir().join(format!("zg-config-test-{}", std::process::id())));

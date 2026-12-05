@@ -6,12 +6,12 @@ pub(super) struct Directory {
     pub(super) path: PathBuf,
     handle: Option<File>,
     owner: native::PrivateOwner,
-    _temp: File,
+    temp: File,
 }
 
 impl Directory {
     pub(super) fn create(temp: &Path) -> Result<Self> {
-        let base = native::open_pinned_directory(temp)?;
+        let base = native::pin_subdirectory_parent(temp)?;
         let owner = native::PrivateOwner::current()?;
         for _ in 0..64 {
             let name = format!(
@@ -23,7 +23,9 @@ impl Directory {
                 &base,
                 name.as_ref(),
                 native::OpenKind::Directory,
-                native::Access::ReadWriteDelete,
+                // Deny rename of the directory, but don't request write or DELETE:
+                // a pathname-based editor rename also opens its target parent.
+                native::Access::Read,
                 Some(&owner),
                 false,
             ) {
@@ -32,7 +34,7 @@ impl Directory {
                         path: temp.join(name),
                         handle: Some(handle),
                         owner,
-                        _temp: base,
+                        temp: base,
                     };
                     dir.owner.require_private(dir.handle())?;
                     return Ok(dir);
@@ -51,27 +53,7 @@ impl Directory {
     pub(super) fn returned(&self, name: &OsStr) -> io::Result<File> {
         let parent = self.handle();
         self.owner.require_private(parent)?;
-        // ReadDelete pins this no-follow regular file exclusively. NT opens are
-        // case-insensitive: also bind the exact directory spelling and file ID.
-        let file = native::open_pinned(
-            parent,
-            name,
-            native::OpenKind::File,
-            native::Access::ReadDelete,
-            None,
-            false,
-        )?;
-        let id = native::metadata(&file)?.identity.1;
-        for entry in native::Entries::read(parent)? {
-            let entry = entry?;
-            if entry.name == name && entry.inode == id {
-                return Ok(file);
-            }
-        }
-        Err(io::Error::new(
-            ErrorKind::InvalidData,
-            "editor draft name or identity changed",
-        ))
+        native::open_exact_file_for_removal(parent, name)
     }
 
     pub(super) fn check_file(&self, file: &File) -> io::Result<()> {
@@ -81,10 +63,9 @@ impl Directory {
 
 impl Drop for Directory {
     fn drop(&mut self) {
-        // Only the directory we created, by handle. Never recurse into editor leftovers.
-        if let Some(handle) = self.handle.take() {
-            // SAFETY: synchronous, pinned DELETE handle from exclusive creation.
-            let _ = unsafe { native::remove_name(handle) };
+        if let Some(pin) = self.handle.take() {
+            let name = self.path.file_name().expect("generated editor directory");
+            let _ = native::remove_pinned_directory(&self.temp, name, pin);
         }
     }
 }

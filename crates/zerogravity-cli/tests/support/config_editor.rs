@@ -54,9 +54,26 @@ pub(super) fn edit(draft: &Path) {
     let directory = {
         assert_eq!(parent.parent(), Some(scratch.as_path()));
         let base = native::open_pinned_directory(&scratch).unwrap();
-        let directory = native::open_child(
+        let name = parent.file_name().unwrap();
+        // The editor can replace a child, not move its private parent. Even an
+        // opener that shares everything must not get DELETE on the directory.
+        let busy = native::open_child(
             &base,
-            parent.file_name().unwrap(),
+            name,
+            native::OpenKind::Directory,
+            native::Access::Delete,
+            None,
+            false,
+        )
+        .expect_err("editor directory is not pinned");
+        assert_eq!(
+            busy.raw_os_error(),
+            Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32)
+        );
+        // A pathname rename may open its target parent without sharing DELETE.
+        let directory = native::open_pinned(
+            &base,
+            name,
             native::OpenKind::Directory,
             native::Access::ReadWrite,
             None,
@@ -100,6 +117,8 @@ pub(super) fn edit(draft: &Path) {
         };
         file.write_all(bytes.as_bytes()).unwrap();
         drop(file);
+        #[cfg(windows)]
+        drop(directory);
         fs::rename(replacement, draft).unwrap();
     } else {
         fs::write(draft, bytes).unwrap();
