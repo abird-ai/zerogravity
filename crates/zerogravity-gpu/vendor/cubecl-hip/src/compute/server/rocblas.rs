@@ -7,6 +7,13 @@ use crate::{
 };
 use std::ffi::c_void;
 
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+    ReadWrite,
+}
+
 impl HipServer {
     pub(crate) fn prepare_rocblas(&mut self, key: u64) -> Result<(), ServerError> {
         self.require_native(key)?;
@@ -27,19 +34,47 @@ impl HipServer {
         result
     }
 
+    pub(crate) fn prepare_rocblas_factored_solve(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        op: RocBlasUnitLowerSolve,
+    ) -> Result<bool, ServerError> {
+        self.require_native(key)?;
+        self.ctx.native.require_stream(stream)?;
+        let provider = self
+            .ctx
+            .native
+            .set_mut(key)
+            .and_then(|s| s.rocblas.as_mut())
+            .filter(|p| p.handle != 0)
+            .ok_or_else(|| failure("rocBLAS provider not prepared"))?;
+        let result = provider.prepare_factored_solve(op);
+        if result.is_err() {
+            // An unexpected query/stop failure is not a usable cold fallback.
+            self.ctx.native.fence_all();
+        }
+        result
+    }
+
     pub(crate) fn enqueue_rocblas(
         &mut self,
         key: u64,
         stream: StreamId,
         op: RocBlasGemm,
-        handles: [Handle; 4],
+        [right, left, out, work]: [Handle; 4],
     ) -> Result<(), ServerError> {
         self.enqueue_dense(
             key,
             stream,
             op.extents()?,
             op.element_bytes(),
-            handles,
+            [
+                (right, Access::Read),
+                (left, Access::Read),
+                (out, Access::Write),
+                (work, Access::Write),
+            ],
             move |api, handle, stream, ptrs| unsafe { api.enqueue(handle, stream, op, ptrs) },
         )
     }
@@ -49,27 +84,88 @@ impl HipServer {
         key: u64,
         stream: StreamId,
         op: RocBlasUnitLowerSolve,
-        handles: [Handle; 3],
+        [lower, rhs, work]: [Handle; 3],
     ) -> Result<(), ServerError> {
         self.enqueue_dense(
             key,
             stream,
             op.extents()?,
             4,
-            handles,
+            [
+                (lower, Access::Read),
+                (rhs, Access::ReadWrite),
+                (work, Access::Write),
+            ],
             move |api, handle, stream, ptrs| unsafe { api.solve(handle, stream, op, ptrs) },
         )
     }
 
-    // Both supported dense operations read the first two bindings and write
-    // the last two. For a solve the RHS is intentionally read/write.
+    pub(crate) fn enqueue_rocblas_factor(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        op: RocBlasUnitLowerSolve,
+        [lower, factor, work]: [Handle; 3],
+    ) -> Result<(), ServerError> {
+        let kernels = self.rocblas_provider(key)?.prepared_factor(op)?;
+        let [a, f, _, w] = op.factored_extents()?;
+        self.enqueue_dense(
+            key,
+            stream,
+            [a, f, w],
+            4,
+            [
+                (lower, Access::Read),
+                (factor, Access::Write),
+                (work, Access::Write),
+            ],
+            move |api, handle, stream, ptrs| unsafe {
+                kernels.factor(api, handle, stream, op, ptrs, f)
+            },
+        )
+    }
+
+    pub(crate) fn enqueue_rocblas_factored_solve(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        op: RocBlasUnitLowerSolve,
+        [lower, factor, rhs, work]: [Handle; 4],
+    ) -> Result<(), ServerError> {
+        let kernels = self.rocblas_provider(key)?.prepared_factor(op)?;
+        self.enqueue_dense(
+            key,
+            stream,
+            op.factored_extents()?,
+            4,
+            [
+                (lower, Access::Read),
+                (factor, Access::Read),
+                (rhs, Access::ReadWrite),
+                (work, Access::Write),
+            ],
+            move |api, handle, stream, ptrs| unsafe {
+                kernels.solve(api, handle, stream, op, ptrs)
+            },
+        )
+    }
+
+    fn rocblas_provider(&self, key: u64) -> Result<&Provider, ServerError> {
+        self.ctx
+            .native
+            .set(key)
+            .and_then(|p| p.rocblas.as_ref())
+            .filter(|p| p.handle != 0)
+            .ok_or_else(|| failure("rocBLAS provider not prepared"))
+    }
+
     fn enqueue_dense<const N: usize>(
         &mut self,
         key: u64,
         stream: StreamId,
         extents: [usize; N],
         element_bytes: usize,
-        handles: [Handle; N],
+        handles: [(Handle, Access); N],
         operation: impl FnOnce(
             Api,
             usize,
@@ -79,19 +175,10 @@ impl HipServer {
     ) -> Result<(), ServerError> {
         self.require_native(key)?;
         self.ctx.native.require_stream(stream)?;
-        let prepared = self
-            .ctx
-            .native
-            .set(key)
-            .ok_or_else(|| failure("rocBLAS native set absent"))?;
-        let provider = prepared
-            .rocblas
-            .as_ref()
-            .filter(|p| p.handle != 0)
-            .ok_or_else(|| failure("rocBLAS provider not prepared"))?;
+        let provider = self.rocblas_provider(key)?;
         let (api, handle) = (provider.api, provider.handle);
         let service = self.utilities.service;
-        for (i, h) in handles.iter().enumerate() {
+        for (i, (h, _)) in handles.iter().enumerate() {
             let bytes = h
                 .size()
                 .checked_sub(h.offset_start.unwrap_or(0))
@@ -100,21 +187,31 @@ impl HipServer {
                 return Err(failure("rocBLAS original binding extent/service"));
             }
         }
-        let bindings = handles.map(Handle::binding);
+        let bindings = handles.map(|(h, access)| (h.binding(), access));
         // Validate the previous writer before claiming the new write set.
         // TRSM's RHS is both input and output; checking inside the scope
         // would see our own provisional failure rather than its prior writer.
-        self.streams.ensure_written(bindings[..2].iter())?;
+        self.streams.ensure_written(
+            bindings
+                .iter()
+                .filter(|(_, a)| matches!(a, Access::Read | Access::ReadWrite))
+                .map(|(b, _)| b),
+        )?;
         let mut written = self.write_set();
-        written.extend(bindings[N - 2..].iter().cloned());
+        written.extend(
+            bindings
+                .iter()
+                .filter(|(_, a)| matches!(a, Access::Write | Access::ReadWrite))
+                .map(|(b, _)| b.clone()),
+        );
         ExecuteScope::over(self, stream, written)
             .execute(move |server| {
-                let mut command = server.command(stream, bindings.iter())?;
+                let mut command = server.command(stream, bindings.iter().map(|(b, _)| b))?;
                 if command.stream().capturing.is_recording() {
                     return Err(failure("rocBLAS graph capture is not admitted"));
                 }
                 let mut ptrs = [std::ptr::null_mut(); N];
-                for (i, b) in bindings.iter().enumerate() {
+                for (i, (b, _)) in bindings.iter().enumerate() {
                     let actual = command.resource(b.clone())?;
                     if actual.size != extents[i] as u64 {
                         return Err(failure("rocBLAS physical view extent"));

@@ -972,6 +972,48 @@ impl PreparedSourceNative {
     }
 
     #[cfg(feature = "hip-source")]
+    pub(crate) fn rocblas_factored_solve_available(
+        &self,
+        service: &Arc<ResidentService>,
+        op: cubecl::hip::RocBlasUnitLowerSolve,
+    ) -> Result<bool> {
+        self.require_rocblas_service(service)?;
+        self.prepared
+            .rocblas_factored_solve_available(service.client(), op)
+            .map_err(native)
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn enqueue_rocblas_factor(
+        &self,
+        service: &Arc<ResidentService>,
+        op: cubecl::hip::RocBlasUnitLowerSolve,
+        handles: [cubecl::server::Handle; 3],
+    ) -> Result<()> {
+        self.require_rocblas_service(service)?;
+        unsafe {
+            self.prepared
+                .enqueue_rocblas_factor(service.client(), op, handles)
+        }
+        .map_err(native)
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn enqueue_rocblas_factored_solve(
+        &self,
+        service: &Arc<ResidentService>,
+        op: cubecl::hip::RocBlasUnitLowerSolve,
+        handles: [cubecl::server::Handle; 4],
+    ) -> Result<()> {
+        self.require_rocblas_service(service)?;
+        unsafe {
+            self.prepared
+                .enqueue_rocblas_factored_solve(service.client(), op, handles)
+        }
+        .map_err(native)
+    }
+
+    #[cfg(feature = "hip-source")]
     fn require_rocblas_service(&self, service: &Arc<ResidentService>) -> Result<()> {
         if !self
             .service

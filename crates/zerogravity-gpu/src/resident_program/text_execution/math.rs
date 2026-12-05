@@ -336,7 +336,7 @@ impl Cold {
                 count += 1 + crate::source_gdn::chunk::execution::launch_with_dense(
                     client, g, self.guarded_triangular, inputs, outputs, temp,
                     &normal, &rare, &status,
-                    geometry.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2,
+                    (geometry.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2).then_some(self.chunk_solve),
                     dense.as_ref().map(|dense| move |command: crate::dense::Command<'_>| {
                         // SAFETY: the original flight and shared chunk validate all views,
                         // scratch and private state remain retained through completion.

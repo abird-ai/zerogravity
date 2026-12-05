@@ -32,16 +32,29 @@ pub(crate) fn kernels_with_dense(
             )));
         };
     }
-    kernel!(
-        super::normalize::Normalize,
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        (),
-        heads
-    );
+    if native_solve {
+        kernel!(
+            super::normalization::normalize_plane32::NormalizePlane32,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            heads
+        );
+    } else {
+        kernel!(
+            super::normalize::Normalize,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            heads
+        );
+    }
     kernel!(
         super::beta_vectors::BetaVectors,
         b(),

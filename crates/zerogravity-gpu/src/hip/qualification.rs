@@ -235,6 +235,102 @@ fn observe(stage: &str, service: &Arc<ResidentService>) -> Result<()> {
     Ok(())
 }
 
+/// One producer and two in-place consumers on the same actor and flight.
+async fn factored_pair(
+    service: &Arc<ResidentService>,
+    native: &Arc<PreparedHipNative>,
+    scratch: &crate::resident_leases::ResidentLease,
+) -> Result<()> {
+    let (m, n, heads) = (64, 128, 16);
+    let native_error = |e: ServerError| Error::State(format!("factored pair: {e}"));
+    let client = service.client();
+    let op = cubecl::hip::RocBlasUnitLowerSolve::new(m, n, heads).map_err(native_error)?;
+    if !native
+        .rocblas_factored_solve_available(client, op)
+        .map_err(native_error)?
+    {
+        eprintln!("ROCBLAS_FACTORED_PAIR unavailable");
+        return Ok(());
+    }
+    // L is unit bidiagonal with subdiagonal -1, so X is a row-prefix sum.
+    // Each RHS repeats its own head/column pattern. All sums are exact in FP32.
+    fn bytes(words: impl Iterator<Item = f32>) -> Vec<u8> {
+        words.flat_map(f32::to_le_bytes).collect()
+    }
+    let b =
+        |lane: usize, i: usize| ((i / (m * n) + (i % n) * (1 + 4 * lane) + lane) % 31) as f32 + 1.;
+    let mut init = service.begin_initialization(0)?;
+    init.retain_completion_owner(native.clone())?;
+    let lower = init.upload_bytes(
+        &bytes((0..heads * m * m).map(|i| if i / m % m == i % m + 1 { -1. } else { 0. })),
+        BufferRole::ImmutableWeights,
+    )?;
+    let mut rhs = |lane| {
+        let data = bytes((0..heads * m * n).map(|i| b(lane, i)));
+        init.upload_bytes(&data, BufferRole::Activation)
+    };
+    let pair = [rhs(0)?, rhs(1)?];
+    drop(init.complete_sync().await?);
+    let factor = service.allocate_uninitialized(heads * 128 * m * 4, BufferRole::Scratch)?;
+    let mut flight = service.submit(
+        0,
+        &[
+            (lower.clone(), DeviceAccess::Read),
+            (factor.clone(), DeviceAccess::Write),
+            (pair[0].clone(), DeviceAccess::Write),
+            (pair[1].clone(), DeviceAccess::Write),
+            (scratch.clone(), DeviceAccess::Write),
+        ],
+    )?;
+    flight.retain_completion_owner(native.clone())?;
+    // SAFETY: all full backing leases are pinned on the original flight. The
+    // same-stream producer precedes both reads; neither L nor factor changes.
+    unsafe {
+        let handles = [lower.handle(), factor.handle(), scratch.handle()];
+        native
+            .enqueue_rocblas_factor(client, op, handles)
+            .map_err(native_error)?;
+        let apply = |rhs| {
+            let handles = [lower.handle(), factor.handle(), rhs, scratch.handle()];
+            native.enqueue_rocblas_factored_solve(client, op, handles)
+        };
+        for b in &pair {
+            apply(b.handle()).map_err(native_error)?;
+        }
+        // Only the logical view is short. The actor must reject before claiming
+        // a new writer; the two valid results must still be readable below.
+        let err = apply(pair[1].view(0, pair[1].bytes() - 4)?).expect_err("accepted a short RHS");
+        assert!(
+            err.to_string()
+                .contains("rocBLAS original binding extent/service"),
+            "{err}"
+        );
+    }
+    let reads = [
+        pair[0].readback(0, pair[0].bytes())?,
+        pair[1].readback(0, pair[1].bytes())?,
+    ];
+    drop(
+        flight
+            .complete_with_readback(&pair, &reads, |raw| {
+                for (lane, data) in raw.iter().enumerate() {
+                    for (i, word) in data.chunks_exact(4).enumerate() {
+                        let want = (1 + i / n % m) as f32 * b(lane, i);
+                        if f32::from_le_bytes(word.try_into().unwrap()) != want {
+                            return Err(Error::State(format!("factored pair RHS {lane} word {i}")));
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .await?,
+    );
+    eprintln!(
+        "ROCBLAS_FACTORED_PAIR order={m} rhs={n} batches={heads} exact=true short_rhs_refused=true"
+    );
+    Ok(())
+}
+
 async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
     use cubecl_runtime::config::{CubeClRuntimeConfig, RuntimeConfig};
     let mut config = CubeClRuntimeConfig::default();
@@ -710,6 +806,7 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
                         .await?,
                 );
                 eprintln!("ROCBLAS_F32_SOLVE order={m} rhs={n} batches={batches} exact=true");
+                factored_pair(&service, &native, &scratch).await?;
             }
             drop(scratch);
         }

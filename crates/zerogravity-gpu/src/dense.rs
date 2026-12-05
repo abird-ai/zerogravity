@@ -11,9 +11,16 @@ pub(crate) enum Command<'a> {
         right: &'a Handle,
         output: &'a Handle,
     },
+    /// Produce packed diagonal inverses for subsequent solves of this same L.
+    Factor {
+        geometry: UnitLowerSolve,
+        lower: &'a Handle,
+        factor: &'a Handle,
+    },
     Solve {
         geometry: UnitLowerSolve,
         lower: &'a Handle,
         rhs: &'a Handle,
+        factor: Option<&'a Handle>,
     },
 }

@@ -5,6 +5,8 @@ use cubecl_core::server::ServerError;
 use libloading::Library;
 use std::ffi::{c_int, c_void};
 
+mod factored;
+
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
 /// Probe the same SONAME used by the provider, without creating a handle.
 pub fn is_rocblas_available() -> bool {
@@ -104,7 +106,7 @@ impl RocBlasGemm {
 }
 
 /// Compact row-major FP32 L*X=B, unit lower, independent batches.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RocBlasUnitLowerSolve {
     order: i32,
     rhs_columns: i32,
@@ -231,6 +233,8 @@ pub(crate) struct Provider {
     create: Create,
     unresolved: bool,
     pointer_mode: SetPointerMode,
+    factored: Option<factored::FactoredApi>,
+    factored_geometry: Option<RocBlasUnitLowerSolve>,
 }
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -259,8 +263,11 @@ impl Provider {
         };
         let create = symbol(&library, b"rocblas_create_handle\0")?;
         let pointer_mode = symbol(&library, b"rocblas_set_pointer_mode\0")?;
+        let factored = factored::FactoredApi::load(&library);
         Ok(Self {
             library: Some(library),
+            factored,
+            factored_geometry: None,
             handle: 0,
             api,
             create,

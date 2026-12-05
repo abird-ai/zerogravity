@@ -5,6 +5,59 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 5 Dec — X2 ROCm: GDN prefill, original Qwen3.5-0.8B
+
+A = `8d363d3a`; B = factor each private triangular matrix once, solve its two
+original RHSs separately. Same ROCm 7.2.4, gfx1151, original weights, 47 input
+tokens, context 1,024 and 24 GiB budget. Four fresh ordinary servers (A/B/B/A),
+one warmup and five timed waves per cell and load. Pooled medians; TTFT is the
+wave's p95 time to first token. C8 is **offered concurrency**, not forced width.
+
+| Concurrent requests | Output tokens/request | TTFT, A → B (ms) | Output tok/s, A → B |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 61.56 → 58.53 | 15.69 → 16.58 |
+| 1 | 3 | 61.71 → 59.02 | 26.81 → 27.31 |
+| 8 | 1 | 284.82 → 265.11 | 27.62 → 29.72 |
+| 8 | 3 | **281.22 → 263.44** | **60.42 → 63.12** |
+
+All 360 timed native responses matched IDs, text hash, usage and finish reason.
+One A 47+1 wave and one B 47+3 wave split into smaller cohorts; both are
+included. Earlier pilots that required width eight stopped on valid split
+cohorts and are not pooled here. At actual C8, compact prefill counts one
+extra *planner* command per private chunk (7,193 → 7,337); the subsequent
+cached step remains 2,816. At the *device* level a two-RHS operator probe
+needed 44 vs. 80 launches including fills. Identity-factor substitution changed
+the result; the real factor matched ordinary TRSM on 7,864,320 FP32 words.
+
+C adds one 32-lane workgroup per row/head for chunk Q/K normalization. A
+separate **B/C/C/B** used the cold rocBLAS build check in both arms and the
+same sampling policy. Select C: both changes improved C8 independently.
+
+| Concurrent requests | Output tokens/request | TTFT, guarded B → C (ms) | Output tok/s, guarded B → C |
+| ---: | ---: | ---: | ---: |
+| 1 | 1 | 61.45 → 57.49 | 15.57 → 16.71 |
+| 1 | 3 | 60.88 → 59.18 | 26.85 → 27.25 |
+| 8 | 1 | 264.19 → 252.02 | 29.78 → 31.21 |
+| 8 | 3 | **263.08 → 250.86** | **63.09 → 65.18** |
+
+All 360 timed responses matched in this comparison too. At C8 47+1, nine of
+ten waves per arm ran entirely at width eight (subset TTFT 263.69 → 251.70
+ms); all twenty 47+3 waves did. Do not pool the two experiments. A/B/C matched
+2,184 per-domain state digests, 26 full-vocabulary logit digests (248,320 words
+each) and 52 greedy ID/max-bit pairs across C1 and distinct C8 lanes at
+frontiers 47/48 and split 7+40. The prepared but unpublished C8 append left
+all 336 prior domains unchanged before retry. The focused normalization
+comparison covered ordered folds, nonfinites, padding and sticky status at
+16/32/48 heads. The actor lifecycle test also rejected a short RHS view without
+losing either earlier result. No new scratch, decode change or 2B/27B
+throughput claim.
+
+Fresh 47+3, selected C then pinned vLLM (`0.33.0+rocm72`), same settings and
+five timed waves each: native/vLLM **27.51/47.39** output tok/s at C1 and
+**65.53/208.83** at C8. C8 TTFT was **249.49/82.15 ms**. This was sequential,
+not provider ABBA; outputs matched. Servers exited zero, sockets closed and X2
+returned to 0% busy, no KFD owners, 260,395,008 bytes VRAM.
+
 ## 5 Dec — X2 ROCm: first-token latency, original Qwen3.5-0.8B
 
 Native gfx1151 V2, control `a1d50cf8` vs. batched rotary and time-parallel

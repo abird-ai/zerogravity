@@ -16,6 +16,18 @@ fn chunk_geometry_tracks_active_output_and_full_private_state() {
                     heads * 16384
                 ]
             );
+            // The panel uses the full padded order for every prefix length, not
+            // the active row count. Both RHS keep their original extents.
+            let solve = g.solve();
+            let [lower, rhs] = solve.operand_bytes().unwrap();
+            assert_eq!(g.output_words()[6] * 4, lower);
+            for i in [3, 8, 9, 10] {
+                assert_eq!(g.output_words()[i] * 4, rhs);
+            }
+            assert_eq!(
+                g.output_words()[14] * 4,
+                crate::hip::dense::packed_factor_bytes(solve).unwrap()
+            );
             assert_eq!(g.output_words()[17], heads * 16384);
             assert_eq!(g.output_words()[18], rows * heads * 128);
             assert_eq!(g.output_words()[0], heads * 64 * 128);

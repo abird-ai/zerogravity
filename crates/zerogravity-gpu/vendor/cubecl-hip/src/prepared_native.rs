@@ -342,18 +342,68 @@ impl PreparedHipNative {
         })
     }
 
+    /// Cold preflight for a single packed diagonal block. Queries both calls on
+    /// the attached provider; `false` retains ordinary TRSM before submission.
+    /// This tests physical capacity, not numerical identity or performance.
     #[cfg(target_os = "linux")]
-    fn submit_rocblas(
+    pub fn rocblas_factored_solve_available(
+        &self,
+        client: &Client,
+        op: crate::RocBlasUnitLowerSolve,
+    ) -> Result<bool, ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.prepare_rocblas_factored_solve(key, stream, op)
+        })
+    }
+
+    /// Produce the packed inverse in caller-owned scratch; no RHS mutation.
+    ///
+    /// # Safety
+    /// The original flight owns coefficient Read, factor Write and workspace
+    /// Write through completion. Do not overwrite the factor or coefficient
+    /// until the last ordered consume; never share factors across flights.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn enqueue_rocblas_factor(
+        &self,
+        client: &Client,
+        op: crate::RocBlasUnitLowerSolve,
+        handles: [cubecl_core::server::Handle; 3],
+    ) -> Result<(), ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.enqueue_rocblas_factor(key, stream, op, handles)
+        })
+    }
+
+    /// In-place solve with the packed factor of the same unchanged coefficient.
+    ///
+    /// # Safety
+    /// The original flight owns coefficient/factor Read, RHS Read/Write and
+    /// exclusive workspace Write until completion. Use the factor produced by
+    /// `enqueue_rocblas_factor` for this coefficient, geometry and stream.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn enqueue_rocblas_factored_solve(
+        &self,
+        client: &Client,
+        op: crate::RocBlasUnitLowerSolve,
+        handles: [cubecl_core::server::Handle; 4],
+    ) -> Result<(), ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.enqueue_rocblas_factored_solve(key, stream, op, handles)
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn submit_rocblas<R: Send>(
         &self,
         client: &Client,
         submit: impl FnOnce(
             &mut HipServer,
             u64,
             cubecl_environment::stream::StreamId,
-        ) -> Result<(), ServerError>
+        ) -> Result<R, ServerError>
         + Send
         + 'static,
-    ) -> Result<(), ServerError> {
+    ) -> Result<R, ServerError> {
         if self.retired.load(Ordering::Acquire)
             || client.service_id() != self.service_id()
             || self

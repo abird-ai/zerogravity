@@ -20,6 +20,13 @@ impl Geometry {
         }
         Ok(Self { rows, heads })
     }
+    pub(crate) fn solve(self) -> UnitLowerSolve {
+        UnitLowerSolve {
+            order: 64, // padded chunk, not active rows
+            rhs_columns: 128,
+            batches: self.heads,
+        }
+    }
     pub(crate) fn input_words(self) -> [usize; 6] {
         let v = self.rows * self.heads * 128;
         [
@@ -62,6 +69,12 @@ impl Geometry {
 
 use crate::dense::{Command, DensePrecision, Gemm, Transpose, UnitLowerSolve};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NativeSolve {
+    Direct,
+    Factored,
+}
+
 #[allow(
     dead_code,
     reason = "retained direct chunk launch; physical qualification consumer"
@@ -88,7 +101,7 @@ pub(crate) fn launch(
         normal,
         rare,
         status_handle,
-        false,
+        None,
         None::<fn(Command<'_>) -> Result<()>>,
     )
 }
@@ -104,11 +117,11 @@ pub(crate) fn launch_with_dense(
     normal: &Handle,
     rare: &Handle,
     status_handle: &Handle,
-    native_solve: bool,
+    native_solve: Option<NativeSolve>,
     mut dense: Option<impl FnMut(Command<'_>) -> Result<()>>,
 ) -> Result<usize> {
     use crate::resident_program::BufferRange;
-    if native_solve && dense.is_none() {
+    if native_solve.is_some() && dense.is_none() {
         return Err(Error::State(
             "native triangular solve requires dense provider".into(),
         ));
@@ -172,9 +185,19 @@ pub(crate) fn launch_with_dense(
     let tr = Transpose::Transposed;
     let mut count = 10;
     unsafe {
-        normalize::launch_unchecked(
+        // Native V2 uses one 32-lane cube per padded row/head, not one unit.
+        let normalize = if native_solve.is_some() {
+            normalization::normalize_plane32::launch_unchecked
+        } else {
+            normalize::launch_unchecked
+        };
+        normalize(
             client,
-            grid(h * 64),
+            if native_solve.is_some() {
+                CubeCount::Static((h * 64) as u32, 1, 1)
+            } else {
+                grid(h * 64)
+            },
             dim,
             f(i[0], g.rows * h * 128),
             f(i[1], g.rows * h * 128),
@@ -275,14 +298,21 @@ pub(crate) fn launch_with_dense(
             status_arg(),
             h,
         );
-        if native_solve {
+        if let Some(method) = native_solve {
             let dense = dense.as_mut().expect("validated dense provider");
-            let geometry = UnitLowerSolve {
-                order: 64,
-                rhs_columns: 128,
-                batches: h,
-            };
+            let geometry = g.solve();
             crate::program_kernels::checked_copy_words(h, 8192, 8192, 8192)?;
+            // o[14] is disjoint private scratch, dead until the first prior-product
+            // GEMM below. That overwrite follows both factor reads on this stream.
+            let factor = (method == NativeSolve::Factored).then_some(o[14]);
+            if let Some(factor) = factor {
+                dense(Command::Factor {
+                    geometry,
+                    lower: o[6],
+                    factor,
+                })?;
+                count += 1;
+            }
             for (input, rhs) in [(o[3], o[9]), (o[8], o[10])] {
                 crate::program_kernels::copy_strided_words::launch_unchecked(
                     client,
@@ -303,6 +333,7 @@ pub(crate) fn launch_with_dense(
                     geometry,
                     lower: o[6],
                     rhs,
+                    factor,
                 })?;
                 crate::program_kernels::certify_finite_strided::launch_unchecked(
                     client,

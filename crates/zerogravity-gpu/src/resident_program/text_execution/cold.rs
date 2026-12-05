@@ -8,6 +8,7 @@ use crate::resident_program::{
     DeviceBuffer,
     bf16_projection::{Bf16ProjectionStorage, PreparedBf16Projection},
 };
+use crate::source_gdn::chunk::execution::{Geometry as ChunkGeometry, NativeSolve};
 use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::source_weights::{VerifiedTensorSource, WindowWorkspace};
 use zerogravity_core::{
@@ -291,6 +292,46 @@ impl Admission {
             self.source.reserve_workspace(1024 * 1024)?,
         ))
     }
+    /// Freeze one method for the prepared model. Every actual chunk geometry must
+    /// fit its original temporary and the attached provider's existing workspace.
+    fn chunk_solve(
+        &self,
+        service: &Arc<ResidentService>,
+        native: &crate::hip::native::PreparedSourceNative,
+    ) -> Result<NativeSolve> {
+        use crate::hip::{
+            dense::{packed_factor_bytes, solve_op},
+            native::HipSourceNativePolicy,
+        };
+        use zerogravity_core::numerics::NumericalProfile;
+        if self.native_policy != HipSourceNativePolicy::Gfx1151
+            || self.layout.plan.numerical_profile() != NumericalProfile::HipRocBlasBf16MixedV2
+        {
+            return Ok(NativeSolve::Direct);
+        }
+        let mut last_heads = None;
+        for node in self.layout.plan.nodes() {
+            if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
+                && let SourceOperatorKind::GatedDelta { geometry, .. } = descriptor.kind()
+                && last_heads != Some(geometry.value_heads)
+            {
+                let chunk = ChunkGeometry::new(layout::MAX_ROWS, geometry.value_heads)?;
+                let solve = chunk.solve();
+                if packed_factor_bytes(solve)? != chunk.output_words()[14] * size_of::<f32>()
+                    || !native.rocblas_factored_solve_available(service, solve_op(solve)?)?
+                {
+                    return Ok(NativeSolve::Direct);
+                }
+                last_heads = Some(geometry.value_heads);
+            }
+        }
+        Ok(if last_heads.is_some() {
+            NativeSolve::Factored
+        } else {
+            NativeSolve::Direct
+        })
+    }
+
     pub(crate) async fn prepare(
         self,
         service: Arc<ResidentService>,
@@ -324,9 +365,12 @@ impl Admission {
         }
         init.retain_completion_owner(native.clone())?;
         let native_gemm = self.layout.plan.numerical_profile().uses_hip_native_dense();
-        if native_gemm {
+        let chunk_solve = if native_gemm {
             native.prepare_rocblas(&service)?;
-        }
+            self.chunk_solve(&service, &native)?
+        } else {
+            NativeSolve::Direct
+        };
         let mut pending = Vec::new();
         for operand in self.operands.values() {
             operand.require_capability(&service)?;
@@ -481,6 +525,7 @@ impl Admission {
         let cold = Arc::new(Cold {
             frame,
             guarded_triangular: self.guarded_triangular,
+            chunk_solve,
             source: self.source,
             layout: self.layout,
             service,
@@ -512,6 +557,7 @@ impl Admission {
 
 pub(in crate::resident_program) struct Cold {
     pub(super) guarded_triangular: bool,
+    pub(super) chunk_solve: NativeSolve,
     pub(super) frame: Arc<crate::resident_leases::frame_checkpoint::ResidentFrameCheckpoint>,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,

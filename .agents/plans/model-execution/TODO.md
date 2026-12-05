@@ -91,12 +91,24 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next independent target: native GDN chunk solves rebuild the same triangular
-  factor for two distinct RHS. On the old C8 47+1 trace the second factorization
-  used 5,184 dispatches / 13.52 ms of GPU execution. Test reuse within one
-  private chunk, retaining both original-shape solves, FP32 arithmetic and
-  finite checks. Validate output bits and uninstrumented TTFT; kernel time is
-  not a serving gain.
+  Re-profile the selected prefill before further changes; the old trace locates
+  work but no longer measures the ordinary path.
+- [x] Reuse the packed triangular factor within one native GDN prefill chunk.
+  Both original-shape RHS solves, copybacks and finite checks remain. Borrow
+  dead private scratch on the original actor/stream. Cold-check the loaded
+  rocBLAS versioned object, numerical-check mode, available symbols and required
+  workspace; ordinary TRSM remains the fallback. Factor-only vs `8d363d3a`:
+  C8 47+3 TTFT **281.22 → 263.44 ms**, output **60.42 → 63.12 tok/s**. Both RHS
+  matched ordinary TRSM on 16/32/48 heads. Original 0.8B C1/C8 matched full
+  logits and every state domain; withholding a split append left all 336 prior
+  domains intact before retry. No extra admitted bytes or decode change.
+- [x] Parallelize native chunk Q/K normalization across 32 lanes per padded
+  row/head. Preserve the four FP32 squares/adds per lane, group order, scaling,
+  sticky status and zero padding. Scalar differential and original C1/C8
+  full logits/state passed. Against the guarded factor-only arm, C8 47+3 TTFT
+  **263.08 → 250.86 ms**, output **63.09 → 65.18 tok/s**. See the separate
+  [factor and normalization comparisons](../../docs/CURRENT_BASELINE.md#5-dec--x2-rocm-gdn-prefill-original-qwen35-08b).
+  Four actor lifecycle cycles retired cleanly; all 13 isolated workspace phases passed.
 - [x] Reduce original 0.8B prefill latency on Linux gfx1151 native V2. Batch
   contiguous rotary positions per private prompt and compute independent Conv4
   token/channel windows in parallel. Reuse existing scratch, source arithmetic
