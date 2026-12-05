@@ -95,6 +95,12 @@ the source, physical owner, state/root, completion or cancellation contracts.
   projection-to-Conv4/GDN boundary (repeated packing, materialization and
   private Conv4); measure populated-root decode separately. Fewer launches
   alone did not remove the arithmetic or close the gap.
+- [x] Remove quadratic host alias validation from resident flights. Resolve
+  each live lease once, then sort physical ranges and reject overlapping
+  neighbors. Preserve disjoint priors, candidates, workspace and the separate
+  in-flight hazard check. On original X2 0.8B C8 47+16, host change alone
+  improved **116.64 → 134.17 output tok/s**, with median delivered token
+  interval **57.04 → 48.08 ms**; same GPU commands and outputs.
 - [x] Batch native gfx1151 GDN prefill over independent request × head groups;
   preserve the ordered private histories and candidate roots. Cold-prepare
   actual solve geometries and charge the optional arena only after ordinary

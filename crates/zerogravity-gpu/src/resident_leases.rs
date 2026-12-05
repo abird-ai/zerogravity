@@ -13,7 +13,7 @@ use zerogravity_core::Error;
 use zerogravity_core::Result;
 use zerogravity_core::accelerator::SourceIdentity;
 use zerogravity_core::device_events::{
-    BufferLeaseId, BufferRole, DeviceAccess, DeviceEventId, DeviceEventLedger,
+    BufferLeaseId, BufferRole, DeviceAccess, DeviceBufferIdentity, DeviceEventId, DeviceEventLedger,
 };
 use zerogravity_core::resource_arbiter::{PhysicalDeviceKey, ResourceOwner};
 use zerogravity_core::session_root::RootBinding;
@@ -170,6 +170,13 @@ static NEXT_SERVICE_GENERATION: AtomicU64 = AtomicU64::new(1);
     )
 ))]
 static NATIVE_CONTEXT_CONSTRUCTED: AtomicBool = AtomicBool::new(false);
+
+fn disjoint_ranges(ranges: &mut [DeviceBufferIdentity]) -> bool {
+    // Identity orders by ledger, allocation, offset, then length. Nonempty
+    // overlapping intervals in an allocation imply an overlapping neighbor.
+    ranges.sort_unstable();
+    ranges.windows(2).all(|pair| !pair[0].overlaps(pair[1]))
+}
 
 fn access_positions(
     ids: impl IntoIterator<Item = BufferLeaseId>,
@@ -696,17 +703,13 @@ impl ResidentService {
         Ok(false)
     }
 
-    /// Canonical physical alias check for one prepared resident lease set.
-    /// Cold validation only: one ledger lock, no backend handle inspection,
-    /// and no per-lease identity cache on the runtime object.
+    /// Canonical physical alias check for one retained resident lease set.
     pub(crate) fn pairwise_disjoint(self: &Arc<Self>, leases: &[ResidentLease]) -> Result<bool> {
         self.pairwise_disjoint_extension(&[], leases)
     }
 
-    /// Canonical incremental alias check. The base is an already-disjoint
-    /// retained set; added leases must be disjoint from every base lease and
-    /// from earlier additions. One ledger lock, no heap allocation or backend
-    /// handle inspection.
+    /// Check the complete union, including the retained base. Resolve each live
+    /// identity once under the ledger lock; compare the pinned ranges outside it.
     pub(crate) fn pairwise_disjoint_extension(
         self: &Arc<Self>,
         base: &[ResidentLease],
@@ -715,19 +718,17 @@ impl ResidentService {
         for lease in base.iter().chain(added) {
             self.check_lease(lease)?;
         }
-        let ledger = self
-            .ledger
-            .lock()
-            .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
-        for (index, lease) in added.iter().enumerate() {
-            let identity = ledger.buffer_identity(lease.id())?;
-            for prior in base.iter().chain(&added[..index]) {
-                if identity.overlaps(ledger.buffer_identity(prior.id())?) {
-                    return Ok(false);
-                }
+        let mut ranges = Vec::with_capacity(base.len() + added.len());
+        {
+            let ledger = self
+                .ledger
+                .lock()
+                .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
+            for lease in base.iter().chain(added) {
+                ranges.push(ledger.buffer_identity(lease.id())?);
             }
         }
-        Ok(true)
+        Ok(disjoint_ranges(&mut ranges))
     }
 
     /// Caller holds the selected fair worker slot and begins it immediately
@@ -1974,6 +1975,27 @@ mod tests {
         assert_eq!(positions[&a], 1);
         assert!(!positions.contains_key(&absent));
         assert!(access_positions([a, b, a]).is_err());
+    }
+
+    #[test]
+    fn disjoint_ranges_groups_owners_and_checks_half_open_intervals() {
+        let mut ledger = DeviceEventLedger::new(1, 128).unwrap();
+        let role = BufferRole::Scratch;
+        let a = ledger.admit_backing(64, role).unwrap();
+        let b = ledger.admit_backing(64, role).unwrap();
+        let mut view = |owner, offset, bytes| {
+            let id = ledger
+                .admit_backing_view(owner, offset, bytes, role)
+                .unwrap();
+            ledger.buffer_identity(id).unwrap()
+        };
+        let head = view(a, 0, 32);
+        let nested = view(a, 8, 4);
+        let tail = view(a, 32, 32);
+        let other = view(b, 0, 64);
+        assert!(disjoint_ranges(&mut [tail, other, head]));
+        assert!(!disjoint_ranges(&mut [tail, nested, other, head]));
+        assert!(!disjoint_ranges(&mut [head, other, head]));
     }
 
     fn sessions(source: SourceIdentity, count: usize) -> Vec<SessionAuthority> {
