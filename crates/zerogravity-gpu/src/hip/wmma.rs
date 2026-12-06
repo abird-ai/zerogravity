@@ -17,6 +17,10 @@ use cubecl_server::kernel::{
 use zerogravity_core::{Error, Result};
 
 const SOURCE: &str = include_str!("wmma.hip");
+const VECTOR_SOURCE: &str = concat!(
+    include_str!("wmma.hip"),
+    include_str!("wmma_vectorized.hip")
+);
 const GATE_UP_SOURCE: &str = concat!(include_str!("wmma.hip"), include_str!("wmma_gate_up.hip"));
 const fn source_hash(source: &str) -> u64 {
     let bytes = source.as_bytes();
@@ -30,21 +34,33 @@ const fn source_hash(source: &str) -> u64 {
 }
 
 #[allow(dead_code)]
-pub(crate) struct Bf16Wmma<const PACKED: bool = false, const TILED: bool = false>;
-impl<const PACKED: bool, const TILED: bool> KernelMetadata for Bf16Wmma<PACKED, TILED> {
+pub(crate) struct Bf16Wmma<
+    const PACKED: bool = false,
+    const TILED: bool = false,
+    const VECTOR: bool = false,
+>;
+impl<const PACKED: bool, const TILED: bool, const VECTOR: bool> KernelMetadata
+    for Bf16Wmma<PACKED, TILED, VECTOR>
+{
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(if PACKED || TILED { 128 } else { 32 }))
-            .info(source_hash(SOURCE))
+            .cube_dim(Dim3::new_1d(if PACKED || TILED || VECTOR {
+                128
+            } else {
+                32
+            }))
+            .info(source_hash(if VECTOR { VECTOR_SOURCE } else { SOURCE }))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl<const PACKED: bool, const TILED: bool> CubeKernel for Bf16Wmma<PACKED, TILED> {
+impl<const PACKED: bool, const TILED: bool, const VECTOR: bool> CubeKernel
+    for Bf16Wmma<PACKED, TILED, VECTOR>
+{
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
-            Dim3::new_1d(if PACKED || TILED { 128 } else { 32 }),
+            Dim3::new_1d(if PACKED || TILED || VECTOR { 128 } else { 32 }),
             ExecutionMode::Checked,
             AddressType::U32,
         );
@@ -56,8 +72,12 @@ impl<const PACKED: bool, const TILED: bool> CubeKernel for Bf16Wmma<PACKED, TILE
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: SOURCE.into(),
-            entrypoint_name: if PACKED {
+            source: if VECTOR { VECTOR_SOURCE } else { SOURCE }.into(),
+            entrypoint_name: if VECTOR && PACKED {
+                "zg_bf16_wmma_vector_packed"
+            } else if VECTOR {
+                "zg_bf16_wmma_vector_widened"
+            } else if PACKED {
                 "zg_bf16_wmma_packed"
             } else if TILED {
                 "zg_bf16_wmma_widened"
@@ -164,7 +184,7 @@ impl Geometry {
     ) -> Result<()> {
         let [w, x, y] = self.extents()?;
         let grid = (self.rows.div_ceil(16), self.requests.div_ceil(16), 1usize);
-        enqueue::<false, false>(
+        enqueue::<false, false, false>(
             client,
             [weights, input, output, status],
             [w, x, y],
@@ -218,7 +238,7 @@ impl PackedGeometry {
     /// Same original-flight and non-aliasing requirements as Geometry::enqueue.
     /// Both BF16 inputs must be finite, with the enclosing attempt preserving
     /// pack/weight status. Native numerical identity is separately qualified.
-    pub(crate) unsafe fn enqueue(
+    pub(crate) unsafe fn enqueue<const VECTOR: bool>(
         self,
         client: &Client,
         weights: &Handle,
@@ -226,7 +246,8 @@ impl PackedGeometry {
         output: &Handle,
         status: &Handle,
     ) -> Result<()> {
-        enqueue::<true, false>(
+        self.check_vector::<VECTOR>()?;
+        enqueue::<true, false, VECTOR>(
             client,
             [weights, input, output, status],
             self.extents()?,
@@ -283,13 +304,14 @@ impl PackedGeometry {
     ///
     /// # Safety
     /// Same original-flight, finite-input and disjoint-view contract as enqueue.
-    pub(crate) unsafe fn enqueue_widened(
+    pub(crate) unsafe fn enqueue_widened<const VECTOR: bool>(
         self,
         client: &Client,
         [weights, input, output, status]: [&Handle; 4],
         stride: usize,
         offset: usize,
     ) -> Result<()> {
+        self.check_vector::<VECTOR>()?;
         let [w, x, _] = self.extents()?;
         if offset.checked_add(self.rows).is_none_or(|end| end > stride) {
             return Err(Error::State("WMMA output column range".into()));
@@ -300,7 +322,7 @@ impl PackedGeometry {
             .filter(|&n| n <= u32::MAX as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| Error::Limit("WMMA widened output extent".into()))?;
-        enqueue::<false, true>(
+        enqueue::<false, true, VECTOR>(
             client,
             [weights, input, output, status],
             [w, x, y],
@@ -315,11 +337,20 @@ impl PackedGeometry {
             [self.rows.div_ceil(64), self.requests.div_ceil(16)],
         )
     }
+
+    fn check_vector<const VECTOR: bool>(self) -> Result<()> {
+        if VECTOR && !self.columns.is_multiple_of(128) {
+            return Err(Error::Limit(
+                "vectorized WMMA requires K128 alignment".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Common raw launch. Both checked geometry adapters borrow the original
 /// handles; callers retain their flight and non-aliasing authority.
-fn enqueue<const PACKED: bool, const TILED: bool>(
+fn enqueue<const PACKED: bool, const TILED: bool, const VECTOR: bool>(
     client: &Client,
     [weights, input, output, status]: [&Handle; 4],
     [w, x, y]: [usize; 3],
@@ -337,7 +368,7 @@ fn enqueue<const PACKED: bool, const TILED: bool>(
         ],
     )?;
     client.launch(
-        Box::new(Bf16Wmma::<PACKED, TILED>),
+        Box::new(Bf16Wmma::<PACKED, TILED, VECTOR>),
         CubeCount::Static(gx as u32, gy as u32, 1),
         KernelArguments::new()
             .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)

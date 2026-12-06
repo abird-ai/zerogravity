@@ -171,7 +171,12 @@ pub(crate) fn enqueue(
             lookup,
         );
         if let Some(geometry) = down.full_k_geometry(rows, true) {
-            geometry.enqueue_widened(client, [&wd, &a, b.output, &status], n, 0)?;
+            let handles = [&wd, &a, b.output, &status];
+            if down.uses_vectorized_full_k() {
+                geometry.enqueue_widened::<true>(client, handles, n, 0)?;
+            } else {
+                geometry.enqueue_widened::<false>(client, handles, n, 0)?;
+            }
             Ok(Some(5))
         } else {
             down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;

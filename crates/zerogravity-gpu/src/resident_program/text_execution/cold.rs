@@ -6,7 +6,7 @@ use crate::resident_leases::{
 };
 use crate::resident_program::{
     DeviceBuffer,
-    bf16_projection::{Bf16ProjectionStorage, PreparedBf16Projection},
+    bf16_projection::{Bf16ProjectionStorage, FullKProjection, PreparedBf16Projection},
 };
 use crate::source_gdn::chunk::execution::{Geometry as ChunkGeometry, NativeSolve};
 use std::sync::atomic::AtomicBool;
@@ -349,16 +349,21 @@ impl Admission {
             None
         };
         let pad = stock_bbs.is_some();
-        let full_k_shape = |d: &zerogravity_core::accelerator::program::SourceTensor| {
-            row_pad(d) == 128
-                && matches!(
-                    (d.rows, d.columns),
-                    (16 | 2048 | 4096 | 6144, 2048) | (2048, 6144)
-                )
+        let full_k_shape = |d: &zerogravity_core::accelerator::program::SourceTensor| match (
+            d.rows,
+            d.columns,
+            row_pad(d),
+        ) {
+            (248320, 2048, 0) => FullKProjection::Vectorized,
+            (16 | 2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::Tiled,
+            _ => FullKProjection::Disabled,
         };
         let full_k = layout.native_row_regions()
             && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
-            && layout.matrices.values().any(full_k_shape)
+            && layout
+                .matrices
+                .values()
+                .any(|d| full_k_shape(d) != FullKProjection::Disabled)
             && stock_bbs
                 .as_ref()
                 .is_some_and(|p| p.supports_full_k_projection());
@@ -373,7 +378,11 @@ impl Admission {
                     source.clone(),
                     m,
                     if pad { row_pad(d) } else { 0 },
-                    full_k && full_k_shape(d),
+                    if full_k {
+                        full_k_shape(d)
+                    } else {
+                        FullKProjection::Disabled
+                    },
                 )?
             } else {
                 PreparedBf16Projection::new(source.clone(), m, storage)?

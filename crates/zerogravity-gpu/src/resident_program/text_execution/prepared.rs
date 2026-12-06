@@ -41,9 +41,13 @@ pub(super) fn kernels(
             ()
         );
     }
-    if operands.values().any(|p| p.uses_full_k()) {
+    if operands.values().any(|p| p.uses_tiled_full_k()) {
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true>));
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true>));
+    }
+    if operands.values().any(|p| p.uses_vectorized_full_k()) {
+        out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true, false, true>));
+        out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true, true>));
     }
     if !l.compact_ffn_starts.is_empty() {
         add!(

@@ -14,7 +14,8 @@ use std::{
 // selected code object, and eagerly loaded helper. SHA256(length_le || bytes
 // for each). Exact arithmetic/selection identity, not a version/path pin.
 // For M=16/2048/4096/6144, K=2048, or M=2048, K=6144;
-// N=1..8, lda=K+64, alpha=1 beta=0. Default Euclidean nonbatched
+// or M=248320, K=2048, lda=K (contiguous tied head). N=1..8,
+// other pitches lda=K+64, alpha=1 beta=0. Default Euclidean nonbatched
 // BBS TN selects SU0/GSU1/SS1, wave32 MI16x16x16, DepthU32,
 // WGM1/4/8 (workgroup permutation only). Aligned logical K, including
 // the partial M=16 edge, uses consecutive K16 updates and RNE BF16.

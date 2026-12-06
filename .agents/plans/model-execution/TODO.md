@@ -595,12 +595,19 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Assembled 13-phase gate passes. Reject 512×2048 substitution
   (stagger mismatch) and current WMMA output-head tiling (2.46×
   slower at D8), keep stock. [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-extend-qualified-full-k-projection-coverage).
-- [ ] Next performance slice: optimize output-head bandwidth, reproduce
-  exact stock staggered K/V traversal and reduce larger GDN/attention or
-  activation regions via existing owners. Screen one independent candidate
-  at a time; row merge remains independent. Target fewer than 389 actual
-  D8 executions and higher delivered performance. CUDA 27B and desktop
-  lanes remain separate.
+- [x] Select K128 vectorized contiguous 248320×2048 output head
+  on same inspected stock closure. 35,758,080 exact finite/category/status
+  comparisons, actual Rust physical guards and 2B/0.8B state/logit
+  continuations pass. 360 exact timed requests, 2B C1/C8 +6.47%/+5.02%
+  pooled, later D8 610→609, stock 13→12, head busy 9.1–9.3→6.8–7.2 ms.
+  Tight 10769 MiB stock fallback, all 13 workspace phases passed.
+  [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-vectorized-full-k-output-head).
+- [ ] Next performance slice: reduce larger GDN/attention and activation
+  regions via existing owners; reproduce exact stock staggered K/V
+  traversal. Screen independent candidates with real service performance,
+  not launch counts alone. Row merge remains independent. Target fewer
+  than 389 actual D8 executions and higher delivered performance.
+  CUDA 27B and desktop lanes remain separate.
 
 
 

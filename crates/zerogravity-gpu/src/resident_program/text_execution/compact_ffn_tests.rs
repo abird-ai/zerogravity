@@ -346,8 +346,10 @@ fn full_k_gate_up_matches_staged_projection_and_activation() {
                     g.enqueue_gate_up(&client, [&wg, &wu, &x, &output, &status, &table])
                         .unwrap();
                 } else {
-                    g.enqueue(&client, &wg, &x, &first, &status).unwrap();
-                    g.enqueue(&client, &wu, &x, &second, &status).unwrap();
+                    g.enqueue::<false>(&client, &wg, &x, &first, &status)
+                        .unwrap();
+                    g.enqueue::<false>(&client, &wu, &x, &second, &status)
+                        .unwrap();
                     silu_mul_pack::launch_unchecked(
                         &client,
                         grid(n / 2),

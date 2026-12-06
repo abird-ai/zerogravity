@@ -86,6 +86,72 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 7 Dec — X2 ROCm: select vectorized full-K output head
+
+The contiguous original tied 2B head (248320×2048, 1,017,118,720 B)
+on the same inspected stock closure now selects four wave32 tiles
+with K128 operand loads, eight original sequential K16 WMMA updates,
+and direct BF16-rounded widened stores. No split-K, weight copy, shared
+storage, extra allocation, or new provider identity. Retain earlier K16
+tiles for their qualified shapes; unknown provider/prefill/tight-memory
+routes remain stock. Cold selection is explicit Disabled/Tiled/Vectorized;
+static kernel variant reuses the existing geometry checks and flight.
+Logical K multiple of 128, pitch/base alignment 32 B.
+
+Initial full-head operator screen, seven alternating samples, D1/D8:
+stock 8.9041/9.0294 ms, earlier packed K16 WMMA 22.3079/21.7765,
+four-wave K128 7.0157/6.9110. LDS variants and K64 loads slower;
+K256 not beneficial. Two/four/eight-wave K128 close on second screen;
+keep four waves for existing geometry. Eight initial variants and four
+alignment/tuning variants each matched 2,234,880 BF16 words.
+Final exact production-source packed and widened variants used actual
+32-byte-offset operand bases, all widths 1–8, original head and repeated
+adversarial finite patterns. 35,758,080 comparisons; finite words and
+nonfinite category/status exact, signed zero/subnormal, cancellation,
+overflow, untouched strided columns and tail guards. Invalid nonfinite
+payload bits are not compared. Final alternating timing D1/D8 stock
+10.5046/10.6444, packed 8.1694/8.0798, widened 8.0580/8.1537 ms
+(different base alignment from first screen). Initial widened harness
+shadowed an event handle and stopped after its first exact comparison;
+corrected and reran entire screen, all resources retired.
+
+Matched release CLI ABBA vs d87d9aee, original cached 2B and 0.8B,
+context 1024, 24 GiB, eight slots, 47+16, no prefix reuse, same runtime.
+One warm and five timed waves per cell/load. All 360 timed requests
+exact IDs, text hashes, usage and finish; every timed C8 decode
+publication full width. All eight servers joined.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivered / commit ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 32.5671→34.6740 | 49.556→49.773 | 29.324/29.363→27.326/27.354 |
+| 2B C8 | 181.5364→190.6415 | 148.194→148.456 | 36.628/36.612→34.456/34.482 |
+| 0.8B C1 | 52.6803→52.6060 | 30.760→31.430 | 17.993/17.996→17.935/17.935 |
+| 0.8B C8 | 259.9616→263.0521 | 116.025→113.843 | 24.545/24.534→24.463/24.405 |
+
+2B C1 160 tokens/4.912940→4.614402 s, C8 1280/7.050928→6.714173 s
+(+6.47%/+5.02%). 0.8B unchanged route; timing drift, not head gain.
+No new vLLM measurement. Both models' 42 full-vocabulary and state
+digests plus singleton matched cross-binary; full/compact, withheld
+and unequal-frontier C2/C4/C8 exact. Existing physical Rust packed/
+widened test extended to K128, pitched rows, partial tiles, guard and
+sticky status; passed. Temporary cross-binary witness removed.
+
+Finite SDK 47+3 C8 physical traces, same source and closure, 72 tokens
+and nine fused batches/arm, joined lifecycle, exact replay. Later aligned
+D8 610→609 actual executions; 187 weight calls unchanged, stock 13→12,
+126 tiled widened + 48 tiled packed + 1 vectorized widened. One
+separate conversion removed. First frame 646 unchanged. Later head
+busy 9.306/9.111→6.764/7.242 ms; weight busy 26.707/26.442→
+24.039/24.531; all busy 32.674/32.402→29.817/30.176, span
+41.350/37.147→35.793/34.751 ms. Whole SDK diagnostic 21,982→21,970
+records (not a pure-step metric). Model required 6,997,626,272 B plus
+4 GiB context unchanged. Tight 10769 MiB: 6,924,152,224 model bytes,
+stock only, 736 later D8, 33,406 whole trace, exact replay/retirement.
+All 13 assembled workspace phases passed on final candidate. X2
+settled idle 259,776,512 B, empty KFD. Select for real serving gain.
+Next target larger GDN/attention regions and exact staggered K/V,
+not further tuning solely to reduce head launches. CUDA/desktop untouched.
+
 ## 7 Dec — X2 ROCm: extend qualified full-K projection coverage
 
 Selected on the existing inspected rocBLAS closure (no identity or runtime

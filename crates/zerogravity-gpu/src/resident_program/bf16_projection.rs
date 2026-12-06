@@ -23,6 +23,15 @@ pub(crate) enum Bf16ProjectionStorage {
     Streamed,
     Resident,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FullKProjection {
+    Disabled,
+    #[cfg(feature = "hip-source")]
+    Tiled,
+    #[cfg(feature = "hip-source")]
+    Vectorized,
+}
+
 /// Source/geometry/storage preparation carries no invocation/root authority.
 pub(crate) struct PreparedBf16Projection {
     source: VerifiedTensorSource,
@@ -33,7 +42,7 @@ pub(crate) struct PreparedBf16Projection {
     launch_row_cap: Option<usize>,
     hoist_packed_indices: bool,
     #[cfg(feature = "hip-source")]
-    full_k: bool,
+    full_k: FullKProjection,
     resident: OnceLock<Arc<ResidentMatrix>>,
 }
 #[derive(Clone, Copy)]
@@ -66,7 +75,15 @@ impl PreparedBf16Projection {
         storage: Bf16ProjectionStorage,
         launch_row_cap: Option<usize>,
     ) -> Result<Arc<Self>> {
-        Self::new_with_traversal(source, matrix, storage, launch_row_cap, false, 0, false)
+        Self::new_with_traversal(
+            source,
+            matrix,
+            storage,
+            launch_row_cap,
+            false,
+            0,
+            FullKProjection::Disabled,
+        )
     }
     /// Resident full-K64 projection with hoisted packed indices.
     #[cfg(feature = "hip-source")]
@@ -74,7 +91,7 @@ impl PreparedBf16Projection {
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
         row_padding: usize,
-        full_k: bool,
+        full_k: FullKProjection,
     ) -> Result<Arc<Self>> {
         Self::new_with_traversal(
             source,
@@ -93,7 +110,7 @@ impl PreparedBf16Projection {
         launch_row_cap: Option<usize>,
         hoist_packed_indices: bool,
         row_padding: usize,
-        #[allow(unused_variables)] full_k: bool,
+        #[allow(unused_variables)] full_k: FullKProjection,
     ) -> Result<Arc<Self>> {
         if launch_row_cap.is_some_and(|n| n == 0 || n > 8192) {
             return Err(Error::Limit(
@@ -353,8 +370,13 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
-    pub(crate) fn uses_full_k(&self) -> bool {
-        self.full_k
+    pub(crate) fn uses_tiled_full_k(&self) -> bool {
+        self.full_k == FullKProjection::Tiled
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_vectorized_full_k(&self) -> bool {
+        self.full_k == FullKProjection::Vectorized
     }
 
     #[cfg(feature = "hip-source")]
@@ -363,14 +385,14 @@ impl PreparedBf16Projection {
         input_rows: usize,
         decode: bool,
     ) -> Option<crate::hip::wmma::PackedGeometry> {
-        (self.uses_full_k() && decode && (1..=8).contains(&input_rows)).then(|| {
-            crate::hip::wmma::PackedGeometry {
+        (self.full_k != FullKProjection::Disabled && decode && (1..=8).contains(&input_rows)).then(
+            || crate::hip::wmma::PackedGeometry {
                 requests: input_rows,
                 rows: self.matrix.rows(),
                 columns: self.matrix.columns(),
                 weight_pitch: self.weight_stride_bytes / 2,
-            }
-        })
+            },
+        )
     }
 
     /// Independently rounded compact output on the original flight.
@@ -384,7 +406,13 @@ impl PreparedBf16Projection {
         decode: bool,
     ) -> Result<()> {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
-            unsafe { geometry.enqueue(client, weights, input, output, status) }
+            unsafe {
+                if self.uses_vectorized_full_k() {
+                    geometry.enqueue::<true>(client, weights, input, output, status)
+                } else {
+                    geometry.enqueue::<false>(client, weights, input, output, status)
+                }
+            }
         } else {
             unsafe {
                 dense.projection(
@@ -489,12 +517,22 @@ impl PreparedBf16Projection {
                     );
                 }
                 if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
-                    geometry.enqueue_widened(
-                        service.client(),
-                        [&weight_handle, &packed, b.output, &status],
-                        stride,
-                        offset,
-                    )?;
+                    let handles = [&weight_handle, &packed, b.output, &status];
+                    if member.uses_vectorized_full_k() {
+                        geometry.enqueue_widened::<true>(
+                            service.client(),
+                            handles,
+                            stride,
+                            offset,
+                        )?;
+                    } else {
+                        geometry.enqueue_widened::<false>(
+                            service.client(),
+                            handles,
+                            stride,
+                            offset,
+                        )?;
+                    }
                     dispatches += usize::from(offset == 0) + 1;
                     offset += rows;
                     continue;
