@@ -94,10 +94,21 @@ the source, physical owner, state/root, completion or cancellation contracts.
   Next target: native V2 still executes 187 weight GEMMs vs 115 in vLLM,
   and one cached recurrent tile per request/head group instead of one packed
   update per layer. Preserve original K order and disjoint candidate roots.
-  Screen shared projection input/output placement and gfx11 physical row pitch
-  on ordinary serving. Optional pitch must preserve dense tight-budget width,
-  packet overlap and actual staging ownership. Do not select the previously
-  rejected stock hipBLASLt 128×48 tile or concatenate M on dtype alone.
+  Next projection candidate: equal-geometry siblings via pointer-array batched
+  GEMM. The installed gfx1151 catalogue has matching WMMA instruction sequences
+  for the pointer-array twins; actual second-member bits, selected kernel and
+  end-to-end gain including pointer-table setup remain untested. This could cover
+  48 pairs (187 → 139 calls) without concatenating M. Do not select the rejected
+  hipBLASLt 128×48 tile or treat a catalogue match as numerical qualification.
+- [x] Share input packing and widen results into source-declared output columns
+  (`ef3378af`). Keep each original GEMM. On native gfx1151 use 128-byte weight
+  row padding only with the inspected provider, complete physical bindings and
+  sufficient room after roots, packets and the working cohort. Tight 8,466 MiB
+  keeps the dense width-eight path. Four matched ordinary loads, original 0.8B:
+  C8 47+16 **200.99 → 228.89 tok/s**, C1 **41.70 → 47.98**; no vLLM parity
+  claim. See [rates, numerical scope and physical high water](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-shared-projection-input-and-pitched-resident-weights).
+- [x] Mixed production CLI and HIP qualification build (`ad4797bb`): initialize
+  the absent CUDA cohort workspace in both singleton diagnostic constructors.
 - [x] Tile Conv4, write private GDN solve operands in place, and fuse full-call
   softmax/PV on compact score rows. Two prepared kernels per attention tile;
   original BF16 probability rounding, ordered dots, masked-input checks and

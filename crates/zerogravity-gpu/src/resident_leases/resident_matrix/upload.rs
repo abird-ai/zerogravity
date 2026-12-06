@@ -31,9 +31,47 @@ struct PendingWindow {
     bytes: Bytes,
     _staging: WindowWorkspace,
 }
+impl AsRef<[u8]> for PendingWindow {
+    fn as_ref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+/// Optional direct transport is a view of the existing prepared stream, bound
+/// once to this matrix. The ordinary write route keeps its original ownership.
+#[derive(Default)]
+pub(crate) struct MatrixUpload {
+    pub(crate) finite_stride_bytes: Option<usize>,
+    #[cfg(feature = "hip-source")]
+    pub(crate) direct: Option<cubecl::hip::HipSourcePageActor>,
+}
+impl MatrixUpload {
+    fn write(
+        &self,
+        lease: &ResidentLease,
+        offset: usize,
+        window: Arc<PendingWindow>,
+    ) -> Result<cubecl::server::Handle> {
+        let view = lease.view(offset, window.bytes.len())?;
+        #[cfg(feature = "hip-source")]
+        if let Some(actor) = &self.direct {
+            if actor.generation() != lease.service().generation()
+                || actor.service() != lease.handle().service
+            {
+                return Err(Error::State("BF16 native upload actor binding".into()));
+            }
+            actor
+                .upload(lease.handle().binding(), offset, window.bytes.len(), window)
+                .map_err(|e| Error::State(format!("BF16 native weight upload: {e}")))?;
+            return Ok(view);
+        }
+        lease.service().client().write(&view, window.bytes.clone());
+        Ok(view)
+    }
+}
 struct Progress {
     coverage: Coverage,
-    pending: Option<PendingWindow>,
+    pending: Option<Arc<PendingWindow>>,
     commands: usize,
     checkpoints: usize,
 }
@@ -97,6 +135,7 @@ impl PendingResidentMatrix {
             self.owner.matrix.matrix().clone(),
             self.owner.clone(),
             self.owner.finite,
+            self.owner.matrix.geometry(),
         )
     }
 }
@@ -107,28 +146,29 @@ fn not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
     Ok(())
 }
 impl ResidentInitialization<'_> {
+    #[cfg(feature = "qualification")]
     pub(crate) async fn upload_bf16_matrix(
         &mut self,
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
     ) -> Result<PendingResidentMatrix> {
-        self.upload_bf16_matrix_with_finiteness(source, matrix, cancelled, false)
+        self.upload_bf16_matrix_placed(source, matrix, cancelled, MatrixUpload::default())
             .await
     }
-    pub(crate) async fn upload_bf16_matrix_with_finiteness(
+    pub(crate) async fn upload_bf16_matrix_placed(
         &mut self,
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
-        finite: bool,
+        placement: MatrixUpload,
     ) -> Result<PendingResidentMatrix> {
         match self
             .upload_bf16_matrix_inner(
                 source,
                 matrix,
                 cancelled,
-                finite,
+                placement,
                 #[cfg(feature = "qualification")]
                 Cut::Never,
             )
@@ -147,7 +187,7 @@ impl ResidentInitialization<'_> {
         cancelled: Option<&AtomicBool>,
         cut: Cut,
     ) -> Result<Attempt> {
-        self.upload_bf16_matrix_inner(source, matrix, cancelled, false, cut)
+        self.upload_bf16_matrix_inner(source, matrix, cancelled, MatrixUpload::default(), cut)
             .await
     }
     async fn upload_bf16_matrix_inner(
@@ -155,12 +195,17 @@ impl ResidentInitialization<'_> {
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
-        finite: bool,
+        placement: MatrixUpload,
         #[cfg(feature = "qualification")] cut: Cut,
     ) -> Result<Attempt> {
         not_cancelled(cancelled)?;
         self.service.ensure_usable()?;
         let matrix = Bf16MatrixSource::new(source, matrix)?;
+        let finite = placement.finite_stride_bytes.is_some();
+        let matrix = match placement.finite_stride_bytes {
+            Some(stride) => matrix.with_stride(stride)?,
+            None => matrix,
+        };
         let geometry = matrix.geometry();
         require_upload(self.service, geometry)?;
         if matrix.source().source_identity() != self.service.source_identity()
@@ -207,50 +252,51 @@ impl ResidentInitialization<'_> {
             }
             // TensorWindow already owns its exact source staging. This separate
             // ticket prices Bytes plus the runtime pinned/fallback bounce.
-            let staging = owner.matrix.source().reserve_workspace(2 * region.bytes)?;
-            let copy = window.as_slice().to_vec();
-            if copy.capacity() != region.bytes {
+            let physical_bytes = (region.end - region.first) * geometry.stride();
+            let staging = owner
+                .matrix
+                .source()
+                .reserve_workspace(2 * physical_bytes)?;
+            let copy = if physical_bytes == region.bytes {
+                window.as_slice().to_vec()
+            } else {
+                let mut packed = vec![0; physical_bytes];
+                for (row, src) in packed
+                    .chunks_exact_mut(geometry.stride())
+                    .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
+                {
+                    row[..src.len()].copy_from_slice(src);
+                }
+                packed
+            };
+            if copy.capacity() != physical_bytes {
                 return Err(Error::Limit("BF16 upload copy capacity".into()));
             }
             let bytes = Bytes::from_bytes_vec(copy);
-            if bytes.capacity() > region.bytes {
+            if bytes.capacity() > physical_bytes {
                 return Err(Error::Limit("BF16 aligned upload capacity".into()));
             }
-            let bytes = bytes.shared();
+            let window = Arc::new(PendingWindow {
+                _window: window,
+                bytes: bytes.shared(),
+                _staging: staging,
+            });
             {
                 let mut progress = owner
                     .progress
                     .lock()
                     .map_err(|_| Error::State("BF16 upload progress poisoned".into()))?;
                 progress.coverage.begin(region)?;
-                progress.pending = Some(PendingWindow {
-                    _window: window,
-                    bytes,
-                    _staging: staging,
-                });
+                progress.pending = Some(window.clone());
             }
             not_cancelled(cancelled)?;
-            let bytes = owner
-                .progress
-                .lock()
-                .map_err(|_| Error::State("BF16 upload progress poisoned".into()))?
-                .pending
-                .as_ref()
-                .ok_or_else(|| Error::State("BF16 pending source absent".into()))?
-                .bytes
-                .clone();
-            let view = owner
-                .lease
-                .handle()
-                .offset_start(region.offset as u64)
-                .offset_end((geometry.bytes() - region.offset - region.bytes) as u64);
-            self.service.client().write(&view, bytes);
+            let view = placement.write(&owner.lease, region.first * geometry.stride(), window)?;
             owner
                 .progress
                 .lock()
                 .map_err(|_| Error::State("BF16 upload progress poisoned".into()))?
                 .commands += 1;
-            self.service.record_value_upload(region.bytes);
+            self.service.record_value_upload(physical_bytes);
             #[cfg(feature = "qualification")]
             if (cut == Cut::First && region.first == 0)
                 || (cut == Cut::Last && region.end == geometry.rows())

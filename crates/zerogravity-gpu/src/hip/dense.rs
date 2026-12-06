@@ -2,7 +2,7 @@
 //! Borrow the existing native set and workspace; never create a new owner.
 use super::native::PreparedSourceNative;
 use crate::{
-    dense::{Command, DensePrecision, Transpose, UnitLowerSolve},
+    dense::{Command, DensePrecision, Gemm, UnitLowerSolve},
     resident_leases::{ResidentLease, ResidentService, ResidentSubmission},
     resident_program::BufferRange,
 };
@@ -47,6 +47,49 @@ impl<'a> Dense<'a> {
     }
 
     /// # Safety
+    /// Views have the same original flight/access contract as `enqueue`.
+    pub(crate) unsafe fn projection(
+        &self,
+        geometry: Gemm,
+        weight_pitch: usize,
+        views: [&cubecl::server::Handle; 3],
+    ) -> Result<()> {
+        if geometry != Gemm::bf16_projection(geometry.m, geometry.n, geometry.k) {
+            return Err(Error::Unsupported(
+                "native HIP BF16 projection layout".into(),
+            ));
+        }
+        let op = cubecl::hip::RocBlasGemm::bf16_strided(
+            geometry.n,
+            geometry.k,
+            geometry.m,
+            weight_pitch,
+        )
+        .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
+        self.gemm(op, views)
+    }
+
+    fn gemm(
+        &self,
+        op: cubecl::hip::RocBlasGemm,
+        [left, right, output]: [&cubecl::server::Handle; 3],
+    ) -> Result<()> {
+        let handles = [
+            right.clone(),
+            left.clone(),
+            output.clone(),
+            self.workspace.handle(),
+        ];
+        for (handle, bytes) in handles
+            .iter()
+            .zip(op.extents().map_err(|e| Error::State(e.to_string()))?)
+        {
+            BufferRange::new(handle)?.require_exact_len(bytes)?;
+        }
+        self.native.enqueue_rocblas(self.service, op, handles)
+    }
+
+    /// # Safety
     /// Each operand view belongs to an already validated original flight
     /// access. A solve RHS is initialized and retained with Write authority.
     /// A factor is exclusive scratch, produced for exactly this L and layout
@@ -58,45 +101,23 @@ impl<'a> Dense<'a> {
                 left,
                 right,
                 output,
-            } => {
-                let sizes = geometry.operand_bytes()?;
-                for (handle, bytes) in [left, right, output].into_iter().zip(sizes) {
-                    BufferRange::new(handle)?.require_exact_len(bytes)?;
-                }
-                let op = match geometry.precision {
-                    DensePrecision::Bf16
-                        if geometry.batches == 1
-                            && geometry.left == Transpose::None
-                            && geometry.right == Transpose::Transposed =>
-                    {
-                        cubecl::hip::RocBlasGemm::new(geometry.n, geometry.k, geometry.m)
-                    }
-                    DensePrecision::F32 => cubecl::hip::RocBlasGemm::f32_batched(
+            } => match geometry.precision {
+                DensePrecision::Bf16 => unsafe {
+                    self.projection(geometry, geometry.k, [left, right, output])
+                },
+                DensePrecision::F32 => {
+                    let op = cubecl::hip::RocBlasGemm::f32_batched(
                         geometry.m,
                         geometry.n,
                         geometry.k,
                         geometry.batches,
                         geometry.left.is_transposed(),
                         geometry.right.is_transposed(),
-                    ),
-                    _ => {
-                        return Err(Error::Unsupported(
-                            "native HIP dense precision/layout".into(),
-                        ));
-                    }
+                    )
+                    .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
+                    self.gemm(op, [left, right, output])
                 }
-                .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
-                self.native.enqueue_rocblas(
-                    self.service,
-                    op,
-                    [
-                        right.clone(),
-                        left.clone(),
-                        output.clone(),
-                        self.workspace.handle(),
-                    ],
-                )
-            }
+            },
             Command::Factor {
                 geometry,
                 lower,

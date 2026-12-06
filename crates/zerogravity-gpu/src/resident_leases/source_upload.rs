@@ -95,6 +95,7 @@ impl PendingTiedWeight {
             self.owner.matrix.clone(),
             self.owner.clone(),
             false,
+            self.owner.geometry,
         )?;
         Ok(Arc::new(TiedWeight {
             owner: self.owner,

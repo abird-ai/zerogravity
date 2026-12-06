@@ -395,7 +395,7 @@ impl ResidentModel {
             ProviderKind::Hip,
             ObservationSupport::AtProducer,
         )?;
-        let native_policy = crate::hip::native::source_native_policy(&device)?;
+        let (native_policy, binding_alignment) = crate::hip::native::source_native_policy(&device)?;
         let admission = program::Admission::with_cohort(
             source.clone(),
             plan,
@@ -403,6 +403,7 @@ impl ResidentModel {
             budget,
             native_policy,
             cohort_width,
+            binding_alignment,
         )?;
         let prepared = program::prepare(device, admission, source_owner, cancelled).await?;
         require_prepared_text(&executable, &prepared.program)?;

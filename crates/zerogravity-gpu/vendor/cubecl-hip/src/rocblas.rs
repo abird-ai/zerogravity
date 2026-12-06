@@ -16,6 +16,38 @@ pub fn is_rocblas_available() -> bool {
 pub fn rocblas_loader_error() -> Option<String> {
     Provider::open().err().map(|error| format!("{error:?}"))
 }
+/// Uninitialized provider whose actual GEMM entry belongs to the inspected
+/// 7.2.4 build. Consumed by the original actor, never reopened by name.
+/// This checks the library side only; the caller qualifies the gfx1151 device.
+pub struct StockBbsProvider(pub(crate) Provider);
+
+impl StockBbsProvider {
+    pub fn detect() -> Option<Self> {
+        use std::env::var_os;
+        // Only the original non-batched Tensile selection. Both path variables
+        // distinguish unset from set; "0" is a path, or a real solution index.
+        let changed = |key: &str, default: &str| var_os(key).is_some_and(|v| v != default);
+        if var_os("ROCBLAS_TENSILE_LIBPATH").is_some()
+            || var_os("ROCBLAS_TENSILE_GEMM_OVERRIDE_PATH").is_some()
+            || changed("TENSILE_SOLUTION_INDEX", "-1")
+            || changed("TENSILE_METRIC", "")
+            || [
+                "ROCBLAS_USE_HIPBLASLT", // 0 explicitly selects Tensile
+                "TENSILE_EXPERIMENTAL_SELECTION",
+                "TENSILE_TAM_SELECTION_ENABLE",
+                "TENSILE_NAIVE_SEARCH",
+                "TENSILE_DB2", // skip-kernel-launch flags, not logging
+            ]
+            .iter()
+            .any(|key| changed(key, "0"))
+        {
+            return None;
+        }
+        let provider = Provider::open().ok()?;
+        factored::inspected_build(&[provider.api.gemm as usize]).then_some(Self(provider))
+    }
+}
+
 fn open_library() -> Result<Library, ServerError> {
     use zerogravity_platform::{LibraryFamily, library_candidates};
     let mut errors = Vec::new();
@@ -34,9 +66,10 @@ fn open_library() -> Result<Library, ServerError> {
 /// column-major operation without copying either input.
 #[derive(Clone, Copy, Debug)]
 pub struct RocBlasGemm {
-    rows: i32,     // output columns
-    columns: i32,  // inner
-    requests: i32, // output rows
+    rows: i32,         // output columns
+    columns: i32,      // inner
+    weight_pitch: i32, // physical BF16 row stride, not the reduction dimension
+    requests: i32,     // output rows
     batches: i32,
     transpose_left: bool,
     transpose_right: bool,
@@ -51,9 +84,22 @@ impl RocBlasGemm {
     }
     /// BF16 X[requests,K] * W[rows,K]^T, with packed BF16 output.
     pub fn new(rows: usize, columns: usize, requests: usize) -> Result<Self, ServerError> {
+        Self::bf16_strided(rows, columns, requests, columns)
+    }
+    /// Identical TN GEMM; the complete weight allocation has `rows` full pitches.
+    pub fn bf16_strided(
+        rows: usize,
+        columns: usize,
+        requests: usize,
+        pitch: usize,
+    ) -> Result<Self, ServerError> {
+        if pitch < columns {
+            return Err(failure("rocBLAS overlapping BF16 weight rows"));
+        }
         let op = Self {
             rows: Self::dim(rows)?,
             columns: Self::dim(columns)?,
+            weight_pitch: Self::dim(pitch)?,
             requests: Self::dim(requests)?,
             batches: 1,
             transpose_left: false,
@@ -75,6 +121,7 @@ impl RocBlasGemm {
         let op = Self {
             rows: Self::dim(n)?,
             columns: Self::dim(k)?,
+            weight_pitch: Self::dim(k)?,
             requests: Self::dim(m)?,
             batches: Self::dim(batches)?,
             transpose_left,
@@ -97,7 +144,7 @@ impl RocBlasGemm {
                 .ok_or_else(|| failure("rocBLAS matrix extent"))
         };
         Ok([
-            extent(self.rows, self.columns)?,
+            extent(self.rows, self.weight_pitch)?,
             extent(self.requests, self.columns)?,
             extent(self.requests, self.rows)?,
             ROCBLAS_WORKSPACE_BYTES,
@@ -355,7 +402,7 @@ impl Api {
                         (&alpha as *const f32).cast(),
                         weights,
                         168,
-                        op.columns,
+                        op.weight_pitch,
                         input,
                         168,
                         op.columns,

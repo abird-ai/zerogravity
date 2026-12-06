@@ -301,10 +301,22 @@ impl PreparedHipNative {
     /// retirement, including any rocBLAS caches surviving handle destruction.
     #[cfg(target_os = "linux")]
     pub unsafe fn prepare_rocblas(&self, client: &Client) -> Result<(), ServerError> {
+        unsafe { self.prepare_rocblas_with_stock_bbs(client, None) }
+    }
+
+    /// Attach the same GEMM provider inspected by cold placement, if selected.
+    /// # Safety
+    /// Same context admission and retention requirements as [`Self::prepare_rocblas`].
+    #[cfg(target_os = "linux")]
+    pub unsafe fn prepare_rocblas_with_stock_bbs(
+        &self,
+        client: &Client,
+        stock: Option<crate::StockBbsProvider>,
+    ) -> Result<(), ServerError> {
         self.require_live(client)?;
         let key = self.key;
         self.actor
-            .submit_blocking(move |server| server.prepare_rocblas(key))
+            .submit_blocking(move |server| server.prepare_rocblas(key, stock))
             .map_err(|e| failure(format!("HIP rocBLAS preparation actor: {e:?}")))?
     }
 

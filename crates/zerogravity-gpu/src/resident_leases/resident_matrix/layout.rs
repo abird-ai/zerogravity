@@ -1,13 +1,14 @@
 //! Byte geometry only; neither arithmetic nor physical admission.
 use super::*;
+use zerogravity_core::placement::PreparedTensorLayout;
 
 pub(in crate::resident_leases) const WINDOW: usize = 1024 * 1024;
 pub(in crate::resident_leases) const CONTROL: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::resident_leases) struct Geometry {
-    rows: usize,
-    row_bytes: usize,
+    layout: PreparedTensorLayout,
+    // Full pitches, including the final row's initialized padding.
     bytes: usize,
 }
 impl Geometry {
@@ -21,28 +22,51 @@ impl Geometry {
             .filter(|_| rows != 0 && rows - 1 <= u32::MAX as usize)
             .ok_or_else(|| Error::Limit("BF16 matrix row/byte overflow".into()))?;
         Ok(Self {
-            rows,
-            row_bytes,
+            layout: PreparedTensorLayout::dense(16, row_bytes, rows)?,
             bytes,
         })
     }
     pub(in crate::resident_leases) fn rows(self) -> usize {
-        self.rows
+        self.layout.rows()
     }
     pub(in crate::resident_leases) fn row_bytes(self) -> usize {
-        self.row_bytes
+        self.layout.row_bytes()
+    }
+    pub(in crate::resident_leases) fn stride(self) -> usize {
+        self.layout.row_stride_bytes()
+    }
+    pub(in crate::resident_leases) fn with_stride(self, stride: usize) -> Result<Self> {
+        if stride > WINDOW {
+            return Err(Error::Limit(
+                "BF16 physical row exceeds upload window".into(),
+            ));
+        }
+        Ok(Self {
+            layout: PreparedTensorLayout::strided(16, self.row_bytes(), stride, self.rows())?,
+            bytes: self
+                .rows()
+                .checked_mul(stride)
+                .ok_or_else(|| Error::Limit("BF16 physical extent".into()))?,
+        })
     }
     pub(in crate::resident_leases) fn bytes(self) -> usize {
         self.bytes
     }
+    fn rows_per_window(self) -> usize {
+        // Even a small padded matrix stays inside its original dense staging peak.
+        let dense_peak = self.rows().min(WINDOW / self.row_bytes()) * self.row_bytes();
+        (dense_peak / self.stride()).max(1)
+    }
     pub(in crate::resident_leases) fn windows(self) -> usize {
-        self.rows.div_ceil(WINDOW / self.row_bytes)
+        self.rows().div_ceil(self.rows_per_window())
     }
     #[cfg(any(feature = "qualification", test))]
     pub(in crate::resident_leases) fn output_bytes(self, ids: &[u32]) -> Result<usize> {
         ids.len()
-            .checked_mul(self.row_bytes)
-            .filter(|n| *n != 0 && *n <= WINDOW && ids.iter().all(|id| (*id as usize) < self.rows))
+            .checked_mul(self.row_bytes())
+            .filter(|n| {
+                *n != 0 && *n <= WINDOW && ids.iter().all(|id| (*id as usize) < self.rows())
+            })
             .ok_or_else(|| Error::Limit("BF16 matrix bounded actual row IDs".into()))
     }
     pub(in crate::resident_leases) fn portable_limits(self, maximum: u64) -> Result<()> {
@@ -56,25 +80,28 @@ impl Geometry {
         Ok(())
     }
     pub(in crate::resident_leases) fn region(self, first: usize) -> Result<Option<Region>> {
-        if first > self.rows {
+        if first > self.rows() {
             return Err(Error::State("BF16 upload coverage overflow".into()));
         }
-        if first == self.rows {
+        if first == self.rows() {
             return Ok(None);
         }
         let end = first
-            .checked_add((WINDOW / self.row_bytes).min(self.rows - first))
+            .checked_add(self.rows_per_window().min(self.rows() - first))
             .ok_or_else(|| Error::Limit("BF16 window row overflow".into()))?;
         Ok(Some(Region {
             first,
             end,
-            offset: first * self.row_bytes,
-            bytes: (end - first) * self.row_bytes,
+            offset: first * self.row_bytes(),
+            bytes: (end - first) * self.row_bytes(),
         }))
     }
     #[cfg(feature = "cuda-native-qualification")]
     pub(in crate::resident_leases) fn cuda(self) -> Result<cubecl::cuda::Bf16MatrixLayout> {
-        cubecl::cuda::Bf16MatrixLayout::new(self.rows, self.row_bytes / 2)
+        if self.stride() != self.row_bytes() {
+            return Err(Error::State("CUDA requires contiguous weight rows".into()));
+        }
+        cubecl::cuda::Bf16MatrixLayout::new(self.rows(), self.row_bytes() / 2)
             .map_err(|e| Error::State(format!("BF16 CUDA layout: {e}")))
     }
 }
@@ -122,7 +149,7 @@ impl Coverage {
         Ok(())
     }
     pub(in crate::resident_leases) fn require_complete(&self) -> Result<()> {
-        if self.pending.is_some() || self.completed != self.geometry.rows {
+        if self.pending.is_some() || self.completed != self.geometry.rows() {
             return Err(Error::State("BF16 authenticated upload incomplete".into()));
         }
         Ok(())
@@ -213,6 +240,32 @@ mod tests {
         assert!(g.output_bytes(&vec![0; WINDOW / 3072 + 1]).is_err());
         assert!(g.portable_limits(g.bytes() as u64 - 1).is_err());
         g.portable_limits(g.bytes() as u64).unwrap();
+    }
+    #[test]
+    fn pitched_windows_cover_dense_source_and_full_physical_lease() {
+        for rows in [16, 685] {
+            let dense = Geometry::new(rows, 1024).unwrap();
+            let placed = dense.with_stride(2176).unwrap();
+            let mut coverage = Coverage::new(placed);
+            let (mut source, mut physical, mut windows) = (0, 0, 0);
+            while let Some(r) = coverage.next().unwrap() {
+                assert_eq!(r.offset, source);
+                assert_eq!(r.first * placed.stride(), physical);
+                let written = (r.end - r.first) * placed.stride();
+                assert!(written <= dense.region(0).unwrap().unwrap().bytes);
+                coverage.begin(r).unwrap();
+                coverage.checkpoint(r).unwrap();
+                source += r.bytes;
+                physical += written;
+                windows += 1;
+            }
+            coverage.require_complete().unwrap();
+            assert_eq!(
+                (source, physical, windows),
+                (dense.bytes(), rows * 2176, placed.windows())
+            );
+            assert_eq!(placed.bytes(), physical);
+        }
     }
     #[test]
     fn overflow_alignment_and_monolithic_binding_refuse() {

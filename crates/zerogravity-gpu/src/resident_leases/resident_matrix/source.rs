@@ -18,6 +18,10 @@ impl Bf16MatrixSource {
             geometry,
         })
     }
+    pub(super) fn with_stride(mut self, stride: usize) -> Result<Self> {
+        self.geometry = self.geometry.with_stride(stride)?;
+        Ok(self)
+    }
     pub(crate) fn source(&self) -> &VerifiedTensorSource {
         &self.source
     }

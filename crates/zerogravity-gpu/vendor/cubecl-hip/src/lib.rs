@@ -53,6 +53,6 @@ mod tests {
 mod rocblas;
 #[cfg(target_os = "linux")]
 pub use rocblas::{
-    ROCBLAS_WORKSPACE_BYTES, RocBlasGemm, RocBlasUnitLowerSolve, is_rocblas_available,
-    rocblas_loader_error,
+    ROCBLAS_WORKSPACE_BYTES, RocBlasGemm, RocBlasUnitLowerSolve, StockBbsProvider,
+    is_rocblas_available, rocblas_loader_error,
 };

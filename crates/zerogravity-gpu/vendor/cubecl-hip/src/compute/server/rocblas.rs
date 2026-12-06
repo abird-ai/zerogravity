@@ -15,7 +15,11 @@ enum Access {
 }
 
 impl HipServer {
-    pub(crate) fn prepare_rocblas(&mut self, key: u64) -> Result<(), ServerError> {
+    pub(crate) fn prepare_rocblas(
+        &mut self,
+        key: u64,
+        stock: Option<crate::StockBbsProvider>,
+    ) -> Result<(), ServerError> {
         self.require_native(key)?;
         let prepared = self
             .ctx
@@ -26,7 +30,10 @@ impl HipServer {
             return Err(failure("rocBLAS already attached"));
         }
         // Symbol discovery is cold. No foreign workspace allocator or stream.
-        prepared.rocblas = Some(Provider::open()?);
+        prepared.rocblas = Some(match stock {
+            Some(stock) => stock.0,
+            None => Provider::open()?,
+        });
         let result = prepared.rocblas.as_mut().unwrap().initialize();
         if result.is_err() {
             self.ctx.native.fence_all();

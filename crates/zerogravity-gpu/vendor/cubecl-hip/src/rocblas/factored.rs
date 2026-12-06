@@ -57,6 +57,11 @@ pub(crate) struct FactoredApi {
     stop_query: unsafe extern "C" fn(*mut c_void, *mut usize) -> c_int,
 }
 
+pub(super) fn inspected_build(symbols: &[usize]) -> bool {
+    std::fs::read_to_string("/proc/self/maps")
+        .is_ok_and(|maps| inspected_query_mapping(&maps, symbols))
+}
+
 fn inspected_query_mapping(maps: &str, symbols: &[usize]) -> bool {
     maps.lines().any(|line| {
         // One executable file mapping must contain every queried entry point.
@@ -165,8 +170,7 @@ impl FactoredApi {
             self.start_query as usize,
             self.stop_query as usize,
         ];
-        std::fs::read_to_string("/proc/self/maps")
-            .is_ok_and(|maps| inspected_query_mapping(&maps, &symbols))
+        inspected_build(&symbols)
     }
 
     unsafe fn invert(

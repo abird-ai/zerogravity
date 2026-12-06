@@ -1,4 +1,4 @@
-//! Authenticated contiguous BF16 residency; transport only, never model permission.
+//! Authenticated full-row BF16 residency; transport only, never model permission.
 use super::*;
 pub(in crate::resident_leases) mod layout;
 #[cfg(feature = "qualification")]
@@ -11,6 +11,8 @@ pub(crate) mod view;
 pub(crate) use source::Bf16MatrixSource;
 pub(in crate::resident_leases) mod upload;
 use layout::Geometry;
+#[cfg(any(feature = "hip-source", feature = "gemma-bf16-qualification"))]
+pub(crate) use upload::MatrixUpload;
 pub(crate) use upload::PendingResidentMatrix;
 
 fn require_upload(service: &Arc<ResidentService>, geometry: Geometry) -> Result<()> {
@@ -80,23 +82,22 @@ impl ResidentMatrix {
         matrix: VerifiedMatrix,
         upload: crate::physical_quarantine::CompletionOwner,
         finite: bool,
+        layout: Geometry,
     ) -> Result<Arc<Self>> {
-        let layout = Self::authenticate(&source, &matrix)?;
-        source.require_matrix_binding(&matrix)?;
-        let authenticated = matrix;
+        Self::authenticate(&source, &matrix)?;
         let result = Arc::new(Self {
             lease,
             source,
-            matrix: authenticated,
+            matrix,
             layout,
             finite,
             _upload: upload,
         });
-        result.require(
+        result.require_placed_matrix(
             &result.source,
             result.lease.service(),
-            result.layout.rows(),
-            result.layout.row_bytes() / 2,
+            &result.matrix,
+            layout.stride(),
         )?;
         Ok(result)
     }
@@ -142,19 +143,45 @@ impl ResidentMatrix {
         service: &Arc<ResidentService>,
         matrix: &VerifiedMatrix,
     ) -> Result<()> {
+        self.require_placed_matrix(source, service, matrix, matrix.columns().saturating_mul(2))
+    }
+    pub(crate) fn require_placed_matrix(
+        &self,
+        source: &VerifiedTensorSource,
+        service: &Arc<ResidentService>,
+        matrix: &VerifiedMatrix,
+        stride_bytes: usize,
+    ) -> Result<()> {
         if !self.matches_matrix(matrix) {
             return Err(Error::State(
                 "resident matrix exact original member/range differs".into(),
             ));
         }
-        self.require(source, service, matrix.rows(), matrix.columns())
+        self.require_physical(
+            source,
+            service,
+            matrix.rows(),
+            matrix.columns(),
+            stride_bytes,
+        )
     }
+    #[cfg(feature = "qualification")]
     pub(crate) fn require(
         &self,
         source: &VerifiedTensorSource,
         service: &Arc<ResidentService>,
         rows: usize,
         columns: usize,
+    ) -> Result<()> {
+        self.require_physical(source, service, rows, columns, columns.saturating_mul(2))
+    }
+    fn require_physical(
+        &self,
+        source: &VerifiedTensorSource,
+        service: &Arc<ResidentService>,
+        rows: usize,
+        columns: usize,
+        stride_bytes: usize,
     ) -> Result<()> {
         service.ensure_usable()?;
         service.check_lease(&self.lease)?;
@@ -163,6 +190,7 @@ impl ResidentMatrix {
             || self.matrix.tensor().kind
                 != StoredTensorEncoding::Scalar(zerogravity_core::encoding::ScalarDType::Bf16)
             || self.matrix.axes() != MatrixAxes::OutputInput
+            || self.layout.stride() != stride_bytes
             || self.layout.rows() != rows
             || self.layout.row_bytes() != columns.checked_mul(2).unwrap_or(0)
             || self.lease.bytes() != self.layout.bytes()

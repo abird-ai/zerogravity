@@ -109,7 +109,9 @@ pub(crate) async fn prepare(
             service.owner().clone(),
             &[AllocationRequest {
                 kind: AllocationClass::TransferStaging,
-                bytes: (inventory.resident_weight_bytes + inventory.workspace_bytes) as u64,
+                bytes: (inventory.resident_weight_bytes
+                    + inventory.weight_padding_bytes
+                    + inventory.workspace_bytes) as u64,
             }],
             None,
         )?

@@ -87,8 +87,14 @@ pub struct HipDeviceMetadata {
     pub name: String,
     pub arch_name: String,
     pub integrated: bool,
+    /// The alignment used to size contiguous CubeCL bindings on this device.
+    pub binding_alignment: usize,
     pub free_memory: u64,
     pub total_memory: u64,
+}
+
+fn binding_alignment(props: &cubecl_hip_sys::hipDeviceProp_tR0600) -> usize {
+    32.max(props.textureAlignment).max(props.surfaceAlignment)
 }
 
 /// Query the same HIP device properties and memory pool facts used by runtime
@@ -143,6 +149,7 @@ pub fn observe_device(device: AmdDevice) -> Option<HipDeviceMetadata> {
         name,
         arch_name,
         integrated: props.integrated != 0,
+        binding_alignment: binding_alignment(&props),
         free_memory: free as u64,
         total_memory: total as u64,
     })
@@ -510,8 +517,7 @@ impl DeviceProbe {
                 props.maxThreadsDim[1] as u32,
                 props.maxThreadsDim[2] as u32,
             ),
-            // Both are checked: 32 is the floor either way.
-            alignment: 32.max(props.textureAlignment).max(props.surfaceAlignment),
+            alignment: binding_alignment(&props),
             integrated: props.integrated != 0,
             physical,
         }

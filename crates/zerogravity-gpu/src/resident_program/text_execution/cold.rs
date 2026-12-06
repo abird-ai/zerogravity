@@ -26,7 +26,9 @@ pub struct ResidentTextInventory {
     pub model_device_budget_bytes: usize,
     pub physical_admission_bytes: u64,
     pub source_weight_bytes: usize,
+    /// Original source bytes placed on device (excludes physical row padding).
     pub resident_weight_bytes: usize,
+    pub weight_padding_bytes: usize,
     pub workspace_bytes: usize,
     /// Optional packed prefill high-water mark. Not owned by cold initialization.
     pub cohort_gdn_scratch_bytes: usize,
@@ -78,6 +80,7 @@ pub(crate) struct Admission {
     guarded_triangular: bool,
     greedy_width: Option<usize>,
     silu_table: Option<SiluTable>,
+    stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,
     pub(super) operands: BTreeMap<String, Arc<PreparedBf16Projection>>,
@@ -110,6 +113,7 @@ impl Admission {
             budget,
             crate::hip::native::HipSourceNativePolicy::Fallback,
             0,
+            0,
         )
     }
     pub(crate) fn with_cohort(
@@ -119,6 +123,7 @@ impl Admission {
         budget: crate::hip::native::HipSourceBudget,
         native_policy: crate::hip::native::HipSourceNativePolicy,
         cohort_width: usize,
+        binding_alignment: usize,
     ) -> Result<Self> {
         if !(1..=64).contains(&max_sessions)
             || !matches!(cohort_width, 0 | 4 | 8)
@@ -240,18 +245,6 @@ impl Admission {
             })?;
         layout.prepare_packed_gdn(cohort_width, headroom)?;
         let cohort_gdn_scratch_bytes = layout.packed_gdn.map_or(0, |gdn| gdn.arena_bytes);
-        let mut operands = BTreeMap::new();
-        for d in layout.matrices.values() {
-            let m = source.bind_declared_matrix(d)?;
-            let operand = if storage == Bf16ProjectionStorage::Resident
-                && native_policy.prefers_hoisted_projection()
-            {
-                PreparedBf16Projection::new_resident_hoisted(source.clone(), m)?
-            } else {
-                PreparedBf16Projection::new(source.clone(), m, storage)?
-            };
-            operands.insert(d.name.clone(), operand);
-        }
         for p in layout.parameters.values() {
             source.bind_declared_parameter(p)?;
         }
@@ -292,7 +285,7 @@ impl Admission {
             ));
         }
         let silu_table = if SILU_HOST_BYTES as u64 <= host_limit - host_upper_bytes as u64
-            && layout.silu_lookup_fits(cohort_width, headroom)?
+            && layout.immutable_fits(cohort_width, max_sessions, headroom, SILU_TABLE_BYTES)?
         {
             SiluTable::prepare(&source, host_upper_bytes as u64)?
         } else {
@@ -302,9 +295,84 @@ impl Admission {
             layout.enable_silu_lookup()?;
         }
         let lookup = usize::from(layout.silu_lookup);
+        // Only projection-exclusive weights on the qualified native V2 actor.
+        // In particular the tied embedding is still a contiguous row gather.
+        let contiguous = layout
+            .plan
+            .nodes()
+            .iter()
+            .filter_map(|node| match &node.operation {
+                PlanOperation::SourceOperatorTemplate { descriptor, .. }
+                    if !matches!(descriptor.kind(), SourceOperatorKind::Projection { .. }) =>
+                {
+                    Some(descriptor.matrices())
+                }
+                _ => None,
+            })
+            .flatten()
+            .map(|m| m.name.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        // Never increase the largest monolithic binding required of the device.
+        let largest = layout
+            .matrices
+            .values()
+            .map(|m| m.rows * m.columns * 2)
+            .max()
+            .unwrap_or(0);
+        let candidate_pad = |m: &zerogravity_core::accelerator::program::SourceTensor| {
+            if layout.native_row_regions()
+                && storage == Bf16ProjectionStorage::Resident
+                && !contiguous.contains(m.name.as_str())
+            {
+                gfx11_row_padding(m.rows, m.columns, largest)
+            } else {
+                0
+            }
+        };
+        // The direct writer binds every matrix, including the dense embedding.
+        // A rounded Client::empty has a trimmed end, not a whole binding.
+        let whole = binding_alignment != 0
+            && layout.matrices.values().all(|m| {
+                (m.rows * (m.columns * 2 + candidate_pad(m))).is_multiple_of(binding_alignment)
+            });
+        let row_pad = |m: &_| if whole { candidate_pad(m) } else { 0 };
+        let requested = layout::sum(layout.matrices.values().map(|m| m.rows * row_pad(m)))?;
+        let stock_bbs = if requested != 0
+            && layout.immutable_fits(
+                cohort_width,
+                max_sessions,
+                headroom - lookup * SILU_TABLE_BYTES,
+                requested,
+            )? {
+            cubecl::hip::StockBbsProvider::detect()
+        } else {
+            None
+        };
+        let pad = stock_bbs.is_some();
+        let weight_padding_bytes = if pad { requested } else { 0 };
+        let mut operands = BTreeMap::new();
+        for d in layout.matrices.values() {
+            let m = source.bind_declared_matrix(d)?;
+            let operand = if storage == Bf16ProjectionStorage::Resident
+                && native_policy.prefers_hoisted_projection()
+            {
+                PreparedBf16Projection::new_resident_hoisted(
+                    source.clone(),
+                    m,
+                    if pad { row_pad(d) } else { 0 },
+                )?
+            } else {
+                PreparedBf16Projection::new(source.clone(), m, storage)?
+            };
+            operands.insert(d.name.clone(), operand);
+        }
+        let resident_weight_bytes = layout.preflight.source_bytes;
+        layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
+        layout.consume_headroom(weight_padding_bytes);
         let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
         let model_device_upper_bytes = layout::sum([
             cold_device_bytes,
+            weight_padding_bytes,
             cohort_gdn_scratch_bytes,
             lookup * SILU_TABLE_BYTES,
         ])?;
@@ -316,7 +384,8 @@ impl Admission {
             model_device_budget_bytes: budget.model_device_bytes(),
             physical_admission_bytes: budget.physical_admission_bytes(),
             source_weight_bytes,
-            resident_weight_bytes: layout.preflight.source_bytes,
+            resident_weight_bytes,
+            weight_padding_bytes,
             workspace_bytes: layout.preflight.owned_bytes()? - layout.preflight.source_bytes,
             cohort_gdn_scratch_bytes,
             root_bytes,
@@ -333,6 +402,7 @@ impl Admission {
             guarded_triangular: native_policy.prefers_guarded_triangular(),
             greedy_width,
             silu_table,
+            stock_bbs,
             source,
             layout,
             operands,
@@ -436,7 +506,7 @@ impl Admission {
     }
 
     pub(crate) async fn prepare(
-        self,
+        mut self,
         service: Arc<ResidentService>,
         init: &mut ResidentInitialization<'_>,
         native: Arc<crate::hip::native::PreparedSourceNative>,
@@ -469,7 +539,7 @@ impl Admission {
         init.retain_completion_owner(native.clone())?;
         let native_gemm = self.layout.plan.numerical_profile().uses_hip_native_dense();
         let chunk_solve = if native_gemm {
-            native.prepare_rocblas(&service)?;
+            native.prepare_rocblas(&service, self.stock_bbs.take())?;
             self.chunk_solve(&service, &native)?
         } else {
             NativeSolve::Direct
@@ -478,11 +548,24 @@ impl Admission {
         let mut pending = Vec::new();
         for operand in self.operands.values() {
             operand.require_capability(&service)?;
+            // A pitched load must not grow the actor's persistent mapped staging pool.
+            // One direct writer per complete matrix on this prepared stream; all matrix
+            // windows in the selected load bypass CubeCL's pinned/fallback drop queue.
+            let placement = if native_gemm {
+                let direct = if self.inventory.weight_padding_bytes != 0 {
+                    Some(native.source_page_actor(&service).ok_or_else(|| {
+                        Error::State("pitched weight upload requires original scoped actor".into())
+                    })?)
+                } else {
+                    None
+                };
+                operand.finite_upload(direct)
+            } else {
+                Default::default()
+            };
             pending.push((
                 operand.clone(),
-                operand
-                    .upload_with_finiteness(init, cancelled, native_gemm)
-                    .await?,
+                operand.upload_placed(init, cancelled, placement).await?,
             ));
         }
         let page = source_page::ResidentSourcePage::allocate_observed(
@@ -730,6 +813,21 @@ impl Cold {
     }
 }
 
+// Layout idea: vLLM 0.33.0+rocm72, model_executor/layers/utils.py::cache_aliasing_pad_elems
+// (Apache-2.0, contributors to the vLLM project). No upstream code copied.
+fn gfx11_row_padding(rows: usize, columns: usize, largest: usize) -> usize {
+    let row = columns * 2; // packed source size checked by Layout::derive
+    if rows > 1
+        && row.is_multiple_of(2048)
+        && row <= source_page::PAGE_BYTES / 2
+        && rows <= largest / (row + 128)
+    {
+        128
+    } else {
+        0
+    }
+}
+
 fn weight_storage(weights: usize, fixed: usize, limit: usize) -> Result<Bf16ProjectionStorage> {
     let available = limit.checked_sub(fixed).ok_or_else(|| {
         Error::resource(
@@ -754,6 +852,29 @@ fn weight_storage(weights: usize, fixed: usize, limit: usize) -> Result<Bf16Proj
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gfx11_padding_changes_weight_pitch_only_within_the_admitted_binding_limit() {
+        let (rows, k, requests) = (3584, 1024, 8);
+        let full = rows * (k * 2 + 128);
+        assert_eq!(gfx11_row_padding(rows, k, full - 1), 0);
+        assert_eq!(gfx11_row_padding(rows, 1536, usize::MAX), 0);
+        assert_eq!(
+            gfx11_row_padding(2, source_page::PAGE_BYTES / 4 + 1024, usize::MAX),
+            0
+        );
+        let pitch = k + gfx11_row_padding(rows, k, full) / 2;
+        let op = cubecl::hip::RocBlasGemm::bf16_strided(rows, k, requests, pitch).unwrap();
+        assert_eq!(
+            op.extents().unwrap(),
+            [
+                full,
+                requests * k * 2,
+                requests * rows * 2,
+                cubecl::hip::ROCBLAS_WORKSPACE_BYTES
+            ]
+        );
+        assert!(cubecl::hip::RocBlasGemm::bf16_strided(rows, k, requests, k - 1).is_err());
+    }
     #[test]
     fn explicit_total_prices_context_native_and_roots_before_weight_placement() {
         use crate::hip::native::HipSourceBudget;

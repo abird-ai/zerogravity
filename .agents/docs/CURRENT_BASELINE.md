@@ -5,6 +5,70 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: shared projection input and pitched resident weights
+
+Original BF16 Qwen3.5-0.8B on gfx1151, context 1,024, 24 GiB. The source still
+issues 187 separate weight GEMMs. `ef3378af` packs a sibling group's input once
+and widens each compact result directly into its own output columns. C8 compact
+commands: **2,969 → 2,759** for prefill, **1,394 → 1,184** per cached step.
+No BF16 reduction or state ownership change.
+
+The vLLM gfx11 cache-aliasing idea applies to physical weight rows without
+concatenating matrices. In the inspected stock rocBLAS 7.2.4 TN path the
+solution and K stagger depend on unchanged geometry, not the eligible `lda`.
+162 projection-only weights receive 128 extra bytes per row (**48,046,080 B**
+total); logical weights, K, output stride and the tied embedding are unchanged.
+Cold admission checks the actual loaded GEMM provider, complete bindings,
+transfer bounds, roots, both greedy packets per session and cohort scratch.
+An unqualified provider, an override or insufficient capacity keeps dense rows.
+
+Separate five-wave C8 screens: at 47+16 the shared-input candidate delivered
+**203.72 tok/s** (one split included); adding row pitch delivered **228.67**.
+These screens isolate the candidates, not the final counterbalanced estimate.
+
+Four matched ordinary loads: `d1c0f692` / selected / selected / `d1c0f692`.
+One warmup, five timed waves per cell and load. All 540 timed responses matched.
+TTFT is median within-wave p95; rates include **all** offered waves.
+
+| Requests | Input + output | TTFT, before → selected (ms) | Output tok/s, before → selected | Prior vLLM tok/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 47+1 | 152.20 → 132.88 | 50.85 → 58.28 | — |
+| 8 | 47+3 | 153.07 → 132.64 | 109.92 → 125.70 | 208.66 |
+| 8 | 47+16 | **153.44 → 131.76** | **200.99 → 228.89** | **405.02** |
+| 1 | 47+1 | 48.98 → 44.22 | 19.54 → 21.35 | — |
+| 1 | 47+3 | 45.72 → 44.16 | 32.54 → 35.39 | 48.05 |
+| 1 | 47+16 | 49.15 → 44.32 | 41.70 → 47.98 | 95.59 |
+
+At C8 47+16, throughput improved **13.88%**; the delivered interval fell
+**32.06 → 28.27 ms** (provider commits **32.09 → 28.17 ms**). C1 47+16 gained
+**15.06%**. Both selected splits are included: 47+16 at 238.39 ms / 90.84 tok/s,
+47+3 at 218.88 ms / 68.39 tok/s. No fresh vLLM run; C8 47+16 is **56.5%**
+of the prior matched comparator.
+
+Logical source/resident weights remained 1,503,789,056 B. Model admission
+increased 4,670,496,160 → 4,718,542,240 B; host upper bound stayed unchanged.
+**Observed device high water is not the payload delta:** sampled total VRAM
+rose from 3.011 to 3.521 GB (~486 MiB). One extra allocator page is consistent
+with this difference: the 485 MiB tied weight yields a 486 MiB growth size,
+and the pitched arena weights no longer fit in three such pages. Page events
+were not traced. Ready time was 16.46/16.62 s before, 16.78/16.86 s selected.
+Each load returned to exactly 259,776,512 B, KFD empty, GPU idle, workers
+joined and listener closed. At 8,466 MiB the selected binary
+kept the dense layout, unchanged cold inventory and width eight through both
+cached steps. Admission left only 2,417,760 B spare there.
+
+Final original-model capture matched **2,184 state-domain digests, 26 full
+248,320-word logit digests and 52 greedy ID/max-bit pairs**, including C1,
+distinct C8, 47→48 and split 7+40. Withholding that append preserved all
+336 prior domains. The original rocBLAS actor passed four lifecycle cycles.
+The tight layout was physically exercised; no separate override-path serving
+run or new larger-model qualification is claimed.
+
+**Next:** qualify homogeneous sibling pairs on the existing BLAS actor. The
+installed pointer-array kernels have plausible arithmetic twins for 48 pairs;
+check both outputs, K ordering, table ownership and ordinary throughput before
+selecting them. Unequal-M pairs and packed private recurrence remain open.
+
 ## 6 Dec — X2 ROCm: compact full attention and GDN prefill, original 0.8B
 
 Original BF16 Qwen3.5-0.8B, context 1,024, 24 GiB. Four ordinary server loads:

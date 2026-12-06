@@ -160,7 +160,7 @@ impl HipSourceNativePolicy {
     }
 }
 #[cfg(feature = "hip-source")]
-pub(crate) fn source_native_policy(device: &Device) -> Result<HipSourceNativePolicy> {
+pub(crate) fn source_native_policy(device: &Device) -> Result<(HipSourceNativePolicy, usize)> {
     let Device::Hip(device) = device else {
         return Err(Error::State(
             "HIP source native policy requires HIP device".into(),
@@ -176,15 +176,14 @@ pub(crate) fn source_native_policy(device: &Device) -> Result<HipSourceNativePol
         (true, "gfx1151") => Gfx1151,
         _ => Fallback,
     };
-    Ok(
-        if candidate != Fallback
-            && cubecl::hip::observe_native_versions().ok() == Some(QUALIFIED_VERSIONS)
-        {
-            candidate
-        } else {
-            Fallback
-        },
-    )
+    let policy = if candidate != Fallback
+        && cubecl::hip::observe_native_versions().ok() == Some(QUALIFIED_VERSIONS)
+    {
+        candidate
+    } else {
+        Fallback
+    };
+    Ok((policy, observed.binding_alignment))
 }
 #[cfg(feature = "hip-source")]
 #[allow(dead_code)]
@@ -937,11 +936,19 @@ impl PreparedSourceNative {
         self.prepared.source_page_actor(authority)
     }
     #[cfg(feature = "hip-source")]
-    pub(crate) fn prepare_rocblas(&self, service: &Arc<ResidentService>) -> Result<()> {
+    pub(crate) fn prepare_rocblas(
+        &self,
+        service: &Arc<ResidentService>,
+        stock: Option<cubecl::hip::StockBbsProvider>,
+    ) -> Result<()> {
         self.require_live(service.client(), service.source_identity())?;
         // The qualified original persistent context already has a 4 GiB
         // device / 2 GiB host allowance; workspace is separately leased.
-        unsafe { self.prepared.prepare_rocblas(service.client()) }.map_err(native)
+        unsafe {
+            self.prepared
+                .prepare_rocblas_with_stock_bbs(service.client(), stock)
+        }
+        .map_err(native)
     }
 
     #[cfg(feature = "hip-source")]

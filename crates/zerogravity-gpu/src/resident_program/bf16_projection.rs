@@ -1,7 +1,7 @@
 //! Prepared exact source operand; shared full-K64lane dots and original flight.
 use super::*;
 use crate::resident_leases::resident_matrix::{
-    Bf16MatrixSource, PendingResidentMatrix, ResidentMatrix,
+    Bf16MatrixSource, MatrixUpload, PendingResidentMatrix, ResidentMatrix,
 };
 use crate::resident_leases::{
     ResidentInitialization, ResidentLease, ResidentService, ResidentSubmission as Flight,
@@ -24,6 +24,7 @@ pub(crate) struct PreparedBf16Projection {
     source: VerifiedTensorSource,
     matrix: VerifiedMatrix,
     storage: Bf16ProjectionStorage,
+    weight_stride_bytes: usize,
     rows_per_launch: usize,
     launch_row_cap: Option<usize>,
     hoist_packed_indices: bool,
@@ -59,15 +60,23 @@ impl PreparedBf16Projection {
         storage: Bf16ProjectionStorage,
         launch_row_cap: Option<usize>,
     ) -> Result<Arc<Self>> {
-        Self::new_with_traversal(source, matrix, storage, launch_row_cap, false)
+        Self::new_with_traversal(source, matrix, storage, launch_row_cap, false, 0)
     }
     /// Resident full-K64 projection with hoisted packed indices.
     #[cfg(feature = "hip-source")]
     pub(crate) fn new_resident_hoisted(
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
+        row_padding: usize,
     ) -> Result<Arc<Self>> {
-        Self::new_with_traversal(source, matrix, Bf16ProjectionStorage::Resident, None, true)
+        Self::new_with_traversal(
+            source,
+            matrix,
+            Bf16ProjectionStorage::Resident,
+            None,
+            true,
+            row_padding,
+        )
     }
     fn new_with_traversal(
         source: VerifiedTensorSource,
@@ -75,6 +84,7 @@ impl PreparedBf16Projection {
         storage: Bf16ProjectionStorage,
         launch_row_cap: Option<usize>,
         hoist_packed_indices: bool,
+        row_padding: usize,
     ) -> Result<Arc<Self>> {
         if launch_row_cap.is_some_and(|n| n == 0 || n > 8192) {
             return Err(Error::Limit(
@@ -103,6 +113,14 @@ impl PreparedBf16Projection {
             .ok_or_else(|| {
                 Error::Limit("BF16 prepared full-K row exceeds transport bound".into())
             })?;
+        let weight_stride_bytes = row_bytes
+            .checked_add(row_padding)
+            .filter(|n| {
+                *n <= source_page::PAGE_BYTES
+                    && n.is_multiple_of(16)
+                    && rows.checked_mul(*n).is_some()
+            })
+            .ok_or_else(|| Error::Limit("BF16 physical row pitch/extent".into()))?;
         let rows_per_launch = match storage {
             Bf16ProjectionStorage::Streamed => source_page::PAGE_BYTES / row_bytes,
             Bf16ProjectionStorage::Resident => rows,
@@ -113,6 +131,7 @@ impl PreparedBf16Projection {
             source,
             matrix,
             storage,
+            weight_stride_bytes,
             rows_per_launch,
             launch_row_cap,
             hoist_packed_indices,
@@ -156,20 +175,14 @@ impl PreparedBf16Projection {
         service.ensure_usable()?;
         // Every Vulkan view starts at a row multiple of the source row extent,
         // so a non-multiple row cannot use the effective offset alignment.
-        let row_bytes = self
-            .matrix
-            .columns()
-            .checked_mul(2)
-            .and_then(|bytes| u64::try_from(bytes).ok())
-            .ok_or_else(|| Error::Limit("BF16 prepared launch-row byte extent".into()))?;
+        let stride = self.weight_stride_bytes as u64;
         let launch_rows = u64::try_from(self.max_launch_rows())
             .map_err(|_| Error::Limit("BF16 prepared launch-row width".into()))?;
         let launch_bytes = launch_rows
-            .checked_mul(row_bytes)
+            .checked_mul(stride)
             .ok_or_else(|| Error::Limit("BF16 prepared launch-row binding extent".into()))?;
         let alignment = service.client().properties().memory.alignment;
-        if self.launch_row_cap.is_some() && (alignment == 0 || !row_bytes.is_multiple_of(alignment))
-        {
+        if self.launch_row_cap.is_some() && (alignment == 0 || !stride.is_multiple_of(alignment)) {
             return Err(Error::Unsupported(
                 "BF16 selected Vulkan launch-row binding alignment".into(),
             ));
@@ -198,17 +211,28 @@ impl PreparedBf16Projection {
         init: &mut ResidentInitialization<'_>,
         flag: Option<&AtomicBool>,
     ) -> Result<Option<PendingResidentMatrix>> {
-        self.upload_with_finiteness(init, flag, false).await
+        self.upload_placed(init, flag, MatrixUpload::default())
+            .await
     }
-    pub(crate) async fn upload_with_finiteness(
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn finite_upload(
+        &self,
+        direct: Option<cubecl::hip::HipSourcePageActor>,
+    ) -> MatrixUpload {
+        MatrixUpload {
+            finite_stride_bytes: Some(self.weight_stride_bytes),
+            direct,
+        }
+    }
+    pub(crate) async fn upload_placed(
         &self,
         init: &mut ResidentInitialization<'_>,
         flag: Option<&AtomicBool>,
-        finite: bool,
+        placement: MatrixUpload,
     ) -> Result<Option<PendingResidentMatrix>> {
         match self.storage {
             Bf16ProjectionStorage::Streamed => {
-                if finite {
+                if placement.finite_stride_bytes.is_some() {
                     return Err(Error::Unsupported(
                         "native GEMM requires resident finite weights".into(),
                     ));
@@ -216,20 +240,18 @@ impl PreparedBf16Projection {
                 Ok(None)
             }
             Bf16ProjectionStorage::Resident => {
-                let pending = if finite {
-                    init.upload_bf16_matrix_with_finiteness(
+                let pending = init
+                    .upload_bf16_matrix_placed(
                         self.source.clone(),
                         self.matrix.clone(),
                         flag,
-                        true,
+                        placement,
                     )
-                    .await?
-                } else {
-                    init.upload_bf16_matrix(self.source.clone(), self.matrix.clone(), flag)
-                        .await?
-                };
+                    .await?;
                 let range = self.matrix.byte_range()?;
-                if pending.lease().bytes() as u64 != range.end - range.start
+                if (self.matrix.rows() * self.matrix.columns() * 2) as u64
+                    != range.end - range.start
+                    || pending.lease().bytes() != self.matrix.rows() * self.weight_stride_bytes
                     || pending.lease().source_identity() != self.source.source_identity()
                 {
                     return Err(Error::State(
@@ -245,7 +267,12 @@ impl PreparedBf16Projection {
             (Bf16ProjectionStorage::Streamed, None) => Ok(()),
             (Bf16ProjectionStorage::Resident, Some(pending)) => {
                 let matrix = pending.bind_initialized()?;
-                matrix.require_matrix(&self.source, matrix.lease().service(), &self.matrix)?;
+                matrix.require_placed_matrix(
+                    &self.source,
+                    matrix.lease().service(),
+                    &self.matrix,
+                    self.weight_stride_bytes,
+                )?;
                 self.resident
                     .set(matrix)
                     .map_err(|_| Error::State("BF16 prepared operand rebound".into()))
@@ -283,7 +310,7 @@ impl PreparedBf16Projection {
     }
 
     /// Share input packing and place each result directly into its output columns.
-    /// Each GEMM keeps its original compact operands: changing M can change K order.
+    /// Keep each member's logical M and K; only its authenticated weight pitch can differ.
     #[cfg(feature = "hip-source")]
     pub(crate) fn enqueue_native_rows<'a>(
         members: impl Iterator<Item = &'a Self>,
@@ -356,9 +383,17 @@ impl PreparedBf16Projection {
             let resident = member
                 .resident()
                 .ok_or_else(|| Error::State("native GEMM resident operand absent".into()))?;
-            resident.require_matrix(&member.source, service, &member.matrix)?;
+            resident.require_placed_matrix(
+                &member.source,
+                service,
+                &member.matrix,
+                member.weight_stride_bytes,
+            )?;
             resident.require_finite()?;
-            let weights = BufferRange::new(&resident.lease().handle())?;
+            flight.require_accesses([(resident.lease(), DeviceAccess::Read)])?;
+            flight.retain_completion_owner(resident.clone())?;
+            let weight_handle = resident.lease().handle();
+            let weights = BufferRange::new(&weight_handle)?;
             for lease in owners {
                 if resident.lease().id() == lease.id()
                     || weights.overlaps(&BufferRange::new(&lease.handle())?)
@@ -369,35 +404,23 @@ impl PreparedBf16Projection {
             // Reuse the same compact C=D scratch prefix, even for later siblings.
             let rounded = view(b.accumulation, 0, elements * 2)?;
             let geometry = crate::dense::Gemm::bf16_projection(input_rows, rows, columns);
-            resident.with_rows(
-                flight,
-                &member.source,
-                &member.matrix,
-                0..rows,
-                &mut |actual| {
-                    // SAFETY: original flight retains the authenticated W and disjoint IO.
-                    unsafe {
-                        if offset == 0 {
-                            pack::launch_unchecked(
-                                service.client(),
-                                grid(inputs / 2),
-                                threads(),
-                                arg(b.input, inputs),
-                                arg(&packed, inputs / 2),
-                                arg(&status, 1),
-                            );
-                        }
-                        dense.enqueue(crate::dense::Command::Gemm {
-                            geometry,
-                            left: &packed,
-                            right: actual.handle(),
-                            output: &rounded,
-                        })
-                    }?;
-                    Ok(1)
-                },
-            )?;
+            // SAFETY: original flight retains this finite, full-pitch weight lease and disjoint IO.
             unsafe {
+                if offset == 0 {
+                    pack::launch_unchecked(
+                        service.client(),
+                        grid(inputs / 2),
+                        threads(),
+                        arg(b.input, inputs),
+                        arg(&packed, inputs / 2),
+                        arg(&status, 1),
+                    );
+                }
+                dense.projection(
+                    geometry,
+                    member.weight_stride_bytes / 2,
+                    [&packed, &weight_handle, &rounded],
+                )?;
                 if rows == stride {
                     widen::launch_unchecked(
                         service.client(),

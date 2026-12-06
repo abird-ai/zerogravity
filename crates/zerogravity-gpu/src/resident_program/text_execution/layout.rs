@@ -116,6 +116,20 @@ pub(super) fn sum(values: impl IntoIterator<Item = usize>) -> Result<usize> {
     })
 }
 
+fn immutable_room(
+    headroom: usize,
+    extensions: usize,
+    arena: usize,
+    max_sessions: usize,
+) -> Result<usize> {
+    // Every configured session can retain its committed greedy input and its
+    // next prepared output concurrently, independent of this launch's width.
+    let packets = max_sessions
+        .checked_mul(2 * 12)
+        .ok_or_else(|| Error::Limit("text feedback extent".into()))?;
+    Ok(headroom.saturating_sub(sum([extensions, arena, packets])?))
+}
+
 fn insert<T: PartialEq + Clone>(
     map: &mut BTreeMap<String, T>,
     name: &str,
@@ -165,15 +179,21 @@ impl Layout {
         Ok(())
     }
 
-    /// The immutable lookup must not displace an otherwise admissible cohort.
+    /// Optional immutable storage must not displace an otherwise admissible cohort.
     /// Bound the extensions in `cohort_buffers` for its largest active width:
     /// SSA slots, packed input, three projection buffers, selected input, logits, packets.
-    pub(super) fn silu_lookup_fits(&self, width: usize, headroom: usize) -> Result<bool> {
+    pub(super) fn immutable_fits(
+        &self,
+        width: usize,
+        max_sessions: usize,
+        headroom: usize,
+        bytes: usize,
+    ) -> Result<bool> {
         if !self.native_row_regions() {
             return Ok(false);
         }
-        let mandatory = if width == 0 {
-            12 // singleton greedy packet
+        let extensions = if width == 0 {
+            0 // singleton uses the cold slots, logits and projection buffers
         } else {
             let per_lane = sum([
                 self.preflight.value_bytes,
@@ -181,23 +201,26 @@ impl Layout {
                 3 * word_bytes(self.projection_scratch_words)?,
                 word_bytes(self.max_columns)?,
                 word_bytes(self.vocabulary)?,
-                12,
             ])?;
             per_lane
                 .checked_mul(width)
                 .ok_or_else(|| Error::Limit("text cohort extension bound".into()))?
         };
         let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
-        Ok(sum([mandatory, arena, SILU_TABLE_BYTES])? <= headroom)
+        Ok(bytes <= immutable_room(headroom, extensions, arena, max_sessions)?)
     }
 
     pub(super) fn enable_silu_lookup(&mut self) -> Result<()> {
         self.silu_lookup = true;
         self.preflight.parameter_bytes = sum([self.preflight.parameter_bytes, SILU_TABLE_BYTES])?;
-        if let Some(packed) = &mut self.packed_gdn {
-            packed.headroom -= SILU_TABLE_BYTES;
-        }
+        self.consume_headroom(SILU_TABLE_BYTES);
         Ok(())
+    }
+
+    pub(super) fn consume_headroom(&mut self, bytes: usize) {
+        if let Some(packed) = &mut self.packed_gdn {
+            packed.headroom -= bytes;
+        }
     }
 
     pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {
@@ -576,5 +599,25 @@ impl Layout {
             silu_lookup: false,
             preflight,
         })
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+    #[test]
+    fn optional_storage_leaves_both_feedback_packets_per_session() {
+        for extensions in [0, 131_072] {
+            let mandatory = extensions + 32_768 + 24 * 8;
+            let candidate = 4096;
+            assert_eq!(
+                immutable_room(mandatory + candidate, extensions, 32_768, 8).unwrap(),
+                candidate
+            );
+            assert!(
+                immutable_room(mandatory + candidate - 1, extensions, 32_768, 8).unwrap()
+                    < candidate
+            );
+        }
     }
 }
