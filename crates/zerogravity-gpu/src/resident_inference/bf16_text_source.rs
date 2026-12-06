@@ -434,6 +434,8 @@ impl Bf16TextSourceCandidate {
                 state_accesses: first_accesses.clone(),
                 logit_accesses: first_accesses,
                 batch: None,
+                #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
+                forward_cohort_values: None,
             }),
             allocation: Mutex::new(()),
             states: preflight.states,
