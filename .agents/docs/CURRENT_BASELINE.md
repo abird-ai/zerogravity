@@ -86,6 +86,51 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: paired output placement, validated diagnostic
+
+Candidate retains each original BF16 GEMM descriptor and uses two original
+scratch prefixes, then places adjacent independently rounded results with
+one widening grid. Exact physical unequal-width differential passed on
+gfx1151/ROCm 7.2.4, including signed zero, subnormal, nonfinite, sticky
+status and output canaries. Nix dev shell realized normally; direct Cargo
+fetch failed certificate validation, so `nix build .#deps.cargoVendorDir`
+realized the unchanged locked closure via configured trusted caches. No TLS
+bypass or lock change. Isolated optimized CLI binaries (no LTO, 16 codegen
+units), original 2B/0.8B, same 47+16 prompt, context 1024, 24 GiB,
+eight active slots, native V2; ABBA, 1 warm + 5 timed waves per width/load.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivered / commit median ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 28.1545→28.2458 | 50.073→49.016 | 34.443/34.449→34.333/34.374 |
+| 2B C8 | 163.7999→164.6750 | 148.605→148.117 | 41.606/41.591→41.594/41.582 |
+| 0.8B C1 | 52.6282→52.9332 | 32.832→31.622 | 17.962/17.995→17.776/17.782 |
+| 0.8B C8 | 262.3475→261.8552 | 116.148→114.772 | 24.484/24.442→24.338/24.333 |
+
+All 360 timed requests match IDs, output hash, prompt/completion usage and
+length finish; each arm/model delivered 160 C1 and 1280 C8 tokens. All
+1200 cached C8 token publications per arm/model were full width. 2B C8
+pooled gain +0.53%, 0.8B C8 -0.19%; no material speedup claim. All eight
+ordinary servers stopped and joined normally.
+
+Separate HTTP control trace captured 13,717 kernel records in the timed
+C8 offered window, matching the selected baseline, but rocprofiler's
+signal-15 handler prevented normal shutdown; forced owned-process stop,
+not a qualified trace. Finite SDK 47+3 C8 diagnostic completed all three
+waves and declared-pipeline check on both arms (72 output tokens per
+arm, nine fused batches), then both failed the same existing host
+reservation assertion in qwen_hip_population.rs:336:
+10,820,471,254 vs 2,230,536,662 bytes. Preserve this control failure;
+do not repin or relax the assertion. Across the entire SDK trace
+(including cold load and functional tail), widen_columns executions
+2610→1050 plus 780 widen_columns_pair; 1560 separate placements replaced
+by 780. Total kernel trace records 24126→23339, not a matched pure-D8
+census or proof of clean actor retirement. Both processes exited; idle,
+empty KFD and 259,776,512 B settled VRAM restored. No candidate production
+selection: all-state/withheld/ragged and assembled gate not run; resolve
+the control qualification assertion and obtain a clean physical count
+before promoting. Candidate remains in local ignored scratch patch.
+The current selected baseline stays 736 pure D8 executions.
+
 ## 6 Dec — X2 ROCm: row-merge arithmetic screen, no selection
 
 Stock rocBLAS TN, BF16 input/output, FP32 accumulation, alpha=1/beta=0,

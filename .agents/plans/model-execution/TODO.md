@@ -541,16 +541,21 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   independently rounded results into one widening grid; preserve status,
   odd sibling fallback, output offsets and tails. Only native V2 cached decode
   is a candidate; leave prefill and original compact FFN unchanged.
-  The local interrupted patch `tmp/rocblas-placement-candidate.patch` passed
-  isolated L5 HIP-source library check; it is not selected or landed.
-  X2's offline caches lacked async-stream (default) and http-body-util
-  (existing p3a cache), so the physical test never started. Restore the
-  locked dependency closure through the existing approved build-input
-  transfer, not a new model acquisition. Validate the paired kernel's
-  unequal-width, signed-zero/subnormal/nonfinite, sticky status and guard
-  controls; then use actual 2B/0.8B continuation and ordinary C1/C8 ABBA
-  plus physical worker counts before selecting. Reject if actual serving
-  misses the improvement criterion; retain reusable verified primitives only.
+  Local patch `tmp/rocblas-placement-candidate.patch` is still not selected
+  or landed. Nix dev shell plus locked vendor derivation resolved the
+  dependency cache gap; direct Cargo fetch had a certificate error.
+  Physical paired-placement differential passed. Actual 2B/0.8B C1/C8
+  ABBA completed 360 exact timed requests and joined all ordinary servers.
+  2B C8 pooled 163.7999→164.6750, 0.8B C8 262.3475→261.8552 tok/s;
+  delivered and commit ITL slightly lower. Separate finite SDK diagnostic
+  replaced 1560 widening kernels with 780 paired launches across the
+  complete trace, but both arms failed the same existing host retirement
+  assertion. HTTP profiling shutdown also failed on control. No qualified
+  pure-D8 count or material speedup claim. Resolve the control assertion,
+  verify original state/logit/withheld/ragged/tight admission and actual
+  clean worker counts, then run the assembled gate before selection.
+  [Measured results](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-output-placement-validated-diagnostic).
+  Keep the reusable primitive if the consumer loses; do not weaken gates.
   Do not equate planner commands, graph submissions and device executions.
   Target fewer than 389 pure D8 actual GPU executions over successive
   measured improvements, not at the expense of correct state or throughput.
