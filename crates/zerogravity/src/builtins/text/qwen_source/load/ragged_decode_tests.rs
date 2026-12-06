@@ -130,6 +130,97 @@ async fn decode(
     Ok(pending)
 }
 
+async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, prompt: &[u32]) {
+    let mut reference = Vec::<Reference>::new();
+    let mut digest = Sha256::new();
+    for compact in [false, true] {
+        let mut session = model.session().await.unwrap();
+        let call = plan
+            .bind_invocation(InvocationPhase::Prefill, 0, Arc::from(prompt), true)
+            .unwrap();
+        let mut read = prefill(&mut session, &call, compact).await;
+        for step in 0..=DECODE_STEPS {
+            let frontier = prompt.len() + step;
+            let state = domains(&session, frontier).await;
+            let greedy = selected(&read, compact);
+            if compact {
+                assert_eq!(greedy, reference[step].greedy);
+                assert_eq!(state, reference[step].domains);
+            } else {
+                for word in &read.logits {
+                    digest.update(word.to_bits().to_le_bytes());
+                }
+                for domain in state.values() {
+                    digest.update(domain);
+                }
+                digest.update(greedy.0.to_le_bytes());
+                digest.update(greedy.1.to_le_bytes());
+                reference.push(Reference {
+                    logits: Vec::new(),
+                    greedy,
+                    domains: state,
+                });
+            }
+            if step == DECODE_STEPS {
+                break;
+            }
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Decode,
+                    frontier,
+                    Arc::from([greedy.0]),
+                    true,
+                )
+                .unwrap();
+            let before = session.binding();
+            for withheld in [true, false] {
+                if withheld && (!compact || step != 0) {
+                    continue;
+                }
+                let pending = if compact {
+                    session
+                        .prepare_greedy_device_token(
+                            call.bound_invocation(),
+                            InvocationPhase::Decode,
+                            read.device_token.as_ref().unwrap(),
+                            None,
+                        )
+                        .await
+                } else {
+                    session
+                        .prepare(
+                            call.bound_invocation(),
+                            InvocationPhase::Decode,
+                            ResidentOutput::Logits,
+                            None,
+                        )
+                        .await
+                }
+                .unwrap();
+                let ResidentTextPreparation::Ready(pending) = pending else {
+                    panic!("singleton decode refused")
+                };
+                assert_eq!(session.binding(), before);
+                if withheld {
+                    drop(pending);
+                    assert_eq!(session.binding(), before);
+                    assert_eq!(domains(&session, frontier).await, reference[step].domains);
+                } else {
+                    let ResidentTextPublication::Committed(next) = session.commit(pending).unwrap()
+                    else {
+                        panic!("singleton decode discarded")
+                    };
+                    read = next;
+                }
+            }
+        }
+    }
+    eprintln!(
+        "HIP_SINGLETON_DECODE_PASS full_and_packet=true withheld=true state_logits={:x}",
+        digest.finalize()
+    );
+}
+
 async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, prompts: &[Vec<u32>]) {
     let width = prompts.len();
     let true_length = |row: usize| [SHORT, LONG][row % 2];
@@ -349,6 +440,7 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
     .unwrap();
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
+            check_singleton(&model, plan, &prompts[0]).await;
             for width in [2, 4, 8] {
                 check_width(&model, plan, &prompts[..width]).await;
             }

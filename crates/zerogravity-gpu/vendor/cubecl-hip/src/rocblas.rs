@@ -6,6 +6,7 @@ use libloading::Library;
 use std::ffi::{c_int, c_void};
 
 mod factored;
+mod full_k;
 mod pair;
 
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
@@ -20,7 +21,7 @@ pub fn rocblas_loader_error() -> Option<String> {
 /// Uninitialized provider whose actual GEMM entry belongs to the inspected
 /// 7.2.4 build. Consumed by the original actor, never reopened by name.
 /// This checks the library side only; the caller qualifies the gfx1151 device.
-pub struct StockBbsProvider(pub(crate) Provider);
+pub struct StockBbsProvider(pub(crate) Provider, bool);
 
 impl StockBbsProvider {
     pub fn detect() -> Option<Self> {
@@ -44,8 +45,15 @@ impl StockBbsProvider {
         {
             return None;
         }
+        let cold = full_k::unloaded();
         let provider = Provider::open().ok()?;
-        factored::inspected_build(&[provider.api.gemm as usize]).then_some(Self(provider))
+        factored::inspected_build(&[provider.api.gemm as usize]).then_some(Self(provider, cold))
+    }
+
+    /// The exact unstaggered full-K selection contract on the inspected
+    /// gfx1151 runtime closure. Already-loaded/unknown providers stay stock.
+    pub fn supports_full_k_projection(&self) -> bool {
+        self.1 && full_k::matches(&self.0)
     }
 
     /// Cold opt-in on this exact library, before attaching it to the actor.

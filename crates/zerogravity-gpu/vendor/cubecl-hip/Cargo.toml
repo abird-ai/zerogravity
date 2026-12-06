@@ -192,6 +192,12 @@ warnings = "warn"
 broken_intra_doc_links = "warn"
 invalid_html_tags = "warn"
 
+[target.'cfg(target_os = "linux")'.dependencies.libc]
+version = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies.sha2]
+version = "=0.10.9"
+
 [target.'cfg(target_os = "linux")'.dependencies.zerogravity-platform]
 path = "../../../zerogravity-platform"
 features = ["hip"]

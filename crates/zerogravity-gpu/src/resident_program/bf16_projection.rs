@@ -354,11 +354,7 @@ impl PreparedBf16Projection {
 
     #[cfg(feature = "hip-source")]
     pub(crate) fn uses_full_k(&self) -> bool {
-        // Retain the measured consumer without changing V2's numerical
-        // contract on a provider identified only by its shared-library name.
-        // Replace this cold capability gate with the actual provider proof.
-        const QUALIFIED_FULL_K: bool = false;
-        QUALIFIED_FULL_K && self.full_k
+        self.full_k
     }
 
     #[cfg(feature = "hip-source")]

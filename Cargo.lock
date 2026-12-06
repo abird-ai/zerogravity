@@ -1119,10 +1119,12 @@ dependencies = [
  "cubecl-server",
  "derive-new",
  "half",
+ "libc",
  "libloading 0.8.9",
  "log",
  "paste",
  "serde",
+ "sha2 0.10.9",
  "zerogravity-platform",
 ]
 

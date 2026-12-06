@@ -1,0 +1,181 @@
+//! Cold arithmetic capability for a known stock full-K gfx1151 selection.
+//! No solver override, diagnostic tracing, device allocation or hot-path query.
+use super::Provider;
+use sha2::{Digest, Sha256};
+use std::{
+    ffi::{CStr, CString, c_void},
+    fs::File,
+    io::Read,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
+
+// rocBLAS 7.2.4: loaded ELF, lazy master, BBS TN matching table, its
+// selected code object, and eagerly loaded helper. SHA256(length_le || bytes
+// for each). Exact arithmetic/selection identity, not a version/path pin.
+// For M=2048/6144, N=1..8, K=2048, lda=2112, alpha=1 beta=0:
+// default Euclidean nonbatched BBS TN selects SU0/GSU1/SS1,
+// wave32 MI16x16x16, DepthU32. SS1 swaps input/weight operands;
+// consecutive K16 updates, no K tail, RNE BF16 store.
+const INSPECTED: [u8; 32] = [
+    0xec, 0x6b, 0xcb, 0x62, 0x6e, 0x97, 0x59, 0x25, 0x47, 0xbd, 0xf7, 0x50, 0x95, 0x26, 0x4c, 0x10,
+    0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,
+];
+const TABLE: &str = "TensileLibrary_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1151";
+
+fn loaded() -> Vec<PathBuf> {
+    unsafe extern "C" fn visit(
+        info: *mut libc::dl_phdr_info,
+        _: usize,
+        data: *mut c_void,
+    ) -> libc::c_int {
+        // SAFETY: callback borrows the loader's pathname for this call, and
+        // the caller's Vec is live until dl_iterate_phdr returns.
+        let paths = unsafe { &mut *data.cast::<Vec<PathBuf>>() };
+        let name = unsafe { (*info).dlpi_name };
+        if !name.is_null() {
+            let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+            // Match rocBLAS's own dl_iterate_phdr name predicate.
+            if name.windows(b"rocblas.".len()).any(|x| x == b"rocblas.") {
+                paths.push(PathBuf::from(std::ffi::OsStr::from_bytes(name)));
+            }
+        }
+        0
+    }
+    let mut paths = Vec::new();
+    unsafe { libc::dl_iterate_phdr(Some(visit), (&mut paths as *mut Vec<PathBuf>).cast()) };
+    paths
+}
+
+pub(super) fn unloaded() -> bool {
+    loaded().is_empty()
+}
+
+fn readable(path: &Path) -> bool {
+    CString::new(path.as_os_str().as_bytes())
+        .is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::R_OK) } == 0)
+}
+
+fn catalogue(library: &Path) -> Option<PathBuf> {
+    // Upstream tensile_host.cpp's default search, using the loader's
+    // actual path, not the canonical path of a symlinked SONAME.
+    let base = library.parent()?;
+    let mut path = [
+        "../../Tensile/library",
+        "library",
+        "../rocblas/library",
+        "../Tensile/library",
+    ]
+    .into_iter()
+    .map(|p| base.join(p))
+    .find(|p| readable(p))
+    .unwrap_or_else(|| base.join("rocblas/library"));
+    let arch = path.join("gfx1151");
+    if readable(&arch) {
+        path = arch;
+    }
+    readable(&path).then_some(path)
+}
+
+fn identity(library: &Path, catalogue: &Path) -> Option<[u8; 32]> {
+    let mut digest = Sha256::new();
+    let mut bytes = [0; 64 * 1024];
+    for path in [
+        library.to_owned(),
+        catalogue.join("TensileLibrary_lazy_gfx1151.dat"),
+        catalogue.join(format!("{TABLE}.dat")),
+        catalogue.join(format!("{TABLE}.co")),
+        catalogue.join("Kernels.so-000-gfx1151.hsaco"),
+    ] {
+        let mut file = File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        // Trusted installed libraries only; keep optional cold inspection bounded.
+        if !metadata.is_file() || metadata.len() > 128 * 1024 * 1024 {
+            return None;
+        }
+        digest.update(metadata.len().to_le_bytes());
+        let mut remaining = metadata.len();
+        while remaining != 0 {
+            let count = remaining.min(bytes.len() as u64) as usize;
+            file.read_exact(&mut bytes[..count]).ok()?;
+            digest.update(&bytes[..count]);
+            remaining -= count as u64;
+        }
+        if file.read(&mut bytes[..1]).ok()? != 0 {
+            return None;
+        }
+    }
+    Some(digest.finalize().into())
+}
+
+fn same_architecture() -> bool {
+    // The master library is process-global. All visible devices must share
+    // its qualified architecture, regardless of which is initialized first.
+    let mut count = 0;
+    if crate::compute::status::checked("hipGetDeviceCount", unsafe {
+        cubecl_hip_sys::hipGetDeviceCount(&mut count)
+    })
+    .is_err()
+        || count <= 0
+    {
+        return false;
+    }
+    (0..count).all(|index| {
+        let mut p = std::mem::MaybeUninit::<cubecl_hip_sys::hipDeviceProp_tR0600>::uninit();
+        if crate::compute::status::checked("hipGetDevicePropertiesR0600", unsafe {
+            cubecl_hip_sys::hipGetDevicePropertiesR0600(p.as_mut_ptr(), index)
+        })
+        .is_err()
+        {
+            return false;
+        }
+        let p = unsafe { p.assume_init() };
+        unsafe { CStr::from_ptr(p.gcnArchName.as_ptr()) }.to_bytes() == b"gfx1151"
+    })
+}
+
+pub(super) fn matches(provider: &Provider) -> bool {
+    // Do not bypass user-requested numeric checks, alternate selection,
+    // architecture overrides, or any previous external provider initialization.
+    if std::env::vars_os().any(|(key, value)| {
+        let key = key.as_bytes();
+        match key {
+            b"ROCBLAS_USE_HIPBLASLT"
+            | b"ROCBLAS_CHECK_NUMERICS"
+            | b"ROCBLAS_LAYER"
+            | b"TENSILE_DB"
+            | b"TENSILE_DB2"
+            | b"TENSILE_EXPERIMENTAL_SELECTION"
+            | b"TENSILE_NAIVE_SEARCH"
+            | b"TENSILE_TAM_SELECTION_ENABLE" => value != "0",
+            b"TENSILE_SOLUTION_INDEX" => value != "-1",
+            b"TENSILE_METRIC" => !value.is_empty(),
+            _ => {
+                key.starts_with(b"ROCBLAS_")
+                    || key.starts_with(b"TENSILE_")
+                    || key.starts_with(b"HSA_OVERRIDE_GFX_VERSION")
+            }
+        }
+    }) {
+        return false;
+    }
+    let paths = loaded();
+    let [library] = paths.as_slice() else {
+        return false;
+    };
+    // Verify the actual retained entry's object, not another same-name file.
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    if unsafe { libc::dladdr(provider.api.gemm as *const c_void, info.as_mut_ptr()) } == 0 {
+        return false;
+    }
+    let info = unsafe { info.assume_init() };
+    if info.dli_fname.is_null()
+        || unsafe { CStr::from_ptr(info.dli_fname) }.to_bytes() != library.as_os_str().as_bytes()
+    {
+        return false;
+    }
+    let Some(catalogue) = catalogue(library) else {
+        return false;
+    };
+    identity(library, &catalogue) == Some(INSPECTED) && same_architecture()
+}

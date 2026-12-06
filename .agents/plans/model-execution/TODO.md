@@ -568,16 +568,23 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Physical Rust packed/direct-widened regression passes, including
   strided output guards and sticky status. Retain implementation dormant;
   source/architecture gate passes.
-- [ ] Open the full-K cold capability only after proving actual admitted
-  stock traversal, operand mapping and epilogue, including selection and
-  code-object identity. A matching SONAME/shape or sampled equality is
-  not enough. Replace the closed compile-time qualification gate, with
-  conservative fallback on other providers. Complete exact singleton
-  state and tight-admission checks and assembled gate on final selection.
-  No hot-path discovery, extra weight allocation or new profile. Row merge
-  remains independent (stagger counterexample above). Target fewer than
-  389 actual D8 executions and higher delivered performance.
-  CUDA 27B and desktop lanes remain separate.
+- [x] Open the full-K cold capability for the inspected stock selection
+  closure, not the SONAME. Actual library/catalogue/image identity and
+  default source selection, operand mapping, full-K traversal and epilogue;
+  no solver override, hot-path query, additional weights or new profile.
+  Actual selected SDK 676 pure D8 executions, exact singleton state/logit
+  and withheld controls plus C2/C4/C8 on both routes, tight 10769 MiB and
+  other rocBLAS 7.2.4 build cleanly use stock (736 D8).
+  [Selection and actual limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-qualified-cold-full-k-selection).
+- [ ] Complete the assembled gate on final selection. Source/GPU passed;
+  CPU compilation reached the 780s deadline. HIP units 182/0/22.
+  Resume remaining phases with warm Nix closure before release acceptance.
+- [ ] Next performance slice: reduce more hot weight executions and fused
+  GDN/attention or activation regions using the existing owners. Row merge
+  remains independent (stagger counterexample above); do not combine it
+  with a changed numerical contract. Target fewer than 389 actual D8
+  executions and higher delivered performance. CUDA 27B and desktop
+  lanes remain separate.
 
 
 

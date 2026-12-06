@@ -349,6 +349,15 @@ impl Admission {
             None
         };
         let pad = stock_bbs.is_some();
+        let full_k = layout.native_row_regions()
+            && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
+            && layout
+                .matrices
+                .values()
+                .any(|d| d.columns == 2048 && matches!(d.rows, 2048 | 6144) && row_pad(d) == 128)
+            && stock_bbs
+                .as_ref()
+                .is_some_and(|p| p.supports_full_k_projection());
         let weight_padding_bytes = if pad { requested } else { 0 };
         let mut operands = BTreeMap::new();
         for d in layout.matrices.values() {
@@ -360,10 +369,7 @@ impl Admission {
                     source.clone(),
                     m,
                     if pad { row_pad(d) } else { 0 },
-                    // Candidate geometry; execution still requires the
-                    // separately qualified native arithmetic capability.
-                    pad && layout.native_row_regions()
-                        && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
+                    full_k
                         && d.columns == 2048
                         && matches!(d.rows, 2048 | 6144)
                         && row_pad(d) == 128,

@@ -86,6 +86,59 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: qualified cold full-K selection
+
+Remove the closed candidate gate. The original StockBbsProvider retains
+the actual loaded GEMM entry; cold capability matches the length-delimited
+SHA256 identity of the inspected rocBLAS ELF, lazy master catalogue,
+gfx1151 nonbatched BF16 TN solution table, corresponding code object,
+and helper image. No library pathname or solver-index override; other
+builds, preloaded providers, architecture/selection/numeric/logging
+overrides and ambiguous heterogeneous visible-device populations
+conservatively retain stock. All visible HIP devices must be gfx1151
+because the Tensile master is initialized process-wide. Configuration
+and trusted native installation remain fixed during the prepared lifetime.
+Existing locked libc/sha2 versions only; no dependency repin. Cold file
+inspection is bounded, and there is no additional inference-loop query.
+
+Inspected the declared ROCm 7.2.4 source from its Nix input and the actual
+installed table/code. Default Euclidean search with the eligible
+nonbatched TN/HPA predicates selects the 1536/64/2048 and 4096/64/2048
+nearest table keys for the two admitted geometries at every width 1–8.
+The observed BBS kernels use wave32 MI16×16×16, SS1 (swap stock weight A
+and input B to match the custom input-first instruction), GSU1/SU0,
+DepthU32, sequential K16 updates, no K tail and alpha1/beta0 RNE BF16.
+Their actual descriptors and both HIPRTC custom descriptors have identical
+FP mode 0xf0 (RNE and denormal preservation). The previous exact operator
+and authentic state/logit screens apply to this closure, not every
+provider with the same SONAME. This selection does not change V2.
+
+Fresh isolated public SDK 47+3 C8 on the qualified runtime: 72 tokens,
+nine fused batches, exact replay, declared pipeline, 4 GiB context
+and exact host retirement. Clean trace reproduces 22,905 whole diagnostic
+executions, 1,224 widened plus 288 packed WMMA across the trace; both
+later aligned D8 frames 676 total, 79 stock + 48 packed + 60 widened.
+Fresh same-binary exact 2B singleton full logits, all 42 state domains,
+greedy ID/max bits at 47/48/49, withheld nonzero root and compact
+feedback match the stock logging-enabled fallback (aggregate digest
+8f86baae87c64d3ffa597fe48ee0d150e1db08e0f4d4dfe0e6da988662f911ca).
+C2/C4/C8 unequal-frontier full/compact/withheld tests pass on both paths.
+
+At 10,769 MiB total, the original cold fit omits padding and uses
+6,924,152,224 model-required bytes rather than 6,997,626,272. Same
+72 tokens/nine fused batches, full-width later D8=736, no WMMA; dense
+prefill fallback accounts for the larger complete trace (33,406).
+The other installed rocBLAS 7.2.4 ELF/table/image closure also takes
+stock, with identical SDK token IDs/replay and lifecycle, later D8=736,
+24,126 complete trace records and no WMMA. All runs joined and settled
+259,776,512 B, idle, empty KFD. Reuse the integrated ABBA below; no new
+ordinary throughput or vLLM comparator claimed.
+
+Final HIP unit suite 182 passed, 22 ignored. Assembled source and GPU
+feature-boundary phases passed; the 780s gate deadline stopped the CPU
+phase during compilation. Remaining phases pending, not a full release
+acceptance. Final formatting and architecture checks passed.
+
 ## 6 Dec — X2 ROCm: integrated full-K decode candidate, selection pending
 
 Candidate integrates the four-wave full-K WMMA primitive through the original
