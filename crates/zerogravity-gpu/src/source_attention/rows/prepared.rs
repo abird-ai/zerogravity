@@ -3,7 +3,7 @@ use super::*;
 use cubecl::prelude::BufferCompilationArg;
 use cubecl_server::kernel::CubeKernel;
 
-pub(crate) fn kernels(client: &Client, g: Geometry) -> Vec<Box<dyn CubeKernel>> {
+pub(crate) fn kernels(client: &Client, g: Geometry, compact: bool) -> Vec<Box<dyn CubeKernel>> {
     let mut kernels: Vec<Box<dyn CubeKernel>> = Vec::with_capacity(8);
     let b = || BufferCompilationArg { inplace: None };
     macro_rules! add {
@@ -11,6 +11,36 @@ pub(crate) fn kernels(client: &Client, g: Geometry) -> Vec<Box<dyn CubeKernel>> 
             kernels.push(Box::new(<$kind>::new(KernelSettings::new(CubeDim::new_1d($lanes).into(),ExecutionMode::Unchecked,AddressType::U32),
                 client.properties_shared(),client.target_properties_shared(),$($arg),*)))
         }
+    }
+    if compact {
+        add!(
+            active::active_scores::ActiveScores,
+            128,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            (),
+            (),
+            g.heads,
+            g.kv_heads
+        );
+        add!(
+            active::normalized_values::NormalizedValues,
+            256,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            (),
+            g.heads,
+            g.kv_heads
+        );
+        return kernels;
     }
     add!(
         crate::source_attention::kernels::qk::Qk,

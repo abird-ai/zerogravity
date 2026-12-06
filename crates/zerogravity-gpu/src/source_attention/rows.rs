@@ -3,8 +3,11 @@
 //! retains source reduction order and the full PV contraction, including future zeros.
 use cubecl::{client::Client, prelude::*, server::Handle};
 use zerogravity_core::{Error, Result};
+mod active;
 mod prepared;
 pub(crate) use prepared::kernels;
+#[cfg(test)]
+mod tests_active;
 
 const QUERY_TILE_ROWS: usize = 16;
 
@@ -36,6 +39,10 @@ impl Geometry {
         let scores = groups * self.capacity;
         [scores, scores, scores, scores, groups, groups, groups]
     }
+    /// One score plane; compact pitch fits at least the original query tile.
+    pub(crate) fn active_words(self) -> usize {
+        self.heads * QUERY_TILE_ROWS * self.capacity
+    }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
         if !(1..=64).contains(&rows) {
             return Err(Error::Limit("source attention call rows".into()));
@@ -49,7 +56,7 @@ impl Geometry {
 /// Exact actual views. Caller admits and retains all handles through completion.
 /// Scratch is reusable across query tiles; it is not a returned observation tape.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn launch(
+fn validate<const N: usize>(
     client: &Client,
     g: Geometry,
     base: usize,
@@ -58,7 +65,8 @@ pub(crate) fn launch(
     keys: &Handle,
     values: &Handle,
     output: &Handle,
-    scratch: [&Handle; 7],
+    scratch: [&Handle; N],
+    lengths: [usize; N],
     status: &Handle,
     zero: &Handle,
 ) -> Result<usize> {
@@ -66,10 +74,10 @@ pub(crate) fn launch(
     let tokens = g.tokens(base, rows)?;
     let q = g.heads * 256;
     let kv = g.kv_heads * 256;
-    let mut writes = Vec::with_capacity(9);
+    let mut writes = Vec::with_capacity(N + 2);
     for (handle, words) in scratch
         .into_iter()
-        .zip(g.scratch_words())
+        .zip(lengths)
         .chain([(output, rows * q), (status, 1)])
     {
         let range = BufferRange::new(handle)?;
@@ -101,6 +109,109 @@ pub(crate) fn launch(
             ));
         }
     }
+    Ok(tokens)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_active(
+    client: &Client,
+    g: Geometry,
+    base: usize,
+    rows: usize,
+    query: &Handle,
+    keys: &Handle,
+    values: &Handle,
+    output: &Handle,
+    scores: &Handle,
+    status: &Handle,
+    zero: &Handle,
+) -> Result<usize> {
+    let words = g.active_words();
+    let tokens = validate(
+        client,
+        g,
+        base,
+        rows,
+        query,
+        keys,
+        values,
+        output,
+        [scores],
+        [words],
+        status,
+        zero,
+    )?;
+    let batch_rows = (words / (tokens * g.heads)).min(rows);
+    let q = rows * g.heads * 256;
+    let kv = tokens * g.kv_heads * 256;
+    let arg = |handle: &Handle, words| unsafe { BufferArg::from_raw_parts(handle.clone(), words) };
+    for row in (0..rows).step_by(batch_rows) {
+        let groups = (rows - row).min(batch_rows) * g.heads;
+        unsafe {
+            active::active_scores::launch_unchecked(
+                client,
+                CubeCount::Static(tokens.div_ceil(4) as u32, groups as u32, 1),
+                CubeDim::new_1d(128),
+                arg(query, q),
+                arg(keys, kv),
+                arg(scores, words),
+                arg(status, 1),
+                arg(zero, 1),
+                tokens as u32,
+                row as u32,
+                (base + row + 1) as u32,
+                g.heads,
+                g.kv_heads,
+            );
+            active::normalized_values::launch_unchecked(
+                client,
+                CubeCount::Static(groups as u32, 1, 1),
+                CubeDim::new_1d(256),
+                arg(scores, words),
+                arg(values, kv),
+                arg(output, q),
+                arg(status, 1),
+                arg(zero, 1),
+                tokens as u32,
+                row as u32,
+                g.heads,
+                g.kv_heads,
+            );
+        }
+    }
+    Ok(rows.div_ceil(batch_rows) * 2)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch(
+    client: &Client,
+    g: Geometry,
+    base: usize,
+    rows: usize,
+    query: &Handle,
+    keys: &Handle,
+    values: &Handle,
+    output: &Handle,
+    scratch: [&Handle; 7],
+    status: &Handle,
+    zero: &Handle,
+) -> Result<usize> {
+    let tokens = validate(
+        client,
+        g,
+        base,
+        rows,
+        query,
+        keys,
+        values,
+        output,
+        scratch,
+        g.scratch_words(),
+        status,
+        zero,
+    )?;
+    let q = g.heads * 256;
+    let kv = g.kv_heads * 256;
     let arg = |handle: &Handle, words| unsafe { BufferArg::from_raw_parts(handle.clone(), words) };
     let grid = |n: usize| CubeCount::Static((n as u32).div_ceil(32), 1, 1);
     let dim = CubeDim::new_1d(32);

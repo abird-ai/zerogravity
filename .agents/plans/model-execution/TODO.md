@@ -91,12 +91,19 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  C8 47+3 TTFT is **175.78 vs. 84.40 ms** for pinned vLLM; 47+16 delivered
-  token interval **33.07 vs. 15.51 ms**. Target the actual BF16 projection
-  arithmetic / matrix layout: `d03afce1` spent 17.88 ms per cached step on the
-  187 GEMMs vs. 0.73 ms on adjacent pack/widen/column copies. Preserve original
-  summation order, not just BF16 output type. At M3584 N8 K1024 the stock
-  hipBLASLt 128×48 tile was slower and changed output bits; do not select it.
+  Next target: native V2 still executes 187 weight GEMMs vs 115 in vLLM,
+  and one cached recurrent tile per request/head group instead of one packed
+  update per layer. Preserve original K order and disjoint candidate roots.
+  Screen shared projection input/output placement and gfx11 physical row pitch
+  on ordinary serving. Optional pitch must preserve dense tight-budget width,
+  packet overlap and actual staging ownership. Do not select the previously
+  rejected stock hipBLASLt 128×48 tile or concatenate M on dtype alone.
+- [x] Tile Conv4, write private GDN solve operands in place, and fuse full-call
+  softmax/PV on compact score rows. Two prepared kernels per attention tile;
+  original BF16 probability rounding, ordered dots, masked-input checks and
+  full KV backing preserved. Exact C1/C8 logits/state and split continuation;
+  C8 47+3 TTFT **176.03 → 152.56 ms**, 47+16 **189.24 → 200.54 tok/s**.
+  [Matched serving, vLLM comparison and scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-compact-full-attention-and-gdn-prefill-original-08b).
 - [x] Batch cached GDN preparation and epilogue over aligned V2 decode requests.
   The recurrent tiles still consume immutable private priors and write disjoint
   candidates. Preserve the per-call sigmoid tail and sticky failure status;

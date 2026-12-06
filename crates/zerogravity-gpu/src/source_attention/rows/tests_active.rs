@@ -1,0 +1,139 @@
+//! Actual complete calls against the capacity-pitched attention path.
+use super::*;
+use crate::program_kernels::NONFINITE_VALUE;
+
+#[test]
+#[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
+fn compact_attention_matches_capacity_calls() {
+    assert_eq!(
+        std::env::var("ZG_SOURCE_ATTENTION_GFX1151").as_deref(),
+        Ok("1")
+    );
+    let pci = std::path::Path::new("/sys/bus/pci/devices/0000:c6:00.0");
+    for (field, expected) in [("vendor", "0x1002"), ("device", "0x1586")] {
+        assert_eq!(
+            std::fs::read_to_string(pci.join(field)).unwrap().trim(),
+            expected
+        );
+    }
+    let device = cubecl::device::AmdDevice::new(0);
+    let physical = cubecl::hip::preflight_physical(device.clone()).unwrap();
+    assert_eq!(physical.pci_address, Some("0000:c6:00.0".parse().unwrap()));
+    let client = cubecl::Device::Hip(device).client();
+    let g = Geometry::new(4, 2, 514).unwrap();
+    let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
+    let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
+    let old = g.scratch_words().map(|n| client.empty(n * 4));
+    let old_views = old.each_ref();
+    let poison = f32::from_bits(0x7fc10000);
+    let compact = upload(&vec![poison; g.active_words() + 32]);
+    let scratch = compact.clone().offset_end(128);
+    let zero = upload(&[0.0]);
+    for (base, rows, fault) in [
+        (0, 1, 0),
+        (0, 3, 0),
+        (0, 7, 0),
+        (5, 3, 0),
+        (0, 47, 0),
+        (0, 64, 0),
+        (513, 1, 0),
+        (247, 9, 0),
+        (457, 49, 0),
+        (0, 2, 1),
+        (1, 7, 2),
+    ] {
+        let tokens = base + rows;
+        let qw = g.heads * 256;
+        let kw = g.kv_heads * 256;
+        // Exact dyadics in widened BF16, interspersed with signed zeros,
+        // tiny values and extreme scale differences in the PV cancellation.
+        let mut rng = 42u32;
+        let mut sample = || {
+            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((rng >> 24) as i32 - 128) as f32 / 32.0
+        };
+        let mut q: Vec<_> = (0..rows * qw).map(|_| sample()).collect();
+        let mut k = vec![poison; g.capacity * kw];
+        let mut v = k.clone();
+        for i in 0..tokens * kw {
+            k[i] = sample();
+            v[i] = match (i + i / kw) % 17 {
+                0 => -0.0,
+                1 => f32::from_bits(0x80010000),
+                2 => f32::from_bits(0x71800000),
+                3 => f32::from_bits(0xf1800000),
+                _ => sample(),
+            };
+        }
+        // Dot overflows *only* in the upper triangle. It must be certified
+        // before masking; the observable output alone cannot catch this fault.
+        if fault == 1 {
+            q.fill(0.0);
+            k[..tokens * kw].fill(0.0);
+            q[0] = f32::from_bits(0x67800000);
+            k[kw] = q[0];
+        } else if fault == 2 {
+            v[tokens * kw - 1] = f32::from_bits(1);
+        }
+        let query = upload(&q);
+        let backing = [&k, &v].map(|data| upload(data));
+        let [keys, values] = backing.each_ref().map(|h| {
+            h.clone()
+                .offset_end(((g.capacity - tokens) * kw * 4) as u64)
+        });
+        let outs = [(); 2].map(|_| upload(&vec![poison; rows * qw + 32]));
+        let outputs = outs.each_ref().map(|h| h.clone().offset_end(128));
+        let flags = [(); 2].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
+        launch(
+            &client,
+            g,
+            base,
+            rows,
+            &query,
+            &keys,
+            &values,
+            &outputs[0],
+            old_views,
+            &flags[0],
+            &zero,
+        )
+        .unwrap();
+        let n = launch_active(
+            &client,
+            g,
+            base,
+            rows,
+            &query,
+            &keys,
+            &values,
+            &outputs[1],
+            &scratch,
+            &flags[1],
+            &zero,
+        )
+        .unwrap();
+        assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
+        let [expected, actual] = outs.map(read);
+        if fault == 0 {
+            assert_eq!(actual, expected, "base={base} rows={rows}");
+        }
+        for output in [&actual, &expected] {
+            assert!(output[rows * qw..].iter().all(|&w| w == poison.to_bits()));
+        }
+        let flag = 64 | if fault == 0 { 0 } else { NONFINITE_VALUE };
+        assert_eq!(flags.map(read), [vec![flag], vec![flag]]);
+        for (handle, original) in backing.into_iter().zip([k, v]) {
+            assert!(
+                read(handle)
+                    .iter()
+                    .copied()
+                    .eq(original.into_iter().map(f32::to_bits))
+            );
+        }
+    }
+    assert!(
+        read(compact)[g.active_words()..]
+            .iter()
+            .all(|&w| w == poison.to_bits())
+    );
+}

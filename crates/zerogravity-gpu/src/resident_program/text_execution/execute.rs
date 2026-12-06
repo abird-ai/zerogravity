@@ -810,6 +810,23 @@ impl Cold {
                     g.kv_heads,
                     d.invocation().tokens().capacity(),
                 )?;
+                let keys = subview(&next[0], 0, tokens * kv * 4)?;
+                let values = subview(&next[1], 0, tokens * kv * 4)?;
+                if self.layout.native_row_regions() {
+                    return crate::source_attention::rows::launch_active(
+                        client,
+                        geometry,
+                        base,
+                        rows,
+                        &inputs[0],
+                        &keys,
+                        &values,
+                        &outputs[0],
+                        &self.s(layout::ATTENTION.start, geometry.active_words())?,
+                        &status,
+                        &self.zero_view()?,
+                    );
+                }
                 let scratch = geometry
                     .scratch_words()
                     .into_iter()
@@ -822,8 +839,8 @@ impl Cold {
                     base,
                     rows,
                     &inputs[0],
-                    &subview(&next[0], 0, tokens * kv * 4)?,
-                    &subview(&next[1], 0, tokens * kv * 4)?,
+                    &keys,
+                    &values,
                     &outputs[0],
                     std::array::from_fn(|i| &scratch[i]),
                     &status,

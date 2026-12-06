@@ -501,9 +501,13 @@ impl Layout {
         scratch.extend(g.scratch_words());
         let attention =
             crate::source_attention::rows::Geometry::new(qheads, kvheads, plan.prefix_capacity())?;
-        scratch.extend(attention.scratch_words());
-        if scratch.len() != ATTENTION.end {
+        if scratch.len() != ATTENTION.start {
             return Err(Error::State("text-execution scratch schema".into()));
+        }
+        if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
+            scratch.push(attention.active_words());
+        } else {
+            scratch.extend(attention.scratch_words());
         }
         let scratch = scratch
             .into_iter()

@@ -5,6 +5,49 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: compact full attention and GDN prefill, original 0.8B
+
+Original BF16 Qwen3.5-0.8B, context 1,024, 24 GiB. Four ordinary server loads:
+`cbb905ac` / selected / selected / `cbb905ac`. One warmup and five timed waves
+per cell per load. Prior vLLM `0.33.0+rocm72` timings were not rerun.
+
+| Requests | Input + output | Median wave p95 TTFT, before → selected (ms) | Output tok/s, before → selected | Prior vLLM tok/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 47+1 | 176.25 → 154.36 | 44.39 → 50.56 | — |
+| 8 | 47+3 | 176.03 → 152.56 | 98.81 → 109.20 | 208.66 |
+| 8 | 47+16 | 175.93 → 153.18 | 189.24 → 200.54 | 405.02 |
+| 1 | 47+1 | 50.83 → 48.56 | 18.79 → 19.63 | — |
+| 1 | 47+3 | 51.02 → 48.67 | 30.72 → 31.31 | 48.05 |
+| 1 | 47+16 | 50.96 → 48.77 | 41.39 → 41.72 | 95.59 |
+
+At eight requests, 47+16 improved **5.97%**. Median delivered token interval
+was **33.05 → 32.06 ms** (provider commits **33.08 → 32.09 ms**). At one request,
+47+16 improved only **0.8%**. All 540 timed responses matched; the one split
+C8 47+3 wave is included (254.79 ms TTFT / 59.40 tok/s).
+
+The paired control trace located **47.20 vs 10.68 ms** in GDN and **20.74 vs
+3.11 ms** in attention for eight 47-token prompts (native width eight; vLLM
+split 1+7). These are kernel times, not TTFT. Native V2 now checks all QK dots,
+then fuses ordered softmax and the full PV contraction with BF16 probabilities.
+One reusable score plane replaces four planes and row temporaries. Conv4 reuses
+weights and overlapping taps across adjacent frames. Private GDN producers write
+two independent RHSs directly into their solve destinations; the prior products,
+original rocBLAS copybacks and finite checks remain. Compact C8 planner commands:
+**4,601 → 2,969** prefill, **1,682 → 1,394** cached.
+
+Full-vocabulary logits, all state domains and greedy max bits matched the prior
+path at C1 and distinct C8, including continuation, split 7+40 and withheld
+append. Conv4 and compact-attention device differentials passed. An earlier
+smoke ended 618,496 VRAM bytes below its initial idle reading and was excluded.
+In the matched runs, control first, every load joined, closed its listener and
+returned exactly to 259,776,512 bytes, with no KFD owner and the GPU idle.
+
+**Next:** 187 weight projections vs vLLM’s 115; native still uses private
+recurrent updates. vLLM’s 128-byte weight-row padding matched 4,128,768 BF16
+output words in a two-shape screen. Warm prefill GEMM improved at M3584 N376
+K1024; N8 was inconclusive. Neither padded weights nor a new GEMM is selected
+without a qualified load and an ordinary serving win.
+
 ## 6 Dec — X2 ROCm: batched triangular factors and cached GDN, original 0.8B
 
 Four unprofiled ordinary server loads on gfx1151, `d03afce1` / selected /

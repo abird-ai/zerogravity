@@ -93,12 +93,36 @@ fn maximum(a: f32, b: f32) -> f32 {
     result
 }
 #[cube]
-fn combine(a: f32, b: f32, #[comptime] is_max: bool) -> f32 {
+pub(super) fn combine(a: f32, b: f32, #[comptime] is_max: bool) -> f32 {
     let mut result = add(a, b);
     if comptime!(is_max) {
         result = maximum(a, b);
     }
     result
+}
+#[cube]
+pub(super) fn finish_vec8(lanes: &Shared<[f32]>, active: usize, #[comptime] is_max: bool) -> f32 {
+    let mut v = lanes[0];
+    if active < 8usize {
+        for i in 1..active {
+            v = combine(v, lanes[i], is_max);
+        }
+    } else {
+        v = combine(
+            combine(
+                combine(lanes[0], lanes[4], is_max),
+                combine(lanes[2], lanes[6], is_max),
+                is_max,
+            ),
+            combine(
+                combine(lanes[1], lanes[5], is_max),
+                combine(lanes[3], lanes[7], is_max),
+                is_max,
+            ),
+            is_max,
+        );
+    }
+    v
 }
 #[cube(launch_unchecked)]
 pub(crate) fn reduce(
@@ -132,26 +156,7 @@ pub(crate) fn reduce(
     }
     sync_cube();
     if lane == 0usize {
-        let mut v = lanes[0];
-        if active < 8usize {
-            for i in 1..active {
-                v = combine(v, lanes[i], is_max);
-            }
-        } else {
-            v = combine(
-                combine(
-                    combine(lanes[0], lanes[4], is_max),
-                    combine(lanes[2], lanes[6], is_max),
-                    is_max,
-                ),
-                combine(
-                    combine(lanes[1], lanes[5], is_max),
-                    combine(lanes[3], lanes[7], is_max),
-                    is_max,
-                ),
-                is_max,
-            );
-        }
+        let v = finish_vec8(&lanes, active, is_max);
         output[head] = v;
         if !finite(v) {
             status[0].fetch_or(NONFINITE_VALUE);

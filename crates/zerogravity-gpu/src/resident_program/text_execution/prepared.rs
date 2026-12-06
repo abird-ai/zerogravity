@@ -531,6 +531,7 @@ pub(super) fn kernels(
                         g.kv_heads,
                         l.plan.prefix_capacity(),
                     )?,
+                    l.native_row_regions(),
                 ));
             }
             SourceOperatorKind::SiluAndMul { width } => {
