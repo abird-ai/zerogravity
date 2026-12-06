@@ -776,6 +776,20 @@ impl Cold {
             self.value_lease_in(&buffers.slots, node.outputs[0])?
         };
         let output = view(output_lease, 0, bytes(expected_output)?)?;
+        let bindings = Bf16ProjectionBindings {
+            input: &input,
+            input_lease,
+            output: &output,
+            output_lease,
+            packed: &buffers.packed,
+            accumulation: &buffers.projection[1],
+            flags: &buffers.projection[2],
+            status: &self.status,
+            zero: &self.zero,
+        };
+        if let Some(group) = self.native_siblings(flight, descriptor, bindings, active, combined)? {
+            return Ok((dispatches + group, descriptor.matrices().len()));
+        }
         let mut offset = 0usize;
         let mut fused = 0usize;
         for matrix in descriptor.matrices() {
@@ -811,14 +825,9 @@ impl Cold {
                             operand,
                             Bf16ProjectionBindings {
                                 input: &input,
-                                input_lease,
                                 output: &destination,
                                 output_lease: destination_lease,
-                                packed: &buffers.packed,
-                                accumulation: &buffers.projection[1],
-                                flags: &buffers.projection[2],
-                                status: &self.status,
-                                zero: &self.zero,
+                                ..bindings
                             },
                             count,
                         )

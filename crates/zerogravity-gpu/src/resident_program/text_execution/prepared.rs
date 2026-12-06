@@ -29,6 +29,18 @@ pub(super) fn kernels(
         b(),
         crate::program_kernels::NONFINITE_VALUE
     );
+    if l.plan.numerical_profile().uses_hip_native_dense() {
+        add!(
+            super::super::bf16_projection::widen_columns::WidenColumns,
+            32,
+            b(),
+            b(),
+            b(),
+            (),
+            (),
+            ()
+        );
+    }
     add!(
         super::super::bf16_projection::projection_status::ProjectionStatus,
         32,

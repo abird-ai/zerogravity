@@ -29,6 +29,7 @@ pub(crate) struct PreparedBf16Projection {
     hoist_packed_indices: bool,
     resident: OnceLock<Arc<ResidentMatrix>>,
 }
+#[derive(Clone, Copy)]
 pub(crate) struct Bf16ProjectionBindings<'a> {
     pub input: &'a Handle,
     pub input_lease: &'a ResidentLease,
@@ -281,33 +282,27 @@ impl PreparedBf16Projection {
             .await
     }
 
-    /// Native BF16/FP32 GEMM. Only the distinct native numerical profile calls
-    /// this path; exact CPU64 arithmetic remains the original consumer.
+    /// Share input packing and place each result directly into its output columns.
+    /// Each GEMM keeps its original compact operands: changing M can change K order.
     #[cfg(feature = "hip-source")]
-    pub(crate) fn enqueue_native_rows(
-        &self,
+    pub(crate) fn enqueue_native_rows<'a>(
+        members: impl Iterator<Item = &'a Self>,
         flight: &mut Flight<'_>,
         b: Bf16ProjectionBindings<'_>,
         input_rows: usize,
+        stride: usize,
         native: &crate::hip::native::PreparedSourceNative,
         workspace: &ResidentLease,
     ) -> Result<usize> {
-        let columns = self.matrix.columns();
-        let rows = self.matrix.rows();
-        let (inputs, outputs) = row_extents(input_rows, columns, rows)?;
-        if !rows.is_multiple_of(2) || !columns.is_multiple_of(2) {
-            return Err(Error::Unsupported(
-                "packed BF16 native GEMM geometry".into(),
-            ));
-        }
+        let mut members = members.peekable();
+        let columns = members
+            .peek()
+            .ok_or_else(|| Error::State("native projection without weights".into()))?
+            .matrix
+            .columns();
+        let (inputs, outputs) = row_extents(input_rows, columns, stride)?;
         let service = b.output_lease.service();
-        let resident = self
-            .resident()
-            .ok_or_else(|| Error::State("native GEMM resident operand absent".into()))?;
-        resident.require_matrix(&self.source, service, &self.matrix)?;
-        resident.require_finite()?;
         flight.require_accesses([
-            (resident.lease(), DeviceAccess::Read),
             (b.input_lease, DeviceAccess::Read),
             (b.output_lease, DeviceAccess::Write),
             (b.packed, DeviceAccess::Write),
@@ -327,7 +322,6 @@ impl PreparedBf16Projection {
             return Err(Error::State("native GEMM original lease roles".into()));
         }
         let owners = [
-            resident.lease(),
             b.input_lease,
             b.output_lease,
             b.packed,
@@ -344,48 +338,101 @@ impl PreparedBf16Projection {
             }
         }
         let packed = view(b.packed, 0, inputs * 2)?;
-        let rounded = view(b.accumulation, 0, outputs * 2)?;
         let status = view(b.status, 0, 4)?;
-        let geometry = crate::dense::Gemm::bf16_projection(input_rows, rows, columns);
         let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?;
-        unsafe {
-            pack::launch_unchecked(
-                service.client(),
-                grid(inputs / 2),
-                threads(),
-                arg(b.input, inputs),
-                arg(&packed, inputs / 2),
-                arg(&status, 1),
-            );
-        }
-        resident.with_rows(flight, &self.source, &self.matrix, 0..rows, &mut |actual| {
-            // SAFETY: original flight retains all checked non-overlapping views.
+        let mut offset = 0;
+        let mut dispatches = 0;
+        for member in members {
+            let rows = member.matrix.rows();
+            if !columns.is_multiple_of(2) || !rows.is_multiple_of(2) {
+                return Err(Error::Unsupported(
+                    "packed BF16 native GEMM geometry".into(),
+                ));
+            }
+            if member.matrix.columns() != columns || rows > stride - offset {
+                return Err(Error::State("native GEMM packed member extent".into()));
+            }
+            let elements = input_rows * rows;
+            let resident = member
+                .resident()
+                .ok_or_else(|| Error::State("native GEMM resident operand absent".into()))?;
+            resident.require_matrix(&member.source, service, &member.matrix)?;
+            resident.require_finite()?;
+            let weights = BufferRange::new(&resident.lease().handle())?;
+            for lease in owners {
+                if resident.lease().id() == lease.id()
+                    || weights.overlaps(&BufferRange::new(&lease.handle())?)
+                {
+                    return Err(Error::State("native GEMM original leases alias".into()));
+                }
+            }
+            // Reuse the same compact C=D scratch prefix, even for later siblings.
+            let rounded = view(b.accumulation, 0, elements * 2)?;
+            let geometry = crate::dense::Gemm::bf16_projection(input_rows, rows, columns);
+            resident.with_rows(
+                flight,
+                &member.source,
+                &member.matrix,
+                0..rows,
+                &mut |actual| {
+                    // SAFETY: original flight retains the authenticated W and disjoint IO.
+                    unsafe {
+                        if offset == 0 {
+                            pack::launch_unchecked(
+                                service.client(),
+                                grid(inputs / 2),
+                                threads(),
+                                arg(b.input, inputs),
+                                arg(&packed, inputs / 2),
+                                arg(&status, 1),
+                            );
+                        }
+                        dense.enqueue(crate::dense::Command::Gemm {
+                            geometry,
+                            left: &packed,
+                            right: actual.handle(),
+                            output: &rounded,
+                        })
+                    }?;
+                    Ok(1)
+                },
+            )?;
             unsafe {
-                dense.enqueue(crate::dense::Command::Gemm {
-                    geometry,
-                    left: &packed,
-                    right: actual.handle(),
-                    output: &rounded,
-                })
-            }?;
-            Ok(1)
-        })?;
-        unsafe {
-            widen::launch_unchecked(
-                service.client(),
-                grid(outputs),
-                threads(),
-                arg(&rounded, outputs / 2),
-                arg(b.output, outputs),
-                arg(&status, 1),
-                crate::program_kernels::NONFINITE_VALUE,
-            );
+                if rows == stride {
+                    widen::launch_unchecked(
+                        service.client(),
+                        grid(elements),
+                        threads(),
+                        arg(&rounded, elements / 2),
+                        arg(b.output, elements),
+                        arg(&status, 1),
+                        crate::program_kernels::NONFINITE_VALUE,
+                    );
+                } else {
+                    widen_columns::launch_unchecked(
+                        service.client(),
+                        CubeCount::Static((rows as u32).div_ceil(32), input_rows as u32, 1),
+                        threads(),
+                        arg(&rounded, elements / 2),
+                        arg(b.output, outputs),
+                        arg(&status, 1),
+                        rows as u32,
+                        stride as u32,
+                        offset as u32,
+                    );
+                }
+            }
+            dispatches += usize::from(offset == 0) + 2;
+            offset += rows;
         }
-        Ok(3)
+        if offset != stride {
+            return Err(Error::State("incomplete native projection row".into()));
+        }
+        Ok(dispatches)
     }
 
     /// Retained alternate: reuse the exact packed input produced by an earlier
-    /// projection on this same ordered flight. Current Qwen keeps per-matrix packing:
+    /// projection on this same ordered flight. CPU64 keeps per-matrix packing:
     /// streamed weights overlap pack with source transport, while the resident
     /// singleton A/B still loses wall time despite fewer launches.
     #[allow(dead_code)]
@@ -813,12 +860,45 @@ pub(crate) fn widen(
 ) {
     let i = ABSOLUTE_POS;
     if i < output.len() {
-        let bits =
-            ((input[i / 2usize] >> (u32::cast_from(i % 2usize) * 16u32)) & 0xffffu32) << 16u32;
-        if (bits & 0x7f800000u32) == 0x7f800000u32 {
-            status[0].fetch_or(nonfinite_mask);
-        }
-        output[i] = f32::reinterpret(bits);
+        output[i] = widen_at(input, i, status, nonfinite_mask);
+    }
+}
+
+#[cube]
+fn widen_at(
+    input: &[u32],
+    i: usize,
+    status: &[Atomic<u32>],
+    #[comptime] nonfinite_mask: u32,
+) -> f32 {
+    let bits = ((input[i / 2usize] >> (u32::cast_from(i % 2usize) * 16u32)) & 0xffffu32) << 16u32;
+    if (bits & 0x7f800000u32) == 0x7f800000u32 {
+        status[0].fetch_or(nonfinite_mask);
+    }
+    f32::reinterpret(bits)
+}
+
+/// Widen a compact GEMM result into its slice of the token-major activation.
+#[cfg(feature = "hip-source")]
+#[cube(launch_unchecked)]
+pub(crate) fn widen_columns(
+    input: &[u32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    width: u32,
+    stride: u32,
+    offset: u32,
+) {
+    let col =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    if col < width as usize {
+        let row = usize::cast_from(CUBE_POS_Y);
+        output[row * stride as usize + offset as usize + col] = widen_at(
+            input,
+            row * width as usize + col,
+            status,
+            crate::program_kernels::NONFINITE_VALUE,
+        );
     }
 }
 

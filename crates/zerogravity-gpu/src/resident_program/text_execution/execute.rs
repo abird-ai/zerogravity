@@ -7,7 +7,7 @@ use super::{
 use crate::resident_leases::{ResidentLease, ResidentSubmission as Flight};
 use crate::resident_program::{
     DeviceBuffer, ResidentOutput, ResidentSubmission, StateBinding,
-    bf16_projection::{Bf16ProjectionBindings, Bf16ProjectionStorage},
+    bf16_projection::{Bf16ProjectionBindings, Bf16ProjectionStorage, PreparedBf16Projection},
 };
 use cubecl::{bytes::Bytes, server::Handle};
 use zerogravity_core::{
@@ -48,17 +48,58 @@ impl Cold {
     pub(super) async fn enqueue_projection(
         &self,
         flight: &mut Flight<'_>,
-        operand: &crate::resident_program::bf16_projection::PreparedBf16Projection,
+        operand: &PreparedBf16Projection,
         bindings: Bf16ProjectionBindings<'_>,
         rows: usize,
     ) -> Result<usize> {
         if let Some(workspace) = &self.rocblas_workspace {
-            operand.enqueue_native_rows(flight, bindings, rows, &self.native, workspace)
+            PreparedBf16Projection::enqueue_native_rows(
+                std::iter::once(operand),
+                flight,
+                bindings,
+                rows,
+                operand.matrix().rows(),
+                &self.native,
+                workspace,
+            )
         } else {
             operand
                 .enqueue_rows(flight, &self.page, bindings, rows, None)
                 .await
         }
+    }
+    /// Only a single source-declared shared-input projection, never adjacent SSA nodes.
+    pub(super) fn native_siblings(
+        &self,
+        flight: &mut Flight<'_>,
+        d: &SourceOperator,
+        b: Bf16ProjectionBindings<'_>,
+        rows: usize,
+        stride: usize,
+    ) -> Result<Option<usize>> {
+        let Some(workspace) = &self.rocblas_workspace else {
+            return Ok(None);
+        };
+        if d.matrices().len() < 2
+            || b.output_lease.role() != BufferRole::Activation
+            || b.input_lease.id() == b.output_lease.id()
+        {
+            return Ok(None);
+        }
+        let members = d
+            .matrices()
+            .iter()
+            .map(|matrix| self.operands[&matrix.name].as_ref());
+        PreparedBf16Projection::enqueue_native_rows(
+            members,
+            flight,
+            b,
+            rows,
+            stride,
+            &self.native,
+            workspace,
+        )
+        .map(Some)
     }
     pub(super) fn value_lease(&self, id: ValueId) -> Result<&ResidentLease> {
         self.value_lease_in(&self.slots, id)
@@ -417,6 +458,20 @@ impl Cold {
                 let combined = d.matrices().iter().map(|m| m.rows).sum::<usize>();
                 let input_lease = self.value_lease_in(slots, node.inputs[0])?;
                 let output_lease = self.value_lease_in(slots, node.outputs[0])?;
+                let bindings = Bf16ProjectionBindings {
+                    input: &input,
+                    input_lease,
+                    output: &outputs[0],
+                    output_lease,
+                    packed: &self.packed,
+                    accumulation: &self.accumulation,
+                    flags: &self.flags,
+                    status: &self.status,
+                    zero: &self.zero,
+                };
+                if let Some(count) = self.native_siblings(flight, d, bindings, active, combined)? {
+                    return Ok(count);
+                }
                 let direct = active == 1 && input_lease.id() != output_lease.id();
                 let mut offset = 0;
                 let mut count = 0;
@@ -433,15 +488,9 @@ impl Cold {
                             flight,
                             &self.operands[&m.name],
                             Bf16ProjectionBindings {
-                                input: &input,
-                                input_lease,
                                 output: &destination,
                                 output_lease: destination_lease,
-                                packed: &self.packed,
-                                accumulation: &self.accumulation,
-                                flags: &self.flags,
-                                status: &self.status,
-                                zero: &self.zero,
+                                ..bindings
                             },
                             active,
                         )
