@@ -86,6 +86,46 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: row-merge arithmetic screen, no selection
+
+Stock rocBLAS TN, BF16 input/output, FP32 accumulation, alpha=1/beta=0,
+compact C=D, one stream and 64 MiB workspace. Synthetic cancellation-sensitive
+finite weights and inputs (not another authentic-weight qualification), using
+the original 2B and 0.8B gate/up geometries and pitches. Both installed
+rocBLAS 7.2.4 builds, every live width 1–8. Six event samples per arm/width
+in alternating order; separate traced loads. No model/service timing.
+
+| Geometry (each member) | Pitch in BF16 words | Result per build, widths 1–8 |
+|---|---:|---|
+| 6144×2048 (2B) | 2112 | 0 / 442,368 mismatches |
+| 3584×1024 (0.8B) | 1088 | 18,410 / 258,048 mismatches, all in second member |
+
+2B pair GPU event medians (µs), separate → merged: first build D1
+344.411→275.513, D8 344.472→273.713; second D1 338.851→273.953,
+D8 343.392→275.054. All output canaries exact. Per build/geometry trace
+contained 168 GEMM executions, one per call. The 2B pair uses the same
+128×128×32 tile / MI16×16×16×1 / unstaggered SU0 / GSU1 / WGM4 kernel
+for both descriptors. Its grid X doubles. The 0.8B pair also uses the same
+symbol within its geometry, but SU32/SUS256/WGM1 stagger changes the second
+member's reduction traversal after relocation. First mismatched BF16 word
+0x4493→0x446c; width-by-width mismatch counts
+1792/1946/2058/2338/2268/2632/2702/2674 on both builds.
+The two installed provider binaries differ. A symbol match alone does not
+prove arithmetic identity. No generic row-merge selection; even for 2B,
+prove the actual selected traversal, tail and epilogue under the admitted
+provider and build/override constraints before introducing a shared parent.
+The prior authentic layer-0 probe remains separate evidence.
+
+All diagnostic scopes joined and freed their allocations. X2 returned to
+259,776,512 B settled VRAM, idle, empty KFD. The 736/785 selected native
+execution counts and ordinary serving comparison above remain authoritative.
+
+A separate descriptor-preserving paired BF16 widening candidate compiled on
+L5, but X2 offline builds stopped before Rust tests (default cache missing
+async-stream; existing p3a cache missing http-body-util). No physical
+differential, service comparison or new production selection. See the owning
+model-execution TODO for the next implementation boundary.
+
 ## 6 Dec — X2 ROCm: shared prefill on original 2B, not selected
 
 **Retain the reusable kernels; keep the signed serving route.** The candidate

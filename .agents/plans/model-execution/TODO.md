@@ -524,6 +524,39 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
 
 ## Uncommitted
 
+### 6 Dec — exact projection dispatch reduction
+
+- [x] Physical row-merge arithmetic screen on X2, both installed rocBLAS
+  7.2.4 builds, real gate/up geometries with adversarial synthetic BF16 words:
+  2B exact at every width 1–8 and roughly 20% lower pair time; 0.8B mismatches
+  at every width despite identical kernel symbols within the geometry.
+  [Results and limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-row-merge-arithmetic-screen-no-selection).
+  Reject unconditional concatenation. Prove actual admitted full-K unstaggered
+  traversal, tail, epilogue and selection constraints for each merge; then use
+  one authenticated immutable parent and exact member views. Do not pin a
+  solver by name or duplicate weights merely to force the candidate.
+- [ ] Independently reduce sibling output-placement kernels without changing
+  any GEMM descriptor. Reuse disjoint existing compact result scratch prefixes
+  (accumulation and flags) in the original flight and combine adjacent
+  independently rounded results into one widening grid; preserve status,
+  odd sibling fallback, output offsets and tails. Only native V2 cached decode
+  is a candidate; leave prefill and original compact FFN unchanged.
+  The local interrupted patch `tmp/rocblas-placement-candidate.patch` passed
+  isolated L5 HIP-source library check; it is not selected or landed.
+  X2's offline caches lacked async-stream (default) and http-body-util
+  (existing p3a cache), so the physical test never started. Restore the
+  locked dependency closure through the existing approved build-input
+  transfer, not a new model acquisition. Validate the paired kernel's
+  unequal-width, signed-zero/subnormal/nonfinite, sticky status and guard
+  controls; then use actual 2B/0.8B continuation and ordinary C1/C8 ABBA
+  plus physical worker counts before selecting. Reject if actual serving
+  misses the improvement criterion; retain reusable verified primitives only.
+  Do not equate planner commands, graph submissions and device executions.
+  Target fewer than 389 pure D8 actual GPU executions over successive
+  measured improvements, not at the expense of correct state or throughput.
+  The independent 27B CUDA correctness and desktop lanes are unchanged.
+
+
 ### 19 Nov 2026 — P12-C paged B1 in-flight cancellation accepted
 
 - [x] Original0.8B paged ordinary CUDA now has a real post-enqueue/pre-Ready
