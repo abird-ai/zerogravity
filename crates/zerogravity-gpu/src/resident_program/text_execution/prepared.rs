@@ -117,6 +117,33 @@ pub(super) fn kernels(
             crate::source_rms::prepared::kernels(client, width, groups, mode, residual)
         }
     };
+    if l.native_row_regions() && l.gdn_geometries().next().is_some() {
+        // One identity per enabled member count, independent of heads, layer,
+        // root addresses and prefix/base. No new transient backing or hot JIT.
+        for &members in super::math::CACHED_TILE_COHORT_WIDTHS {
+            // On V2 greedy_width is the cohort ceiling from max_sessions,
+            // including when this particular submission asks for full logits.
+            if members > greedy_width.unwrap_or(0) {
+                continue;
+            }
+            add!(
+                crate::source_gdn::recurrent::cached_update_members::CachedUpdateMembers,
+                256,
+                b(),
+                (1..members).map(|_| b()).collect(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                (1..members).map(|_| b()).collect(),
+                b(),
+                b(),
+                ()
+            );
+        }
+    }
     let mut packed_heads = std::collections::BTreeSet::new();
     for node in l.plan.nodes() {
         let PlanOperation::SourceOperatorTemplate { descriptor: d, .. } = &node.operation else {
@@ -257,17 +284,21 @@ pub(super) fn kernels(
                     // model's actual head geometry specializes the packed kernels.
                     out.extend(super::math::cohort_gdn_kernels(client, vh)?);
                 }
-                add!(
-                    super::kernels::repeat_qkv::RepeatQkv,
-                    32,
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    (),
-                    kh,
-                    vh
-                );
+                let native_chunk = g.contract
+                    == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2;
+                if !native_chunk {
+                    add!(
+                        super::kernels::repeat_qkv::RepeatQkv,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        kh,
+                        vh
+                    );
+                }
                 add!(
                     super::kernels::coefficients::Coefficients,
                     32,
@@ -387,7 +418,7 @@ pub(super) fn kernels(
                     vh,
                     guarded_triangular,
                     l.plan.numerical_profile().uses_hip_native_dense(),
-                    g.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2,
+                    native_chunk.then_some(kh),
                 )?);
                 out.extend(rms_kernels(
                     128,

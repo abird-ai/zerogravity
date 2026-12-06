@@ -46,6 +46,12 @@ impl Geometry {
             batches: self.batches(),
         }
     }
+    pub(super) fn activated_words(self, key_heads: usize) -> Result<usize> {
+        if !(1..=16).contains(&key_heads) || !self.heads.is_multiple_of(key_heads) {
+            return Err(Error::Unsupported("chunk GDN key-head repetition".into()));
+        }
+        Ok(self.rows * self.lanes * (2 * key_heads + self.heads) * 128)
+    }
     pub(crate) fn input_words(self) -> [usize; 6] {
         let coeff = self.rows * self.batches();
         let v = coeff * 128;
@@ -88,6 +94,18 @@ pub(crate) enum NativeSolve {
     Factored,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Vectors<'a> {
+    Split([&'a Handle; 3]),
+    Activated { qkv: &'a Handle, key_heads: usize },
+}
+pub(crate) struct Inputs<'a> {
+    pub vectors: Vectors<'a>,
+    pub beta: &'a Handle,
+    pub log_decay: &'a Handle,
+    pub prior: &'a Handle,
+}
+
 #[allow(
     dead_code,
     reason = "retained direct chunk launch; physical qualification consumer"
@@ -108,7 +126,12 @@ pub(crate) fn launch(
         client,
         g,
         guarded_triangular,
-        i,
+        Inputs {
+            vectors: Vectors::Split([i[0], i[1], i[2]]),
+            beta: i[3],
+            log_decay: i[4],
+            prior: i[5],
+        },
         o,
         s,
         normal,
@@ -120,14 +143,14 @@ pub(crate) fn launch(
 }
 
 /// For a private native solve only the next state and active core (17, 18)
-/// escape. Slots 3 and 8 are reserved workspace, not stage outputs in that
+/// escape. Slots 3, 5 and 8 are reserved workspace, not stage outputs in that
 /// mode. Use `launch` for the inspectable direct, full-stage schedule.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn launch_with_dense(
     client: &Client,
     g: Geometry,
     guarded_triangular: bool,
-    i: [&Handle; 6],
+    i: Inputs<'_>,
     o: [&Handle; 19],
     s: [&Handle; 2],
     normal: &Handle,
@@ -161,12 +184,7 @@ pub(crate) fn launch_with_dense(
         }
         writes.push(range);
     }
-    for (handle, bytes) in i
-        .iter()
-        .copied()
-        .zip(g.input_words().map(|n| n * 4))
-        .chain([(normal, 256 * 4), (rare, 128 * 8)])
-    {
+    let check_read = |handle: &Handle, bytes| -> Result<()> {
         let range = BufferRange::new(handle)?;
         range.require_exact_len(bytes)?;
         if handle.service != client.service_id()
@@ -176,11 +194,32 @@ pub(crate) fn launch_with_dense(
                 "source chunk GDN immutable same-service operands".into(),
             ));
         }
+        Ok(())
+    };
+    let [v, _, _, coeff, _, state] = g.input_words();
+    match i.vectors {
+        Vectors::Split(handles) if g.lanes == 1 && native_solve.is_none() => {
+            for handle in handles {
+                check_read(handle, v * 4)?;
+            }
+        }
+        Vectors::Activated { qkv, key_heads } if native_solve.is_some() => {
+            check_read(qkv, g.activated_words(key_heads)? * 4)?;
+        }
+        _ => {
+            return Err(Error::Unsupported(
+                "chunk GDN operand layout/contract".into(),
+            ));
+        }
     }
-    if g.lanes != 1 && native_solve.is_none() {
-        return Err(Error::Unsupported(
-            "cohort GDN requires native V2 chunk".into(),
-        ));
+    for (handle, bytes) in [
+        (i.beta, coeff * 4),
+        (i.log_decay, coeff * 4),
+        (i.prior, state * 4),
+        (normal, 256 * 4),
+        (rare, 128 * 8),
+    ] {
+        check_read(handle, bytes)?;
     }
     let h = g.batches();
     let heads = g.heads;
@@ -205,72 +244,95 @@ pub(crate) fn launch_with_dense(
     };
     let nn = Transpose::None;
     let tr = Transpose::Transposed;
-    // Native solves update their RHS in place. Have the pointwise producers
-    // initialize those destinations directly. Only the staged reference needs
-    // the separate pre-solve value and decayed-beta planes.
-    let value_rhs = if native_solve.is_some() { o[9] } else { o[3] };
-    let key_rhs = if native_solve.is_some() { o[10] } else { o[8] };
     let mut count = 10;
     unsafe {
-        // Native V2 uses one 32-lane cube per padded row/head, not one unit.
-        let normalize = if native_solve.is_some() {
-            normalization::normalize_plane32::launch_unchecked
-        } else {
-            normalize::launch_unchecked
-        };
-        normalize(
-            client,
-            if native_solve.is_some() {
-                CubeCount::Static((h * 64) as u32, 1, 1)
-            } else {
-                grid(h * 64)
-            },
-            dim,
-            f(i[0], g.rows * h * 128),
-            f(i[1], g.rows * h * 128),
-            f(o[0], h * 8192),
-            f(o[1], h * 8192),
-            status_arg(),
-            rows,
-            heads,
-        );
-        beta_vectors::launch_unchecked(
-            client,
-            grid(h * 8192),
-            dim,
-            f(o[1], h * 8192),
-            f(i[2], g.rows * h * 128),
-            f(i[3], g.rows * h),
-            f(o[2], h * 8192),
-            f(value_rhs, h * 8192),
-            status_arg(),
-            rows,
-            heads,
-        );
+        if let Vectors::Split([q, k, v]) = i.vectors {
+            normalize::launch_unchecked(
+                client,
+                grid(h * 64),
+                dim,
+                f(q, g.rows * h * 128),
+                f(k, g.rows * h * 128),
+                f(o[0], h * 8192),
+                f(o[1], h * 8192),
+                status_arg(),
+                rows,
+                heads,
+            );
+            beta_vectors::launch_unchecked(
+                client,
+                grid(h * 8192),
+                dim,
+                f(o[1], h * 8192),
+                f(v, g.rows * h * 128),
+                f(i.beta, g.rows * h),
+                f(o[2], h * 8192),
+                f(o[3], h * 8192),
+                status_arg(),
+                rows,
+                heads,
+            );
+        }
         cumulative::launch_unchecked(
             client,
             grid(h),
             dim,
-            f(i[4], g.rows * h),
+            f(i.log_decay, g.rows * h),
             arg(rare, 128, 8),
             f(o[4], h * 64),
             status_arg(),
             rows,
             heads,
         );
-        decays::launch_unchecked(
-            client,
-            grid(h * 4096),
-            dim,
-            f(o[4], h * 64),
-            f(normal, 256),
-            arg(rare, 128, 8),
-            f(o[5], h * 4096),
-            f(s[0], h * 64),
-            f(s[1], h * 64),
-            f(o[13], h),
-            status_arg(),
-        );
+        if let Vectors::Activated { qkv, key_heads } = i.vectors {
+            decay_rows::launch_unchecked(
+                client,
+                grid(h * 64),
+                dim,
+                f(o[4], h * 64),
+                f(normal, 256),
+                arg(rare, 128, 8),
+                f(s[0], h * 64),
+                f(s[1], h * 64),
+                f(o[13], h),
+                status_arg(),
+            );
+            normalization::prepare_qkv_plane32::launch_unchecked(
+                client,
+                CubeCount::Static((h * 64) as u32, 1, 1),
+                dim,
+                f(qkv, g.activated_words(key_heads)?),
+                f(i.beta, g.rows * h),
+                f(s[0], h * 64),
+                f(s[1], h * 64),
+                f(o[0], h * 8192),
+                f(o[1], h * 8192),
+                f(o[2], h * 8192),
+                f(o[9], h * 8192), // in-place solve destinations
+                f(o[10], h * 8192),
+                f(o[11], h * 8192),
+                f(o[12], h * 8192),
+                status_arg(),
+                rows,
+                key_heads,
+                heads,
+            );
+            count -= 2; // one producer in place of normalize, beta_vectors and decay_vectors
+        } else {
+            decays::launch_unchecked(
+                client,
+                grid(h * 4096),
+                dim,
+                f(o[4], h * 64),
+                f(normal, 256),
+                arg(rare, 128, 8),
+                f(o[5], h * 4096),
+                f(s[0], h * 64),
+                f(s[1], h * 64),
+                f(o[13], h),
+                status_arg(),
+            );
+        }
         if let Some(dense) = &mut dense {
             dense(Command::Gemm {
                 geometry: product(64, 64, 128, nn, tr),
@@ -284,15 +346,31 @@ pub(crate) fn launch_with_dense(
                 right: o[1],
                 output: o[7],
             })?;
-            gram_epilogue::launch_unchecked(
-                client,
-                grid(h * 4096),
-                dim,
-                f(o[6], h * 4096),
-                f(o[7], h * 4096),
-                f(o[5], h * 4096),
-                status_arg(),
-            );
+            if native_solve.is_some() {
+                gram_decay_epilogue::launch_unchecked(
+                    client,
+                    grid(h * 4096),
+                    dim,
+                    f(o[6], h * 4096),
+                    f(o[7], h * 4096),
+                    f(o[4], h * 64),
+                    f(s[1], h * 64),
+                    f(normal, 256),
+                    arg(rare, 128, 8),
+                    status_arg(),
+                    rows,
+                );
+            } else {
+                gram_epilogue::launch_unchecked(
+                    client,
+                    grid(h * 4096),
+                    dim,
+                    f(o[6], h * 4096),
+                    f(o[7], h * 4096),
+                    f(o[5], h * 4096),
+                    status_arg(),
+                );
+            }
             count += 2;
         } else {
             gram::launch_unchecked(
@@ -309,20 +387,22 @@ pub(crate) fn launch_with_dense(
                 h,
             );
         }
-        decay_vectors::launch_unchecked(
-            client,
-            grid(h * 8192),
-            dim,
-            f(o[0], h * 8192),
-            f(o[1], h * 8192),
-            f(o[2], h * 8192),
-            f(s[0], h * 64),
-            f(s[1], h * 64),
-            f(key_rhs, h * 8192),
-            f(o[11], h * 8192),
-            f(o[12], h * 8192),
-            status_arg(),
-        );
+        if native_solve.is_none() {
+            decay_vectors::launch_unchecked(
+                client,
+                grid(h * 8192),
+                dim,
+                f(o[0], h * 8192),
+                f(o[1], h * 8192),
+                f(o[2], h * 8192),
+                f(s[0], h * 64),
+                f(s[1], h * 64),
+                f(o[8], h * 8192),
+                f(o[11], h * 8192),
+                f(o[12], h * 8192),
+                status_arg(),
+            );
+        }
         if let Some(method) = native_solve {
             let dense = dense.as_mut().expect("validated dense provider");
             let geometry = g.solve();
@@ -339,7 +419,7 @@ pub(crate) fn launch_with_dense(
             }
             // Producers certified both input planes. Neither solution is
             // overwritten before prior_epilogue certifies every solved word.
-            for rhs in [value_rhs, key_rhs] {
+            for rhs in [o[9], o[10]] {
                 dense(Command::Solve {
                     geometry,
                     lower: o[6],
@@ -371,13 +451,13 @@ pub(crate) fn launch_with_dense(
             dense(Command::Gemm {
                 geometry: product(64, 128, 128, nn, nn),
                 left: o[10],
-                right: i[5],
+                right: i.prior,
                 output: o[14],
             })?;
             dense(Command::Gemm {
                 geometry: product(64, 128, 128, nn, nn),
                 left: o[11],
-                right: i[5],
+                right: i.prior,
                 output: o[15],
             })?;
             prior_epilogue::launch_unchecked(
@@ -398,7 +478,7 @@ pub(crate) fn launch_with_dense(
                 dim,
                 f(o[10], h * 8192),
                 f(o[11], h * 8192),
-                f(i[5], h * 16384),
+                f(i.prior, h * 16384),
                 f(o[9], h * 8192),
                 f(o[14], h * 8192),
                 f(o[15], h * 8192),
@@ -451,7 +531,7 @@ pub(crate) fn launch_with_dense(
                 client,
                 grid(h * 16384),
                 dim,
-                f(i[5], h * 16384),
+                f(i.prior, h * 16384),
                 f(o[13], h),
                 f(o[17], h * 16384),
                 status_arg(),
@@ -464,7 +544,7 @@ pub(crate) fn launch_with_dense(
                 dim,
                 f(o[12], h * 8192),
                 f(o[14], h * 8192),
-                f(i[5], h * 16384),
+                f(i.prior, h * 16384),
                 f(o[13], h),
                 f(o[17], h * 16384),
                 status_arg(),

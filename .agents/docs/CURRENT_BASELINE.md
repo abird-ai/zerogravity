@@ -5,6 +5,75 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: private GDN cohorts and ordered row normalization
+
+Original Qwen3.5-0.8B, context 1,024, 24 GiB. The native prefill forms seven
+padded GDN operands from the activated row and reuses ordered row decay in the
+Gram epilogue. The two original rocBLAS solves and actual priors remain. One
+C8 cached tile per layer selects a private prior and disjoint candidate per
+grid row; no state packing. Direct and residual RMS preserve ordered FP32
+subtotals, carry and BF16 boundaries in one workgroup per row. Eager evaluation
+of the **bit classifications**, not the fallback arithmetic, reduced static
+conditional branches in the packed recurrent kernel from 184 to 135. No
+scheduler, model weights, K order, root initialization or readout change.
+
+Four ordinary loads: F / candidate / candidate / F. One warm and five timed
+waves per cell/load. All **540 timed responses** matched. The opening F load
+also closed the separate root-fill comparison; do not double-count it. Rate
+is output tokens/s; pooled divides all tokens by the sum of all offered
+windows. TTFT is the median wave p95; client delivery and provider commit
+intervals are separate medians.
+
+| Offered | TTFT ms | Median tok/s | Pooled tok/s | Client ITL ms | Commit ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C8 47+1 | 131.77 → 127.60 | 58.88 → 60.22 | 56.47 → 60.19 | — | — |
+| C8 47+3 | 132.04 → 127.62 | 125.57 → 132.61 | 125.59 → 132.46 | 27.69 → 25.13 | 28.28 → 25.74 |
+| C8 47+16 | 131.33 → 126.21 | **229.16 → 246.81** | **228.86 → 213.08** | 28.24 → 26.01 | 28.24 → 25.94 |
+| C1 47+1 | 43.85 → 42.29 | 21.57 → 22.31 | 21.95 → 22.77 | — | — |
+| C1 47+3 | 41.34 → 43.04 | 36.55 → 36.66 | 36.24 → 36.79 | 19.08 → 18.22 | 19.13 → 18.23 |
+| C1 47+16 | 43.93 → 39.41 | 48.14 → 50.77 | 48.12 → 50.69 | 19.09 → 18.17 | 19.13 → 18.19 |
+
+Every split counts. One candidate 47+16 wave split 4+2+1+1 (95.32 tok/s);
+one control 47+1 wave also split. The first comparison alone does not show an
+all-offered long-decode gain despite the 7.7% higher median. The prior matched
+vLLM median was **405.02 tok/s**, 83.44 ms TTFT, 15.51 ms delivered ITL; it was
+not rerun and is not a numerical oracle.
+
+**Select the GDN/RMS arm without device-local root initialization.** To resolve
+the primary-cell disagreement, freeze one independent reversed comparison:
+candidate / F / F / candidate, one warmup and exactly 20 timed C8 47+16 waves
+per load. Require ≥3% pooled gain both independently and including the original
+10 waves/arm, plus faster median rate and shorter client/commit intervals.
+All 640 new timed responses matched. No retries or exclusions.
+
+| C8 47+16 | Pooled tok/s | Median tok/s | Split waves, F → selected |
+| --- | ---: | ---: | ---: |
+| Independent, 40 waves/arm | 212.86 → 236.77 (+11.23%) | 229.23 → 246.24 | 2 → 1 |
+| Combined, 50 waves/arm | **215.88 → 231.62 (+7.29%)** | **229.21 → 246.28** | 2 → 2 |
+
+Combined: 6,400 output tokens/arm over 29.646 → 27.631 summed offered seconds.
+Median wave p95 TTFT **131.63 → 127.19 ms**; delivered/commit ITL
+**28.16/28.17 → 25.92/25.95 ms**. The median is **60.8%** of the prior matched
+vLLM median. This does not establish a change in split probability.
+
+Separate SDK trace, full C8 frames. Timed 47-token prefill kernel span/busy
+**83.45/73.68 → 78.80/70.09 ms**; GDN **35.53 → 33.54 ms**, attention
+10.52 → 10.43 ms, weights 19.11 → 19.11 ms. Warm cached span/busy
+**27.20/23.51 → 24.16/21.37 ms**; GDN **5.39 → 3.80 ms**, recurrent tile
+**3.32 → 1.93 ms** (144 → 18 launches). The timed candidate +2 split and is
+not substituted for a full cached frame. RMS outside GDN/attention improved
+in both frames, but *all* prefill RMS busy rose 6.98 → 7.21 ms. Compact planner
+counts **2,759 → 2,542** prefill, **1,184 → 979** cached; still 187 weight GEMMs.
+
+Original C1, distinct C8, cached 47→48 and split 7+40 matched **2,184** state
+digests, **26** full-vocabulary logits digests, **52** greedy IDs/max bits;
+withholding preserved 336 prior domains. Packed-vs-private recurrence, operand
+and ordered RMS differential tests passed. Model-required bytes
+4,718,542,240 → 4,710,153,632, sampled ordinary peak ~3.521 GB in both arms.
+Tight 8,466 MiB retained width eight on dense fallback. Four actor cycles
+retired model charge to zero; every accepted process returned to exactly
+259,776,512 B with KFD empty. All 13 isolated workspace phases passed.
+
 ## 6 Dec — X2 ROCm: device-local fresh-root clear, not selected
 
 Eight fresh Qwen3.5-0.8B requests on F upload **349.5 MiB of zeros** before

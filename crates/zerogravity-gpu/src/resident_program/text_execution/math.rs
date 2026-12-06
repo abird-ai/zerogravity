@@ -8,6 +8,10 @@ pub(super) use cohort_gdn::{cohort_gdn_kernels, cohort_gdn_words};
 use cubecl::{prelude::*, server::Handle};
 use zerogravity_core::accelerator::program::{InvocationPhase, SourceGdnGeometry, SourceParameter};
 
+// Isolated screen: only the measured width. The empty list selects the old
+// private loop everywhere. The cold catalogue uses the identical list.
+pub(super) const CACHED_TILE_COHORT_WIDTHS: &[usize] = &[8];
+
 pub(super) enum GdnState<'a> {
     Chunk {
         prior: &'a Handle,
@@ -379,24 +383,40 @@ impl Cold {
                         lane_coeff,
                     )?;
                 }
-                let q = scratch(layout::QUERY, n)?;
-                let k = scratch(layout::KEY, n)?;
-                let v = scratch(layout::VALUE, n)?;
-                unsafe {
-                    super::kernels::repeat_qkv::launch_unchecked(
-                        client,
-                        grid(n),
-                        dim(),
-                        arg(activated, rows * channels),
-                        arg(&q, n),
-                        arg(&k, n),
-                        arg(&v, n),
-                        rows as u32,
-                        kh,
-                        vh,
-                    );
-                }
-                use crate::source_gdn::chunk::execution::Geometry;
+                use crate::source_gdn::chunk::execution::{Geometry, Inputs, Vectors};
+                let native_solve = (geometry.contract
+                    == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2)
+                    .then_some(method);
+                let staged;
+                let vectors = if native_solve.is_none() {
+                    staged = [
+                        scratch(layout::QUERY, n)?,
+                        scratch(layout::KEY, n)?,
+                        scratch(layout::VALUE, n)?,
+                    ];
+                    let [q, k, v] = staged.each_ref();
+                    unsafe {
+                        super::kernels::repeat_qkv::launch_unchecked(
+                            client,
+                            grid(n),
+                            dim(),
+                            arg(activated, rows * channels),
+                            arg(q, n),
+                            arg(k, n),
+                            arg(v, n),
+                            rows as u32,
+                            kh,
+                            vh,
+                        );
+                    }
+                    count += 1;
+                    Vectors::Split([q, k, v])
+                } else {
+                    Vectors::Activated {
+                        qkv: activated,
+                        key_heads: kh,
+                    }
+                };
                 let g = if lanes == 1 {
                     Geometry::new(rows_per_lane, vh)?
                 } else {
@@ -419,7 +439,12 @@ impl Cold {
                     .map(|(i, n)| scratch(layout::CHUNK_SCRATCH.start + i, n))
                     .collect::<Result<Vec<_>>>()?;
                 let rare = self.table(4, 128 * 8)?;
-                let inputs = [&q, &k, &v, &beta, &decay_log, prior];
+                let inputs = Inputs {
+                    vectors,
+                    beta: &beta,
+                    log_decay: &decay_log,
+                    prior,
+                };
                 let outputs = std::array::from_fn(|i| &out[i]);
                 let temp = [&temp[0], &temp[1]];
                 let dense = self
@@ -434,14 +459,23 @@ impl Cold {
                         )
                     })
                     .transpose()?;
-                count += 1 + crate::source_gdn::chunk::execution::launch_with_dense(
-                    client, g, self.guarded_triangular, inputs, outputs, temp,
-                    &normal, &rare, &status,
-                    (geometry.contract == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2).then_some(method),
-                    dense.as_ref().map(|dense| move |command: crate::dense::Command<'_>| {
-                        // SAFETY: the original flight and shared chunk validate all views,
-                        // scratch and private state remain retained through completion.
-                        unsafe { dense.enqueue(command) }
+                count += crate::source_gdn::chunk::execution::launch_with_dense(
+                    client,
+                    g,
+                    self.guarded_triangular,
+                    inputs,
+                    outputs,
+                    temp,
+                    &normal,
+                    &rare,
+                    &status,
+                    native_solve,
+                    dense.as_ref().map(|dense| {
+                        move |command: crate::dense::Command<'_>| {
+                            // SAFETY: the original flight and shared chunk validate all views,
+                            // scratch and private state remain retained through completion.
+                            unsafe { dense.enqueue(command) }
+                        }
                     }),
                 )?;
             }
@@ -567,6 +601,31 @@ impl Cold {
         };
         if self.layout.native_row_regions() {
             launch_inputs();
+            if CACHED_TILE_COHORT_WIDTHS.contains(&lanes) {
+                // gdn_cohort_node checked all logical extents. execute_cohort
+                // authenticated the disjoint roots/arena and retains them in
+                // the flight. Bind *only* those actual views in member order.
+                unsafe {
+                    r::cached_update_members::launch_unchecked(
+                        client,
+                        CubeCount::Static((vh * 4) as u32, lanes as u32, 1),
+                        CubeDim::new_1d(256),
+                        arg(&priors[0], state),
+                        priors[1..].iter().map(|h| arg(h, state)).collect(),
+                        arg(decay, lanes * vh),
+                        arg(&k, lanes * width),
+                        arg(activated, lanes * channels),
+                        arg(beta, lanes * vh),
+                        arg(&q, lanes * width),
+                        arg(&candidates[0], state),
+                        candidates[1..].iter().map(|h| arg(h, state)).collect(),
+                        arg(core, lanes * width),
+                        arg(status, 1),
+                        (2 * kh * 128) as u32,
+                    );
+                }
+                return Ok(3);
+            }
             for (lane, (prior, next)) in priors.iter().zip(candidates).enumerate() {
                 let row = |h, words| subview(h, lane * words * 4, words * 4);
                 let value = subview(activated, (lane * channels + 2 * kh * 128) * 4, width * 4)?;

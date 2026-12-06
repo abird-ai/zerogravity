@@ -613,7 +613,6 @@ pub(crate) fn key_reduce_subtotals(
 /// (key-major), key/value/query/core are `[head,128]`, decay/beta are `[head]`.
 /// The caller owns all views through completion; next/core must be disjoint
 /// from the inputs and each other. Only the caller may publish `next`.
-#[allow(clippy::manual_range_contains)]
 #[cube(launch_unchecked)]
 pub(crate) fn cached_update_tile(
     prior: &[f32],
@@ -625,6 +624,121 @@ pub(crate) fn cached_update_tile(
     next: &mut [f32],
     core: &mut [f32],
     status: &[Atomic<u32>],
+) {
+    // Old singleton signature, bindings and access modes. The empty tails and
+    // constant member zero expand to the original direct state read/write.
+    let priors = Sequence::<Box<[f32]>>::new();
+    let mut candidates = Sequence::<Box<[f32]>>::new();
+    cached_tile_body(
+        prior,
+        &priors,
+        decay,
+        key,
+        value,
+        beta,
+        query,
+        next,
+        &mut candidates,
+        core,
+        status,
+        0usize,
+    );
+}
+
+/// Four X tiles/head as in the singleton; grid Y is the actual member count.
+/// `activated` is [member, Q | K | V], not a dense [member, V] tensor.
+#[cube(launch_unchecked)]
+pub(crate) fn cached_update_members(
+    first_prior: &[f32],
+    more_priors: &Sequence<Box<[f32]>>,
+    decay: &[f32],
+    key: &[f32],
+    activated: &[f32],
+    beta: &[f32],
+    query: &[f32],
+    first_next: &mut [f32],
+    more_candidates: &mut Sequence<Box<[f32]>>,
+    core: &mut [f32],
+    status: &[Atomic<u32>],
+    value_prefix: u32,
+) {
+    let member = usize::cast_from(CUBE_POS_Y);
+    let heads = usize::cast_from(CUBE_COUNT_X) / 4usize;
+    let coeff_base = member * heads;
+    let width = heads * 128usize;
+    let vector_base = member * width;
+    let prefix = value_prefix as usize;
+    let value_base = member * (prefix + width) + prefix;
+    cached_tile_body(
+        first_prior,
+        more_priors,
+        &decay[coeff_base..coeff_base + heads],
+        &key[vector_base..vector_base + width],
+        &activated[value_base..value_base + width],
+        &beta[coeff_base..coeff_base + heads],
+        &query[vector_base..vector_base + width],
+        first_next,
+        more_candidates,
+        &mut core[vector_base..vector_base + width],
+        status,
+        member,
+    );
+}
+
+// Sequence indices must be expansion-time constants. Branch only at the two
+// private memory operations, not around the recurrence/LDS or its barriers.
+// Every load/store is rooted in one real kernel binding, including for I/O
+// visibility analysis. Never load member zero speculatively on other members.
+#[cube]
+fn private_load(first: &[f32], more: &Sequence<Box<[f32]>>, member: usize, at: usize) -> f32 {
+    let mut x = 0.0f32;
+    if member == 0usize {
+        x = first[at];
+    }
+    #[unroll]
+    for b in 0..more.len() {
+        if member == b + 1usize {
+            x = more[b][at];
+        }
+    }
+    x
+}
+
+#[cube]
+fn private_store(
+    first: &mut [f32],
+    more: &mut Sequence<Box<[f32]>>,
+    member: usize,
+    at: usize,
+    y: f32,
+) {
+    if member == 0usize {
+        first[at] = y;
+    }
+    #[unroll]
+    for b in 0..more.len() {
+        if member == b + 1usize {
+            let dst = &mut more[b];
+            dst[at] = y;
+        }
+    }
+}
+
+#[allow(clippy::manual_range_contains)]
+#[cube]
+fn cached_tile_body(
+    first_prior: &[f32],
+    more_priors: &Sequence<Box<[f32]>>,
+    decay: &[f32],
+    key: &[f32],
+    value: &[f32],
+    beta: &[f32],
+    query: &[f32],
+    first_next: &mut [f32],
+    more_candidates: &mut Sequence<Box<[f32]>>,
+    core: &mut [f32],
+    status: &[Atomic<u32>],
+    member: usize,
 ) {
     let tile = usize::cast_from(CUBE_POS_X);
     let lane = usize::cast_from(UNIT_POS);
@@ -643,7 +757,7 @@ pub(crate) fn cached_update_tile(
     let mut deltas = Shared::<[f32]>::new_slice(32usize);
     let mut subtotal = 0.0f32;
     for i in 0..16usize {
-        let x = prior[first_state + i * 128usize];
+        let x = private_load(first_prior, more_priors, member, first_state + i * 128usize);
         let decayed = mul_normal(x, decay_h);
         decayed_tile[i * 256usize + lane] = decayed;
         subtotal = mul_then_add_normal(decayed, key[first_key + i], subtotal);
@@ -664,7 +778,13 @@ pub(crate) fn cached_update_tile(
     for i in 0..16usize {
         let k = first_key + i;
         let y = mul_then_add_normal(key[k], delta, decayed_tile[i * 256usize + lane]);
-        next[first_state + i * 128usize] = y;
+        private_store(
+            first_next,
+            more_candidates,
+            member,
+            first_state + i * 128usize,
+            y,
+        );
         query_subtotal = mul_then_add_normal(y, query[k], query_subtotal);
         invalid |= !finite(y);
     }

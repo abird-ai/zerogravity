@@ -1,17 +1,30 @@
 //! One 32-unit cube per `[lane*head, padded row]`.
 use super::active_group;
 use crate::program_kernels::NONFINITE_VALUE;
-use crate::source_arithmetic::{add, div, finite, mul, source_bf16};
+use crate::source_arithmetic::{
+    add_normal, div, finite, mul_normal, mul_then_add_normal, source_bf16,
+};
 use cubecl::prelude::*;
 
+/// Native V2 only. Form the seven actual dense operands from the Conv4
+/// activation. Nothing crosses a row, head repeat group, or request boundary.
+#[allow(clippy::manual_range_contains)]
 #[cube(launch_unchecked)]
-pub(crate) fn normalize_plane32(
-    query: &[f32],
-    key: &[f32],
+pub(crate) fn prepare_qkv_plane32(
+    activated: &[f32],
+    beta: &[f32],
+    exponents: &[f32],
+    final_exponents: &[f32],
     scaled_query: &mut [f32],
     normalized_key: &mut [f32],
+    k_beta: &mut [f32],
+    value_rhs: &mut [f32],
+    key_rhs: &mut [f32],
+    decayed_query: &mut [f32],
+    decayed_key: &mut [f32],
     status: &[Atomic<u32>],
     rows: u32,
+    #[comptime] key_heads: usize,
     #[comptime] heads: usize,
 ) {
     let at = usize::cast_from(CUBE_POS_X);
@@ -19,15 +32,21 @@ pub(crate) fn normalize_plane32(
     let t = at % 64usize;
     let dst = at * 128usize;
     if t < usize::cast_from(rows) {
-        let src = active_group(at / 64usize, t, rows, heads) * 128usize;
+        let group = active_group(at / 64usize, t, rows, heads);
+        let h = group % heads;
+        let row = (group / heads) * (key_heads * 2usize + heads) * 128usize;
+        let q_src = row + (h / (heads / key_heads)) * 128usize;
+        let k_src = q_src + key_heads * 128usize;
+        let v_src = row + (2usize * key_heads + h) * 128usize;
         let mut qs = 0.0f32;
         let mut ks = 0.0f32;
         for block in 0..4usize {
             let d = block * 32usize + lane;
-            let q = query[src + d];
-            let k = key[src + d];
-            qs = add(qs, mul(q, q));
-            ks = add(ks, mul(k, k));
+            let q = activated[q_src + d];
+            let k = activated[k_src + d];
+            // Two separately rounded ops, not a contracted square-add.
+            qs = mul_then_add_normal(q, q, qs);
+            ks = mul_then_add_normal(k, k, ks);
             if !source_bf16(q) || !source_bf16(k) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
@@ -39,8 +58,8 @@ pub(crate) fn normalize_plane32(
         // Eight disjoint left folds per vector, not a pairwise tree.
         if lane < 16usize {
             let i = lane / 8usize * 32usize + lane % 8usize;
-            parts[i] = add(
-                add(add(parts[i], parts[i + 8usize]), parts[i + 16usize]),
+            parts[i] = add_normal(
+                add_normal(add_normal(parts[i], parts[i + 8usize]), parts[i + 16usize]),
                 parts[i + 24usize],
             );
         }
@@ -50,9 +69,9 @@ pub(crate) fn normalize_plane32(
             let base = lane * 32usize;
             let mut sum = 0.0f32;
             for i in 0..8usize {
-                sum = add(sum, parts[base + i]);
+                sum = add_normal(sum, parts[base + i]);
             }
-            let den = add(sum, f32::reinterpret(0x358637bdu32));
+            let den = add_normal(sum, f32::reinterpret(0x358637bdu32));
             let inv = div(
                 1.0f32,
                 f32::cast_from(crate::source_float::widen_source(den).sqrt()),
@@ -65,13 +84,41 @@ pub(crate) fn normalize_plane32(
         sync_cube();
         let qi = parts[0usize];
         let ki = parts[32usize];
+        let b = beta[group];
+        let e = exponents[at];
+        let f = final_exponents[at];
+        if !source_bf16(b) || b < 0.0f32 || b > 1.0f32 {
+            status[0].fetch_or(NONFINITE_VALUE);
+        }
         for block in 0..4usize {
             let d = block * 32usize + lane;
-            let q = mul(mul(query[src + d], qi), f32::reinterpret(0x3db504f3u32));
-            let k = mul(key[src + d], ki);
+            let q = mul_normal(
+                mul_normal(activated[q_src + d], qi),
+                f32::reinterpret(0x3db504f3u32),
+            );
+            let k = mul_normal(activated[k_src + d], ki);
+            let v = activated[v_src + d];
+            let kb = mul_normal(k, b);
+            let vb = mul_normal(v, b);
+            let ke = mul_normal(kb, e);
+            let qe = mul_normal(q, e);
+            let kf = mul_normal(k, f);
             scaled_query[dst + d] = q;
             normalized_key[dst + d] = k;
-            if !finite(q) || !finite(k) {
+            k_beta[dst + d] = kb;
+            value_rhs[dst + d] = vb;
+            key_rhs[dst + d] = ke;
+            decayed_query[dst + d] = qe;
+            decayed_key[dst + d] = kf;
+            if !source_bf16(v)
+                || !finite(q)
+                || !finite(k)
+                || !finite(kb)
+                || !finite(vb)
+                || !finite(ke)
+                || !finite(qe)
+                || !finite(kf)
+            {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
         }
@@ -80,6 +127,13 @@ pub(crate) fn normalize_plane32(
             let d = block * 32usize + lane;
             scaled_query[dst + d] = 0.0f32;
             normalized_key[dst + d] = 0.0f32;
+            k_beta[dst + d] = 0.0f32;
+            value_rhs[dst + d] = 0.0f32;
+            // Padding in the staged producer is +0; its exponent factors
+            // are nonnegative finite (including exp(-inf) = +0).
+            key_rhs[dst + d] = 0.0f32;
+            decayed_query[dst + d] = 0.0f32;
+            decayed_key[dst + d] = 0.0f32;
         }
     }
 }

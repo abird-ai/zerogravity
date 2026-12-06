@@ -217,6 +217,36 @@ pub(crate) fn decays(
     }
 }
 
+// Native private schedule consumes row exponents before producing the dense
+// operands. The pairwise plane is folded into the later Gram epilogue.
+#[cube(launch_unchecked)]
+pub(crate) fn decay_rows(
+    cumulative: &[f32],
+    normal: &[u32],
+    rare: &[u64],
+    exponents: &mut [f32],
+    final_exponents: &mut [f32],
+    chunk_decay: &mut [f32],
+    status: &[Atomic<u32>],
+) {
+    let at = ABSOLUTE_POS;
+    if at < exponents.len() {
+        let h = at / 64usize;
+        let x = cumulative[at];
+        let e = exp(x, normal, rare, status);
+        exponents[at] = e;
+        final_exponents[at] = exp(
+            sub(cumulative[h * 64usize + 63usize], x),
+            normal,
+            rare,
+            status,
+        );
+        if at % 64usize == 63usize {
+            chunk_decay[h] = e;
+        }
+    }
+}
+
 #[cube(launch_unchecked)]
 pub(crate) fn gram(
     query: &[f32],
@@ -517,13 +547,58 @@ pub(crate) fn gram_epilogue(
 ) {
     let at = ABSOLUTE_POS;
     if at < system.len() {
-        let a = mul_normal(plus_zero(system[at]), decay[at]);
-        let b = mul_normal(plus_zero(attention[at]), decay[at]);
-        system[at] = a;
-        attention[at] = b;
-        if !finite(a) || !finite(b) {
-            status[0].fetch_or(NONFINITE_VALUE);
-        }
+        scale_grams(system, attention, at, decay[at], status);
+    }
+}
+
+#[cube(launch_unchecked)]
+pub(crate) fn gram_decay_epilogue(
+    system: &mut [f32],
+    attention: &mut [f32],
+    cumulative: &[f32],
+    final_exponents: &[f32],
+    normal: &[u32],
+    rare: &[u64],
+    status: &[Atomic<u32>],
+    rows: u32,
+) {
+    let at = ABSOLUTE_POS;
+    if at < system.len() {
+        let base = at / 4096usize * 64usize;
+        let t = at / 64usize % 64usize;
+        let s = at % 64usize;
+        // exp(-inf) is exactly +0. The last active cumulative and all
+        // following padding have identical bits (the serial scan adds +0).
+        let d = if s > t {
+            0.0f32
+        } else if t + 1usize >= rows as usize {
+            final_exponents[base + s]
+        } else {
+            exp(
+                sub(cumulative[base + t], cumulative[base + s]),
+                normal,
+                rare,
+                status,
+            )
+        };
+        scale_grams(system, attention, at, d, status);
+    }
+}
+
+#[cube]
+fn scale_grams(
+    system: &mut [f32],
+    attention: &mut [f32],
+    at: usize,
+    decay: f32,
+    status: &[Atomic<u32>],
+) {
+    let a = mul_normal(plus_zero(system[at]), decay);
+    let b = mul_normal(plus_zero(attention[at]), decay);
+    system[at] = a;
+    attention[at] = b;
+    if !finite(a) || !finite(b) {
+        status[0].fetch_or(NONFINITE_VALUE);
     }
 }
 

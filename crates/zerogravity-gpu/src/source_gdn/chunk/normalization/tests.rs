@@ -31,8 +31,9 @@ fn chunk_normalize_plane32_matches_scalar() {
     ] {
         let n = rows * heads * 128;
         let padded = 64 * heads * 128;
+        let kh = heads.min(16);
         let mut vectors = [0, 79].map(|offset| {
-            (offset..offset + n)
+            (offset..offset + rows * kh * 128)
                 .map(|i| {
                     let i = i as u32;
                     f32::from_bits(
@@ -54,34 +55,109 @@ fn chunk_normalize_plane32_matches_scalar() {
         }
         vectors[1][127] = f32::from_bits(0x0001_0000);
         if let Some((field, bits)) = fault {
-            vectors[field][n - 1] = f32::from_bits(bits);
+            *vectors[field].last_mut().unwrap() = f32::from_bits(bits);
         }
+        let values = (0..n)
+            .map(|i| ((i % 251) as f32 - 125.0) * 0.125)
+            .collect::<Vec<_>>();
+        let beta = (0..rows * heads)
+            .map(|i| [0.5, 1.0, -0.0, f32::from_bits(0x10000)][i % 4])
+            .collect::<Vec<_>>();
+        let mut activated = Vec::new();
+        for (r, value_row) in values.chunks_exact(heads * 128).enumerate() {
+            for vector in &vectors {
+                activated.extend_from_slice(&vector[r * kh * 128..(r + 1) * kh * 128]);
+            }
+            activated.extend_from_slice(value_row);
+        }
+        let vectors = vectors.map(|v| {
+            (0..n)
+                .map(|i| {
+                    let g = i / 128;
+                    v[((g / heads) * kh + (g % heads) / (heads / kh)) * 128 + i % 128]
+                })
+                .collect::<Vec<_>>()
+        });
         let seed = if rows == 47 { 0u32 } else { 0x40 };
         let expected_status = seed | if fault.is_none() { 0 } else { NONFINITE_VALUE };
         let [scalar, parallel] = [false, true].map(|plane| {
             let inputs = vectors.each_ref().map(|v| upload(v));
             let poison = if plane { -37.0f32 } else { 19.0 };
-            let out = [(); 2].map(|_| upload(&vec![poison; padded + 128]));
+            let out = [(); 7].map(|_| upload(&vec![poison; padded + 128]));
+            let rhs = |i: usize| arg(&out[i], padded);
+            let factors = [0.125f32, 0.75].map(|x| upload(&vec![x; heads * 64]));
+            let b = upload(&beta);
             let status = client.create_from_slice(u32::as_bytes(&[seed]));
-            let launch = if plane {
-                normalize_plane32::launch_unchecked
-            } else {
-                super::super::normalize::launch_unchecked
-            };
-            let cubes = if plane { heads * 64 } else { heads * 64 / 32 };
+            let grid = |units: usize| CubeCount::Static(units.div_ceil(32) as u32, 1, 1);
+            let dim = CubeDim::new_1d(32);
             unsafe {
-                launch(
-                    &client,
-                    CubeCount::Static(cubes as u32, 1, 1),
-                    CubeDim::new_1d(32),
-                    arg(&inputs[0], n),
-                    arg(&inputs[1], n),
-                    arg(&out[0], padded),
-                    arg(&out[1], padded),
-                    arg(&status, 1),
-                    rows as u32,
-                    heads,
-                );
+                if plane {
+                    let packed = upload(&activated);
+                    prepare_qkv_plane32::launch_unchecked(
+                        &client,
+                        CubeCount::Static((heads * 64) as u32, 1, 1),
+                        dim,
+                        arg(&packed, activated.len()),
+                        arg(&b, beta.len()),
+                        arg(&factors[0], heads * 64),
+                        arg(&factors[1], heads * 64),
+                        rhs(0),
+                        rhs(1),
+                        rhs(2),
+                        rhs(3),
+                        rhs(4),
+                        rhs(5),
+                        rhs(6),
+                        arg(&status, 1),
+                        rows as u32,
+                        kh,
+                        heads,
+                    );
+                    assert_eq!(
+                        read(packed),
+                        activated.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+                    );
+                } else {
+                    super::super::normalize::launch_unchecked(
+                        &client,
+                        grid(heads * 64),
+                        dim,
+                        arg(&inputs[0], n),
+                        arg(&inputs[1], n),
+                        rhs(0),
+                        rhs(1),
+                        arg(&status, 1),
+                        rows as u32,
+                        heads,
+                    );
+                    super::super::beta_vectors::launch_unchecked(
+                        &client,
+                        grid(padded),
+                        dim,
+                        rhs(1),
+                        arg(&upload(&values), n),
+                        arg(&b, beta.len()),
+                        rhs(2),
+                        rhs(3),
+                        arg(&status, 1),
+                        rows as u32,
+                        heads,
+                    );
+                    super::super::decay_vectors::launch_unchecked(
+                        &client,
+                        grid(padded),
+                        dim,
+                        rhs(0),
+                        rhs(1),
+                        rhs(2),
+                        arg(&factors[0], heads * 64),
+                        arg(&factors[1], heads * 64),
+                        rhs(4),
+                        rhs(5),
+                        rhs(6),
+                        arg(&status, 1),
+                    );
+                }
             }
             assert_eq!(
                 read(status),
@@ -114,7 +190,19 @@ fn chunk_normalize_plane32_matches_scalar() {
         assert_eq!(parallel[1][0], 0x3f80_0000, "K ordered blocks");
         assert_eq!(parallel[0][127], (-0.0f32).to_bits());
         assert_eq!(parallel[1][127], 16, "retained FP32 subnormal");
-        for ((field, a), b) in ["Q", "K"].into_iter().zip(scalar).zip(parallel) {
+        for ((field, a), b) in [
+            "Q",
+            "K",
+            "K_beta",
+            "value_rhs",
+            "key_rhs",
+            "decayed_Q",
+            "decayed_K",
+        ]
+        .into_iter()
+        .zip(scalar)
+        .zip(parallel)
+        {
             for (i, (a, b)) in a.into_iter().zip(b).enumerate() {
                 assert_eq!(a, b, "rows={rows} heads={heads} {field}[{i}]");
             }

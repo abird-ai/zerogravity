@@ -12,16 +12,19 @@ pub(crate) fn kernels(
     heads: usize,
     guarded_triangular: bool,
 ) -> Result<Vec<Box<dyn CubeKernel>>> {
-    kernels_with_dense(client, heads, guarded_triangular, false, false)
+    kernels_with_dense(client, heads, guarded_triangular, false, None)
 }
 pub(crate) fn kernels_with_dense(
     client: &Client,
     heads: usize,
     guarded_triangular: bool,
     native_products: bool,
-    native_solve: bool,
+    native_keys: Option<usize>,
 ) -> Result<Vec<Box<dyn CubeKernel>>> {
-    super::execution::Geometry::new(1, heads)?;
+    let geometry = super::execution::Geometry::new(1, heads)?;
+    if let Some(keys) = native_keys {
+        geometry.activated_words(keys)?;
+    }
     let mut output: Vec<Box<dyn CubeKernel>> = Vec::new();
     let b = || BufferCompilationArg { inplace: None };
     macro_rules! kernel {
@@ -32,16 +35,46 @@ pub(crate) fn kernels_with_dense(
             )));
         };
     }
-    if native_solve {
+    let native_solve = native_keys.is_some();
+    if let Some(keys) = native_keys {
         kernel!(
-            super::normalization::normalize_plane32::NormalizePlane32,
+            super::normalization::prepare_qkv_plane32::PrepareQkvPlane32,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
             b(),
             b(),
             b(),
             b(),
             b(),
             (),
+            keys,
             heads
+        );
+        kernel!(
+            super::decay_rows::DecayRows,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b()
+        );
+        kernel!(
+            super::gram_decay_epilogue::GramDecayEpilogue,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            ()
         );
     } else {
         kernel!(
@@ -54,47 +87,47 @@ pub(crate) fn kernels_with_dense(
             (),
             heads
         );
+        kernel!(
+            super::beta_vectors::BetaVectors,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            heads
+        );
+        kernel!(
+            super::decays::Decays,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b()
+        );
+        if native_products {
+            kernel!(super::gram_epilogue::GramEpilogue, b(), b(), b(), b());
+        } else {
+            kernel!(super::gram::Gram, b(), b(), b(), b(), b(), b(), b(), heads);
+        }
+        kernel!(
+            super::decay_vectors::DecayVectors,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            b()
+        );
     }
-    kernel!(
-        super::beta_vectors::BetaVectors,
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        (),
-        heads
-    );
     kernel!(super::cumulative::Cumulative, b(), b(), b(), b(), (), heads);
-    kernel!(
-        super::decays::Decays,
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b()
-    );
-    if native_products {
-        kernel!(super::gram_epilogue::GramEpilogue, b(), b(), b(), b());
-    } else {
-        kernel!(super::gram::Gram, b(), b(), b(), b(), b(), b(), b(), heads);
-    }
-    kernel!(
-        super::decay_vectors::DecayVectors,
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b(),
-        b()
-    );
     if !native_solve && guarded_triangular {
         kernel!(
             super::triangular_guarded::TriangularGuarded,

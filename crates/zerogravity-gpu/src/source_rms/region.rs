@@ -1,8 +1,13 @@
 //! Source-exact row region; caller retains the original resident flight.
 use super::*;
 
-/// Two launches irrespective of head-row count. Reuse one admitted inverse
-/// arena and the existing source-exact normalize/gamma/store tail.
+/// Common launch/prepare identity. Every admitted width is a multiple of 32.
+pub(super) fn row_dim(width: usize) -> CubeDim {
+    CubeDim::new_1d(width.min(256) as u32)
+}
+
+/// One CTA per row. Keep validating the admitted scalar arena for physical
+/// range and overlap, even though the fused kernel never binds or writes it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn launch(
     client: &Client,
@@ -16,8 +21,7 @@ pub(crate) fn launch(
     groups: usize,
     mode: Gamma,
 ) -> Result<usize> {
-    // Width shares the exact-source contract; unlike the staged path the
-    // region needs one scalar per row rather than a tile of eight vectors.
+    // Keep the original physical admission envelope (including the grid limit).
     scratch_words(width, 1)?;
     let count = width
         .checked_mul(groups)
@@ -40,25 +44,31 @@ pub(crate) fn launch(
         count,
         mode,
     )?;
-    let dim = CubeDim::new_1d(32);
+    let dim = row_dim(width);
+    let gamma = arg(
+        gamma.unwrap_or(zero),
+        if gamma.is_some() { width } else { 1 },
+    );
     let grid = CubeCount::Static(groups as u32, 1, 1);
     unsafe {
         match input {
-            RmsInput::Direct(input) => kernels::region_inverse::launch_unchecked(
+            RmsInput::Direct(input) => kernels::region_row::launch_unchecked(
                 client,
                 grid,
                 dim,
                 arg(input, count),
                 arg(zero, 1),
-                arg(inverse, groups),
+                gamma,
+                arg(output, count),
                 arg(status, 1),
                 width,
+                mode.mode(),
             ),
             RmsInput::Residual {
                 input,
                 prior,
                 residual,
-            } => kernels::region_residual_inverse::launch_unchecked(
+            } => kernels::region_residual_row::launch_unchecked(
                 client,
                 grid,
                 dim,
@@ -66,28 +76,15 @@ pub(crate) fn launch(
                 arg(prior, count),
                 arg(residual, count),
                 arg(zero, 1),
-                arg(inverse, groups),
+                gamma,
+                arg(output, count),
                 arg(status, 1),
                 width,
+                mode.mode(),
             ),
         };
-        kernels::normalize_weight_store::launch_unchecked(
-            client,
-            CubeCount::Static(tail_grid, 1, 1),
-            dim,
-            arg(input.normalized(), count),
-            arg(inverse, groups),
-            arg(
-                gamma.unwrap_or(zero),
-                if gamma.is_some() { width } else { 1 },
-            ),
-            arg(output, count),
-            arg(status, 1),
-            width,
-            mode.mode(),
-        );
     }
-    Ok(2)
+    Ok(1)
 }
 
 #[cfg(test)]
@@ -167,7 +164,7 @@ mod tests {
                     groups,
                     mode
                 )?,
-                2
+                1
             );
             let actual = read(output)?;
             assert_eq!(u32::from_bytes(&read(status)?), &[0]);

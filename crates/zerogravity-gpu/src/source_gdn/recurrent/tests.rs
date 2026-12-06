@@ -9,9 +9,7 @@ enum Case {
     Bf16Overflow,
 }
 
-#[test]
-#[ignore = "physical source GDN differential on approved X2 gfx1151 only"]
-fn private_decode_matches_source() {
+fn approved_client() -> cubecl::client::Client {
     // Same opt-in as the chunk GDN diagnostic. Bind the selected adapter,
     // not just the presence of a particular PCI card, before requesting a client.
     assert_eq!(std::env::var("ZG_SOURCE_GDN_GFX1151").as_deref(), Ok("1"));
@@ -27,8 +25,13 @@ fn private_decode_matches_source() {
     let device = cubecl::device::AmdDevice::new(0);
     let physical = cubecl::hip::preflight_physical(device.clone()).unwrap();
     assert_eq!(physical.pci_address, Some("0000:c6:00.0".parse().unwrap()));
-    let client = cubecl::Device::Hip(device).client();
+    cubecl::Device::Hip(device).client()
+}
 
+#[test]
+#[ignore = "physical source GDN differential on approved X2 gfx1151 only"]
+fn private_decode_matches_source() {
+    let client = approved_client();
     const W: usize = 128;
     const HEADS: usize = 2;
     const VALUES: usize = HEADS * W;
@@ -240,5 +243,136 @@ fn private_decode_matches_source() {
         if case == Case::Bf16Overflow {
             assert_eq!(output[6], f32::INFINITY.to_bits());
         }
+    }
+}
+
+#[test]
+#[ignore = "physical private-root binding differential on approved X2 gfx1151 only"]
+fn eight_private_tiles_match_singletons() {
+    let client = approved_client();
+    const B: usize = 8;
+    const H: usize = 2;
+    const W: usize = H * 128;
+    const S: usize = W * 128;
+    const PREFIX: usize = 256;
+    const GUARD: usize = 64;
+    const POISON: f32 = -99991.0;
+    let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
+    let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
+    let arg =
+        |h: &Handle| unsafe { BufferArg::from_raw_parts(h.clone(), h.size_in_used() as usize / 4) };
+    let region = |h: &Handle, first: usize, n: usize| {
+        let end = (first + n) as u64 * 4;
+        h.clone()
+            .offset_start(first as u64 * 4)
+            .offset_end(h.size_in_used() - end)
+    };
+    let init = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 31 + salt) % 241) as f32 - 120.0) / 256.0)
+            .collect()
+    };
+    let mut key_words = init(B * W, 37);
+    for row in key_words.chunks_exact_mut(W) {
+        row[0] = 0.0;
+    }
+    let key = upload(&key_words);
+    let query = upload(&init(B * W, 71));
+    let activated = upload(&init(B * (PREFIX + W), 113));
+    let beta = upload(&init(B * H, 217).iter().map(|b| b + 0.5).collect::<Vec<_>>());
+    let words: Vec<_> = (0..B)
+        .map(|m| {
+            let mut v = init(S + 2 * GUARD, 17 * m);
+            v[GUARD] = f32::MIN_POSITIVE;
+            v
+        })
+        .collect();
+    let prior: Vec<_> = words.iter().map(|v| upload(v)).collect();
+    let p: Vec<_> = prior.iter().map(|h| region(h, GUARD, S)).collect();
+    for fault in [false, true] {
+        let mut d = (0..B * H)
+            .map(|i| (13 + i) as f32 / 32.0)
+            .collect::<Vec<_>>();
+        if fault {
+            d[B * H - 1] = 1.25;
+        }
+        let decay = upload(&d);
+        let next: Vec<_> = (0..B)
+            .map(|_| upload(&vec![POISON; S + 2 * GUARD]))
+            .collect();
+        let n: Vec<_> = next.iter().map(|h| region(h, GUARD, S)).collect();
+        let core_owner = upload(&vec![POISON; B * W + 2 * GUARD]);
+        let core = region(&core_owner, GUARD, B * W);
+        let seed = 0x40u32;
+        let flags = || client.create_from_slice(&seed.to_ne_bytes());
+        let status = flags();
+        unsafe {
+            cached_update_members::launch_unchecked(
+                &client,
+                CubeCount::Static((H * 4) as u32, B as u32, 1),
+                CubeDim::new_1d(256),
+                arg(&p[0]),
+                p[1..].iter().map(arg).collect(),
+                arg(&decay),
+                arg(&key),
+                arg(&activated),
+                arg(&beta),
+                arg(&query),
+                arg(&n[0]),
+                n[1..].iter().map(arg).collect(),
+                arg(&core),
+                arg(&status),
+                PREFIX as u32,
+            );
+        }
+        let core_bits = read(core_owner);
+        let check_guard = |bits: &[u32], n: usize| {
+            assert!(
+                bits[..GUARD]
+                    .iter()
+                    .chain(&bits[GUARD + n..])
+                    .all(|&w| w == POISON.to_bits())
+            );
+        };
+        check_guard(&core_bits, B * W);
+        let mut expected_flags = seed;
+        for m in 0..B {
+            let reference_next = client.empty(S * 4);
+            let reference_core = client.empty(W * 4);
+            let reference_status = flags();
+            unsafe {
+                cached_update_tile::launch_unchecked(
+                    &client,
+                    CubeCount::Static((H * 4) as u32, 1, 1),
+                    CubeDim::new_1d(256),
+                    arg(&p[m]),
+                    arg(&region(&decay, m * H, H)),
+                    arg(&region(&key, m * W, W)),
+                    arg(&region(&activated, m * (PREFIX + W) + PREFIX, W)),
+                    arg(&region(&beta, m * H, H)),
+                    arg(&region(&query, m * W, W)),
+                    arg(&reference_next),
+                    arg(&reference_core),
+                    arg(&reference_status),
+                );
+            }
+            let actual = read(next[m].clone());
+            check_guard(&actual, S);
+            assert_eq!(&actual[GUARD..GUARD + S], read(reference_next));
+            assert_eq!(
+                &core_bits[GUARD + m * W..GUARD + (m + 1) * W],
+                read(reference_core)
+            );
+            assert_eq!(
+                read(prior[m].clone()),
+                words[m].iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+            );
+            expected_flags |= read(reference_status)[0];
+        }
+        assert_eq!(read(status), [expected_flags]);
+        assert_eq!(
+            expected_flags,
+            seed | if fault { NONFINITE_VALUE } else { 0 }
+        );
     }
 }

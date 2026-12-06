@@ -33,11 +33,13 @@ pub(crate) fn div(a: f32, b: f32) -> f32 {
 #[cube]
 fn normal(x: f32) -> bool {
     let exponent = u32::reinterpret(x) & 0x7f800000u32;
-    exponent != 0u32 && exponent != 0x7f800000u32
+    // Eager booleans on bit classifications only. CubeCL can combine these
+    // masks before branching instead of nesting the wave's execution masks.
+    (exponent != 0u32) & (exponent != 0x7f800000u32)
 }
 #[cube]
 fn normal_or_zero(x: f32) -> bool {
-    normal(x) || (u32::reinterpret(x) & 0x7fffffffu32) == 0u32
+    normal(x) | ((u32::reinterpret(x) & 0x7fffffffu32) == 0u32)
 }
 /// A normal product of normal operands needs no denormal emulation. In
 /// particular, don't use the FMA's +0 addend to determine a zero product's sign.
@@ -45,7 +47,7 @@ fn normal_or_zero(x: f32) -> bool {
 #[cube]
 pub(crate) fn mul_normal(a: f32, b: f32) -> f32 {
     let product = fma(a, b, 0.0f32);
-    if normal(a) && normal(b) && normal(product) {
+    if normal(a) & normal(b) & normal(product) {
         product
     } else {
         mul(a, b)
@@ -56,7 +58,7 @@ pub(crate) fn add_normal(a: f32, b: f32) -> f32 {
     // Normal operands/results are independent of device denormal modes.
     // Explicit FMA keeps source nearest-even addition; zero/tiny results fall back.
     let result = fma(a, 1.0f32, b);
-    if normal_or_zero(a) && normal_or_zero(b) && normal(result) {
+    if normal_or_zero(a) & normal_or_zero(b) & normal(result) {
         result
     } else {
         add(a, b)
@@ -74,7 +76,7 @@ pub(crate) fn mul_then_add_normal(a: f32, b: f32, c: f32) -> f32 {
     let cb = u32::reinterpret(c);
     let product = fma(a, b, 0.0f32);
     let result = fma(product, 1.0f32, c);
-    if normal(a) && normal(b) && normal_or_zero(c) && normal(product) && normal(result) {
+    if normal(a) & normal(b) & normal_or_zero(c) & normal(product) & normal(result) {
         result
     } else if ((ab & 0x7fffffffu32) == 0u32 && finite(b)
         || (bb & 0x7fffffffu32) == 0u32 && finite(a))

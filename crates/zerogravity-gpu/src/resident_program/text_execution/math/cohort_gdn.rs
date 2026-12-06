@@ -28,10 +28,10 @@ impl Arena {
             return Err(Error::Unsupported("text cohort GDN geometry".into()));
         }
         let mut sizes = [0usize; SLOTS];
-        let [q, k, v, beta, decay, state] = g.input_words();
-        sizes[layout::QUERY] = q;
-        sizes[layout::KEY] = k;
-        sizes[layout::VALUE] = v;
+        let [_, _, v, beta, decay, state] = g.input_words();
+        // Native chunk consumes activated directly; only the post-chunk
+        // RMS needs a separate active-width vector.
+        sizes[layout::NORMAL] = v;
         sizes[layout::BETA_INPUT] = beta;
         sizes[layout::BETA] = beta;
         sizes[layout::LOG_DECAY] = decay;
@@ -46,8 +46,6 @@ impl Arena {
             (offset, n)
         });
         regions[layout::CORE] = regions[layout::CHUNK.start + 18];
-        // The active query is dead before post-chunk RMS starts.
-        regions[layout::NORMAL] = regions[layout::QUERY];
         Ok(Self { regions, words })
     }
 

@@ -91,14 +91,23 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next target: native V2 still executes 187 weight GEMMs vs 115 in vLLM,
-  and one cached recurrent tile per request/head group instead of one packed
-  update per layer. Preserve original K order and disjoint candidate roots.
-  Next: screen one C8 cached GDN update per layer over eight actual private
-  priors/candidates. Inspect generated loads, stores and tile resources before
-  measuring; removing 126 boundaries need not shorten the 3.25 ms update.
-  No state concatenation or capture-specific selector. Unequal-M projections
-  remain open; do not use the rejected hipBLASLt 128×48 tile.
+  Next: recover native HIP decode cohorts with different real committed
+  frontiers. Validate each packet/root independently; use its own RoPE
+  position, KV append offset and causal extent. Keep the aligned path, shared
+  projections and private GDN state. Require exact logits/state, cancellation
+  and staggered long-decode delivery with a single width-eight publication
+  carrying distinct producer frontiers. Seven live rows alone cannot make B8.
+  No artificial gather delay. For aligned prefill, target remaining GDN and
+  attention work, not a K-order change or zero-prior assumption. Unequal-M
+  projections remain open; do not use the rejected hipBLASLt 128×48 tile.
+- [x] Batch eight actual private cached GDN updates on one grid without
+  packing state. Prepare padded chunk operands directly, reuse ordered row
+  decay, and fuse source RMS without reassociation. Keep ordinary root clears
+  (`be352353` only retained the device primitive). C8 47+16 across 50 offered
+  waves/arm: **215.88 → 231.62 tok/s pooled**, **229.21 → 246.28 median**;
+  the original ten-wave pooled result was negative. Exact state/logits,
+  withholding, dense fallback, four actor retirements and complete gate passed.
+  [Six cells, fixed confirmation and profile](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-private-gdn-cohorts-and-ordered-row-normalization).
 - [x] Measure and eliminate the host upload for fresh private root clears on
   the original HIP actor. **Do not select for serving:** eight roots × 48 device
   fills replaced 349.5 MiB of host zeros, but all 30 offered C8 waves split in
