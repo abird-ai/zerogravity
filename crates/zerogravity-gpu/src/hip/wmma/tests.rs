@@ -242,6 +242,37 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         &[4]
     );
 
+    // Direct widening keeps the exact packed result and only writes its columns.
+    let stride = g.rows + 12;
+    let offset = 4;
+    let widened_words = g.requests * stride;
+    let guard = 0xdead_beefu32;
+    let backing = client.create_from_slice(u32::as_bytes(&vec![guard; widened_words + 32]));
+    let widened = backing.clone().offset_end(32 * 4);
+    let wide_flags = client.create_from_slice(u32::as_bytes(&[4]));
+    unsafe {
+        assert!(
+            g.enqueue_widened(&client, [&ph, &xh, &widened, &wide_flags], stride, 13)
+                .is_err()
+        );
+        g.enqueue_widened(&client, [&ph, &xh, &widened, &wide_flags], stride, offset)
+            .unwrap();
+    }
+    let actual = client.read_one(backing).unwrap();
+    let actual = u32::from_bytes(&actual);
+    for (row, values) in u32::from_bytes(&old).chunks_exact(g.rows).enumerate() {
+        let start = row * stride;
+        assert_eq!(&actual[start..start + offset], &[guard; 4]);
+        assert_eq!(&actual[start + offset..start + offset + g.rows], values);
+        assert!(
+            actual[start + offset + g.rows..start + stride]
+                .iter()
+                .all(|v| *v == guard)
+        );
+    }
+    assert_eq!(&actual[widened_words..], &[guard; 32]);
+    assert_eq!(u32::from_bytes(&client.read_one(wide_flags).unwrap()), &[4]);
+
     // Finite inputs with overflowing accumulation still fail the native flight.
     let input = upload(&vec![0x7f7f; g.requests * g.columns]);
     let weights = upload(&vec![0x7f7f; g.rows * g.weight_pitch]);

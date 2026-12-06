@@ -53,10 +53,10 @@ void zg_bf16_wmma(const short* weights, const short* input,
 
 // Four independent wave tiles, each accumulating the complete K in order.
 // Inputs already carry the enclosing native flight's finite-value contract.
-extern "C" __global__ __launch_bounds__(128)
-void zg_bf16_wmma_packed(const short* weights, const short* input,
-                        unsigned short* output, unsigned* status,
-                        const unsigned long long* info) {
+template<bool Packed>
+__device__ __forceinline__ void tiled_projection(
+    const short* weights, const short* input, void* output,
+    unsigned* status, const unsigned long long* info) {
     const unsigned m = info[0], n = info[1], k = info[2], pitch = info[3];
     const unsigned lane = threadIdx.x & 31;
     const unsigned wave = threadIdx.x / 32;
@@ -67,8 +67,27 @@ void zg_bf16_wmma_packed(const short* weights, const short* input,
     #pragma unroll
     for (unsigned t = 0; t < 8; ++t) {
         const unsigned row = blockIdx.y * 16 + 2 * t + lane / 16;
-        if (row < m && j < n)
-            output[row * n + j] = static_cast<unsigned short>(rounded(acc[t], invalid) >> 16);
+        if (row < m && j < n) {
+            unsigned bits = rounded(acc[t], invalid);
+            if (Packed)
+                static_cast<unsigned short*>(output)[row * n + j] = static_cast<unsigned short>(bits >> 16);
+            else
+                static_cast<float*>(output)[row * static_cast<unsigned>(info[4]) + static_cast<unsigned>(info[5]) + j] = __uint_as_float(bits);
+        }
     }
     if (invalid) atomicOr(status, 2u);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_bf16_wmma_packed(const short* weights, const short* input,
+                        unsigned short* output, unsigned* status,
+                        const unsigned long long* info) {
+    tiled_projection<true>(weights, input, output, status, info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_bf16_wmma_widened(const short* weights, const short* input,
+                         float* output, unsigned* status,
+                         const unsigned long long* info) {
+    tiled_projection<false>(weights, input, output, status, info);
 }

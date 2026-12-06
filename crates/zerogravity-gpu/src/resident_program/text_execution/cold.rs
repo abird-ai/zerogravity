@@ -360,6 +360,13 @@ impl Admission {
                     source.clone(),
                     m,
                     if pad { row_pad(d) } else { 0 },
+                    // Candidate geometry; execution still requires the
+                    // separately qualified native arithmetic capability.
+                    pad && layout.native_row_regions()
+                        && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
+                        && d.columns == 2048
+                        && matches!(d.rows, 2048 | 6144)
+                        && row_pad(d) == 128,
                 )?
             } else {
                 PreparedBf16Projection::new(source.clone(), m, storage)?

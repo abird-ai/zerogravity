@@ -86,6 +86,67 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: integrated full-K decode candidate, selection pending
+
+Candidate integrates the four-wave full-K WMMA primitive through the original
+resident source and flight. Only native V2 decode, gfx1151, stock rocBLAS,
+resident 2048×2048 and 6144×2048 matrices with pitch 2112, active width 1–8.
+Shared-input projection results write BF16-rounded widened values directly
+to their original activation columns; compact FFN gate/up keep independent
+BF16 outputs. Unchanged weights, pitches, scratch and root allocations;
+unsupported shapes and prefill retain stock descriptors. Both new kernels
+join the original cold catalogue only for a qualified selection.
+
+Matched release CLI ABBA, same cached sources, ROCm 7.2.4, 24 GiB total,
+1024 context, eight active slots, 47+16 tokens, no prefix sharing, LTO off
+and 16 codegen units. Each load has one warm and five timed waves per
+width. All 360 timed requests matched IDs, text hashes, usage and finish;
+all timed C8 publications retained eight real rows. Every ordinary server
+joined normally. No new vLLM measurement.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivered / commit median ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 28.1056→30.8314 | 49.432→49.581 | 34.535/34.535→31.146/31.104 |
+| 2B C8 | 164.3377→174.8721 | 148.301→148.896 | 41.638/41.599→38.490/38.465 |
+| 0.8B C1 | 51.7567→53.0280 | 31.985→31.231 | 17.972/17.903→17.878/17.890 |
+| 0.8B C8 | 258.6270→262.9399 | 116.709→115.171 | 24.549/24.537→24.465/24.493 |
+
+2B all-offered C1 160 tokens/5.692817→5.189511 s; C8 1280 tokens/
+7.788840→7.319634 s (+9.70%/+6.41% pooled). 0.8B has no selected
+candidate geometry: control drift, not a speedup attributable to WMMA.
+
+Actual stock operator differential on gfx1151, both geometries and all
+widths 1–8, packed and widened outputs: 2,359,296 comparisons, no finite
+BF16 mismatch or nonfinite status/category mismatch, signed zero,
+subnormals, cancellation, overflow and canaries. Invalid nonfinite payload
+bits are not compared (attempts cannot publish). Actual trace selected
+the two unstaggered GSU1/SU0 MI16×16×16 kernels throughout. Separate
+real-source 31/47 ragged C2/C4/C8, two decode steps, aligned/ragged,
+full/compact and withheld controls passed on both arms of both models.
+42 aligned complete-vocabulary and state-domain aggregate digests
+(42 domains each), greedy ID/max bits per model matched cross-binary.
+The actual Rust packed/direct-widened kernel regression passed, including
+nonzero output offset, padded row stride, untouched columns/tails,
+bounds refusal and sticky status.
+
+Separate finite SDK C8 47+3 trace, same source and ordinary lifecycle,
+72 output tokens/arm, joined retirement/profiler finalization. In both
+later pure D8 frames, 736→676 actual executions: 187 weight projections
+unchanged in count; 79 stock + 48 packed WMMA + 60 direct widened WMMA.
+60 widening launches eliminated. Earlier frame 770→712, retained
+separately. Two later frames GPU busy 37.152/36.606→34.226/33.992 ms,
+weight 31.341/30.851→28.311/28.298 ms, span 41.800/41.330→38.905/38.715
+ms. Whole SDK diagnostic including load/functional tail 24126→22905
+records. No extrapolated vLLM parity.
+
+Retain the integrated winning consumer, with compile-time closed
+qualification gate and no added production catalogue or dispatch. Geometry
+and rocBLAS SONAME alone are insufficient: finish actual admitted stock
+selection/code-object and operand/epilogue proof before opening the gate.
+No blanket provider/version claim or new numerical profile. Source and
+architecture gate passed on final dormant integration; assembled gate,
+tight admission and exact singleton state comparison remain open.
+
 ## 6 Dec — X2 ROCm: full-K small-tile BF16 projection screen
 
 Original stock rocBLAS on gfx1151/ROCm 7.2.4, full-K WMMA (16×16×16)

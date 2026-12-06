@@ -41,6 +41,10 @@ pub(super) fn kernels(
             ()
         );
     }
+    if operands.values().any(|p| p.uses_full_k()) {
+        out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true>));
+        out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true>));
+    }
     if !l.compact_ffn_starts.is_empty() {
         add!(
             super::super::bf16_projection::compact_ffn::silu_mul_pack::SiluMulPack,

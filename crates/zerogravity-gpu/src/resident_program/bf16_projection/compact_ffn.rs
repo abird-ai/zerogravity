@@ -146,7 +146,6 @@ pub(crate) fn enqueue(
     let wg = gate.native_weight(service, flight, &owners)?;
     let wu = up.native_weight(service, flight, &owners)?;
     let wd = down.native_weight(service, flight, &owners)?;
-    let gemm = crate::dense::Gemm::bf16_projection;
     // SAFETY: exclusive flight accesses and bounded prefixes above. Each GEMM
     // uses its own original weight, pitch and compact C=D. No pointer array.
     unsafe {
@@ -158,16 +157,8 @@ pub(crate) fn enqueue(
             arg(&x, inputs / 2),
             arg(&status, 1),
         );
-        dense.projection(
-            gemm(rows, hidden, k),
-            gate.weight_stride_bytes / 2,
-            [&x, &wg, &g],
-        )?;
-        dense.projection(
-            gemm(rows, hidden, k),
-            up.weight_stride_bytes / 2,
-            [&x, &wu, &u],
-        )?;
+        gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], true)?;
+        up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], true)?;
         silu_mul_pack::launch_unchecked(
             client,
             grid(middle / 2),
@@ -179,11 +170,7 @@ pub(crate) fn enqueue(
             arg(&table, table_words),
             lookup,
         );
-        dense.projection(
-            gemm(rows, n, hidden),
-            down.weight_stride_bytes / 2,
-            [&a, &wd, &d],
-        )?;
+        down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], true)?;
         widen::launch_unchecked(
             client,
             grid(outputs),

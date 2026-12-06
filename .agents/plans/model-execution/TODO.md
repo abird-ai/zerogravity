@@ -556,17 +556,28 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   branches. X2 HIP units: 182 passed, 22 ignored.
 - [ ] Complete assembled gate: L5 source passed, GPU phase timed out during
   dependency compilation; subsequent phases not reached.
-- [ ] Next: integrate the full-K candidate only for geometries whose
-  actual admitted stock per-row accumulation/epilogue is equivalent.
-  Cold capability and prepared catalogue, original authenticated weight
-  views/flight, no new allocator or per-token discovery. Qualify full
-  original 2B/0.8B state/logits, withheld and unequal-frontier appends,
-  tight admission and ordinary C1/C8 ABBA. Reuse a widened destination
-  when legal to remove output conversion; keep compact FFN rounding
-  boundaries. Reject losing consumers. Row merge remains independent
-  (stagger counterexample above); no unconditional source concatenation.
-  Target fewer than 389 actual D8 executions while reducing critical
-  execution time. CUDA 27B and desktop lanes remain separate.
+- [x] Integrate and measure full-K through existing resident weight owners,
+  original flight and cold catalogue; retain compact FFN rounding and use
+  direct widened destination for other eligible native decode projections.
+  2B C1/C8 +9.70%/+6.41% all-offered throughput, 736→676 pure D8 kernels,
+  108/187 weight calls replaced. 360 exact timed requests across both
+  models; actual 2B/0.8B ragged state/logit/packet/withheld controls and
+  cross-binary reference digests match. Expanded operator screen
+  2,359,296 comparisons with no finite mismatch/nonfinite status mismatch.
+  [Integrated measurements](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-integrated-full-k-decode-candidate-selection-pending).
+  Physical Rust packed/direct-widened regression passes, including
+  strided output guards and sticky status. Retain implementation dormant;
+  source/architecture gate passes.
+- [ ] Open the full-K cold capability only after proving actual admitted
+  stock traversal, operand mapping and epilogue, including selection and
+  code-object identity. A matching SONAME/shape or sampled equality is
+  not enough. Replace the closed compile-time qualification gate, with
+  conservative fallback on other providers. Complete exact singleton
+  state and tight-admission checks and assembled gate on final selection.
+  No hot-path discovery, extra weight allocation or new profile. Row merge
+  remains independent (stagger counterexample above). Target fewer than
+  389 actual D8 executions and higher delivered performance.
+  CUDA 27B and desktop lanes remain separate.
 
 
 

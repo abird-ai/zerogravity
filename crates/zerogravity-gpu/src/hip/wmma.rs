@@ -29,21 +29,21 @@ const fn source_hash() -> u64 {
 }
 
 #[allow(dead_code)]
-pub(crate) struct Bf16Wmma<const PACKED: bool = false>;
-impl<const PACKED: bool> KernelMetadata for Bf16Wmma<PACKED> {
+pub(crate) struct Bf16Wmma<const PACKED: bool = false, const TILED: bool = false>;
+impl<const PACKED: bool, const TILED: bool> KernelMetadata for Bf16Wmma<PACKED, TILED> {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(if PACKED { 128 } else { 32 }))
+            .cube_dim(Dim3::new_1d(if PACKED || TILED { 128 } else { 32 }))
             .info(source_hash())
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl<const PACKED: bool> CubeKernel for Bf16Wmma<PACKED> {
+impl<const PACKED: bool, const TILED: bool> CubeKernel for Bf16Wmma<PACKED, TILED> {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
-            Dim3::new_1d(if PACKED { 128 } else { 32 }),
+            Dim3::new_1d(if PACKED || TILED { 128 } else { 32 }),
             ExecutionMode::Checked,
             AddressType::U32,
         );
@@ -58,6 +58,8 @@ impl<const PACKED: bool> CubeKernel for Bf16Wmma<PACKED> {
             source: SOURCE.into(),
             entrypoint_name: if PACKED {
                 "zg_bf16_wmma_packed"
+            } else if TILED {
+                "zg_bf16_wmma_widened"
             } else {
                 "zg_bf16_wmma"
             }
@@ -129,11 +131,11 @@ impl Geometry {
     ) -> Result<()> {
         let [w, x, y] = self.extents()?;
         let grid = (self.rows.div_ceil(16), self.requests.div_ceil(16), 1usize);
-        enqueue::<false>(
+        enqueue::<false, false>(
             client,
             [weights, input, output, status],
             [w, x, y],
-            [self.requests, self.rows, self.columns, self.output_stride],
+            &[self.requests, self.rows, self.columns, self.output_stride],
             [grid.0, grid.1],
         )
     }
@@ -191,11 +193,49 @@ impl PackedGeometry {
         output: &Handle,
         status: &Handle,
     ) -> Result<()> {
-        enqueue::<true>(
+        enqueue::<true, false>(
             client,
             [weights, input, output, status],
             self.extents()?,
-            [self.requests, self.rows, self.columns, self.weight_pitch],
+            &[self.requests, self.rows, self.columns, self.weight_pitch],
+            [self.rows.div_ceil(64), self.requests.div_ceil(16)],
+        )
+    }
+
+    /// Place BF16-rounded values directly into the original widened output.
+    /// Stride/offset are in F32 elements, not a separate allocation.
+    ///
+    /// # Safety
+    /// Same original-flight, finite-input and disjoint-view contract as enqueue.
+    pub(crate) unsafe fn enqueue_widened(
+        self,
+        client: &Client,
+        [weights, input, output, status]: [&Handle; 4],
+        stride: usize,
+        offset: usize,
+    ) -> Result<()> {
+        let [w, x, _] = self.extents()?;
+        if offset.checked_add(self.rows).is_none_or(|end| end > stride) {
+            return Err(Error::State("WMMA output column range".into()));
+        }
+        let y = self
+            .requests
+            .checked_mul(stride)
+            .filter(|&n| n <= u32::MAX as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| Error::Limit("WMMA widened output extent".into()))?;
+        enqueue::<false, true>(
+            client,
+            [weights, input, output, status],
+            [w, x, y],
+            &[
+                self.requests,
+                self.rows,
+                self.columns,
+                self.weight_pitch,
+                stride,
+                offset,
+            ],
             [self.rows.div_ceil(64), self.requests.div_ceil(16)],
         )
     }
@@ -203,11 +243,11 @@ impl PackedGeometry {
 
 /// Common raw launch. Both checked geometry adapters borrow the original
 /// handles; callers retain their flight and non-aliasing authority.
-fn enqueue<const PACKED: bool>(
+fn enqueue<const PACKED: bool, const TILED: bool>(
     client: &Client,
     [weights, input, output, status]: [&Handle; 4],
     [w, x, y]: [usize; 3],
-    info: [usize; 4],
+    info: &[usize],
     [gx, gy]: [usize; 2],
 ) -> Result<()> {
     let max = client.properties().hardware.max_cube_count;
@@ -235,14 +275,16 @@ fn enqueue<const PACKED: bool>(
         }
     }
     client.launch(
-        Box::new(Bf16Wmma::<PACKED>),
+        Box::new(Bf16Wmma::<PACKED, TILED>),
         CubeCount::Static(gx as u32, gy as u32, 1),
         KernelArguments::new()
             .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
             .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
             .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
             .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
-            .with_info(MetadataBindingInfo::custom(info.map(|n| n as u64).to_vec())),
+            .with_info(MetadataBindingInfo::custom(
+                info.iter().map(|&n| n as u64).collect(),
+            )),
     );
     Ok(())
 }

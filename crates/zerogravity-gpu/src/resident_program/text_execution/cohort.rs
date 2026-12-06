@@ -882,6 +882,7 @@ impl Cold {
                                 ..bindings
                             },
                             count,
+                            descriptor.invocation().phase() == InvocationPhase::Decode,
                         )
                         .await?,
                     )

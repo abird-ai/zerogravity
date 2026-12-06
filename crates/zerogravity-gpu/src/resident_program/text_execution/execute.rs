@@ -51,6 +51,7 @@ impl Cold {
         operand: &PreparedBf16Projection,
         bindings: Bf16ProjectionBindings<'_>,
         rows: usize,
+        decode: bool,
     ) -> Result<usize> {
         if let Some(workspace) = &self.rocblas_workspace {
             PreparedBf16Projection::enqueue_native_rows(
@@ -61,6 +62,7 @@ impl Cold {
                 operand.matrix().rows(),
                 &self.native,
                 workspace,
+                decode,
             )
         } else {
             operand
@@ -98,6 +100,7 @@ impl Cold {
             stride,
             &self.native,
             workspace,
+            d.invocation().phase() == InvocationPhase::Decode,
         )
         .map(Some)
     }
@@ -494,6 +497,7 @@ impl Cold {
                                 ..bindings
                             },
                             active,
+                            d.invocation().phase() == InvocationPhase::Decode,
                         )
                         .await?;
                     if !direct {

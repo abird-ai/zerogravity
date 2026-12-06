@@ -32,6 +32,8 @@ pub(crate) struct PreparedBf16Projection {
     rows_per_launch: usize,
     launch_row_cap: Option<usize>,
     hoist_packed_indices: bool,
+    #[cfg(feature = "hip-source")]
+    full_k: bool,
     resident: OnceLock<Arc<ResidentMatrix>>,
 }
 #[derive(Clone, Copy)]
@@ -64,7 +66,7 @@ impl PreparedBf16Projection {
         storage: Bf16ProjectionStorage,
         launch_row_cap: Option<usize>,
     ) -> Result<Arc<Self>> {
-        Self::new_with_traversal(source, matrix, storage, launch_row_cap, false, 0)
+        Self::new_with_traversal(source, matrix, storage, launch_row_cap, false, 0, false)
     }
     /// Resident full-K64 projection with hoisted packed indices.
     #[cfg(feature = "hip-source")]
@@ -72,6 +74,7 @@ impl PreparedBf16Projection {
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
         row_padding: usize,
+        full_k: bool,
     ) -> Result<Arc<Self>> {
         Self::new_with_traversal(
             source,
@@ -80,6 +83,7 @@ impl PreparedBf16Projection {
             None,
             true,
             row_padding,
+            full_k,
         )
     }
     fn new_with_traversal(
@@ -89,6 +93,7 @@ impl PreparedBf16Projection {
         launch_row_cap: Option<usize>,
         hoist_packed_indices: bool,
         row_padding: usize,
+        #[allow(unused_variables)] full_k: bool,
     ) -> Result<Arc<Self>> {
         if launch_row_cap.is_some_and(|n| n == 0 || n > 8192) {
             return Err(Error::Limit(
@@ -139,6 +144,8 @@ impl PreparedBf16Projection {
             rows_per_launch,
             launch_row_cap,
             hoist_packed_indices,
+            #[cfg(feature = "hip-source")]
+            full_k,
             resident: OnceLock::new(),
         }))
     }
@@ -345,9 +352,62 @@ impl PreparedBf16Projection {
         Ok(handle)
     }
 
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_full_k(&self) -> bool {
+        // Retain the measured consumer without changing V2's numerical
+        // contract on a provider identified only by its shared-library name.
+        // Replace this cold capability gate with the actual provider proof.
+        const QUALIFIED_FULL_K: bool = false;
+        QUALIFIED_FULL_K && self.full_k
+    }
+
+    #[cfg(feature = "hip-source")]
+    fn full_k_geometry(
+        &self,
+        input_rows: usize,
+        decode: bool,
+    ) -> Option<crate::hip::wmma::PackedGeometry> {
+        (self.uses_full_k() && decode && (1..=8).contains(&input_rows)).then(|| {
+            crate::hip::wmma::PackedGeometry {
+                requests: input_rows,
+                rows: self.matrix.rows(),
+                columns: self.matrix.columns(),
+                weight_pitch: self.weight_stride_bytes / 2,
+            }
+        })
+    }
+
+    /// Independently rounded compact output on the original flight.
+    #[cfg(feature = "hip-source")]
+    unsafe fn native_compact(
+        &self,
+        dense: &crate::hip::dense::Dense<'_>,
+        client: &cubecl::client::Client,
+        rows: usize,
+        [input, weights, output, status]: [&Handle; 4],
+        decode: bool,
+    ) -> Result<()> {
+        if let Some(geometry) = self.full_k_geometry(rows, decode) {
+            unsafe { geometry.enqueue(client, weights, input, output, status) }
+        } else {
+            unsafe {
+                dense.projection(
+                    crate::dense::Gemm::bf16_projection(
+                        rows,
+                        self.matrix.rows(),
+                        self.matrix.columns(),
+                    ),
+                    self.weight_stride_bytes / 2,
+                    [input, weights, output],
+                )
+            }
+        }
+    }
+
     /// Share input packing and place each result directly into its output columns.
     /// Keep each member's logical M and K; only its authenticated weight pitch can differ.
     #[cfg(feature = "hip-source")]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_native_rows<'a>(
         members: impl Iterator<Item = &'a Self>,
         flight: &mut Flight<'_>,
@@ -356,6 +416,7 @@ impl PreparedBf16Projection {
         stride: usize,
         native: &crate::hip::native::PreparedSourceNative,
         workspace: &ResidentLease,
+        decode: bool,
     ) -> Result<usize> {
         let mut members = members.peekable();
         let columns = members
@@ -419,7 +480,6 @@ impl PreparedBf16Projection {
             let weight_handle = member.native_weight(service, flight, &owners)?;
             // Reuse the same compact C=D scratch prefix, even for later siblings.
             let rounded = view(b.accumulation, 0, elements * 2)?;
-            let geometry = crate::dense::Gemm::bf16_projection(input_rows, rows, columns);
             // SAFETY: original flight retains this finite, full-pitch weight lease and disjoint IO.
             unsafe {
                 if offset == 0 {
@@ -432,10 +492,23 @@ impl PreparedBf16Projection {
                         arg(&status, 1),
                     );
                 }
-                dense.projection(
-                    geometry,
-                    member.weight_stride_bytes / 2,
-                    [&packed, &weight_handle, &rounded],
+                if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
+                    geometry.enqueue_widened(
+                        service.client(),
+                        [&weight_handle, &packed, b.output, &status],
+                        stride,
+                        offset,
+                    )?;
+                    dispatches += usize::from(offset == 0) + 1;
+                    offset += rows;
+                    continue;
+                }
+                member.native_compact(
+                    &dense,
+                    service.client(),
+                    input_rows,
+                    [&packed, &weight_handle, &rounded, &status],
+                    false,
                 )?;
                 if rows == stride {
                     widen::launch_unchecked(
