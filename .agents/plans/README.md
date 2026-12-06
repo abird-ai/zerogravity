@@ -8,6 +8,8 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
+New agent: [6 Dec handoff — original design through selected ROCm cached decode](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-06_CACHED_DECODE.md). It bridges the whole history to `6cab5d4e` and maps every pending lane to its owner.
+
 Repository naming follows the short canonical vocabulary in
 [TERMINOLOGY.md](../docs/TERMINOLOGY.md). New code must name the engineering
 concept rather than historical qualification shorthand.
