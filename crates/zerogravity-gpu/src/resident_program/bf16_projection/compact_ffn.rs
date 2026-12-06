@@ -170,16 +170,21 @@ pub(crate) fn enqueue(
             arg(&table, table_words),
             lookup,
         );
-        down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], true)?;
-        widen::launch_unchecked(
-            client,
-            grid(outputs),
-            threads(),
-            arg(&d, outputs / 2),
-            arg(b.output, outputs),
-            arg(&status, 1),
-            NONFINITE_VALUE,
-        );
+        if let Some(geometry) = down.full_k_geometry(rows, true) {
+            geometry.enqueue_widened(client, [&wd, &a, b.output, &status], n, 0)?;
+            Ok(Some(5))
+        } else {
+            down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;
+            widen::launch_unchecked(
+                client,
+                grid(outputs),
+                threads(),
+                arg(&d, outputs / 2),
+                arg(b.output, outputs),
+                arg(&status, 1),
+                NONFINITE_VALUE,
+            );
+            Ok(Some(6))
+        }
     }
-    Ok(Some(6))
 }

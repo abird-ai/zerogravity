@@ -13,10 +13,12 @@ use std::{
 // rocBLAS 7.2.4: loaded ELF, lazy master, BBS TN matching table, its
 // selected code object, and eagerly loaded helper. SHA256(length_le || bytes
 // for each). Exact arithmetic/selection identity, not a version/path pin.
-// For M=2048/6144, N=1..8, K=2048, lda=2112, alpha=1 beta=0:
-// default Euclidean nonbatched BBS TN selects SU0/GSU1/SS1,
-// wave32 MI16x16x16, DepthU32. SS1 swaps input/weight operands;
-// consecutive K16 updates, no K tail, RNE BF16 store.
+// For M=16/2048/4096/6144, K=2048, or M=2048, K=6144;
+// N=1..8, lda=K+64, alpha=1 beta=0. Default Euclidean nonbatched
+// BBS TN selects SU0/GSU1/SS1, wave32 MI16x16x16, DepthU32,
+// WGM1/4/8 (workgroup permutation only). Aligned logical K, including
+// the partial M=16 edge, uses consecutive K16 updates and RNE BF16.
+// SS1 swaps input/weight operands. Staggered shapes stay stock.
 const INSPECTED: [u8; 32] = [
     0xec, 0x6b, 0xcb, 0x62, 0x6e, 0x97, 0x59, 0x25, 0x47, 0xbd, 0xf7, 0x50, 0x95, 0x26, 0x4c, 0x10,
     0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,

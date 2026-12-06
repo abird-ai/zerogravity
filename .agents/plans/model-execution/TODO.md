@@ -576,22 +576,30 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   and withheld controls plus C2/C4/C8 on both routes, tight 10769 MiB and
   other rocBLAS 7.2.4 build cleanly use stock (736 D8).
   [Selection and actual limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-qualified-cold-full-k-selection).
-- [ ] Complete assembled gate. Source/GPU and resumed CPU, SDK, cache,
-  references, CPU product, serving, native protocol/UI and acquisition
-  passed on selected 9ff56b97. Portable-release compilation timed out;
-  finish portable-release/tooling. HIP units 182/0/22. Main pushed and
-  verified 9ff56b97; no release acceptance.
+- [x] Complete previous assembled gate. Source/GPU and resumed CPU, SDK,
+  cache, references, CPU product, serving, native protocol/UI and
+  acquisition passed on 9ff56b97; portable-release/tooling passed on
+  8f5daa08. All 13 phases then passed together on extended selection.
+  Main pushed and verified 9ff56b97; no release published.
 - [x] Screen full-K fused gate/up + exact table activation: 180 exact
   timed requests, 2B C8 +0.50%, D8 candidate 628 vs selected 676 actual
   executions; two-wave screen loses to four-wave. Reject default consumer;
   retain exact reusable four-wave primitive and physical differential
   without changing selected source/catalogue.
   [Measured comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-fused-full-k-gateup-and-activation-not-selected).
-- [ ] Next performance slice: reduce more hot weight executions and fused
-  GDN/attention or activation regions using the existing owners. Row merge
-  remains independent (stagger counterexample above); do not combine it
-  with a changed numerical contract. Target fewer than 389 actual D8
-  executions and higher delivered performance. CUDA 27B and desktop
+- [x] Extend qualified full-K on same stock closure to 16/4096×2048
+  and 2048×6144. Direct widened FFN down; 554,400 exact screen words,
+  exact 2B/0.8B singleton/cohort state, logits and withheld controls;
+  360 exact ordinary timed requests. 2B C1/C8 +3.76%/+3.72% pooled,
+  actual D8 676→610, 79→13 stock calls. Tight 10769 MiB remains stock.
+  Assembled 13-phase gate passes. Reject 512×2048 substitution
+  (stagger mismatch) and current WMMA output-head tiling (2.46×
+  slower at D8), keep stock. [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-extend-qualified-full-k-projection-coverage).
+- [ ] Next performance slice: optimize output-head bandwidth, reproduce
+  exact stock staggered K/V traversal and reduce larger GDN/attention or
+  activation regions via existing owners. Screen one independent candidate
+  at a time; row merge remains independent. Target fewer than 389 actual
+  D8 executions and higher delivered performance. CUDA 27B and desktop
   lanes remain separate.
 
 

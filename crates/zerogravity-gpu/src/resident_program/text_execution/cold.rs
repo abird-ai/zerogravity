@@ -349,12 +349,16 @@ impl Admission {
             None
         };
         let pad = stock_bbs.is_some();
+        let full_k_shape = |d: &zerogravity_core::accelerator::program::SourceTensor| {
+            row_pad(d) == 128
+                && matches!(
+                    (d.rows, d.columns),
+                    (16 | 2048 | 4096 | 6144, 2048) | (2048, 6144)
+                )
+        };
         let full_k = layout.native_row_regions()
             && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
-            && layout
-                .matrices
-                .values()
-                .any(|d| d.columns == 2048 && matches!(d.rows, 2048 | 6144) && row_pad(d) == 128)
+            && layout.matrices.values().any(full_k_shape)
             && stock_bbs
                 .as_ref()
                 .is_some_and(|p| p.supports_full_k_projection());
@@ -369,10 +373,7 @@ impl Admission {
                     source.clone(),
                     m,
                     if pad { row_pad(d) } else { 0 },
-                    full_k
-                        && d.columns == 2048
-                        && matches!(d.rows, 2048 | 6144)
-                        && row_pad(d) == 128,
+                    full_k && full_k_shape(d),
                 )?
             } else {
                 PreparedBf16Projection::new(source.clone(), m, storage)?

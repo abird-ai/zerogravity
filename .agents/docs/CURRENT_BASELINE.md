@@ -86,6 +86,85 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 7 Dec — X2 ROCm: extend qualified full-K projection coverage
+
+Selected on the existing inspected rocBLAS closure (no identity or runtime
+version change). Extend M=16/2048/4096/6144, K=2048 and M=2048, K=6144,
+N=1–8, lda=K+64. The stock Euclidean TN/HPA table for the new shapes
+selects nearest keys 64/64/2048, 4096/64/2048, and 1536/64/4096.
+Actual traces match SU0/GSU1/SS1, DepthU32, WGM1/4/8, wave32 MI16×16×16;
+WGM8 changes workgroup permutation, not the logical K16 accumulation.
+The three actual code descriptors share FP mode 0xf0. Logical K is
+aligned with no tail; M=16 uses its actual partial output edge. Existing
+authenticated weight views, finite/status contract, cold catalogue and
+full-K kernels reused. Compact FFN down writes independently BF16-rounded
+values directly to the existing widened destination. No new allocation,
+kernel family, solver override, weight copy or per-token discovery.
+
+Operator screen: cancellation-sensitive synthetic operands at all widths
+1–8 plus six rotating original matrices per shape at D1/D8 (one original
+tied head), stock TN BF16/FP32 and existing WMMA, original pitch.
+The three newly selected shapes matched 554,400 compared BF16 words
+(221,760 synthetic and 332,640 original). Guard and sticky status exact.
+The first probe used an incorrect device-library path and failed at HIPRTC
+link; corrected bitcode directory and joined retirement on all completed
+scopes. Operator event medians at D8 in µs (ten alternating rounds):
+
+| M × K | Stock | Packed WMMA | Widened WMMA | Decision |
+|---|---:|---:|---:|---|
+| 2048×6144 | 155.096 | 139.260 | 139.680 | Select |
+| 4096×2048 | 93.951 | 88.748 | 88.308 | Select |
+| 16×2048 | 40.309 | 16.486 | 16.466 | Select |
+| 512×2048 | 40.206 | 16.983 | 16.986 | Reject arithmetic |
+| 248320×2048 | 8952.723 | 21995.875 | 22056.354 | Reject performance |
+
+512×2048 stock uses SU32/SUS256: 2,136/18,432 synthetic and 28/27,648
+original finite BF16 mismatches. Keep original K/V GEMMs. The output
+head is exact in the sampled comparisons (8,939,520 synthetic and
+2,234,880 original words) but far slower with these tiles. Keep stock.
+Event timings include submission/stream effects; do not equate them with
+isolated busy durations or extrapolate to service throughput.
+
+Matched optimized CLI ABBA (control 8f5daa08), original snapshots,
+24 GiB, context 1024, eight active slots, 47+16, no prefix reuse.
+One warm + five timed waves per load/width. All 360 timed requests exact
+IDs, text hashes, usage and finish. All eight servers joined. All
+1,200 timed C8 decode publications per arm/model retained real width 8.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivered / commit ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 30.9094→32.0712 | 49.501→49.626 | 31.105/31.117→29.431/29.366 |
+| 2B C8 | 175.0015→181.5144 | 148.304→150.101 | 38.548/38.514→36.654/36.612 |
+| 0.8B C1 | 52.2750→51.8769 | 32.665→31.887 | 17.943/17.901→17.951/17.934 |
+| 0.8B C8 | 262.0931→262.1171 | 116.194→115.758 | 24.532/24.519→24.516/24.533 |
+
+2B C1 160 tokens/5.176425→4.988905s; C8 1280/7.314221→7.051784s
+(+3.76%/+3.72% pooled); one slower singleton wave retained. 0.8B unchanged
+route, small timing drift. No new vLLM measurement. All 42 aligned
+complete-vocabulary/state-domain aggregate digests plus singleton exact
+between arms per model; full/compact, withheld, foreign/reordered and
+unequal-frontier C2/C4/C8 controls pass. No new persistent witness fixtures.
+
+Separate finite SDK matched 47+3 C8 physical traces: each arm 72 tokens,
+nine fused batches, exact replay, declared pipeline and clean retirement.
+Later pure D8 676→610 executions: 187 logical/physical weight calls,
+79→13 stock, 60→126 widened WMMA, 48 unchanged packed WMMA. All 66
+additional conversions removed. First frame 712→646 separately.
+Later weight busy 28.177/28.128→26.286/26.237ms; all busy
+33.876/34.219→32.183/32.219ms; profiled spans 38.646/38.801→
+40.519/40.198ms (trace span regressed despite ordinary service gain).
+Whole SDK diagnostic 22,905→21,982 records, not a pure-step metric.
+Unchanged model required 6,997,626,272 B plus 4 GiB context.
+Tight 10,769 MiB omits padding and selects no WMMA, 6,924,152,224 B
+model-required, 736 later D8, 33,406 whole trace, same token replay.
+All state/profile scopes joined and device settled to 259,776,512 B
+idle, empty KFD. All 13 assembled workspace phases passed on the final
+candidate; physical evidence separate. Select for actual serving gain
+and exact continuation. Next concentrate on the output-head bandwidth,
+stock-exact staggered K/V, and larger GDN/attention regions; do not
+sacrifice numerical contract for dispatch count. Independent CUDA 27B
+correctness and desktop lanes unchanged.
+
 ## 6 Dec — X2 ROCm: fused full-K gate/up and activation, not selected
 
 Original 2B, gfx1151 and the selected stock closure from 9ff56b97.
@@ -180,10 +259,10 @@ ordinary throughput or vLLM comparator claimed.
 Final HIP unit suite 182 passed, 22 ignored. Assembled source and GPU
 feature-boundary phases passed; first gate stopped during CPU compilation.
 On 9ff56b97 the resumed CPU, SDK, cache, references, CPU product, serving,
-native protocol, native UI and acquisition phases all passed. Deadline
-stopped portable-release compilation; portable-release/tooling remain.
-Final formatting and architecture checks pass. Main 9ff56b97 published
-and remote hash verified, not a full release acceptance.
+native protocol, native UI and acquisition phases all passed. The remaining
+portable-release/tooling phases later passed on 8f5daa08. All 13 phases
+subsequently passed together on the extended full-K selection above.
+Main 9ff56b97 published and remote hash verified; no new release published.
 
 ## 6 Dec — X2 ROCm: integrated full-K decode candidate, selection pending
 
