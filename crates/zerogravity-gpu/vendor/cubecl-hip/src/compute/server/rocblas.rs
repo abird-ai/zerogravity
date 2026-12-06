@@ -75,7 +75,12 @@ impl HipServer {
             key,
             stream,
             op.extents()?,
-            op.element_bytes(),
+            [
+                op.element_bytes(),
+                op.element_bytes(),
+                op.element_bytes(),
+                256,
+            ],
             [
                 (right, Access::Read),
                 (left, Access::Read),
@@ -83,6 +88,76 @@ impl HipServer {
                 (work, Access::Write),
             ],
             move |api, handle, stream, ptrs| unsafe { api.enqueue(handle, stream, op, ptrs) },
+        )
+    }
+
+    pub(crate) fn pin_rocblas_pair(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        handles: [Handle; 4],
+    ) -> Result<Vec<cubecl_server::memory_management::PageGuard>, ServerError> {
+        self.require_native(key)?;
+        self.ctx.native.require_stream(stream)?;
+        self.rocblas_provider(key)?;
+        if handles.iter().any(|h| h.service != self.utilities.service) {
+            return Err(failure("rocBLAS pair pin service"));
+        }
+        let bindings = handles.map(Handle::binding);
+        let mut command = self.command(stream, bindings.iter())?;
+        if command.stream().capturing.is_recording() {
+            return Err(failure("rocBLAS pair pin during capture"));
+        }
+        // This is lifetime only. A target plane or packed X need not have a
+        // previous writer yet. Resolve the live allocations, never read data.
+        for b in &bindings {
+            command.resource(b.clone())?;
+        }
+        let pages = bindings.map(|b| cubecl_server::stream::TouchedPage {
+            stream: b.stream,
+            location: b.memory.descriptor().location(),
+        });
+        // The same original, serialized actor observes locations and guards the
+        // pages in one callback. guard_pages filters missing pages: fail closed.
+        let guards = command.guard_pages(&pages);
+        if guards.len() != pages.len() {
+            return Err(failure("rocBLAS pair pin missing backing page"));
+        }
+        Ok(guards)
+    }
+
+    pub(crate) fn enqueue_rocblas_pair(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        op: RocBlasGemm,
+        [x, w0, w1, y0, y1, tables, work]: [Handle; 7],
+    ) -> Result<(), ServerError> {
+        if w0.clone().binding().memory.id() == w1.clone().binding().memory.id() {
+            return Err(failure("rocBLAS pair requires independent weight bindings"));
+        }
+        if y0.clone().binding().memory.id() != y1.clone().binding().memory.id() {
+            return Err(failure(
+                "rocBLAS pair planes require one guarded allocation",
+            ));
+        }
+        self.enqueue_dense(
+            key,
+            stream,
+            op.pair_extents()?,
+            // Match the pack producer's 16-byte data-plane contract on actual
+            // resolved addresses, not just on relative view offsets.
+            [16, 16, 16, 16, 16, 8, 256],
+            [
+                (x, Access::Read),
+                (w0, Access::Read),
+                (w1, Access::Read),
+                (y0, Access::Write),
+                (y1, Access::Write),
+                (tables, Access::Read),
+                (work, Access::Write),
+            ],
+            move |api, handle, stream, ptrs| unsafe { api.enqueue_pair(handle, stream, op, ptrs) },
         )
     }
 
@@ -97,7 +172,7 @@ impl HipServer {
             key,
             stream,
             op.extents()?,
-            4,
+            [4, 4, 256],
             [
                 (lower, Access::Read),
                 (rhs, Access::ReadWrite),
@@ -120,7 +195,7 @@ impl HipServer {
             key,
             stream,
             [a, f, w],
-            4,
+            [4, 4, 256],
             [
                 (lower, Access::Read),
                 (factor, Access::Write),
@@ -144,7 +219,7 @@ impl HipServer {
             key,
             stream,
             op.factored_extents()?,
-            4,
+            [4, 4, 4, 256],
             [
                 (lower, Access::Read),
                 (factor, Access::Read),
@@ -171,7 +246,7 @@ impl HipServer {
         key: u64,
         stream: StreamId,
         extents: [usize; N],
-        element_bytes: usize,
+        alignments: [usize; N],
         handles: [(Handle, Access); N],
         operation: impl FnOnce(
             Api,
@@ -229,7 +304,7 @@ impl HipServer {
                         .checked_add(extents[i])
                         .ok_or_else(|| failure("rocBLAS physical range"))?;
                     if start == 0
-                        || start % if i == N - 1 { 256 } else { element_bytes } != 0
+                        || !start.is_multiple_of(alignments[i])
                         || (0..i).any(|j| {
                             let other = ptrs[j] as usize;
                             other

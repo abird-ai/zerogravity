@@ -337,6 +337,46 @@ impl PreparedHipNative {
         })
     }
 
+    /// Guard `[X, W0, W1, Y]` on their actual owner pages; Y backs both output
+    /// planes. Retain these guards on the original flight from before the table
+    /// producer until physical completion, including on failure/quarantine.
+    #[cfg(target_os = "linux")]
+    pub fn pin_rocblas_pair(
+        &self,
+        client: &Client,
+        handles: [cubecl_core::server::Handle; 4],
+    ) -> Result<Vec<cubecl_server::memory_management::PageGuard>, ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.pin_rocblas_pair(key, stream, handles)
+        })
+    }
+
+    /// One pointer-array BF16 GEMM for two independent weights and shared input.
+    ///
+    /// # Safety
+    /// Caller qualified the device and attached a stock provider explicitly
+    /// prepared for pairs. The original flight owns authorized reads of both
+    /// full-pitch weights and packed X, and exclusive scratch for the outputs,
+    /// tables and workspace. It retains all seven bindings [X, W0, W1, Y0,
+    /// Y1, tables, workspace] until completion. Its embedded-address allocations (X, W0,
+    /// W1 and both Ys) were guarded on the original actor BEFORE pack
+    /// and remain guarded through completion or quarantine; live Handles
+    /// alone do not prevent relocation. The trusted producer on this stream has
+    /// just initialized `tables` from these same live views to [W0,W1,X,X,Y0,Y1].
+    /// Tables must remain unchanged up to this consume. Never supply raw or
+    /// externally populated tables. Y planes and workspace are exclusive.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn enqueue_rocblas_pair(
+        &self,
+        client: &Client,
+        op: crate::RocBlasGemm,
+        handles: [cubecl_core::server::Handle; 7],
+    ) -> Result<(), ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.enqueue_rocblas_pair(key, stream, op, handles)
+        })
+    }
+
     /// In-place FP32 triangular solve on the original prepared logical stream.
     ///
     /// # Safety

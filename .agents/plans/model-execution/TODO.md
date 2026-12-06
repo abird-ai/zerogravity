@@ -94,12 +94,18 @@ the source, physical owner, state/root, completion or cancellation contracts.
   Next target: native V2 still executes 187 weight GEMMs vs 115 in vLLM,
   and one cached recurrent tile per request/head group instead of one packed
   update per layer. Preserve original K order and disjoint candidate roots.
-  Next projection candidate: equal-geometry siblings via pointer-array batched
-  GEMM. The installed gfx1151 catalogue has matching WMMA instruction sequences
-  for the pointer-array twins; actual second-member bits, selected kernel and
-  end-to-end gain including pointer-table setup remain untested. This could cover
-  48 pairs (187 → 139 calls) without concatenating M. Do not select the rejected
-  hipBLASLt 128×48 tile or treat a catalogue match as numerical qualification.
+  Next: screen one C8 cached GDN update per layer over eight actual private
+  priors/candidates. Inspect generated loads, stores and tile resources before
+  measuring; removing 126 boundaries need not shorten the 3.25 ms update.
+  No state concatenation or capture-specific selector. Unequal-M projections
+  remain open; do not use the rejected hipBLASLt 128×48 tile.
+- [x] Qualify equal-shape BF16 pointer-array GEMM on the stock gfx1151 actor.
+  **Keep `de32a7fe` serving.** Both members exact in all 30 primitive cells;
+  source state/logits/withheld roots matched. The actual C8 prefill and cached
+  census fell **187 → 139 BF16 dispatches**, but 47+16 gained just **0.58%**
+  at the median and pooled **229.56 → 177.11 tok/s** across all offered windows.
+  Retain the reusable operation, device transport and race-safe page holds;
+  remove the model selector. [All six cells and split-wave scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-bf16-projections-not-selected).
 - [x] Share input packing and widen results into source-declared output columns
   (`ef3378af`). Keep each original GEMM. On native gfx1151 use 128-byte weight
   row padding only with the inspected provider, complete physical bindings and

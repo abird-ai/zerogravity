@@ -1,5 +1,7 @@
 //! Prepared exact source operand; shared full-K64lane dots and original flight.
 use super::*;
+#[cfg(feature = "hip-source")]
+pub(crate) mod projection_pair;
 use crate::resident_leases::resident_matrix::{
     Bf16MatrixSource, MatrixUpload, PendingResidentMatrix, ResidentMatrix,
 };

@@ -6,6 +6,7 @@ use libloading::Library;
 use std::ffi::{c_int, c_void};
 
 mod factored;
+mod pair;
 
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
 /// Probe the same SONAME used by the provider, without creating a handle.
@@ -45,6 +46,15 @@ impl StockBbsProvider {
         }
         let provider = Provider::open().ok()?;
         factored::inspected_build(&[provider.api.gemm as usize]).then_some(Self(provider))
+    }
+
+    /// Cold opt-in on this exact library, before attaching it to the actor.
+    /// `false` leaves ordinary GEMM available. The caller must separately
+    /// qualify the actual gfx1151 device and prepare the table producer.
+    #[must_use]
+    pub fn prepare_projection_pair(&mut self) -> bool {
+        self.0.api.pair = pair::load(&self.0);
+        self.0.api.pair.is_some()
     }
 }
 
@@ -262,6 +272,7 @@ pub(crate) struct Api {
     stream: SetStream,
     workspace: SetWorkspace,
     gemm: Gemm,
+    pair: Option<pair::GemmBatchedEx>,
     sgemm_batched: SgemmBatched,
     strsm_batched: StrsmBatched,
 }
@@ -306,6 +317,7 @@ impl Provider {
             stream: symbol(&library, b"rocblas_set_stream\0")?,
             workspace: symbol(&library, b"rocblas_set_workspace\0")?,
             gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
+            pair: None,
             sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
             strsm_batched: symbol(&library, b"rocblas_strsm_strided_batched\0")?,
         };

@@ -5,6 +5,57 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: paired BF16 projections, not selected
+
+**Keep `de32a7fe` for serving.** On original Qwen3.5-0.8B/gfx1151, one
+stock rocBLAS pointer-array GEMM can compute two equal-shape siblings exactly.
+It did not produce a reliable gain over separate GEMMs on their shared input.
+
+A separate vendor-log/GPU-trace comparison measured **187 → 139** BF16 dispatches
+per full C8 prefill and cached forward: 91 ordinary plus 48 pairs (18 GDN B/A,
+6 attention K/V, 24 gate/up). Both ordinary dispatches matched the batched
+kernel's tile family and XY grid, with Z=2. The compact planner count fell
+2,759 → 2,663 prefill and 1,184 → 1,088 cached. Neither count measures latency.
+
+Four ordinary loads, control/pair/pair/control, same 47-token input, context
+1,024 and 24 GiB. All **540 timed responses** matched; ten timed waves per arm
+and cell, including every split. TTFT is median wave p95; client ITL and
+provider commit intervals are separate within-wave medians. No new vLLM run.
+
+| Offered | TTFT ms, control → pair | Median output tok/s | Client ITL ms | Provider commit ms |
+| --- | ---: | ---: | ---: | ---: |
+| C8 47+1 | 134.12 → 131.83 | 57.87 → 59.00 | — | — |
+| C8 47+3 | 132.01 → 131.75 | 125.57 → 126.21 | 27.81 → 27.40 | 28.30 → 28.03 |
+| C8 47+16 | 132.04 → 131.06 | **229.73 → 231.07** | 28.10 → 27.98 | 28.11 → 28.02 |
+| C1 47+1 | 41.94 → 42.26 | 22.71 → 22.49 | — | — |
+| C1 47+3 | 42.94 → 41.43 | 36.03 → 36.43 | 19.05 → 19.03 | 19.12 → 19.08 |
+| C1 47+16 | 44.14 → 42.04 | 48.04 → 48.37 | 19.10 → 19.02 | 19.12 → 19.01 |
+
+At C8 47+16 the median gained **0.58%**, but two paired waves split 4+2+1+1
+(91.78 and 91.25 tok/s); all ten control waves stayed at width eight. The same
+1,280 output tokens took 5.576 vs 7.227 s summed over offered windows:
+**229.56 → 177.11 tok/s**. One control 47+1 wave also split. This measures the
+cost of those splits, not their cause or long-run frequency.
+
+Qualification: 30 TN geometries/pitches, both members and canaries exact over
+19,293,504 BF16 words. At dense N=8 the warm primitive improved 47.64 → 24.11 µs
+per M=16 pair but regressed 70.27 → 73.11 µs at M=3584; those times exclude
+table setup and are not serving rates. The candidate's device pack preserved
+sticky failures, signed zero and guard words. Four actor-acquired page guards
+kept weight, input and output addresses stable through completion or quarantine.
+Original state (2,184 digests), full logits (26), greedy ID/max bits (52) and
+336 withheld prior domains matched. The 8,466 MiB case retained dense width
+eight. Four actor cycles retired with model charge zero; each accepted process
+returned to exactly 259,776,512 B with no KFD queues. Sampled ordinary peaks
+were 3.521 GB control and 3.529 GB paired, not incremental payload sizes.
+
+Keep the pair and address-lifetime primitives available without a serving
+selector. Ordinary preparation does not load the batched symbol. The retained
+pack adapter separately passed its exact/sticky X2 test after removing the
+selector; the serving numbers above are for the integrated experiment. Next:
+batch the private cached GDN update without copying state; check the generated
+code and ordinary decode, not just its launch count.
+
 ## 6 Dec — X2 ROCm: shared projection input and pitched resident weights
 
 Original BF16 Qwen3.5-0.8B on gfx1151, context 1,024, 24 GiB. The source still
@@ -64,10 +115,8 @@ distinct C8, 47→48 and split 7+40. Withholding that append preserved all
 The tight layout was physically exercised; no separate override-path serving
 run or new larger-model qualification is claimed.
 
-**Next:** qualify homogeneous sibling pairs on the existing BLAS actor. The
-installed pointer-array kernels have plausible arithmetic twins for 48 pairs;
-check both outputs, K ordering, table ownership and ordinary throughput before
-selecting them. Unequal-M pairs and packed private recurrence remain open.
+The [subsequent pair experiment](#6-dec--x2-rocm-paired-bf16-projections-not-selected)
+kept this serving path. Unequal-M pairs and packed private recurrence remain open.
 
 ## 6 Dec — X2 ROCm: compact full attention and GDN prefill, original 0.8B
 
