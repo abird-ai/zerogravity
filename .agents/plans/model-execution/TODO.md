@@ -91,15 +91,24 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next: measure the selected X2 path on the approved original Qwen3.5-2B
-  against pinned optimized vLLM. Use aligned C1/C8 47+3 to anchor the old
-  comparison and a causal C8 47+16 cell to test actual mixed-position decode.
-  Keep context 1,024, 24 GiB and every offered wave; compare actual IDs, widths,
-  individual frontiers, time to first token and delivered intervals. Reuse
-  source/state/ownership evidence where applicable; do not substitute 0.8B
-  IDs, a 0.8B timing or a +3 vLLM number for a 2B +16 result. Unequal-M
-  projections remain open; do not use the rejected hipBLASLt 128×48 tile.
-- [x] Screen a bounded, source-exact negative exponential in the HIP Gram
+  Next dispatch target: **populated 2B decode** (988 native vs 389 vLLM
+  physical kernels at eight live rows). Start with gate/up → SiLU×up → down:
+  test carrying both original compact BF16 GEMM outputs through the existing
+  BF16 rounding boundaries rather than widening two planes and repacking one
+  per layer (72 candidate removals, not a measured gain). Preserve actual
+  byte extents, observations, sticky status, unaliased scratch and full-K
+  geometry. Independent private KV append/score/value calls are another
+  measured group: 48+48+48 per step; use distinct roots and actual frontiers,
+  never a common prefix. Do not substitute graph submission counts, discard
+  a split or add a batching delay. Unequal-M projections remain open; do not
+  use the rejected hipBLASLt 128×48 tile.
+- [x] Compare original Qwen3.5-2B on X2 with optimized vLLM and screen
+  shared prefill kernels. At offered C8, 47+1 actual executions
+  2,677→1,403 vs vLLM 1,334 (1+7); cached B8 stays 988 vs 389. The combined
+  candidate improves both 47+3 TTFT pairs but loses 7.79% pooled (one real
+  split). Retain reusable embedding, convolution, GDN and rotary kernels
+  without a serving selector. [Counts, split and serving results](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-shared-prefill-on-original-2b-not-selected).
+- [x] `216a04a8`: screen a bounded, source-exact negative exponential in the HIP Gram
   epilogue. Exhaustive CPU and gfx1151 direct/Gram, original state/logits,
   nonzero-prior withholding, tight admission and actor retirement passed.
   Device Gram 3.799→1.146 ms. C8 47+1 pooled 58.97→61.36 tok/s with lower

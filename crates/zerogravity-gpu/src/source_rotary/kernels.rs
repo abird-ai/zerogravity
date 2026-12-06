@@ -239,8 +239,8 @@ fn apply_pair(
     }
 }
 
-/// [token, head, width], one trig row per token. First `half` lanes write
-/// two results; each remaining lane performs one checked, unrounded tail copy.
+/// [repeat, token, head, width], one trig span broadcast over grid Y.
+/// First `half` lanes write two results; the rest copy the tail without rounding.
 #[cfg(feature = "hip-source")]
 #[cube(launch_unchecked)]
 pub(crate) fn apply_copy_rows(
@@ -252,11 +252,13 @@ pub(crate) fn apply_copy_rows(
     #[comptime] heads: usize,
     #[comptime] half: usize,
 ) {
-    let i = ABSOLUTE_POS;
+    let i =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
     let head = i / (width - half);
-    if head < output.len() / width {
+    let span_heads = trig.len() / (2usize * half) * heads;
+    if head < span_heads {
         let lane = i % (width - half);
-        let first = head * width + lane;
+        let first = (usize::cast_from(CUBE_POS_Y) * span_heads + head) * width + lane;
         let second = first + half;
         if lane < half {
             let pair = head / heads * half + lane;

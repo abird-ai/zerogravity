@@ -24,9 +24,7 @@ fn span(h: &Handle, start: usize, count: usize) -> Handle {
         .offset_end(h.size_in_used() - end)
 }
 
-#[test]
-#[ignore = "isolated physical X2 gfx1151 projection pack differential"]
-fn pair_pack_matches_original_bits_and_sticky_status() {
+fn isolated_x2_client() -> cubecl::client::Client {
     assert_eq!(
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
         Ok("unshare-user-network")
@@ -38,7 +36,70 @@ fn pair_pack_matches_original_bits_and_sticky_status() {
         physical.physical.pci_address,
         Some("0000:c6:00.0".parse().unwrap())
     );
-    let client = cubecl::Device::Hip(device).client();
+    cubecl::Device::Hip(device).client()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "isolated physical X2 gfx1151 embedding gather differential"]
+fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
+    use crate::program_kernels::{INVALID_REDUCTION, NONFINITE_VALUE, VIEW_OUT_OF_BOUNDS};
+    use crate::resident_program::bf16_projection::gather_prompt_rows;
+
+    let client = isolated_x2_client();
+    let upload = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+    const WIDTH: usize = 66; // two packed values per word, partial last workgroup
+    let mut source: [[u16; WIDTH]; 4] =
+        std::array::from_fn(|row| std::array::from_fn(|col| 0x3e00 + (row * WIDTH + col) as u16));
+    source[0][0..2].copy_from_slice(&[0, 0x8000]);
+    source[3][WIDTH - 2..].copy_from_slice(&[0xff80, 0x7fc5]);
+    let packed: Vec<_> = source
+        .as_flattened()
+        .chunks_exact(2)
+        .map(|p| u32::from(p[0]) | (u32::from(p[1]) << 16))
+        .collect();
+    let matrix = upload(&packed);
+    for (ids, flags) in [
+        ([2, 0, 2, 1], 0),
+        ([1, 3, 3, 0], NONFINITE_VALUE),
+        ([0, 4, 2, u32::MAX], INVALID_REDUCTION),
+        ([3, u32::MAX, 0, 3], INVALID_REDUCTION | NONFINITE_VALUE),
+    ] {
+        let tokens = upload(&ids);
+        const GUARD: u32 = 0xdead_beef;
+        let output = upload(&[GUARD; 4 * WIDTH + 32]);
+        let status = upload(&[VIEW_OUT_OF_BOUNDS]);
+        unsafe {
+            gather_prompt_rows::launch_unchecked(
+                &client,
+                CubeCount::Static(WIDTH.div_ceil(32) as u32, ids.len() as u32, 1),
+                threads(),
+                arg(&matrix, packed.len()),
+                arg(&tokens, ids.len()),
+                arg(&output, ids.len() * WIDTH),
+                arg(&status, 1),
+                source.len(),
+                WIDTH,
+            );
+        }
+        let bytes = client.read_one(output).unwrap();
+        let (active, guard) = u32::from_bytes(&bytes).split_at(ids.len() * WIDTH);
+        assert_eq!(guard, &[GUARD; 32]);
+        for (&id, actual) in ids.iter().zip(active.chunks_exact(WIDTH)) {
+            let row = source.get(id as usize).copied().unwrap_or([0; WIDTH]);
+            assert_eq!(actual, row.map(|word| u32::from(word) << 16), "id={id}");
+        }
+        assert_eq!(
+            u32::from_bytes(&client.read_one(status).unwrap()),
+            &[VIEW_OUT_OF_BOUNDS | flags]
+        );
+    }
+}
+
+#[test]
+#[ignore = "isolated physical X2 gfx1151 projection pack differential"]
+fn pair_pack_matches_original_bits_and_sticky_status() {
+    let client = isolated_x2_client();
     let upload = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
     const P: usize = 37; // packed u32 words: full first workgroup, 5 active lanes in second
     const G: usize = 32; // guards cover even a full unpredicated tail

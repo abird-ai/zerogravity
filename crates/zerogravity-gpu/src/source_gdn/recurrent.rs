@@ -690,7 +690,12 @@ pub(crate) fn cached_update_members(
 // Every load/store is rooted in one real kernel binding, including for I/O
 // visibility analysis. Never load member zero speculatively on other members.
 #[cube]
-fn private_load(first: &[f32], more: &Sequence<Box<[f32]>>, member: usize, at: usize) -> f32 {
+pub(crate) fn private_load(
+    first: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    at: usize,
+) -> f32 {
     let mut x = 0.0f32;
     if member == 0usize {
         x = first[at];
@@ -705,7 +710,7 @@ fn private_load(first: &[f32], more: &Sequence<Box<[f32]>>, member: usize, at: u
 }
 
 #[cube]
-fn private_store(
+pub(crate) fn private_store(
     first: &mut [f32],
     more: &mut Sequence<Box<[f32]>>,
     member: usize,

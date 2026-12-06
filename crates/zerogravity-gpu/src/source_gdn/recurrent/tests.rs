@@ -247,6 +247,132 @@ fn private_decode_matches_source() {
 }
 
 #[test]
+#[ignore = "physical packed prefill private-root transport on approved X2 gfx1151 only"]
+fn packed_gdn_private_state_transport_matches_reference() {
+    use crate::source_gdn::chunk::{gather_prior, state_epilogue, state_epilogue_members};
+    const B: usize = 8;
+    const H: usize = 2;
+    const S: usize = H * 16384;
+    const GUARD: usize = 64;
+    const CANARY: u32 = 0xdead_beef;
+    const SEED: u32 = 0x40;
+    let client = approved_client();
+    let upload = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+    let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
+    let arg = |h: &Handle| unsafe {
+        BufferArg::from_raw_parts(h.clone(), (h.size_in_used() / 4) as usize)
+    };
+    let interior = |h: &Handle| {
+        h.clone()
+            .offset_start((GUARD * 4) as u64)
+            .offset_end((GUARD * 4) as u64)
+    };
+    let grid = CubeCount::Static((S / 32) as u32, B as u32, 1);
+    let dim = CubeDim::new_1d(32);
+    let decays: Vec<_> = (1..=B * H).map(|v| (v as f32 / 32.0).to_bits()).collect();
+    let decay = upload(&decays);
+    // Check each stage's sticky certificate independently, not just final refusal.
+    for (bad_prior, bad_product) in [(false, false), (true, false), (false, true)] {
+        let mut roots = vec![vec![CANARY; GUARD + S + GUARD]; B];
+        for (b, root) in roots.iter_mut().enumerate() {
+            for (i, word) in root[GUARD..GUARD + S].iter_mut().enumerate() {
+                *word = ((1 + b * 13 + i % 89) as f32 / 32.0).to_bits();
+            }
+            root[GUARD] = (-0.0f32).to_bits();
+            root[GUARD + 1] = 1; // transport must not flush subnormals
+        }
+        if bad_prior {
+            roots[B - 1][GUARD + S - 1] = 0xffc0_1234; // preserve NaN payload on gather
+        }
+        let prior: Vec<_> = roots.iter().map(|v| upload(v)).collect();
+        let dense: Vec<_> = roots
+            .iter()
+            .flat_map(|v| v[GUARD..GUARD + S].iter().copied())
+            .collect();
+        let status = upload(&[SEED]);
+        let packed = upload(&vec![CANARY; B * S + 2 * GUARD]);
+        unsafe {
+            gather_prior::launch_unchecked(
+                &client,
+                grid.clone(),
+                dim,
+                prior.iter().map(|h| arg(&interior(h))).collect(),
+                arg(&interior(&packed)),
+                arg(&status),
+            );
+        }
+        let check = |words: &[u32], n: usize| {
+            assert!(
+                words[..GUARD]
+                    .iter()
+                    .chain(&words[GUARD + n..])
+                    .all(|&x| x == CANARY)
+            );
+        };
+        let gathered = read(packed.clone());
+        check(&gathered, B * S);
+        assert_eq!(&gathered[GUARD..GUARD + B * S], &dense);
+        assert_eq!(
+            read(status.clone()),
+            [SEED | if bad_prior { NONFINITE_VALUE } else { 0 }]
+        );
+        let mut increment: Vec<_> = (0..B * S)
+            .map(|i| ((i % 97) as f32 / -64.0).to_bits())
+            .collect();
+        if bad_product {
+            increment[B * S - 1] = f32::INFINITY.to_bits();
+        }
+        let product = upload(&increment);
+        let reference = upload(&increment);
+        let reference_status = upload(&[SEED]);
+        let next: Vec<_> = (0..B)
+            .map(|_| upload(&vec![CANARY; S + 2 * GUARD]))
+            .collect();
+        unsafe {
+            state_epilogue::launch_unchecked(
+                &client,
+                CubeCount::Static((B * S / 32) as u32, 1, 1),
+                dim,
+                arg(&interior(&packed)),
+                arg(&decay),
+                arg(&reference),
+                arg(&reference_status),
+            );
+            state_epilogue_members::launch_unchecked(
+                &client,
+                grid.clone(),
+                dim,
+                arg(&interior(&packed)),
+                arg(&decay),
+                arg(&product),
+                next.iter().rev().map(|h| arg(&interior(h))).collect(),
+                arg(&status),
+            );
+        }
+        let flags = [SEED
+            | if bad_prior || bad_product {
+                NONFINITE_VALUE
+            } else {
+                0
+            }];
+        assert_eq!(read(status), flags);
+        assert_eq!(read(reference_status), flags);
+        assert_eq!(read(product), increment);
+        let expected = read(reference);
+        for (b, h) in next.into_iter().rev().enumerate() {
+            let words = read(h);
+            check(&words, S);
+            // Unpublished nonfinite result is unspecified; all unaffected lanes are exact.
+            let n = S - usize::from((bad_prior || bad_product) && b == B - 1);
+            assert_eq!(&words[GUARD..GUARD + n], &expected[b * S..b * S + n]);
+        }
+        for (h, original) in prior.into_iter().zip(roots) {
+            assert_eq!(read(h), original);
+        }
+    }
+}
+
+#[test]
 #[ignore = "physical private-root binding differential on approved X2 gfx1151 only"]
 fn eight_private_tiles_match_singletons() {
     let client = approved_client();

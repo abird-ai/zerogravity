@@ -653,6 +653,66 @@ pub(crate) fn core_epilogue(
     }
 }
 
+/// One contiguous RHS for the prior GEMMs. Grid Y selects a real, retained
+/// member binding; no inference about backing allocation or offsets.
+#[cube(launch_unchecked)]
+pub(crate) fn gather_prior(
+    priors: &Sequence<Box<[u32]>>,
+    packed: &mut [u32],
+    status: &[Atomic<u32>],
+) {
+    let member = usize::cast_from(CUBE_POS_Y);
+    let local =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    #[unroll]
+    for b in 0..priors.len() {
+        if member == b {
+            let root = &priors[b];
+            if local < root.len() {
+                let bits = root[local];
+                packed[member * root.len() + local] = bits;
+                if (bits & 0x7f800000u32) == 0x7f800000u32 {
+                    status[0].fetch_or(NONFINITE_VALUE);
+                }
+            }
+        }
+    }
+}
+
+#[cube]
+fn state_word(prior: f32, decay: f32, product: f32, status: &[Atomic<u32>]) -> f32 {
+    let y = mul_then_add_normal(prior, decay, plus_zero(product));
+    if !finite(y) {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    y
+}
+
+#[cube(launch_unchecked)]
+pub(crate) fn state_epilogue_members(
+    prior: &[f32],
+    chunk_decay: &[f32],
+    product: &[f32],
+    candidates: &mut Sequence<Box<[f32]>>,
+    status: &[Atomic<u32>],
+) {
+    let member = usize::cast_from(CUBE_POS_Y);
+    let local =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    let words = product.len() / candidates.len();
+    if local < words {
+        let at = member * words + local;
+        let y = state_word(prior[at], chunk_decay[at / 16384usize], product[at], status);
+        #[unroll]
+        for b in 0..candidates.len() {
+            if member == b {
+                let root = &mut candidates[b];
+                root[local] = y;
+            }
+        }
+    }
+}
+
 #[cube(launch_unchecked)]
 pub(crate) fn state_epilogue(
     prior: &[f32],
@@ -663,10 +723,6 @@ pub(crate) fn state_epilogue(
     let at = ABSOLUTE_POS;
     if at < output.len() {
         let h = at / 16384usize;
-        let y = mul_then_add_normal(prior[at], chunk_decay[h], plus_zero(output[at]));
-        output[at] = y;
-        if !finite(y) {
-            status[0].fetch_or(NONFINITE_VALUE);
-        }
+        output[at] = state_word(prior[at], chunk_decay[h], output[at], status);
     }
 }

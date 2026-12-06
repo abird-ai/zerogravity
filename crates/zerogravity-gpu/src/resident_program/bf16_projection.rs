@@ -896,11 +896,43 @@ fn widen_at(
     status: &[Atomic<u32>],
     #[comptime] nonfinite_mask: u32,
 ) -> f32 {
-    let bits = ((input[i / 2usize] >> (u32::cast_from(i % 2usize) * 16u32)) & 0xffffu32) << 16u32;
+    widen_word(input[i / 2usize], i, status, nonfinite_mask)
+}
+
+#[cube]
+fn widen_word(word: u32, column: usize, status: &[Atomic<u32>], #[comptime] mask: u32) -> f32 {
+    let bits = ((word >> (u32::cast_from(column % 2usize) * 16u32)) & 0xffffu32) << 16u32;
     if (bits & 0x7f800000u32) == 0x7f800000u32 {
-        status[0].fetch_or(nonfinite_mask);
+        status[0].fetch_or(mask);
     }
     f32::reinterpret(bits)
+}
+
+/// Resolved prompt IDs index independent dense BF16 embedding rows on grid Y.
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+#[cube(launch_unchecked)]
+pub(crate) fn gather_prompt_rows(
+    matrix: &[u32],
+    tokens: &[u32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    #[comptime] rows: usize,
+    #[comptime] width: usize,
+) {
+    let col =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    if col < width {
+        let row = usize::cast_from(CUBE_POS_Y);
+        let id = usize::cast_from(tokens[row]);
+        let dst = row * width + col;
+        if id < rows {
+            let word = matrix[id * (width / 2usize) + col / 2usize];
+            output[dst] = widen_word(word, col, status, crate::program_kernels::NONFINITE_VALUE);
+        } else {
+            output[dst] = 0.0f32;
+            status[0].fetch_or(crate::program_kernels::INVALID_REDUCTION);
+        }
+    }
 }
 
 /// Widen a compact GEMM result into its slice of the token-major activation.

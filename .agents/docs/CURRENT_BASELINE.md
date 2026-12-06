@@ -5,6 +5,92 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: shared prefill on original 2B, not selected
+
+**Retain the reusable kernels; keep the signed serving route.** The candidate
+removed 1,274 physical kernels from a full C8 prefill, but missed the primary
+2B all-offered throughput criterion. No wave was excluded or rerun.
+
+Original Qwen3.5-2B BF16 snapshot `88606494…`, context 1,024, eight active
+slots, 24 GiB on gfx1151. Fresh `216a04a8` native control and optimized vLLM
+`0.33.0+rocm72`, same 47-token prompt, prefix reuse off. Count actual worker
+kernel records inside the offered window, **including graph children**;
+planner commands, graph submissions and HTTP throughput are separate metrics.
+
+Native control C8 47+3: one full eight-prompt prefill (2,677 kernels), then
+two full cached steps (988 each): **4,653**. vLLM scheduled two prefills
+(665), then six prefills plus two decodes (778), then eight and six live
+decodes (389 and 390): **2,222** for the same delivered work. Each pure
+vLLM decode included 362 graph children. In the separate C8 47+1 trace,
+vLLM admitted 1+7 prompts (664+670 kernels), not one native-shaped pass.
+C1 47+3 was 1,275+839+839 native vs 664+371+371 vLLM. These are fresh 2B
+measurements, not extrapolations from 0.8B or historical 2B executables.
+
+The candidate gathers actual prompt IDs from the original resident embedding
+in one grid. For packed GDN prefill, grid Y selects the original private
+roots: one finite-checked gather supplies the prior GEMMs; the state epilogue
+writes directly to distinct candidates. Conv4 and sigmoid run across members
+without crossing prompt histories or changing vector/scalar tails. Aligned
+Q/K preparation shares split, RMS and rotary launches, broadcasting only the
+identical position span; normalized values remain distinct. Insufficient
+scratch retains the per-prompt path. No added GPU buffer, GEMM/solve change,
+new batching wait or relaxation of publication checks.
+
+| 2B physical executions in timed windows | Control | Candidate | vLLM |
+|---|---:|---:|---:|
+| C8 47+1, all eight first tokens | 2,677 | 1,403 | 1,334 (1+7 prompts) |
+| C8 47+3, one pure eight-live decode | 988 | 988 | 389 |
+| C8 47+3, all 24 output tokens | 4,653 | 3,379 | 2,222 |
+| C1 47+3, all three tokens | 2,953 | 2,908 | 1,406 |
+
+On the C8 prefill, 648 dispatches came out of GDN, 252 out of attention,
+374 net out of movement/conversion. All 187 native weight calls remained.
+The candidate was 5.2% above vLLM for the **whole offered first-token wave**,
+not for a matched single pass. Prefill GPU span/busy went from 112.25/103.04
+to 104.69/100.66 ms; the 47.6% kernel-count reduction did not translate into
+a 47.6% execution-time reduction. Decode still has 599 excess executions on
+the comparable eight-live step (2.54× vLLM).
+
+Ordinary native ABBA: one warm and five timed waves per load and cell. vLLM
+had one ordinary load at each concurrency (five timed waves). Every timed
+47+3 request returned `[248068,198,90700]` with exact text, usage and finish.
+Pooled rate uses every offered window; TTFT is the median within-wave p95.
+
+| Cell / implementation | Pooled tok/s | Median wave tok/s | TTFT ms | Delivered / commit ITL ms |
+|---|---:|---:|---:|---:|
+| 2B C8: native control → candidate | 95.00→87.59 | 95.91→98.38 | 162.35→157.36 | 42.64/43.28→42.36/43.05 |
+| 2B C8: vLLM | 137.46 | 136.83 | 110.82 | 29.95 / unavailable |
+| 2B C1: native control → candidate | 22.80→22.87 | 22.69→22.80 | 59.96→59.89 | 34.76/34.86→34.81/34.79 |
+| 2B C1: vLLM | 33.14 | 32.93 | 50.72 | 19.09 / unavailable |
+| 0.8B C8: native control → candidate | 130.98→135.41 | 131.04→135.42 | 129.25→122.69 | 25.34/25.96→25.38/26.11 |
+| 0.8B C1: native control → candidate | 37.31→37.73 | 37.05→37.90 | 42.13→40.41 | 18.17/18.24→18.16/18.28 |
+
+Both 2B C8 TTFT pairs improved (163.345→156.792 and 160.894→158.498 ms).
+Each arm delivered 240 tokens, but total offered seconds rose **2.5264→2.7399**
+(−7.79% pooled). One B2 wave delivered 24 tokens in 540.97 ms at 44.36 tok/s;
+it published six singles, three pairs and three groups of four, never eight.
+All other timed C8 waves in both models held full width. This is a real cost
+to the user, not evidence that a particular kernel caused the split.
+
+A fresh 2B control and the existing 0.8B same-surface reference matched the
+candidate in each model: 2,184 state-domain digests, 26 full-vocabulary logits
+digests and 52 greedy ID/max-bit observations; dropping a nonzero 7+40 append
+left all 336 prior domains unchanged. vLLM is not the numerical oracle.
+The candidate kept the 2B model requirement at 6,997,626,272 B (plus 4 GiB
+context). At 8,466 MiB on 0.8B the trace showed the private fallback, 144
+Conv4 and 144 state epilogues without a packed prior gather. Unequal-frontier
+C2/4/8 still matched aligned peers; four actor cycles retired their charges.
+All X2 runs returned to 259,776,512 B, idle, empty KFD, closed sockets.
+
+The landing retains the grid kernels but removes their new serving callers
+and catalogue entries. On the exact landing bytes, four X2 regressions passed:
+selected embedding words/flags, Conv4 with distinct histories, bitwise prior
+gather/direct candidate-state writes, and repeated-span rotary. All 13
+isolated workspace phases passed on the landing. No staggered 2B 47+16
+comparison was run; the split wave does not establish a cause or
+split probability. Capture worker enqueue/drain times and actual per-round
+eligibility or capacity refusal before changing batching policy.
+
 ## 6 Dec — X2 ROCm: bounded Gram exponential, not selected
 
 **Retain the arithmetic primitive, not the serving change.** The candidate

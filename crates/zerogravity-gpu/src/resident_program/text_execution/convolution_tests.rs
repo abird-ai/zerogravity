@@ -42,7 +42,8 @@ fn temporal_convolution_rows_match_source() {
         InitialSign,
         Overflow,
     }
-    for (rows, initialized, fault, seed) in [
+    let mut members = Vec::new();
+    for (member, (rows, initialized, fault, seed)) in [
         (2, false, Fault::None, 0),
         (3, true, Fault::None, 0x40),
         (4, true, Fault::None, 0),
@@ -53,13 +54,18 @@ fn temporal_convolution_rows_match_source() {
         (5, true, Fault::Prior, 0x40),
         (2, false, Fault::InitialSign, 0x40),
         (5, true, Fault::Overflow, 0),
-    ] {
-        let mut packed: Vec<_> = (0..rows * STRIDE).map(data).collect();
+    ]
+    .into_iter()
+    .map(|case| (None, case))
+    .chain((0..8).map(|m| (Some(m), (3, true, Fault::None, 0x40))))
+    {
+        let salt = 13 * member.unwrap_or(0);
+        let mut packed: Vec<_> = (0..rows * STRIDE).map(|i| data(i + salt)).collect();
         let mut weights: Vec<_> = (1..=HISTORY).map(data).collect();
         let mut history = vec![0.0; HISTORY];
         if initialized {
             for (i, x) in history.iter_mut().enumerate() {
-                *x = data(i + 7);
+                *x = data(i + 7 + salt);
             }
             // Source left fold gives 1, pairwise products/sum would give 0.
             history[1..4].copy_from_slice(&[33554432.0, 1.0, -33554432.0]);
@@ -181,6 +187,9 @@ fn temporal_convolution_rows_match_source() {
             candidate[0][0], 0x3f3b_0000,
             "{rows}/{fault:?} BF16 SiLU(1)"
         );
+        if member.is_some() {
+            members.push((packed, history, candidate.clone(), weight));
+        }
         for ((field, a), b) in ["activated", "gate", "proposed"]
             .into_iter()
             .zip(reference)
@@ -189,6 +198,66 @@ fn temporal_convolution_rows_match_source() {
             for (i, (a, b)) in a.iter().zip(b).enumerate() {
                 assert_eq!(*a, b, "{rows}/{fault:?} {field}[{i}]: {a:08x} vs {b:08x}");
             }
+        }
+    }
+
+    // Three frames retain one actual prior tap in every candidate. Compare the
+    // grouped launch against the private temporal outputs just certified above.
+    let b = members.len();
+    let rows = 3;
+    let packed: Vec<_> = members.iter().flat_map(|m| m.0.iter().copied()).collect();
+    let input = upload(&packed);
+    for bad in [false, true] {
+        if bad {
+            // Unused oldest tap on a nonzero member must still set sticky status.
+            members[b - 1].1[HISTORY - 4] = f32::from_bits(0x3f80_0001);
+        }
+        let priors: Vec<_> = members.iter().map(|m| upload(&m.1)).collect();
+        let poison = -10101.0f32;
+        let next: Vec<_> = (0..b)
+            .map(|_| upload(&vec![poison; HISTORY + 32]))
+            .collect();
+        let a = upload(&vec![poison; b * rows * C]);
+        let z = upload(&vec![poison; b * rows * G]);
+        let flags = client.create_from_slice(u32::as_bytes(&[0x40]));
+        unsafe {
+            kernels::convolution_rows_members::launch_unchecked(
+                &client,
+                CubeCount::Static(C.div_ceil(32) as u32, b as u32, 1),
+                dim(),
+                arg(&input, packed.len()),
+                arg(&priors[0], HISTORY),
+                priors[1..].iter().map(|p| arg(p, HISTORY)).collect(),
+                arg(&members[0].3, HISTORY),
+                arg(&a, b * rows * C),
+                arg(&z, b * rows * G),
+                arg(&next[b - 1], HISTORY),
+                next[..b - 1]
+                    .iter()
+                    .rev()
+                    .map(|n| arg(n, HISTORY))
+                    .collect(),
+                arg(&flags, 1),
+                arg(&table, table_words.len()),
+                rows as u32,
+                1u32,
+                C,
+                G,
+                true,
+            );
+        }
+        assert_eq!(read(flags), [0x40 | if bad { NONFINITE_VALUE } else { 0 }]);
+        let (a, z) = (read(a), read(z));
+        for (m, (p, n)) in priors.into_iter().zip(next.into_iter().rev()).enumerate() {
+            let (n, expected) = (read(n), &members[m].2);
+            assert_eq!(&a[m * rows * C..(m + 1) * rows * C], expected[0]);
+            assert_eq!(&z[m * rows * G..(m + 1) * rows * G], expected[1]);
+            assert_eq!(&n[..HISTORY], expected[2]);
+            assert!(n[HISTORY..].iter().all(|&x| x == poison.to_bits()));
+            assert_eq!(
+                read(p),
+                members[m].1.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
         }
     }
 }

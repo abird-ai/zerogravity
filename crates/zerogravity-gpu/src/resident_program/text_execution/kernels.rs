@@ -4,6 +4,7 @@ use crate::source_activation::silu_bf16;
 use crate::source_arithmetic::{
     add, bf16, finite, mul, mul_normal, mul_then_add_normal, neg, source_bf16,
 };
+use crate::source_gdn::recurrent::{private_load, private_store};
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -153,7 +154,96 @@ pub(super) fn convolution_rows(
     #[comptime] gates: usize,
     #[comptime] lookup: bool,
 ) {
-    let at = ABSOLUTE_POS;
+    let priors = Sequence::<Box<[f32]>>::new();
+    let mut candidates = Sequence::<Box<[f32]>>::new();
+    convolution_row_tile(
+        packed,
+        previous,
+        &priors,
+        weights,
+        activated,
+        gate,
+        proposed,
+        &mut candidates,
+        status,
+        table,
+        rows,
+        initialized,
+        channels,
+        gates,
+        lookup,
+        0usize,
+        ABSOLUTE_POS,
+    );
+}
+
+/// Same temporal tile within each member; only history reads and final
+/// history stores select a private root. Packed activation rows never cross.
+#[cube(launch_unchecked)]
+pub(super) fn convolution_rows_members(
+    packed: &[f32],
+    previous: &[f32],
+    more_priors: &Sequence<Box<[f32]>>,
+    weights: &[f32],
+    activated: &mut [f32],
+    gate: &mut [f32],
+    proposed: &mut [f32],
+    more_candidates: &mut Sequence<Box<[f32]>>,
+    status: &[Atomic<u32>],
+    table: &[f32],
+    rows: u32,
+    initialized: u32,
+    #[comptime] channels: usize,
+    #[comptime] gates: usize,
+    #[comptime] lookup: bool,
+) {
+    let member = usize::cast_from(CUBE_POS_Y);
+    let at =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    let begin = member * rows as usize;
+    let end = begin + rows as usize;
+    let stride = channels + gates;
+    convolution_row_tile(
+        &packed[begin * stride..end * stride],
+        previous,
+        more_priors,
+        weights,
+        &mut activated[begin * channels..end * channels],
+        &mut gate[begin * gates..end * gates],
+        proposed,
+        more_candidates,
+        status,
+        table,
+        rows,
+        initialized,
+        channels,
+        gates,
+        lookup,
+        member,
+        at,
+    );
+}
+
+#[cube]
+fn convolution_row_tile(
+    packed: &[f32],
+    previous: &[f32],
+    more_priors: &Sequence<Box<[f32]>>,
+    weights: &[f32],
+    activated: &mut [f32],
+    gate: &mut [f32],
+    proposed: &mut [f32],
+    more_candidates: &mut Sequence<Box<[f32]>>,
+    status: &[Atomic<u32>],
+    table: &[f32],
+    rows: u32,
+    initialized: u32,
+    #[comptime] channels: usize,
+    #[comptime] gates: usize,
+    #[comptime] lookup: bool,
+    member: usize,
+    at: usize,
+) {
     let c = at % channels;
     let first = (at / channels) * CONV_TILE_ROWS;
     let rows = rows as usize;
@@ -169,7 +259,7 @@ pub(super) fn convolution_rows(
         }
         if first == 0usize {
             for j in 0..4usize {
-                let x = previous[h + j];
+                let x = private_load(previous, more_priors, member, h + j);
                 if !source_bf16(x) || (initialized == 0u32 && u32::reinterpret(x) != 0u32) {
                     status[0].fetch_or(NONFINITE_VALUE);
                 }
@@ -177,17 +267,17 @@ pub(super) fn convolution_rows(
         }
         // On later tiles these leading samples were certified at their input row.
         let mut a = if first == 0usize {
-            previous[h + 1usize]
+            private_load(previous, more_priors, member, h + 1usize)
         } else {
             packed[(first - 3usize) * stride + c]
         };
         let mut b = if first == 0usize {
-            previous[h + 2usize]
+            private_load(previous, more_priors, member, h + 2usize)
         } else {
             packed[(first - 2usize) * stride + c]
         };
         let mut d = if first == 0usize {
-            previous[h + 3usize]
+            private_load(previous, more_priors, member, h + 3usize)
         } else {
             packed[(first - 1usize) * stride + c]
         };
@@ -210,10 +300,10 @@ pub(super) fn convolution_rows(
                 }
             }
             if t + 1usize == rows {
-                proposed[h] = a;
-                proposed[h + 1usize] = b;
-                proposed[h + 2usize] = d;
-                proposed[h + 3usize] = x;
+                private_store(proposed, more_candidates, member, h, a);
+                private_store(proposed, more_candidates, member, h + 1usize, b);
+                private_store(proposed, more_candidates, member, h + 2usize, d);
+                private_store(proposed, more_candidates, member, h + 3usize, x);
             }
             a = b;
             b = d;
