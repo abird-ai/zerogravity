@@ -1,9 +1,9 @@
 use super::*;
 use cubecl::server::Handle;
 
-#[test]
-#[ignore = "physical chunk normalization differential on approved X2 gfx1151 only"]
-fn chunk_normalize_plane32_matches_scalar() {
+mod gram_decay;
+
+fn approved_client() -> cubecl::client::Client {
     assert_eq!(std::env::var("ZG_SOURCE_GDN_GFX1151").as_deref(), Ok("1"));
     let pci = std::path::Path::new("/sys/bus/pci/devices/0000:c6:00.0");
     for (field, expected) in [("vendor", "0x1002"), ("device", "0x1586")] {
@@ -15,7 +15,13 @@ fn chunk_normalize_plane32_matches_scalar() {
     let device = cubecl::device::AmdDevice::new(0);
     let physical = cubecl::hip::preflight_physical(device.clone()).unwrap();
     assert_eq!(physical.pci_address, Some("0000:c6:00.0".parse().unwrap()));
-    let client = cubecl::Device::Hip(device).client();
+    cubecl::Device::Hip(device).client()
+}
+
+#[test]
+#[ignore = "physical chunk normalization differential on approved X2 gfx1151 only"]
+fn chunk_normalize_plane32_matches_scalar() {
+    let client = approved_client();
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
     let arg = |h: &Handle, n| unsafe { BufferArg::from_raw_parts(h.clone(), n) };

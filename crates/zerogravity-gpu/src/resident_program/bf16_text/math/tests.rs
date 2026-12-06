@@ -106,12 +106,16 @@ fn actual_helper_bodies_match_ieee_fma_and_original_cpu_gelu_softmax() {
         host_body(include_str!("../../../source_arithmetic.rs")),
         host_body(include_str!("../../../source_sleef.rs")),
         host_body(
-            include_str!("../../../source_standalone_exp.rs")
+            &include_str!("../../../source_standalone_exp.rs")
                 .split("#[cube(launch_unchecked)]")
                 .next()
                 .unwrap()
+                // Only the normal-profile helper is extracted, not its callers/sibling.
+                .replace("pub(crate) mod negative;", "")
+                .replace("use crate::program_kernels::NONFINITE_VALUE;", "")
+                .replace("#[comptime] bounded: bool", "bounded: bool")
+                .replace("comptime!(bounded)", "bounded"),
         )
-        .replace("use crate::program_kernels::NONFINITE_VALUE;", "")
     );
     let dir = std::env::temp_dir().join(format!(
         "zerogravity-bf16-text-math-{}-{}",

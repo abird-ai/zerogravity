@@ -5,6 +5,74 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: bounded Gram exponential, not selected
+
+**Retain the arithmetic primitive, not the serving change.** The candidate
+passed the C8 prefill criterion on both load pairs, but failed the other-cell
+guard on singleton 47+1. The `5b088337` serving route stays in place.
+
+Original Qwen3.5-0.8B, gfx1151, context 1,024, 24 GiB. The candidate changed
+only the exponential of the **separately rounded** cumulative difference in
+the GDN Gram epilogue. The two Gram products, mask, final-row factors,
+`dot × decay` on *both* padded planes and sticky finite checks remain. A
+negative masked dot still produces −0; masking cannot hide infinity × 0.
+There is no new workspace, kernel launch or scheduler policy.
+
+On `[-64, 0]` the operation retains the original high-accuracy table,
+index, polynomial and rounding order. For `|x| ≤ 2⁻²⁶`, the source selects
+table entry `(1, +0)` and rounds the result to exactly +1, including for
+subnormal inputs and both zeros. Above that magnitude, all nonzero
+intermediates are normal: the reduced residual is on a 2⁻⁴⁹ grid, its
+half-square on a 2⁻⁹⁹ grid and the final scale is at least 2⁻⁹³. The
+original lane handles all other inputs, including rare, positive and
+nonfinite values. The identity is the model's source exponential, **not**
+correct rounding of mathematical `exp`.
+
+An independent CPU audit checked all **1,115,684,866** binary32 encodings in
+the guarded interval: exact results throughout; all 18 inspected intermediate
+words matched for the 268,435,456 non-tiny inputs. On gfx1151 the compiled
+bounded path retains seven separate product and seven separate add roundings,
+using the immutable table's one and signed zero. No spill or private scratch
+was reported. A physical differential checked both complete 64×64 padded
+planes, masks, sticky flags and table transitions. The GPU comparisons use
+the original lane; vLLM is not an arithmetic oracle. On the original model,
+2,184 state-domain digests, 26 full-vocabulary logits digests and 52 greedy
+ID/max-bit pairs matched the same-surface control. Dropping an uncommitted
+7+40 append left all 336 nonzero-prior domains unchanged; retry matched.
+
+Fresh signed-base A vs candidate B, ordinary ABBA: one separate warmup then
+five timed waves per cell per load, **540 timed responses** with matching IDs,
+usage and finish. Pooled = delivered output tokens / summed offered windows;
+TTFT = median of within-wave p95; ITLs = median of within-wave medians (ms).
+
+| 47-token input | Pooled tok/s A→B | Median wave tok/s | TTFT ms | Delivered / commit ITL ms |
+|---|---:|---:|---:|---:|
+| C8 +1 | 58.97→61.36 | 60.10→61.60 | 129.82→126.20 | — |
+| C8 +3 | 131.75→133.57 | 131.40→133.87 | 128.24→124.20 | 25.16/25.87→25.37/25.95 |
+| C8 +16 | 235.96→246.92 | 246.13→248.04 | 127.78→125.63 | 25.99/26.04→25.93/25.92 |
+| C1 +1 | 23.54→17.44 | 23.74→23.37 | 39.88→40.35 | — |
+| C1 +3 | 37.70→37.65 | 37.67→37.14 | 40.95→41.73 | 18.18/18.24→18.17/18.23 |
+| C1 +16 | 50.26→50.41 | 50.27→50.36 | 42.42→42.00 | 18.18/18.19→18.19/18.22 |
+
+Primary C8 +1: 80 output tokens per arm in 1.356690→1.303875 s (+4.05%
+pooled); paired TTFT 129.820→125.315 and 129.163→126.358 ms. One control
+C8 +16 wave split (176.39 tok/s); all others held width. Singleton +1 cost
+0.424890→0.573539 s for ten tokens (−25.92% pooled), dominated by B1's
+181.58 ms window / 179.21 ms TTFT. All ten had 1,147 planner commands per
+arm. The capture does not establish why that wave was slow. It is neither
+dropped nor rerun; the median alone cannot satisfy the no-harm criterion.
+
+Separate full-C8 scoped trace: 18 Gram calls, **3.799→1.146 ms** (−69.8%);
+2,677 total kernel records, span/busy 78.640/70.052→77.431/67.901 ms. This
+is device work, not an ordinary latency estimate. Planner commands on full
+C8 stayed 2,542 prefill / 979 cached. Ordinary model + context admission
+stayed 9,005,120,928 B. Tight 8,466 MiB retained B8 with private GDN work;
+four actor cycles retired their charges. Every load joined handlers/workers,
+closed its socket and returned to 259,776,512 B with the adapter idle. On
+the landing source, with the original serving call restored, the physical
+primitive/Gram differential passed again (1.93 s, exact VRAM restoration).
+All 13 workspace phases passed. No new matched vLLM run in this screen.
+
 ## 6 Dec — X2 ROCm: two-pass GDN prefill RMS, not selected
 
 **Keep `592e7664` serving.** The candidate replaced one workgroup per RMS row

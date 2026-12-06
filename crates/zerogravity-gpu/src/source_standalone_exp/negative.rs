@@ -14,6 +14,28 @@ fn mul64(a: f64, b: f64, table: &[u64]) -> f64 {
     fma(a, b, f64::reinterpret(table[1usize]))
 }
 
+/// Bounded [-64, 0] specialization; every other word retains the original lane.
+#[cube]
+pub(crate) fn bounded_lane(x: f32, normal: &[u32], table: &[u64], status: &[Atomic<u32>]) -> f32 {
+    let bits = u32::reinterpret(x);
+    let magnitude = bits & 0x7fffffffu32;
+    let negative = (bits >> 31u32) != 0u32;
+    if (negative | (bits == 0u32)) & (magnitude <= 0x42800000u32) {
+        if magnitude <= 0x32800000u32 {
+            // |x| <= 2^-26: n=0, table=(1,+0), correction in [-2^-26,0].
+            1.0f32
+        } else {
+            // On this interval x and both split products are on a 2^-49
+            // grid, so even after cancellation r²/2 is zero or >= 2^-99.
+            // hi >= 1; adding the table tail stays on a 2^-122 grid. The
+            // unscaled result exceeds 1/2 and the scale is at least 2^-93.
+            crate::source_standalone_exp::mkl_ha(x, normal, true)
+        }
+    } else {
+        lane(x, normal, table, status)
+    }
+}
+
 #[cube]
 pub(crate) fn lane(x: f32, normal: &[u32], table: &[u64], status: &[Atomic<u32>]) -> f32 {
     let mut result = 0.0f32;

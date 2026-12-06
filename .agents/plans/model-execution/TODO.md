@@ -91,15 +91,22 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next prefill lead: the two padded Gram products share a decay epilogue
-  (~3.80 ms across the 18 GDN layers in the prior timed C8 profile).
-  Screen a source-exact fast path for its bounded exponential only after
-  proving every intermediate rounding, table boundary and exceptional case;
-  compare both complete padded planes and sticky status. Keep the actual
-  `exp(sub(c[t], c[s]))`, both contractions and masked-dot validation. The
-  whole epilogue time is a ceiling, not an expected gain. Unequal-M
+  Next: measure the selected X2 path on the approved original Qwen3.5-2B
+  against pinned optimized vLLM. Use aligned C1/C8 47+3 to anchor the old
+  comparison and a causal C8 47+16 cell to test actual mixed-position decode.
+  Keep context 1,024, 24 GiB and every offered wave; compare actual IDs, widths,
+  individual frontiers, time to first token and delivered intervals. Reuse
+  source/state/ownership evidence where applicable; do not substitute 0.8B
+  IDs, a 0.8B timing or a +3 vLLM number for a 2B +16 result. Unequal-M
   projections remain open; do not use the rejected hipBLASLt 128×48 tile.
-- [x] Screen two-pass GDN prefill RMS on the original packed geometry.
+- [x] Screen a bounded, source-exact negative exponential in the HIP Gram
+  epilogue. Exhaustive CPU and gfx1151 direct/Gram, original state/logits,
+  nonzero-prior withholding, tight admission and actor retirement passed.
+  Device Gram 3.799→1.146 ms. C8 47+1 pooled 58.97→61.36 tok/s with lower
+  TTFT in both pairs, but C1 47+1 pooled 23.54→17.44 over all offers.
+  Keep the reusable bounded primitive and regression, **no serving caller**.
+  See [baseline](../../docs/CURRENT_BASELINE.md) for all six cells.
+- [x] `5b088337`: screen two-pass GDN prefill RMS on the original packed geometry.
   **Do not select for serving.** C8 47+1 pooled rose 0.33% but median wave
   p95 TTFT was flat and one of two load pairs worsened. The reusable inverse
   and vector tail remain available with checked views and a bitwise/sticky

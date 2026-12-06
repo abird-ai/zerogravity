@@ -1,36 +1,61 @@
 //! Explicit standalone-exp lane; no family/model dispatch or fallback.
 //! Original HA/FTZ-off normal domain only; physical qualification is separate.
 use crate::program_kernels::NONFINITE_VALUE;
-use crate::source_arithmetic::{add, mul, sub};
+use crate::source_arithmetic::{add, mul, neg};
 use cubecl::prelude::*;
 
 pub(crate) mod negative;
 
-/// Every add/multiply crosses the shared integer-rounding FP32 boundary.
-/// Tables are the mathematically derived core contract, uploaded unchanged.
+// In the bounded specialization the authenticated first table pair is (1, +0).
+// Runtime operands keep each fma a distinct rounding, not a contractible
+// multiply/add pair. A -0 addend preserves the sign of an exact zero product.
+#[cube]
+fn ha_mul(a: f32, b: f32, table: &[u32], #[comptime] bounded: bool) -> f32 {
+    if comptime!(bounded) {
+        fma(a, b, f32::reinterpret(table[1usize] ^ 0x80000000u32))
+    } else {
+        mul(a, b)
+    }
+}
+
+#[cube]
+fn ha_add(a: f32, b: f32, table: &[u32], #[comptime] bounded: bool) -> f32 {
+    if comptime!(bounded) {
+        fma(a, f32::reinterpret(table[0usize]), b)
+    } else {
+        add(a, b)
+    }
+}
+
+/// Original HA lane. All operations still use the shared source rounding.
 #[cube]
 pub(crate) fn mkl_ha_normal(x: f32, table: &[u32]) -> f32 {
-    let scaled = mul(x, f32::reinterpret(0x4338aa3bu32));
-    let rounded = add(scaled, 12582912.0f32);
-    let n = sub(rounded, 12582912.0f32);
+    mkl_ha(x, table, false)
+}
+
+#[cube]
+fn mkl_ha(x: f32, table: &[u32], #[comptime] bounded: bool) -> f32 {
+    let scaled = ha_mul(x, f32::reinterpret(0x4338aa3bu32), table, bounded);
+    let rounded = ha_add(scaled, 12582912.0f32, table, bounded);
+    let n = ha_add(rounded, -12582912.0f32, table, bounded);
     let index = usize::cast_from((u32::reinterpret(rounded) & 127u32) * 2u32);
-    let high = mul(n, f32::reinterpret(0x3bb18000u32));
-    let r = sub(x, high);
-    let low = mul(n, f32::reinterpret(0x35de8083u32));
-    let r = add(r, low);
-    let square = mul(r, r);
-    let quadratic = mul(square, 0.5f32);
-    let correction = add(quadratic, r);
+    let high = ha_mul(n, f32::reinterpret(0x3bb18000u32), table, bounded);
+    let r = ha_add(x, neg(high), table, bounded);
+    let low = ha_mul(n, f32::reinterpret(0x35de8083u32), table, bounded);
+    let r = ha_add(r, low, table, bounded);
+    let square = ha_mul(r, r, table, bounded);
+    let quadratic = ha_mul(square, 0.5f32, table, bounded);
+    let correction = ha_add(quadratic, r, table, bounded);
     let hi = f32::reinterpret(table[index]);
     let lo = f32::reinterpret(table[index + 1usize]);
-    let corrected = mul(correction, hi);
-    let corrected = add(corrected, lo);
-    let unscaled = add(corrected, hi);
+    let corrected = ha_mul(correction, hi, table, bounded);
+    let corrected = ha_add(corrected, lo, table, bounded);
+    let unscaled = ha_add(corrected, hi, table, bounded);
     // Modulo2^32 exponent arithmetic. Splitting low/high bits avoids overflow
     // in the sum even in host-debug extraction of this actual shader body.
     let exponent = ((u32::reinterpret(rounded) & 0x7fffu32) + 0x3f80u32) & 0x7f80u32;
     let scale = f32::reinterpret(exponent << 16u32);
-    mul(unscaled, scale)
+    ha_mul(unscaled, scale, table, bounded)
 }
 
 #[cube(launch_unchecked)]
