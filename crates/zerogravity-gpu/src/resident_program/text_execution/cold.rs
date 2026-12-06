@@ -715,6 +715,10 @@ impl Admission {
         )?;
         let cold = Arc::new(Cold {
             frame,
+            decode_attention: crate::source_attention::rows::members::Limits::new(
+                service.client(),
+                self.greedy_width.unwrap_or(0),
+            ),
             guarded_triangular: self.guarded_triangular,
             chunk_solve,
             packed_solves,
@@ -748,6 +752,7 @@ impl Admission {
 }
 
 pub(in crate::resident_program) struct Cold {
+    pub(super) decode_attention: crate::source_attention::rows::members::Limits,
     pub(super) guarded_triangular: bool,
     pub(super) chunk_solve: NativeSolve,
     pub(super) packed_solves: BTreeMap<usize, NativeSolve>,

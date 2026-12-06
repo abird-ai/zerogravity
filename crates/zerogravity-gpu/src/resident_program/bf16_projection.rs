@@ -1,6 +1,8 @@
 //! Prepared exact source operand; shared full-K64lane dots and original flight.
 use super::*;
 #[cfg(feature = "hip-source")]
+pub(crate) mod compact_ffn;
+#[cfg(feature = "hip-source")]
 pub(crate) mod projection_pair;
 use crate::resident_leases::resident_matrix::{
     Bf16MatrixSource, MatrixUpload, PendingResidentMatrix, ResidentMatrix,
@@ -311,6 +313,38 @@ impl PreparedBf16Projection {
             .await
     }
 
+    /// A full ordinary GEMM operand, with its original source pitch and flight hold.
+    #[cfg(feature = "hip-source")]
+    fn native_weight(
+        &self,
+        service: &Arc<ResidentService>,
+        flight: &mut Flight<'_>,
+        owners: &[&ResidentLease],
+    ) -> Result<Handle> {
+        let resident = self
+            .resident()
+            .ok_or_else(|| Error::State("native GEMM resident operand absent".into()))?;
+        resident.require_placed_matrix(
+            &self.source,
+            service,
+            &self.matrix,
+            self.weight_stride_bytes,
+        )?;
+        resident.require_finite()?;
+        flight.require_accesses([(resident.lease(), DeviceAccess::Read)])?;
+        flight.retain_completion_owner(resident.clone())?;
+        let handle = resident.lease().handle();
+        let weights = BufferRange::new(&handle)?;
+        for lease in owners {
+            if resident.lease().id() == lease.id()
+                || weights.overlaps(&BufferRange::new(&lease.handle())?)
+            {
+                return Err(Error::State("native GEMM original leases alias".into()));
+            }
+        }
+        Ok(handle)
+    }
+
     /// Share input packing and place each result directly into its output columns.
     /// Keep each member's logical M and K; only its authenticated weight pitch can differ.
     #[cfg(feature = "hip-source")]
@@ -382,27 +416,7 @@ impl PreparedBf16Projection {
                 return Err(Error::State("native GEMM packed member extent".into()));
             }
             let elements = input_rows * rows;
-            let resident = member
-                .resident()
-                .ok_or_else(|| Error::State("native GEMM resident operand absent".into()))?;
-            resident.require_placed_matrix(
-                &member.source,
-                service,
-                &member.matrix,
-                member.weight_stride_bytes,
-            )?;
-            resident.require_finite()?;
-            flight.require_accesses([(resident.lease(), DeviceAccess::Read)])?;
-            flight.retain_completion_owner(resident.clone())?;
-            let weight_handle = resident.lease().handle();
-            let weights = BufferRange::new(&weight_handle)?;
-            for lease in owners {
-                if resident.lease().id() == lease.id()
-                    || weights.overlaps(&BufferRange::new(&lease.handle())?)
-                {
-                    return Err(Error::State("native GEMM original leases alias".into()));
-                }
-            }
+            let weight_handle = member.native_weight(service, flight, &owners)?;
             // Reuse the same compact C=D scratch prefix, even for later siblings.
             let rounded = view(b.accumulation, 0, elements * 2)?;
             let geometry = crate::dense::Gemm::bf16_projection(input_rows, rows, columns);
@@ -826,17 +840,21 @@ fn threads() -> CubeDim {
 pub(crate) fn pack(input: &[f32], output: &mut [u32], status: &[Atomic<u32>]) {
     let i = ABSOLUTE_POS;
     if i < output.len() {
-        let a = u32::reinterpret(input[2usize * i]);
-        let b = u32::reinterpret(input[2usize * i + 1usize]);
-        if (a & 0xffffu32) != 0u32
-            || (b & 0xffffu32) != 0u32
-            || (a & 0x7f800000u32) == 0x7f800000u32
-            || (b & 0x7f800000u32) == 0x7f800000u32
-        {
-            status[0].fetch_or(1u32);
-        }
-        output[i] = (a >> 16u32) | (b & 0xffff0000u32);
+        output[i] = pack_word(input[2usize * i], input[2usize * i + 1usize], status);
     }
+}
+#[cube]
+fn pack_word(low: f32, high: f32, status: &[Atomic<u32>]) -> u32 {
+    let a = u32::reinterpret(low);
+    let b = u32::reinterpret(high);
+    if (a & 0xffffu32) != 0u32
+        || (b & 0xffffu32) != 0u32
+        || (a & 0x7f800000u32) == 0x7f800000u32
+        || (b & 0x7f800000u32) == 0x7f800000u32
+    {
+        status[0].fetch_or(1u32);
+    }
+    (a >> 16u32) | (b & 0xffff0000u32)
 }
 /// Projection-specific pack sibling. It preserves the canonical packed bytes,
 /// but publishes the input-nonfinite bit here as well as the source-invalid bit.

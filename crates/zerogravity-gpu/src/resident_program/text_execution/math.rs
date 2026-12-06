@@ -1,4 +1,6 @@
 //! Borrowed source operations; admission, flights and roots remain caller-owned.
+#[cfg(test)]
+mod cached_coefficients_tests;
 mod cohort_gdn;
 use super::{
     cold::{Cold, view},
@@ -344,35 +346,40 @@ impl Cold {
         let beta = scratch(layout::BETA, coeff)?;
         let decay_log = scratch(layout::LOG_DECAY, coeff)?;
         let core = scratch(layout::CORE, n)?;
-        unsafe {
-            crate::source_standalone_exp::normal_vector::launch_unchecked(
-                client,
-                grid(vh),
-                dim(),
-                arg(&a, vh),
-                arg(&normal, 256),
-                arg(&a_exp, vh),
-                arg(&status, 1),
-                vh,
-            );
-            super::kernels::coefficients::launch_unchecked(
-                client,
-                grid(coeff),
-                dim(),
-                arg(ba, coeff * 2),
-                arg(&bias, vh),
-                arg(&a_exp, vh),
-                arg(&beta_input, coeff),
-                arg(&decay_log, coeff),
-                arg(&status, 1),
-                rows as u32,
-                vh,
-            );
+        let native_cached =
+            matches!(&state, GdnState::Cached { .. }) && self.layout.native_row_regions();
+        let mut count = 0;
+        if !native_cached {
+            unsafe {
+                crate::source_standalone_exp::normal_vector::launch_unchecked(
+                    client,
+                    grid(vh),
+                    dim(),
+                    arg(&a, vh),
+                    arg(&normal, 256),
+                    arg(&a_exp, vh),
+                    arg(&status, 1),
+                    vh,
+                );
+                super::kernels::coefficients::launch_unchecked(
+                    client,
+                    grid(coeff),
+                    dim(),
+                    arg(ba, coeff * 2),
+                    arg(&bias, vh),
+                    arg(&a_exp, vh),
+                    arg(&beta_input, coeff),
+                    arg(&decay_log, coeff),
+                    arg(&status, 1),
+                    rows as u32,
+                    vh,
+                );
+            }
+            count += 2;
         }
         // Sigmoid's vector/scalar tail is defined by the original call (e.g.
         // 16 heads and odd rows), not by the size of the pooled activation.
         let lane_coeff = rows_per_lane * vh;
-        let mut count = 2;
         match state {
             GdnState::Chunk { prior, next } => {
                 for lane in 0..lanes {
@@ -480,16 +487,37 @@ impl Cold {
                 )?;
             }
             GdnState::Cached { priors, candidates } => {
-                count += self.sigmoid_calls(&beta_input, &beta, vh, lanes)?;
-                // A cohort reuses the consumed beta input as its larger decay vector.
+                // Same decay view as the staged route; no prior/candidate binding here.
                 let decay = if lanes == 1 {
                     self.s(layout::DECAY, vh)?
                 } else {
-                    beta_input
+                    beta_input.clone()
                 };
+                if native_cached {
+                    let tables = self.table(1, 72 * 8)?;
+                    let shifted = self.s(layout::SIGMOID_SHIFT, coeff * 2)?;
+                    count += cached_coefficients(
+                        client, ba, &bias, &a, &normal, &tables, &decay_log, &shifted, &beta,
+                        &decay, &status, vh, lanes,
+                    )?;
+                } else {
+                    count += self.sigmoid_calls(&beta_input, &beta, vh, lanes)?;
+                    unsafe {
+                        crate::source_standalone_exp::normal_vector::launch_unchecked(
+                            client,
+                            CubeCount::Static(vh.div_ceil(32) as u32, lanes as u32, 1),
+                            dim(),
+                            arg(&decay_log, coeff),
+                            arg(&normal, 256),
+                            arg(&decay, coeff),
+                            arg(&status, 1),
+                            vh,
+                        );
+                    }
+                    count += 1;
+                }
                 count += self.cached_gdn(
-                    geometry, activated, priors, candidates, &beta, &decay_log, &normal, &decay,
-                    &core, &status,
+                    geometry, activated, priors, candidates, &beta, &decay, &core, &status,
                 )?;
             }
         }
@@ -558,8 +586,6 @@ impl Cold {
         priors: &[Handle],
         candidates: &[Handle],
         beta: &Handle,
-        decay_log: &Handle,
-        normal: &Handle,
         decay: &Handle,
         core: &Handle,
         status: &Handle,
@@ -575,16 +601,6 @@ impl Cold {
         let q = self.s(layout::QUERY, lanes * width)?;
         let k = self.s(layout::KEY, lanes * width)?;
         let launch_inputs = || unsafe {
-            crate::source_standalone_exp::normal_vector::launch_unchecked(
-                client,
-                CubeCount::Static(vh.div_ceil(32) as u32, lanes as u32, 1),
-                dim(),
-                arg(decay_log, lanes * vh),
-                arg(normal, 256),
-                arg(decay, lanes * vh),
-                arg(status, 1),
-                vh,
-            );
             r::normalize_qk_plane32::launch_unchecked(
                 client,
                 CubeCount::Static((lanes * vh) as u32, 1, 1),
@@ -624,7 +640,7 @@ impl Cold {
                         (2 * kh * 128) as u32,
                     );
                 }
-                return Ok(3);
+                return Ok(2);
             }
             for (lane, (prior, next)) in priors.iter().zip(candidates).enumerate() {
                 let row = |h, words| subview(h, lane * words * 4, words * 4);
@@ -646,7 +662,7 @@ impl Cold {
                     );
                 }
             }
-            return Ok(2 + lanes);
+            return Ok(1 + lanes);
         }
         let (prior, next) = (&priors[0], &candidates[0]);
         let decayed = self.s(layout::DECAYED, state)?;
@@ -716,9 +732,82 @@ impl Cold {
                 true,
             );
         }
-        Ok(7)
+        Ok(6)
     }
 }
+
+// Checked, borrowed views only. The grid Y extent is the number of true
+// decode rows, not a padded batch folded into the sigmoid's vector width.
+#[allow(clippy::too_many_arguments)]
+fn cached_coefficients(
+    client: &cubecl::client::Client,
+    packed: &Handle,
+    bias: &Handle,
+    a_log: &Handle,
+    normal: &Handle,
+    tables: &Handle,
+    log_decay: &Handle,
+    shifted: &Handle,
+    beta: &Handle,
+    decay: &Handle,
+    status: &Handle,
+    heads: usize,
+    rows: usize,
+) -> Result<usize> {
+    let n = heads
+        .checked_mul(rows)
+        .filter(|&n| n != 0 && n <= u32::MAX as usize / 8)
+        .ok_or_else(|| Error::Limit("cached GDN coefficients".into()))?;
+    for (h, bytes) in [
+        (packed, n * 8),
+        (bias, heads * 4),
+        (a_log, heads * 4),
+        (normal, 256 * 4),
+        (tables, 72 * 8),
+        (log_decay, n * 4),
+        (shifted, n * 8),
+        (beta, n * 4),
+        (decay, n * 4),
+        (status, 4),
+    ] {
+        if view_bytes(h)? < bytes as u64 {
+            return Err(Error::State("cached GDN coefficient view extent".into()));
+        }
+    }
+    let grid = || CubeCount::Static(heads.div_ceil(32) as u32, rows as u32, 1);
+    unsafe {
+        super::kernels::cached_log_shift::launch_unchecked(
+            client,
+            grid(),
+            dim(),
+            arg(packed, 2 * n),
+            arg(bias, heads),
+            arg(a_log, heads),
+            arg(normal, 256),
+            arg(tables, 72),
+            arg(log_decay, n),
+            arg(shifted, n),
+            arg(status, 1),
+            heads,
+        );
+        super::kernels::cached_beta_decay::launch_unchecked(
+            client,
+            grid(),
+            dim(),
+            arg(packed, 2 * n),
+            arg(log_decay, n),
+            arg(shifted, n),
+            arg(normal, 256),
+            arg(tables, 72),
+            arg(beta, n),
+            arg(decay, n),
+            arg(status, 1),
+            heads,
+        );
+    }
+    Ok(2)
+}
+
 // Flatten only independent RMS groups; each launch retains the existing bound.
 fn rms_tiles(
     width: usize,
@@ -737,12 +826,16 @@ fn rms_tiles(
     Ok((bytes, tiles))
 }
 
-pub(super) fn subview(handle: &Handle, offset: usize, bytes: usize) -> Result<Handle> {
-    let total = handle
+fn view_bytes(handle: &Handle) -> Result<u64> {
+    handle
         .size()
         .checked_sub(handle.offset_start.unwrap_or(0))
         .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)))
-        .ok_or_else(|| Error::State("text-execution parent view".into()))?;
+        .ok_or_else(|| Error::State("text-execution parent view".into()))
+}
+
+pub(super) fn subview(handle: &Handle, offset: usize, bytes: usize) -> Result<Handle> {
+    let total = view_bytes(handle)?;
     let end = offset
         .checked_add(bytes)
         .filter(|n| bytes > 0 && *n as u64 <= total)

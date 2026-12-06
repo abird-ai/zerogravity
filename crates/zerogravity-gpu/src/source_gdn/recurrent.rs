@@ -1,6 +1,9 @@
 //! Closed original GDN operation; no family traversal or state publication.
 //! Canonical recurrence is FP32[head,key,value], full Conv4 stays independent.
-use crate::program_kernels::NONFINITE_VALUE;
+use crate::program_kernels::{
+    NONFINITE_VALUE,
+    private_members::{private_load, private_store},
+};
 use crate::source_arithmetic::{
     add, add_normal, bf16, div, finite, fused, mul, mul_normal, mul_then_add_normal, source_bf16,
     sub,
@@ -683,50 +686,6 @@ pub(crate) fn cached_update_members(
         status,
         member,
     );
-}
-
-// Sequence indices must be expansion-time constants. Branch only at the two
-// private memory operations, not around the recurrence/LDS or its barriers.
-// Every load/store is rooted in one real kernel binding, including for I/O
-// visibility analysis. Never load member zero speculatively on other members.
-#[cube]
-pub(crate) fn private_load(
-    first: &[f32],
-    more: &Sequence<Box<[f32]>>,
-    member: usize,
-    at: usize,
-) -> f32 {
-    let mut x = 0.0f32;
-    if member == 0usize {
-        x = first[at];
-    }
-    #[unroll]
-    for b in 0..more.len() {
-        if member == b + 1usize {
-            x = more[b][at];
-        }
-    }
-    x
-}
-
-#[cube]
-pub(crate) fn private_store(
-    first: &mut [f32],
-    more: &mut Sequence<Box<[f32]>>,
-    member: usize,
-    at: usize,
-    y: f32,
-) {
-    if member == 0usize {
-        first[at] = y;
-    }
-    #[unroll]
-    for b in 0..more.len() {
-        if member == b + 1usize {
-            let dst = &mut more[b];
-            dst[at] = y;
-        }
-    }
 }
 
 #[allow(clippy::manual_range_contains)]

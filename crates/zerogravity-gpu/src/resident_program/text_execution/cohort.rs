@@ -1,6 +1,7 @@
 //! Independent invocations sharing one text-execution activation traversal.
 //! Projections use their existing multi-row primitive; stateful operators retain
 //! each session's private state and position.
+mod attention;
 mod gdn;
 use super::{
     cold::{Cold, view},
@@ -20,6 +21,8 @@ use zerogravity_core::{
     accelerator::program::{InvocationPhase, PlanNode, SourceOperator, SourceOperatorKind},
     device_events::{BufferRole, DeviceAccess},
 };
+
+pub(super) mod projections;
 
 pub(crate) struct CohortSubmission {
     pub status: Handle,
@@ -62,6 +65,42 @@ fn projection_token_tile(operand: &PreparedBf16Projection, active: usize, native
         Bf16ProjectionStorage::Resident if !native => active.min(128),
         _ => active,
     }
+}
+
+fn cohort_descriptors<'a>(
+    node_lists: &[&'a [PlanNode]],
+    index: usize,
+) -> Result<Vec<&'a SourceOperator>> {
+    let node = &node_lists[0][index];
+    let descriptors = node_lists
+        .iter()
+        .map(|&nodes| {
+            let peer = &nodes[index];
+            if peer.inputs != node.inputs || peer.outputs != node.outputs {
+                return Err(Error::State(
+                    "text-execution cohort topology differs".into(),
+                ));
+            }
+            let PlanOperation::SourceOperator { descriptor, .. } = &peer.operation else {
+                return Err(Error::State(
+                    "text-execution cohort materialization differs".into(),
+                ));
+            };
+            Ok(descriptor.as_ref())
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let first = descriptors[0];
+    if descriptors[1..].iter().any(|descriptor| {
+        first.kind() != descriptor.kind()
+            || first.numerical_contract() != descriptor.numerical_contract()
+            || first.matrices() != descriptor.matrices()
+            || first.parameters() != descriptor.parameters()
+    }) {
+        return Err(Error::State(
+            "text-execution cohort operator semantics differ".into(),
+        ));
+    }
+    Ok(descriptors)
 }
 
 impl Cold {
@@ -360,36 +399,27 @@ impl Cold {
         }
         let mut dispatches = 0usize;
         let mut fused_dispatches = 0usize;
-        for (index, node) in nodes.iter().enumerate() {
-            let descriptors = node_lists
-                .iter()
-                .map(|nodes| {
-                    let peer = &nodes[index];
-                    if peer.inputs != node.inputs || peer.outputs != node.outputs {
-                        return Err(Error::State(
-                            "text-execution cohort topology differs".into(),
-                        ));
-                    }
-                    let PlanOperation::SourceOperator { descriptor, .. } = &peer.operation else {
-                        return Err(Error::State(
-                            "text-execution cohort materialization differs".into(),
-                        ));
-                    };
-                    Ok(descriptor)
-                })
-                .collect::<Result<Vec<_>>>()?;
+        let mut pending = nodes.iter().enumerate();
+        while let Some((index, node)) = pending.next() {
+            let descriptors = cohort_descriptors(&node_lists, index)?;
             let first = descriptors[0];
-            if descriptors[1..].iter().any(|descriptor| {
-                first.kind() != descriptor.kind()
-                    || first.numerical_contract() != descriptor.numerical_contract()
-                    || first.matrices() != descriptor.matrices()
-                    || first.parameters() != descriptor.parameters()
-            }) {
-                return Err(Error::State(
-                    "text-execution cohort operator semantics differ".into(),
-                ));
-            }
             if matches!(first.kind(), SourceOperatorKind::Projection { .. }) {
+                if decode
+                    && rows == 1
+                    && self.layout.compact_ffn_starts.binary_search(&index).is_ok()
+                    && let Some(region) = nodes.get(index..index + 3)
+                {
+                    let act = cohort_descriptors(&node_lists, index + 1)?[0];
+                    let down = cohort_descriptors(&node_lists, index + 2)?[0];
+                    if let Some(actual) =
+                        self.compact_ffn_cohort(flight, region, [first, act, down], width, buffers)?
+                    {
+                        dispatches += actual;
+                        fused_dispatches += first.matrices().len() + down.matrices().len();
+                        let _ = pending.nth(1);
+                        continue;
+                    }
+                }
                 let (actual, fused) = self
                     .projection_cohort(flight, node, first, width, buffers)
                     .await?;
@@ -413,6 +443,21 @@ impl Cold {
                 && (buffers.gdn.is_some() || (decode && self.layout.native_row_regions()))
             {
                 let count = self.gdn_cohort_node(flight, node, first, &maps, buffers)?;
+                dispatches = dispatches
+                    .checked_add(count)
+                    .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
+                continue;
+            }
+            if decode
+                && rows == 1
+                && width <= self.decode_attention.max_members
+                && matches!(
+                    first.kind(),
+                    SourceOperatorKind::KvAppend { .. } | SourceOperatorKind::Attention { .. }
+                )
+                && let Some(count) =
+                    self.decode_attention_node(node, &descriptors, &maps, buffers)?
+            {
                 dispatches = dispatches
                     .checked_add(count)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;

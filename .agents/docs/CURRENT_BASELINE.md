@@ -5,6 +5,87 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: selected cached decode on original 2B
+
+Matched Qwen3.5-2B (`88606494…`), gfx1151, 24 GiB, context 1,024, eight
+slots, no prefix reuse. Ordinary aligned 47+16 and SDK traces are separate
+loads. The comparator is pinned optimized vLLM `0.33.0+rocm72`. Native and
+vLLM delivered identical text, all 16 IDs, usage and finish on signed control.
+
+The timed middle pure eight-live step contained **988** control kernels vs
+**389** for vLLM (including 362 graph children); at one live row it was
+**839 vs 371** (344 graph children). Middle GPU span/busy was 41.317/38.630
+vs 29.615/28.265 ms at C8 and 34.564/32.344 vs 21.431/18.424 ms at C1.
+For serving comparisons use **all offered seconds** and actual delivered
+inter-token intervals, not profiler times. The 2B 47+16 vLLM ordinary C8/C1
+pooled rates were 229.18/47.28 tok/s and delivered ITLs 29.44/19.02 ms.
+
+**Selected native path.** Gate and up retain their separate compact BF16 outputs;
+SiLU×up preserves both BF16 roundings and feeds the original down GEMM. KV
+append, scores and normalized values batch only independent rows with their
+own roots and frontiers. GDN coefficient preparation goes from five passes
+to two, preserving the stored F64 sigmoid shift and FP32 log-decay. All
+187 weight GEMMs retain their original geometry and workspace. No new device
+scratch or batching wait. On each original model (2B and 0.8B), 2,184 state
+domains, 26 full-vocabulary logits and 52 greedy ID/max-bit observations
+matched the native reference; 336 prior domains stayed unchanged on dropping
+a nonzero 7+40 append. Real 31/47 unequal-frontier C2/C4/C8 matched aligned
+peers with full and compact readout on both models. The full-logit and
+compact B8 cached **planner** counts went 967→715 and 979→727; prefill did
+not change.
+
+| Timed 2B GPU executions | Control | Selected | Optimized vLLM |
+|---|---:|---:|---:|
+| Pure cached eight-live step | 988 | **736** | 389 |
+| Pure cached singleton step | 839 | **785** | 371 |
+| Whole eight-request 47+16 window | 17,497 | 13,717 | 7,225 |
+
+At each of 15 native D8 steps, the 252 fewer kernels comprise 126 attention,
+72 FFN conversions and 54 GDN coefficient kernels. Selected middle GPU
+span/busy: 39.01/36.98 ms at C8, 34.54/32.49 ms at C1. vLLM's timed wave
+was one prefill, seven prefill + one decode, 14 pure D8 and a final D7, not
+15 pure D8 or a single eight-prompt prefill.
+
+| Ordinary 47+16 cell / implementation | Pooled tok/s | Median wave tok/s | Median wave p95 TTFT ms | Delivered / commit ITL ms |
+|---|---:|---:|---:|---:|
+| 2B C8 control → selected | 150.45→162.49 | 157.98→163.05 | 161.54→158.90 | 43.01/43.02→41.39/41.40 |
+| 2B C8 vLLM | 229.18 | 229.56 | 119.06 | 29.44 / unavailable |
+| 2B C1 control → selected | 27.41→27.59 | 27.41→27.61 | 58.15→60.13 | 34.82/34.82→34.50/34.46 |
+| 2B C1 vLLM | 47.28 | 47.33 | 50.61 | 19.02 / unavailable |
+| 0.8B C8 control → selected | 233.21→258.28 | 243.84→258.24 | 128.48→126.23 | 25.94/25.95→24.26/24.28 |
+| 0.8B C1 control → selected | 50.38→51.34 | 50.34→51.44 | 42.32→40.80 | 18.18/18.20→17.86/17.87 |
+
+Fixed ABBA: 1 warm and 5 timed waves per load/cell; 2B native C8 delivered
+1,280 tokens per arm in 8.5076→7.8772 s, vLLM 640 in 2.7925 s. A had one
+split per model (12 mixed D8 publications after regrouping); B had none.
+All were retained. Even the entirely full-width second 2B pair improved:
+157.68→162.58 pooled, 43.00→41.39 ms delivered ITL. No claim of preventing
+splits. The 2B C1 first token cost ~1.98 ms more despite improved ITL and
+rate. At C8 the result is still **1.89×** vLLM's kernel count and **1.41×**
+its delivered interval. Weights alone take 31.14 ms of native middle D8 GPU
+time (25.92 ms in vLLM); remaining GDN interior is 3.62 vs 1.49 ms.
+
+Normal 2B required 6,997,626,272 model bytes plus 4 GiB context, unchanged.
+At 8,466 MiB the 0.8B private prefill fallback ran, then all 15 pure D8
+steps still used 736 physical kernels. Four actor cycles retired all model
+bytes. Final X2 postflight: closed sockets, idle adapter, empty KFD and
+259,776,512 B settled VRAM. The earlier FFN test bound its guard as writable
+output and failed before any benchmark; the corrected run bound the actual
+production-sized view and verified all guard words, without replacing any
+ordinary sample. All 13 isolated workspace phases passed on the selected bytes.
+
+**Weight projection, separate diagnostic.** The earlier matched 47+3 pure
+B8 step spent 31.07 ms in 187 native stock BF16 weight GEMMs vs 26.21 ms
+in 115 vLLM weight GEMMs. At B1 the corresponding 28.96 vs 17.77 ms used
+different kernel families: vLLM's skinny split-K is not the V2 numerical
+contract. On the original 2B layer-0 gate/up weights, a full-K ordinary
+rocBLAS GEMM over the two row blocks matched both separate GEMMs across
+552,960 BF16 result words (one-hot anchors, fractional and cancellation
+inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
+338.42→270.25 µs at B8, 336.96→268.49 µs at B1. This is a two-matrix
+probe, **not** a verified grouped weight owner or a serving result. It does
+not establish equal accumulation order for any other geometry or solution.
+
 ## 6 Dec — X2 ROCm: shared prefill on original 2B, not selected
 
 **Retain the reusable kernels; keep the signed serving route.** The candidate

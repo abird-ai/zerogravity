@@ -4,8 +4,11 @@
 use cubecl::{client::Client, prelude::*, server::Handle};
 use zerogravity_core::{Error, Result};
 mod active;
+mod member_kernels;
+pub(crate) mod members;
+pub(crate) use member_kernels::append_row;
 mod prepared;
-pub(crate) use prepared::kernels;
+pub(crate) use prepared::{append_kernels, kernels};
 #[cfg(test)]
 mod tests_active;
 
@@ -70,16 +73,34 @@ fn validate<const N: usize>(
     status: &Handle,
     zero: &Handle,
 ) -> Result<usize> {
-    use crate::resident_program::BufferRange;
     let tokens = g.tokens(base, rows)?;
     let q = g.heads * 256;
     let kv = g.kv_heads * 256;
-    let mut writes = Vec::with_capacity(N + 2);
-    for (handle, words) in scratch
-        .into_iter()
-        .zip(lengths)
-        .chain([(output, rows * q), (status, 1)])
-    {
+    validate_ranges(
+        client,
+        scratch
+            .into_iter()
+            .zip(lengths)
+            .chain([(output, rows * q), (status, 1)]),
+        [
+            (query, rows * q),
+            (keys, tokens * kv),
+            (values, tokens * kv),
+            (zero, 1),
+        ],
+    )?;
+    Ok(tokens)
+}
+
+fn validate_ranges<'a>(
+    client: &Client,
+    outputs: impl IntoIterator<Item = (&'a Handle, usize)>,
+    inputs: impl IntoIterator<Item = (&'a Handle, usize)>,
+) -> Result<()> {
+    use crate::resident_program::BufferRange;
+    let outputs = outputs.into_iter();
+    let mut writes = Vec::with_capacity(outputs.size_hint().0);
+    for (handle, words) in outputs {
         let range = BufferRange::new(handle)?;
         range.require_exact_len(words * 4)?;
         if handle.service != client.service_id()
@@ -93,12 +114,7 @@ fn validate<const N: usize>(
         }
         writes.push(range);
     }
-    for (handle, words) in [
-        (query, rows * q),
-        (keys, tokens * kv),
-        (values, tokens * kv),
-        (zero, 1),
-    ] {
+    for (handle, words) in inputs {
         let range = BufferRange::new(handle)?;
         range.require_exact_len(words * 4)?;
         if handle.service != client.service_id()
@@ -109,7 +125,7 @@ fn validate<const N: usize>(
             ));
         }
     }
-    Ok(tokens)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

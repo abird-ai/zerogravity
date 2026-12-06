@@ -91,18 +91,27 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next dispatch target: **populated 2B decode** (988 native vs 389 vLLM
-  physical kernels at eight live rows). Start with gate/up → SiLU×up → down:
-  test carrying both original compact BF16 GEMM outputs through the existing
-  BF16 rounding boundaries rather than widening two planes and repacking one
-  per layer (72 candidate removals, not a measured gain). Preserve actual
-  byte extents, observations, sticky status, unaliased scratch and full-K
-  geometry. Independent private KV append/score/value calls are another
-  measured group: 48+48+48 per step; use distinct roots and actual frontiers,
-  never a common prefix. Do not substitute graph submission counts, discard
-  a split or add a batching delay. Unequal-M projections remain open; do not
-  use the rejected hipBLASLt 128×48 tile.
-- [x] Compare original Qwen3.5-2B on X2 with optimized vLLM and screen
+  Next decode latency target: the **weight projections**. In the original 2B
+  cached C8 frame, native/vLLM weight time was 31.07/26.21 ms; at C1 it was
+  28.96/17.77 ms. vLLM uses skinny split-K at C1 and ordinary GEMMs over
+  merged weights at C8. Do not copy its reduction order into V2. On authentic
+  layer-0 gate/up, a default row-merged GEMM saved ~68 µs per pair at both
+  widths with 552,960 sampled BF16 words exact. Before selecting: prove the
+  admitted provider's actual per-row K order (including any stagger, split-K
+  and tail) across the two descriptors, then price one shared immutable
+  parent with authenticated member subviews; no second weights copy. If
+  equivalence cannot be established keep the ordinary GEMMs. Independently
+  screen an output-channel-parallel, full-K skinny projection at C1 with the
+  original pitch/order. Unequal-M remains open; do not use the rejected
+  hipBLASLt 128×48 tile or add a batching wait.
+- [x] Batch cached private attention, fuse cached GDN coefficients and carry
+  compact gate/up through FFN on X2. Original 2B, 47+16: D8 **988→736**
+  GPU executions vs vLLM 389; delivered ITL 43.01→41.39 ms vs 29.44;
+  all-offered C8 150.45→162.49 tok/s vs 229.18. Both TTFT and ITL improving
+  is not claimed for C1 (TTFT +1.98 ms). Exact state/logits, private frontiers,
+  finite/status checks and fallback retained. [Matched comparison and separate
+  weight diagnostic](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-selected-cached-decode-on-original-2b).
+- [x] `55bebbf0`: compare original Qwen3.5-2B on X2 with optimized vLLM and screen
   shared prefill kernels. At offered C8, 47+1 actual executions
   2,677→1,403 vs vLLM 1,334 (1+7); cached B8 stays 988 vs 389. The combined
   candidate improves both 47+3 TTFT pairs but loses 7.79% pooled (one real

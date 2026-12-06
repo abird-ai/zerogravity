@@ -1,10 +1,10 @@
 //! Runtime-row transports and source BF16 arithmetic. No state publication.
 use crate::program_kernels::NONFINITE_VALUE;
+use crate::program_kernels::private_members::{private_load, private_store};
 use crate::source_activation::silu_bf16;
 use crate::source_arithmetic::{
     add, bf16, finite, mul, mul_normal, mul_then_add_normal, neg, source_bf16,
 };
-use crate::source_gdn::recurrent::{private_load, private_store};
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -571,21 +571,84 @@ pub(super) fn coefficients_decode(
         let at = i / heads * heads * 2usize + h;
         let b = packed[at];
         let a = packed[at + heads];
-        let x = a_log[h];
-        let bits = u32::reinterpret(x) & 0x7fffffffu32;
-        let mut a_exp = 0.0f32;
-        if bits <= 0x42ae0000u32 {
-            a_exp = crate::source_standalone_exp::mkl_ha_normal(x, normal);
-        } else {
-            status[0].fetch_or(NONFINITE_VALUE);
-        }
-        let d = mul(neg(a_exp), crate::source_sleef::softplus(add(a, bias[h])));
         beta_input[i] = b;
-        log_decay[i] = d;
-        if !source_bf16(a) || !source_bf16(b) || !finite(bias[h]) || !finite(d) {
-            status[0].fetch_or(NONFINITE_VALUE);
-        }
+        log_decay[i] = decode_log_decay(a, b, bias[h], a_log[h], normal, status);
     }
+}
+
+#[cube]
+fn decode_log_decay(
+    a: f32,
+    b: f32,
+    bias: f32,
+    x: f32,
+    normal: &[u32],
+    status: &[Atomic<u32>],
+) -> f32 {
+    // source_standalone_exp::normal_vector: |x| <= 87 (both zeros), else +0 and refusal.
+    let mut a_exp = 0.0f32;
+    if (u32::reinterpret(x) & 0x7fffffffu32) <= 0x42ae0000u32 {
+        a_exp = crate::source_standalone_exp::mkl_ha_normal(x, normal);
+    } else {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    let d = mul(neg(a_exp), crate::source_sleef::softplus(add(a, bias)));
+    if !source_bf16(a) || !source_bf16(b) || !finite(bias) || !finite(d) {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    d
+}
+
+/// One grid-Y per private decode call. Materialize the original FP32 log and
+/// F64 shift before the sigmoid tail (the large-shift FMA must round in storage).
+#[cube(launch_unchecked)]
+pub(super) fn cached_log_shift(
+    packed: &[f32],
+    bias: &[f32],
+    a_log: &[f32],
+    normal: &[u32],
+    tables: &[f64],
+    log_decay: &mut [f32],
+    shifted: &mut [f64],
+    status: &[Atomic<u32>],
+    #[comptime] heads: usize,
+) {
+    let h =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    if h < heads {
+        let row = usize::cast_from(CUBE_POS_Y);
+        let i = row * heads + h;
+        let at = row * (2usize * heads) + h;
+        let b = packed[at];
+        log_decay[i] = decode_log_decay(packed[at + heads], b, bias[h], a_log[h], normal, status);
+        shifted[i] = crate::source_transcendentals::exp_shift(neg(b), tables);
+    }
+}
+
+#[cube(launch_unchecked)]
+pub(super) fn cached_beta_decay(
+    packed: &[f32],
+    log_decay: &[f32],
+    shifted: &[f64],
+    normal: &[u32],
+    tables: &[f64],
+    beta: &mut [f32],
+    decay: &mut [f32],
+    status: &[Atomic<u32>],
+    #[comptime] heads: usize,
+) {
+    // call reads row*heads+h. Offset its input by the intervening packed A
+    // blocks, not its outputs/shift or its row-local vector/scalar boundary.
+    let skip = usize::cast_from(CUBE_POS_Y) * heads;
+    crate::source_sigmoid::call(
+        &packed[skip..skip * 2usize + heads],
+        tables,
+        shifted,
+        beta,
+        status,
+        heads as u32,
+    );
+    crate::source_standalone_exp::normal_vector(log_decay, normal, decay, status, heads);
 }
 
 #[cube(launch_unchecked)]
@@ -658,24 +721,20 @@ pub(super) fn append_kv(
     #[comptime] packed_stride: usize,
     #[comptime] capacity: usize,
 ) {
-    let i = ABSOLUTE_POS;
-    if i < capacity * width {
-        let t = i / width;
-        let c = i % width;
-        let mut k = 0.0f32;
-        let mut v = 0.0f32;
-        if t < base as usize {
-            k = prior_key[i];
-            v = prior_value[i];
-        } else if t < (base + rows) as usize {
-            let row = t - base as usize;
-            k = key[row * width + c];
-            v = packed[row * packed_stride + value_offset as usize + c];
-        }
-        next_key[i] = k;
-        next_value[i] = v;
-        if !source_bf16(k) || !source_bf16(v) {
-            status[0].fetch_or(NONFINITE_VALUE);
-        }
-    }
+    crate::source_attention::rows::append_row(
+        prior_key,
+        prior_value,
+        key,
+        packed,
+        next_key,
+        next_value,
+        status,
+        ABSOLUTE_POS,
+        base as usize,
+        rows as usize,
+        value_offset as usize,
+        width,
+        packed_stride,
+        capacity,
+    );
 }

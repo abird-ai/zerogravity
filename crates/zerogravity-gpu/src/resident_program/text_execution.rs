@@ -11,6 +11,8 @@ mod body;
 mod cached_gdn_tests;
 mod cohort;
 mod cold;
+#[cfg(all(test, target_os = "linux"))]
+mod compact_ffn_tests;
 #[cfg(test)]
 mod convolution_tests;
 #[cfg(all(

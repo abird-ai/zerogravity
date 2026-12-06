@@ -3,7 +3,52 @@ use super::*;
 use cubecl::prelude::BufferCompilationArg;
 use cubecl_server::kernel::CubeKernel;
 
-pub(crate) fn kernels(client: &Client, g: Geometry, compact: bool) -> Vec<Box<dyn CubeKernel>> {
+fn widths(client: &Client, limit: usize, op: members::Operation) -> impl Iterator<Item = usize> {
+    let limits = members::Limits::new(client, limit);
+    [2, 4, 8].into_iter().filter(move |&m| limits.admits(op, m))
+}
+
+pub(crate) fn append_kernels(
+    client: &Client,
+    width: usize,
+    stride: usize,
+    capacity: usize,
+    limit: usize,
+) -> Vec<Box<dyn CubeKernel>> {
+    let b = || BufferCompilationArg { inplace: None };
+    widths(client, limit, members::Operation::Append)
+        .map(|m| {
+            let roots = || (0..m).map(|_| b()).collect();
+            Box::new(member_kernels::append_members::AppendMembers::new(
+                KernelSettings::new(
+                    CubeDim::new_1d(32).into(),
+                    ExecutionMode::Unchecked,
+                    AddressType::U32,
+                ),
+                client.properties_shared(),
+                client.target_properties_shared(),
+                roots(),
+                roots(),
+                b(),
+                b(),
+                roots(),
+                roots(),
+                b(),
+                (),
+                width,
+                stride,
+                capacity,
+            )) as Box<dyn CubeKernel>
+        })
+        .collect()
+}
+
+pub(crate) fn kernels(
+    client: &Client,
+    g: Geometry,
+    compact: bool,
+    member_limit: usize,
+) -> Vec<Box<dyn CubeKernel>> {
     let mut kernels: Vec<Box<dyn CubeKernel>> = Vec::with_capacity(8);
     let b = || BufferCompilationArg { inplace: None };
     macro_rules! add {
@@ -40,6 +85,33 @@ pub(crate) fn kernels(client: &Client, g: Geometry, compact: bool) -> Vec<Box<dy
             g.heads,
             g.kv_heads
         );
+        for m in widths(client, member_limit, members::Operation::Attention) {
+            let more = || (1..m).map(|_| b()).collect();
+            add!(
+                member_kernels::score_members::ScoreMembers,
+                128,
+                b(),
+                b(),
+                more(),
+                b(),
+                b(),
+                b(),
+                g.heads,
+                g.kv_heads
+            );
+            add!(
+                member_kernels::value_members::ValueMembers,
+                256,
+                b(),
+                b(),
+                more(),
+                b(),
+                b(),
+                b(),
+                g.heads,
+                g.kv_heads
+            );
+        }
         return kernels;
     }
     add!(

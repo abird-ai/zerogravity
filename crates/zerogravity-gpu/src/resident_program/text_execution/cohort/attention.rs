@@ -1,0 +1,116 @@
+//! Bind the original state pairs and active frontiers on the existing cohort flight.
+use super::*;
+use crate::{
+    resident_program::StateBuffers,
+    source_attention::rows::{
+        Geometry,
+        members::{self, DecodeKv},
+    },
+};
+
+fn kv(buffers: &StateBuffers, base: usize) -> Result<DecodeKv<'_>> {
+    let StateBuffers::Kv { keys, values } = buffers else {
+        return Err(Error::State(
+            "decode attention private KV pair absent".into(),
+        ));
+    };
+    Ok(DecodeKv {
+        base,
+        keys: &keys.handle,
+        values: &values.handle,
+    })
+}
+
+impl Cold {
+    pub(super) fn decode_attention_node(
+        &self,
+        node: &PlanNode,
+        descriptors: &[&SourceOperator],
+        maps: &[BTreeMap<StateSlot, &StateBinding>],
+        buffers: &CohortBuffers,
+    ) -> Result<Option<usize>> {
+        let first = descriptors[0];
+        let (domain, append) = match first.kind() {
+            SourceOperatorKind::KvAppend { domain, .. } => (domain, true),
+            SourceOperatorKind::Attention { domain, .. } => (domain, false),
+            _ => unreachable!("validated decode attention operator"),
+        };
+        let capacity = self.layout.plan.prefix_capacity();
+        // execute_cohort authenticated all distinct roots/leases and retained
+        // their accesses. Never substitute row zero's state or position here.
+        let mut priors = Vec::new();
+        let mut candidates = Vec::with_capacity(maps.len());
+        for (map, d) in maps.iter().zip(descriptors) {
+            let b = map
+                .get(&StateSlot::Kv(domain))
+                .ok_or_else(|| Error::State("decode attention domain absent".into()))?;
+            let span = d.invocation().tokens();
+            if span.capacity() != capacity || span.len() != 1 || span.base() != b.prior_tokens {
+                return Err(Error::State("decode attention member span".into()));
+            }
+            if append {
+                priors.push(kv(&b.prior, span.base())?);
+            }
+            candidates.push(kv(&b.candidate, span.base())?);
+        }
+        let launch = self.decode_attention.on(self.service.client());
+        let status = self.status_view()?;
+        let value = |id, words: usize| {
+            buffers.value(
+                self,
+                id,
+                words
+                    .checked_mul(maps.len())
+                    .ok_or_else(|| Error::Limit("decode attention activation extent".into()))?,
+            )
+        };
+        match first.kind() {
+            SourceOperatorKind::KvAppend {
+                key_width,
+                packed_value,
+                ..
+            } => {
+                let ([key, packed], []) = (node.inputs.as_slice(), node.outputs.as_slice()) else {
+                    return Err(Error::State("decode append operands".into()));
+                };
+                let next = candidates
+                    .iter()
+                    .map(|c| [c.keys, c.values])
+                    .collect::<Vec<_>>();
+                members::launch_append_members(
+                    launch,
+                    capacity,
+                    key_width,
+                    packed_value.row_stride,
+                    packed_value.offset,
+                    &priors,
+                    &next,
+                    &value(*key, key_width)?,
+                    &value(*packed, packed_value.row_stride)?,
+                    &status,
+                )
+            }
+            SourceOperatorKind::Attention { geometry: g, .. } => {
+                let ([query], [output]) = (node.inputs.as_slice(), node.outputs.as_slice()) else {
+                    return Err(Error::State("decode attention operands".into()));
+                };
+                let Some(scores) = self.scratch.get(layout::ATTENTION.start) else {
+                    return Ok(None);
+                };
+                let geometry = Geometry::new(g.query_heads, g.kv_heads, capacity)?;
+                let q = g.query_heads * g.width;
+                members::launch_active_members(
+                    launch,
+                    geometry,
+                    &candidates,
+                    &value(*query, q)?,
+                    &value(*output, q)?,
+                    &scores.handle(),
+                    &status,
+                    &self.zero_view()?,
+                )
+            }
+            _ => unreachable!("validated decode attention operator"),
+        }
+    }
+}

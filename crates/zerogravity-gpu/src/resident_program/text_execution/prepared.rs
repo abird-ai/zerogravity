@@ -41,6 +41,18 @@ pub(super) fn kernels(
             ()
         );
     }
+    if !l.compact_ffn_starts.is_empty() {
+        add!(
+            super::super::bf16_projection::compact_ffn::silu_mul_pack::SiluMulPack,
+            32,
+            b(),
+            b(),
+            b(),
+            b(),
+            b(),
+            l.silu_lookup
+        );
+    }
     add!(
         super::super::bf16_projection::projection_status::ProjectionStatus,
         32,
@@ -346,6 +358,32 @@ pub(super) fn kernels(
                 );
                 if l.native_row_regions() {
                     add!(
+                        super::kernels::cached_log_shift::CachedLogShift,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        vh
+                    );
+                    add!(
+                        super::kernels::cached_beta_decay::CachedBetaDecay,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        vh
+                    );
+                    add!(
                         crate::source_gdn::recurrent::cached_update_tile::CachedUpdateTile,
                         256,
                         b(),
@@ -565,6 +603,13 @@ pub(super) fn kernels(
                     packed_value.row_stride,
                     l.plan.prefix_capacity()
                 );
+                out.extend(crate::source_attention::rows::append_kernels(
+                    client,
+                    key_width,
+                    packed_value.row_stride,
+                    l.plan.prefix_capacity(),
+                    greedy_width.unwrap_or(0),
+                ));
             }
             SourceOperatorKind::Attention { geometry: g, .. } => {
                 out.extend(crate::source_attention::rows::kernels(
@@ -575,6 +620,7 @@ pub(super) fn kernels(
                         l.plan.prefix_capacity(),
                     )?,
                     l.native_row_regions(),
+                    greedy_width.unwrap_or(0),
                 ));
             }
             SourceOperatorKind::SiluAndMul { width } => {

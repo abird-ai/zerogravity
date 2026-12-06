@@ -1,0 +1,161 @@
+//! Closed projection → gated activation → projection edges on a shared decode flight.
+use super::*;
+use zerogravity_core::accelerator::program::{
+    SourceOperatorTemplate, SourceRowSelection, ValueLifetime, ValueStoragePlan,
+};
+
+/// Neither compact intermediate can be read beyond its sole adjacent consumer.
+pub(in crate::resident_program::text_execution) fn exclusive_ffn_edges(
+    index: usize,
+    nodes: &[PlanNode],
+    lives: &[ValueLifetime],
+) -> bool {
+    let [gate, act, down] = nodes else {
+        return false;
+    };
+    if nodes.iter().any(|n| {
+        n.state.is_some()
+            || matches!(
+                &n.operation,
+                PlanOperation::SourceOperatorTemplate { state: Some(_), .. }
+                    | PlanOperation::SourceOperator { state: Some(_), .. }
+            )
+            || n.inputs.len() != 1
+            || n.outputs.len() != 1
+    }) {
+        return false;
+    }
+    [(gate, act), (act, down)]
+        .into_iter()
+        .enumerate()
+        .all(|(i, (a, b))| {
+            a.outputs == b.inputs
+                && lives.get(a.outputs[0].0 as usize).is_some_and(|life| {
+                    life.producer == index + i && life.last_use == index + i + 1
+                })
+        })
+}
+
+/// Source-derived cold metadata within the admitted layout; no new activation or scratch.
+pub(in crate::resident_program::text_execution) fn compact_starts(
+    plan: &ForwardPlan,
+    storage: &ValueStoragePlan<'_>,
+) -> Vec<usize> {
+    fn template(n: &PlanNode) -> Option<&SourceOperatorTemplate> {
+        match &n.operation {
+            PlanOperation::SourceOperatorTemplate {
+                descriptor,
+                state: None,
+            } if descriptor.row_selection() == SourceRowSelection::AllActive => Some(descriptor),
+            _ => None,
+        }
+    }
+    // A tap is consumed at its producer, not necessarily reflected in last_use.
+    // Pinned/escaped values retain a lifetime beyond the adjacent consumer.
+    if plan.numerical_profile()
+        != zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
+        || !storage.taps().is_empty()
+    {
+        return Vec::new();
+    }
+    plan.nodes()
+        .windows(3)
+        .enumerate()
+        .filter_map(|(i, nodes)| {
+            if i < plan.state_nodes().len() && i + 3 > plan.state_nodes().len()
+                || !exclusive_ffn_edges(i, nodes, storage.lifetimes())
+            {
+                return None;
+            }
+            let gate = template(&nodes[0])?;
+            let act = template(&nodes[1])?;
+            let down = template(&nodes[2])?;
+            let projection = SourceOperatorKind::Projection { selected_row: None };
+            let SourceOperatorKind::SiluAndMul { width } = act.kind() else {
+                return None;
+            };
+            let ([g, u], [d]) = (gate.matrices(), down.matrices()) else {
+                return None;
+            };
+            (gate.kind() == projection
+                && down.kind() == projection
+                && g.rows == width
+                && u.rows == width
+                && d.columns == width
+                && u.columns == g.columns
+                && width.is_multiple_of(2)
+                && g.columns.is_multiple_of(2)
+                && d.rows.is_multiple_of(2)
+                && Some(nodes[2].outputs[0]) != plan.logits())
+            .then_some(i)
+        })
+        .collect()
+}
+
+impl Cold {
+    pub(super) fn compact_ffn_cohort(
+        &self,
+        flight: &mut Flight<'_>,
+        nodes: &[PlanNode],
+        [gate, act, down]: [&SourceOperator; 3],
+        members: usize,
+        buffers: &CohortBuffers,
+    ) -> Result<Option<usize>> {
+        let Some(workspace) = &self.rocblas_workspace else {
+            return Ok(None);
+        };
+        let SourceOperatorKind::SiluAndMul { width } = act.kind() else {
+            return Ok(None);
+        };
+        let ([g, u], [d]) = (gate.matrices(), down.matrices()) else {
+            return Ok(None);
+        };
+        if g.rows != width
+            || !matches!(
+                (gate.kind(), down.kind()),
+                (
+                    SourceOperatorKind::Projection { selected_row: None },
+                    SourceOperatorKind::Projection { selected_row: None }
+                )
+            )
+        {
+            return Ok(None);
+        }
+        let [input_node, _, output_node] = nodes else {
+            return Err(Error::State("compact projection node coverage".into()));
+        };
+        let input = input_node.inputs[0];
+        let output = output_node.outputs[0];
+        let input_lease = self.value_lease_in(&buffers.slots, input)?;
+        let output_lease = self.value_lease_in(&buffers.slots, output)?;
+        let input = buffers.value(self, input, g.columns * members)?;
+        let output = buffers.value(self, output, d.rows * members)?;
+        let bindings = Bf16ProjectionBindings {
+            input: &input,
+            input_lease,
+            output: &output,
+            output_lease,
+            packed: &buffers.packed,
+            accumulation: &buffers.projection[1],
+            flags: &buffers.projection[2],
+            status: &self.status,
+            zero: &self.zero,
+        };
+        let table = if self.layout.silu_lookup {
+            &self.tables[SILU_TABLE_INDEX]
+        } else {
+            &self.zero
+        };
+        let weights = [g, u, d].map(|m| self.operands[&m.name].as_ref());
+        crate::resident_program::bf16_projection::compact_ffn::enqueue(
+            weights,
+            flight,
+            bindings,
+            members,
+            &self.native,
+            workspace,
+            table,
+            self.layout.silu_lookup,
+        )
+    }
+}

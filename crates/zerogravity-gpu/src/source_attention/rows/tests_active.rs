@@ -2,9 +2,9 @@
 use super::*;
 use crate::program_kernels::NONFINITE_VALUE;
 
-#[test]
-#[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
-fn compact_attention_matches_capacity_calls() {
+mod cached;
+
+fn x2_client() -> Client {
     assert_eq!(
         std::env::var("ZG_SOURCE_ATTENTION_GFX1151").as_deref(),
         Ok("1")
@@ -19,7 +19,30 @@ fn compact_attention_matches_capacity_calls() {
     let device = cubecl::device::AmdDevice::new(0);
     let physical = cubecl::hip::preflight_physical(device.clone()).unwrap();
     assert_eq!(physical.pci_address, Some("0000:c6:00.0".parse().unwrap()));
-    let client = cubecl::Device::Hip(device).client();
+    cubecl::Device::Hip(device).client()
+}
+
+fn samples(mut rng: u32) -> impl FnMut() -> f32 {
+    move || {
+        rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((rng >> 24) as i32 - 128) as f32 / 32.0
+    }
+}
+
+fn value(i: usize, sample: &mut impl FnMut() -> f32) -> f32 {
+    match i % 17 {
+        0 => -0.0,
+        1 => f32::from_bits(0x80010000),
+        2 => f32::from_bits(0x71800000),
+        3 => f32::from_bits(0xf1800000),
+        _ => sample(),
+    }
+}
+
+#[test]
+#[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
+fn compact_attention_matches_capacity_calls() {
+    let client = x2_client();
     let g = Geometry::new(4, 2, 514).unwrap();
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
@@ -47,23 +70,13 @@ fn compact_attention_matches_capacity_calls() {
         let kw = g.kv_heads * 256;
         // Exact dyadics in widened BF16, interspersed with signed zeros,
         // tiny values and extreme scale differences in the PV cancellation.
-        let mut rng = 42u32;
-        let mut sample = || {
-            rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
-            ((rng >> 24) as i32 - 128) as f32 / 32.0
-        };
+        let mut sample = samples(42);
         let mut q: Vec<_> = (0..rows * qw).map(|_| sample()).collect();
         let mut k = vec![poison; g.capacity * kw];
         let mut v = k.clone();
         for i in 0..tokens * kw {
             k[i] = sample();
-            v[i] = match (i + i / kw) % 17 {
-                0 => -0.0,
-                1 => f32::from_bits(0x80010000),
-                2 => f32::from_bits(0x71800000),
-                3 => f32::from_bits(0xf1800000),
-                _ => sample(),
-            };
+            v[i] = value(i + i / kw, &mut sample);
         }
         // Dot overflows *only* in the upper triangle. It must be certified
         // before masking; the observable output alone cannot catch this fault.

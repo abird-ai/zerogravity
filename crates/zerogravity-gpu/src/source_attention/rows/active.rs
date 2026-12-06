@@ -1,6 +1,7 @@
 //! Compact full-call attention. QK assigns 32 lanes per key; softmax and PV
 //! share one workgroup per query/head. No online rescaling or KV repacking.
 use super::super::kernels::{combine, finish_vec8};
+use crate::program_kernels::private_members::private_load;
 use crate::{
     program_kernels::NONFINITE_VALUE,
     source_arithmetic::{
@@ -21,13 +22,22 @@ fn ordinary(x: f32) -> bool {
 }
 
 #[cube]
-fn partial(q: &[f32], k: &[f32], qi: usize, ki: usize, zero: f32, status: &[Atomic<u32>]) -> f32 {
+fn partial(
+    q: &[f32],
+    k: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    qi: usize,
+    ki: usize,
+    zero: f32,
+    status: &[Atomic<u32>],
+) -> f32 {
     let mut sum = zero;
     let mut bounded = true;
     #[unroll]
     for chunk in 0..4usize {
         let a = q[qi + 64usize * chunk];
-        let b = k[ki + 64usize * chunk];
+        let b = private_load(k, more, member, ki + 64usize * chunk);
         bounded &= ordinary(a) && ordinary(b);
         sum = fma(a, b, sum);
     }
@@ -35,7 +45,7 @@ fn partial(q: &[f32], k: &[f32], qi: usize, ki: usize, zero: f32, status: &[Atom
         sum = zero;
         for chunk in 0..4usize {
             let a = q[qi + 64usize * chunk];
-            let b = k[ki + 64usize * chunk];
+            let b = private_load(k, more, member, ki + 64usize * chunk);
             if !source_bf16(a) || !source_bf16(b) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
@@ -58,6 +68,27 @@ pub(super) fn active_scores(
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
 ) {
+    let more = Sequence::<Box<[f32]>>::new();
+    score_body(
+        query, keys, &more, 0usize, scores, status, zero, tokens, row, visible, heads, kv_heads,
+    );
+}
+
+#[cube]
+pub(super) fn score_body(
+    query: &[f32],
+    keys: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    zero: &[f32],
+    tokens: u32,
+    row: u32,
+    visible: u32,
+    #[comptime] heads: usize,
+    #[comptime] kv_heads: usize,
+) {
     let group = usize::cast_from(CUBE_POS_Y);
     let lane = usize::cast_from(UNIT_POS);
     let token = usize::cast_from(CUBE_POS_X) * 4usize + lane / 32usize;
@@ -67,8 +98,17 @@ pub(super) fn active_scores(
         let ki =
             (token * kv_heads + group % heads / (heads / kv_heads)) * 256usize + lane % 32usize;
         let z = zero[0];
-        let a = partial(query, keys, qi, ki, z, status);
-        let b = partial(query, keys, qi + 32usize, ki + 32usize, z, status);
+        let a = partial(query, keys, more, member, qi, ki, z, status);
+        let b = partial(
+            query,
+            keys,
+            more,
+            member,
+            qi + 32usize,
+            ki + 32usize,
+            z,
+            status,
+        );
         let mut dot = add(a, b);
         // Lane zero sees the original +32,+16,+8,+4,+2,+1 tree.
         #[unroll]
@@ -94,8 +134,16 @@ pub(super) fn active_scores(
 
 #[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
 #[cube]
-fn accumulate(values: &[f32], index: usize, p: f32, carry: f32, status: &[Atomic<u32>]) -> f32 {
-    let v = values[index];
+fn accumulate(
+    values: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    index: usize,
+    p: f32,
+    carry: f32,
+    status: &[Atomic<u32>],
+) -> f32 {
+    let v = private_load(values, more, member, index);
     let c = u32::reinterpret(carry) & 0x7fffffffu32;
     // p was rounded/validated once per token. A bounded product is exact;
     // even near cancellation a nonzero sum is >=2^-120. Two RN operations
@@ -120,6 +168,27 @@ fn accumulate(values: &[f32], index: usize, p: f32, carry: f32, status: &[Atomic
 pub(super) fn normalized_values(
     scores: &mut [f32],
     values: &[f32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    zero: &[f32],
+    tokens: u32,
+    row: u32,
+    #[comptime] heads: usize,
+    #[comptime] kv_heads: usize,
+) {
+    let more = Sequence::<Box<[f32]>>::new();
+    value_body(
+        scores, values, &more, 0usize, output, status, zero, tokens, row, heads, kv_heads,
+    );
+}
+
+#[allow(clippy::manual_range_contains)]
+#[cube]
+pub(super) fn value_body(
+    scores: &mut [f32],
+    values: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
     output: &mut [f32],
     status: &[Atomic<u32>],
     zero: &[f32],
@@ -225,13 +294,45 @@ pub(super) fn normalized_values(
         for k in 0..n / 4usize {
             let t = k * 4usize;
             let i = (first + t) * stride + index;
-            p0 = accumulate(values, i, tile[t], p0, status);
-            p1 = accumulate(values, i + stride, tile[t + 1usize], p1, status);
-            p2 = accumulate(values, i + 2usize * stride, tile[t + 2usize], p2, status);
-            p3 = accumulate(values, i + 3usize * stride, tile[t + 3usize], p3, status);
+            p0 = accumulate(values, more, member, i, tile[t], p0, status);
+            p1 = accumulate(
+                values,
+                more,
+                member,
+                i + stride,
+                tile[t + 1usize],
+                p1,
+                status,
+            );
+            p2 = accumulate(
+                values,
+                more,
+                member,
+                i + 2usize * stride,
+                tile[t + 2usize],
+                p2,
+                status,
+            );
+            p3 = accumulate(
+                values,
+                more,
+                member,
+                i + 3usize * stride,
+                tile[t + 3usize],
+                p3,
+                status,
+            );
         }
         for t in n / 4usize * 4usize..n {
-            p0 = accumulate(values, (first + t) * stride + index, tile[t], p0, status);
+            p0 = accumulate(
+                values,
+                more,
+                member,
+                (first + t) * stride + index,
+                tile[t],
+                p0,
+                status,
+            );
         }
         sync_cube();
     }

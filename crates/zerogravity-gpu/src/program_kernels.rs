@@ -9,6 +9,9 @@ use cubecl::prelude::*;
 use zerogravity_core::Error;
 use zerogravity_core::Result;
 
+#[cfg(all(target_os = "linux", feature = "hip-source"))]
+pub(crate) mod private_members;
+
 pub(crate) const MAX_WORD_OPS: usize = 1_000_000;
 pub(crate) const ARGMAX_RECORD_WORDS: usize = 3;
 pub(crate) const VIEW_OUT_OF_BOUNDS: u32 = 1;
