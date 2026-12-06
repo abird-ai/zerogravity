@@ -17,8 +17,9 @@ use cubecl_server::kernel::{
 use zerogravity_core::{Error, Result};
 
 const SOURCE: &str = include_str!("wmma.hip");
-const fn source_hash() -> u64 {
-    let bytes = SOURCE.as_bytes();
+const GATE_UP_SOURCE: &str = concat!(include_str!("wmma.hip"), include_str!("wmma_gate_up.hip"));
+const fn source_hash(source: &str) -> u64 {
+    let bytes = source.as_bytes();
     let mut hash = 0xcbf29ce484222325u64;
     let mut i = 0;
     while i < bytes.len() {
@@ -34,7 +35,7 @@ impl<const PACKED: bool, const TILED: bool> KernelMetadata for Bf16Wmma<PACKED, 
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
             .cube_dim(Dim3::new_1d(if PACKED || TILED { 128 } else { 32 }))
-            .info(source_hash())
+            .info(source_hash(SOURCE))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -64,6 +65,38 @@ impl<const PACKED: bool, const TILED: bool> CubeKernel for Bf16Wmma<PACKED, TILE
                 "zg_bf16_wmma"
             }
             .into(),
+            lang: "hip",
+        })
+    }
+}
+
+/// Paired full-K projection with the independently rounded table epilogue.
+#[allow(dead_code)] // Retained without a selected consumer.
+pub(crate) struct Bf16GateUp;
+impl KernelMetadata for Bf16GateUp {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .cube_dim(Dim3::new_1d(128))
+            .info(source_hash(GATE_UP_SOURCE))
+    }
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+impl CubeKernel for Bf16GateUp {
+    fn define(&self) -> KernelDefinition {
+        let settings =
+            KernelSettings::new(Dim3::new_1d(128), ExecutionMode::Checked, AddressType::U32);
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: GATE_UP_SOURCE.into(),
+            entrypoint_name: "zg_bf16_wmma_gate_up".into(),
             lang: "hip",
         })
     }
@@ -202,6 +235,49 @@ impl PackedGeometry {
         )
     }
 
+    /// Pair two independent pitched matrices, retaining both BF16 boundaries.
+    ///
+    /// # Safety
+    /// Original-flight finite inputs and disjoint views, with the admitted
+    /// exact source SiLU table. The qualified gfx1151 arithmetic is required.
+    pub(crate) unsafe fn enqueue_gate_up(
+        self,
+        client: &Client,
+        [gate, up, input, output, status, table]: [&Handle; 6],
+    ) -> Result<()> {
+        let [w, x, y] = self.extents()?;
+        let [gx, gy] = [self.rows.div_ceil(64), self.requests.div_ceil(16)];
+        check_launch(
+            client,
+            [gx, gy],
+            [
+                (gate, w, 32),
+                (up, w, 32),
+                (input, x, 32),
+                (output, y, 4),
+                (status, 4, 4),
+                (table, 65536 * 4, 4),
+            ],
+        )?;
+        client.launch(
+            Box::new(Bf16GateUp),
+            CubeCount::Static(gx as u32, gy as u32, 1),
+            KernelArguments::new()
+                .with_buffer_io(gate.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(up.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
+                .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
+                .with_buffer_io(table.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_info(MetadataBindingInfo::custom(
+                    [self.requests, self.rows, self.columns, self.weight_pitch]
+                        .map(|n| n as u64)
+                        .to_vec(),
+                )),
+        );
+        Ok(())
+    }
+
     /// Place BF16-rounded values directly into the original widened output.
     /// Stride/offset are in F32 elements, not a separate allocation.
     ///
@@ -250,16 +326,41 @@ fn enqueue<const PACKED: bool, const TILED: bool>(
     info: &[usize],
     [gx, gy]: [usize; 2],
 ) -> Result<()> {
+    check_launch(
+        client,
+        [gx, gy],
+        [
+            (weights, w, 32),
+            (input, x, 32),
+            (output, y, 4),
+            (status, 4, 4),
+        ],
+    )?;
+    client.launch(
+        Box::new(Bf16Wmma::<PACKED, TILED>),
+        CubeCount::Static(gx as u32, gy as u32, 1),
+        KernelArguments::new()
+            .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
+            .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
+            .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
+            .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
+            .with_info(MetadataBindingInfo::custom(
+                info.iter().map(|&n| n as u64).collect(),
+            )),
+    );
+    Ok(())
+}
+
+fn check_launch<'a>(
+    client: &Client,
+    [gx, gy]: [usize; 2],
+    bindings: impl IntoIterator<Item = (&'a Handle, usize, u64)>,
+) -> Result<()> {
     let max = client.properties().hardware.max_cube_count;
     if gx > max.0 as usize || gy > max.1 as usize {
         return Err(Error::Limit("WMMA projection grid".into()));
     }
-    for (handle, bytes, alignment) in [
-        (weights, w, 32),
-        (input, x, 32),
-        (output, y, 4),
-        (status, 4, 4),
-    ] {
+    for (handle, bytes, alignment) in bindings {
         let start = handle.offset_start.unwrap_or(0);
         let size = handle
             .size()
@@ -274,18 +375,6 @@ fn enqueue<const PACKED: bool, const TILED: bool>(
             ));
         }
     }
-    client.launch(
-        Box::new(Bf16Wmma::<PACKED, TILED>),
-        CubeCount::Static(gx as u32, gy as u32, 1),
-        KernelArguments::new()
-            .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
-            .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
-            .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
-            .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
-            .with_info(MetadataBindingInfo::custom(
-                info.iter().map(|&n| n as u64).collect(),
-            )),
-    );
     Ok(())
 }
 

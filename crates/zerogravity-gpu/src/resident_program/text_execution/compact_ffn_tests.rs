@@ -264,3 +264,126 @@ fn compact_ffn_requires_exclusive_intermediates() {
     other[2].inputs[0] = ValueId(0);
     assert!(!exclusive_ffn_edges(start, &other, &lives));
 }
+
+#[test]
+#[ignore = "isolated physical full-K paired gate/up differential"]
+fn full_k_gate_up_matches_staged_projection_and_activation() {
+    use crate::hip::wmma::PackedGeometry;
+    assert!(matches!(
+        std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
+        Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
+    ));
+    let device = cubecl::device::AmdDevice::new(0);
+    let info = cubecl::hip::observe_device(device.clone()).unwrap();
+    assert_eq!(info.arch_name, "gfx1151");
+    assert_eq!(
+        info.physical.pci_address,
+        Some("0000:c6:00.0".parse().unwrap())
+    );
+    let client = cubecl::Device::Hip(device).client();
+    let upload = |xs: &[u32]| client.create_from_slice(u32::as_bytes(xs));
+    let compact = |xs: &[u16]| {
+        upload(
+            &xs.chunks_exact(2)
+                .map(|p| u32::from(p[0]) | (u32::from(p[1]) << 16))
+                .collect::<Vec<_>>(),
+        )
+    };
+    let table = upload(&zerogravity_core::numerics::sleef::silu_bf16_words().collect::<Vec<_>>());
+    let g = PackedGeometry {
+        requests: 17,
+        rows: 66,
+        columns: 64,
+        weight_pitch: 80,
+    };
+    let n = g.requests * g.rows;
+    let mut seed = 129u32;
+    let mut sample = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ((seed & 0x807f) | (0x3c80 + ((seed >> 16) & 0x780))) as u16
+    };
+    for overflow in [false, true] {
+        let mut gate = vec![0x7fc0; g.rows * g.weight_pitch];
+        let mut up = gate.clone();
+        for row in 0..g.rows {
+            for k in 0..g.columns {
+                gate[row * g.weight_pitch + k] = sample();
+                up[row * g.weight_pitch + k] = sample();
+            }
+        }
+        // One-hot first input observes stored projection BF16 boundaries.
+        for (row, word) in [0, 0x8000, 1, 0x8001, 0x80, 0x8080, 0x3f80, 0xbf80]
+            .into_iter()
+            .enumerate()
+        {
+            gate[row * g.weight_pitch] = word;
+            up[row * g.weight_pitch] = 0x4000;
+        }
+        if overflow {
+            gate[8 * g.weight_pitch] = 0x7f7f;
+            up[8 * g.weight_pitch] = 0x4000;
+        }
+        let mut inputs: Vec<_> = (0..g.requests * g.columns).map(|_| sample()).collect();
+        inputs[..g.columns].fill(0);
+        inputs[0] = 0x3f80;
+        if overflow {
+            // Keep overflowing products local to the one-hot input.
+            for row in 1..g.requests {
+                inputs[row * g.columns] = 0;
+            }
+        }
+        let (wg, wu, x) = (compact(&gate), compact(&up), compact(&inputs));
+        let first = upload(&vec![0u32; n / 2]);
+        let second = upload(&vec![0u32; n / 2]);
+        let run = |fused| {
+            let status = upload(&[INVALID_REDUCTION]);
+            let backing = upload(&vec![0xdead_beef; n / 2 + 32]);
+            let output = backing.clone().offset_end(32 * 4);
+            unsafe {
+                if fused {
+                    g.enqueue_gate_up(&client, [&wg, &wu, &x, &output, &status, &table])
+                        .unwrap();
+                } else {
+                    g.enqueue(&client, &wg, &x, &first, &status).unwrap();
+                    g.enqueue(&client, &wu, &x, &second, &status).unwrap();
+                    silu_mul_pack::launch_unchecked(
+                        &client,
+                        grid(n / 2),
+                        dim(),
+                        arg(&first, n / 2),
+                        arg(&second, n / 2),
+                        arg(&output, n / 2),
+                        arg(&status, 1),
+                        arg(&table, 65536),
+                        true,
+                    );
+                }
+            }
+            let bytes = client.read_one(backing).unwrap();
+            let words = u32::from_bytes(&bytes);
+            assert_eq!(&words[n / 2..], &[0xdead_beef; 32]);
+            let flags = client.read_one(status).unwrap();
+            (words[..n / 2].to_vec(), u32::from_bytes(&flags)[0])
+        };
+        let (a, af) = run(false);
+        let (b, bf) = run(true);
+        assert_eq!(af, bf);
+        assert_eq!(
+            af,
+            INVALID_REDUCTION | if overflow { 1 | NONFINITE_VALUE } else { 0 }
+        );
+        for (a, b) in a.into_iter().zip(b) {
+            for shift in [0, 16] {
+                let (a, b) = ((a >> shift) & 0xffff, (b >> shift) & 0xffff);
+                if a & 0x7f80 == 0x7f80 {
+                    assert_eq!(b & 0x7f80, 0x7f80);
+                } else {
+                    assert_eq!(a, b);
+                }
+            }
+        }
+    }
+    println!("FULL_K_GATE_UP_PASS tails=true exact_finite=true sticky_status=true");
+}

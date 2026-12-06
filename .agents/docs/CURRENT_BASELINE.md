@@ -86,6 +86,49 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: fused full-K gate/up and activation, not selected
+
+Original 2B, gfx1151 and the selected stock closure from 9ff56b97.
+Two independent K16 WMMA accumulators share the input fragment, each
+rounded to BF16 before the original table SiLU and FP32 multiply,
+then the down projection's BF16 output boundary. No duplicate weights
+or extra scratch: experimental consumer uses the existing two result
+planes without aliasing its packed input. Focused physical differential
+against staged WMMA+SiLU/pack passed for finite output, partial tiles,
+subnormal/signed-zero inputs, finite overflow status and canaries.
+
+Matched CLI ABBA, original cached snapshot, 47+16, context 1024,
+24 GiB, width 8, one warm/five timed waves per load/width.
+All 180 timed requests exact tokens, hashes, usage and finish;
+all 1200 timed C8 token publications per arm full width. Four
+ordinary servers joined normally.
+
+| Width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivery/commit ITL ms A→B |
+|---|---:|---:|---:|
+| C1 | 30.9317→30.8865 | 49.113→49.633 | 31.092/31.105→31.130/31.122 |
+| C8 | 174.7864→175.6608 | 148.002→148.727 | 38.512/38.490→38.239/38.258 |
+
+C1 160 tokens/5.172679→5.180250 s; C8 1280/7.323223→7.286770 s.
+C8 +0.50%; no meaningful serving win. Separate physical timing screen
+rotated six distinct synthetic gate/up pairs at 6144×2048, pitch 2112,
+D8, ten alternating rounds, exact finite outputs; staged 266.494 µs,
+two-wave 264.386 µs, four-wave 259.470 µs per pair/activation.
+No wider tile campaign. Actual finite SDK C8 47+3 passed lifecycle,
+declared pipeline and replay. Both later aligned D8 candidate frames
+628 actual executions, 163 weight executions (79 stock, 60 direct
+widened WMMA, 24 fused gate/up), representing 187 logical projections.
+48 fewer than the selected 676: 48 packed projection + 24 activation
+launches replaced by 24 fused launches. First frame 663; whole SDK
+diagnostic 22,616 records. No full-state equivalence campaign for the
+rejected consumer. Reject default selection for negligible service
+gain; retain the exact four-wave generic primitive and differential,
+without selector/catalogue. Its separate source is concatenated only
+when explicitly used, leaving selected module source/hash unchanged.
+Final retained physical differential passed. X2 retired to
+259,776,512 B idle, empty KFD. Dependency recovery used normal declared
+Nix vendor realization with a temporary output link after GC removed
+the unrooted closure; no lock/trust changes.
+
 ## 6 Dec — X2 ROCm: qualified cold full-K selection
 
 Remove the closed candidate gate. The original StockBbsProvider retains
@@ -135,9 +178,12 @@ stock, with identical SDK token IDs/replay and lifecycle, later D8=736,
 ordinary throughput or vLLM comparator claimed.
 
 Final HIP unit suite 182 passed, 22 ignored. Assembled source and GPU
-feature-boundary phases passed; the 780s gate deadline stopped the CPU
-phase during compilation. Remaining phases pending, not a full release
-acceptance. Final formatting and architecture checks passed.
+feature-boundary phases passed; first gate stopped during CPU compilation.
+On 9ff56b97 the resumed CPU, SDK, cache, references, CPU product, serving,
+native protocol, native UI and acquisition phases all passed. Deadline
+stopped portable-release compilation; portable-release/tooling remain.
+Final formatting and architecture checks pass. Main 9ff56b97 published
+and remote hash verified, not a full release acceptance.
 
 ## 6 Dec — X2 ROCm: integrated full-K decode candidate, selection pending
 

@@ -576,9 +576,17 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   and withheld controls plus C2/C4/C8 on both routes, tight 10769 MiB and
   other rocBLAS 7.2.4 build cleanly use stock (736 D8).
   [Selection and actual limits](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-qualified-cold-full-k-selection).
-- [ ] Complete the assembled gate on final selection. Source/GPU passed;
-  CPU compilation reached the 780s deadline. HIP units 182/0/22.
-  Resume remaining phases with warm Nix closure before release acceptance.
+- [ ] Complete assembled gate. Source/GPU and resumed CPU, SDK, cache,
+  references, CPU product, serving, native protocol/UI and acquisition
+  passed on selected 9ff56b97. Portable-release compilation timed out;
+  finish portable-release/tooling. HIP units 182/0/22. Main pushed and
+  verified 9ff56b97; no release acceptance.
+- [x] Screen full-K fused gate/up + exact table activation: 180 exact
+  timed requests, 2B C8 +0.50%, D8 candidate 628 vs selected 676 actual
+  executions; two-wave screen loses to four-wave. Reject default consumer;
+  retain exact reusable four-wave primitive and physical differential
+  without changing selected source/catalogue.
+  [Measured comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-fused-full-k-gateup-and-activation-not-selected).
 - [ ] Next performance slice: reduce more hot weight executions and fused
   GDN/attention or activation regions using the existing owners. Row merge
   remains independent (stagger counterexample above); do not combine it
