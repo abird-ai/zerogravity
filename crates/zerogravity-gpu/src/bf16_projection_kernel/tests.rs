@@ -74,26 +74,37 @@ fn mapping_preserves_single_rows_and_native_index_bounds() {
 fn actual_status_tree_preserves_every_lane_and_flag_bit() {
     // Execute the actual stages between barriers, not a duplicate flag reducer.
     let source = include_str!("../bf16_projection_kernel.rs");
-    let stages = source.split_once("flags[lane] = invalid;").unwrap().1;
-    let stages = stages.split_once("sync_cube();").unwrap().1;
-    let (stages, final_lane) = stages.split_once("if lane == 0usize {").unwrap();
-    let stages: Vec<_> = stages
+    let body = source.split_once("flags[lane] = invalid;").unwrap().1;
+    let body = body
+        .split_once("if comptime!(reduce_subtrees) {")
+        .unwrap()
+        .1;
+    let (subtrees, staged) = body.split_once("} else {").unwrap();
+    let (staged, final_lane) = staged.split_once("\n    }\n    sync_cube();").unwrap();
+    let stages: Vec<_> = staged
         .split("sync_cube();")
         .filter(|stage| !stage.trim().is_empty())
         .collect();
     assert_eq!(stages.len(), 3);
-    let finish = final_lane.split_once("let mut combined = 0u32;").unwrap().1;
-    let finish = finish.split_once("if (bits &").unwrap().0;
-    let mut program =
-        String::from("fn actual(mut flags:[u32;64])->u32 { let mut sums=[0.0f32;64];\n");
+    let finish = final_lane.split_once("for at in 0..8usize {").unwrap().1;
+    let finish = finish.split_once("\n        }").unwrap().0;
+    let mut program = String::from(
+        "fn actual(mut flags:[u32;64], subtrees:bool)->u32 { let mut sums=[0.0f32;64];\n",
+    );
+    program.push_str(&format!(
+        "if subtrees {{ for lane in 0..64usize {{ {subtrees} }} }} else {{\n"
+    ));
     for stage in stages {
         program.push_str(&format!("for lane in 0..64usize {{ {stage} }}\n"));
     }
-    program.push_str(&format!("let mut combined=0u32; {finish} combined }}\n"));
+    program.push_str(&format!(
+        "}} let mut combined=0u32; for at in 0..8usize {{ {finish} }} combined }}\n"
+    ));
     program.push_str(
         r#"
 fn check(flags:[u32;64]) {
-    assert_eq!(actual(flags),flags.into_iter().fold(0,|a,b|a|b));
+    let expected=flags.into_iter().fold(0,|a,b|a|b);
+    for subtrees in [false,true] { assert_eq!(actual(flags,subtrees),expected); }
 }
 fn main() {
     check([0;64]);check([u32::MAX;64]);

@@ -29,21 +29,24 @@ const fn source_hash() -> u64 {
 }
 
 #[allow(dead_code)]
-pub(crate) struct Bf16Wmma;
-impl KernelMetadata for Bf16Wmma {
+pub(crate) struct Bf16Wmma<const PACKED: bool = false>;
+impl<const PACKED: bool> KernelMetadata for Bf16Wmma<PACKED> {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(32))
+            .cube_dim(Dim3::new_1d(if PACKED { 128 } else { 32 }))
             .info(source_hash())
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl CubeKernel for Bf16Wmma {
+impl<const PACKED: bool> CubeKernel for Bf16Wmma<PACKED> {
     fn define(&self) -> KernelDefinition {
-        let settings =
-            KernelSettings::new(Dim3::new_1d(32), ExecutionMode::Checked, AddressType::U32);
+        let settings = KernelSettings::new(
+            Dim3::new_1d(if PACKED { 128 } else { 32 }),
+            ExecutionMode::Checked,
+            AddressType::U32,
+        );
         KernelDefinition {
             body: Scope::root(settings.clone()),
             settings,
@@ -53,7 +56,12 @@ impl CubeKernel for Bf16Wmma {
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: SOURCE.into(),
-            entrypoint_name: "zg_bf16_wmma".into(),
+            entrypoint_name: if PACKED {
+                "zg_bf16_wmma_packed"
+            } else {
+                "zg_bf16_wmma"
+            }
+            .into(),
             lang: "hip",
         })
     }
@@ -121,47 +129,122 @@ impl Geometry {
     ) -> Result<()> {
         let [w, x, y] = self.extents()?;
         let grid = (self.rows.div_ceil(16), self.requests.div_ceil(16), 1usize);
-        let max = client.properties().hardware.max_cube_count;
-        if grid.0 > max.0 as usize || grid.1 > max.1 as usize {
-            return Err(Error::Limit("WMMA projection grid".into()));
-        }
-        for (handle, bytes, alignment) in [
-            (weights, w, 32),
-            (input, x, 32),
-            (output, y, 4),
-            (status, 4, 4),
-        ] {
-            let start = handle.offset_start.unwrap_or(0);
-            let size = handle
-                .size()
-                .checked_sub(start)
-                .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)));
-            if handle.service != client.service_id()
-                || size != Some(bytes as u64)
-                || start % alignment != 0
-            {
-                return Err(Error::State(
-                    "WMMA projection binding extent/alignment".into(),
-                ));
-            }
-        }
-        client.launch(
-            Box::new(Bf16Wmma),
-            CubeCount::Static(grid.0 as u32, grid.1 as u32, 1),
-            KernelArguments::new()
-                .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
-                .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
-                .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
-                .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
-                .with_info(MetadataBindingInfo::custom(vec![
-                    self.requests as u64,
-                    self.rows as u64,
-                    self.columns as u64,
-                    self.output_stride as u64,
-                ])),
-        );
-        Ok(())
+        enqueue::<false>(
+            client,
+            [weights, input, output, status],
+            [w, x, y],
+            [self.requests, self.rows, self.columns, self.output_stride],
+            [grid.0, grid.1],
+        )
     }
+}
+
+/// Full-K, output-channel-parallel BF16 projection. Finite packed inputs
+/// and the original pitched immutable weight rows belong to the caller.
+/// Compact independently rounded BF16 output, no extra workspace.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PackedGeometry {
+    pub requests: usize,
+    pub rows: usize,
+    pub columns: usize,
+    pub weight_pitch: usize,
+}
+#[allow(dead_code)]
+impl PackedGeometry {
+    fn extents(self) -> Result<[usize; 3]> {
+        let span = || Error::Limit("packed WMMA projection geometry".into());
+        if self.requests == 0
+            || self.rows == 0
+            || !self.rows.is_multiple_of(2)
+            || self.columns == 0
+            || !self.columns.is_multiple_of(16)
+            || self.weight_pitch < self.columns
+            || !self.weight_pitch.is_multiple_of(16)
+        {
+            return Err(span());
+        }
+        let words = [
+            self.rows.checked_mul(self.weight_pitch),
+            self.requests.checked_mul(self.columns),
+            self.requests.checked_mul(self.rows),
+        ];
+        let mut bytes = [0; 3];
+        for (i, n) in words.into_iter().enumerate() {
+            bytes[i] = n
+                .filter(|n| *n <= u32::MAX as usize)
+                .and_then(|n| n.checked_mul(2))
+                .ok_or_else(span)?;
+        }
+        Ok(bytes)
+    }
+
+    /// # Safety
+    /// Same original-flight and non-aliasing requirements as Geometry::enqueue.
+    /// Both BF16 inputs must be finite, with the enclosing attempt preserving
+    /// pack/weight status. Native numerical identity is separately qualified.
+    pub(crate) unsafe fn enqueue(
+        self,
+        client: &Client,
+        weights: &Handle,
+        input: &Handle,
+        output: &Handle,
+        status: &Handle,
+    ) -> Result<()> {
+        enqueue::<true>(
+            client,
+            [weights, input, output, status],
+            self.extents()?,
+            [self.requests, self.rows, self.columns, self.weight_pitch],
+            [self.rows.div_ceil(64), self.requests.div_ceil(16)],
+        )
+    }
+}
+
+/// Common raw launch. Both checked geometry adapters borrow the original
+/// handles; callers retain their flight and non-aliasing authority.
+fn enqueue<const PACKED: bool>(
+    client: &Client,
+    [weights, input, output, status]: [&Handle; 4],
+    [w, x, y]: [usize; 3],
+    info: [usize; 4],
+    [gx, gy]: [usize; 2],
+) -> Result<()> {
+    let max = client.properties().hardware.max_cube_count;
+    if gx > max.0 as usize || gy > max.1 as usize {
+        return Err(Error::Limit("WMMA projection grid".into()));
+    }
+    for (handle, bytes, alignment) in [
+        (weights, w, 32),
+        (input, x, 32),
+        (output, y, 4),
+        (status, 4, 4),
+    ] {
+        let start = handle.offset_start.unwrap_or(0);
+        let size = handle
+            .size()
+            .checked_sub(start)
+            .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)));
+        if handle.service != client.service_id()
+            || size != Some(bytes as u64)
+            || start % alignment != 0
+        {
+            return Err(Error::State(
+                "WMMA projection binding extent/alignment".into(),
+            ));
+        }
+    }
+    client.launch(
+        Box::new(Bf16Wmma::<PACKED>),
+        CubeCount::Static(gx as u32, gy as u32, 1),
+        KernelArguments::new()
+            .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)
+            .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
+            .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
+            .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
+            .with_info(MetadataBindingInfo::custom(info.map(|n| n as u64).to_vec())),
+    );
+    Ok(())
 }
 
 #[cfg(test)]

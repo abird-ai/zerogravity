@@ -167,3 +167,93 @@ fn native_bf16_wmma_projection() {
     }
     block_on(client.sync()).unwrap();
 }
+
+#[test]
+#[ignore = "physical gfx1151, original pitched BF16 geometry and compact output"]
+fn packed_full_k_matches_widened_projection_and_preserves_guards() {
+    let device = cubecl::hip::AmdDevice::default();
+    assert_eq!(
+        cubecl::hip::observe_device(device.clone())
+            .unwrap()
+            .arch_name,
+        "gfx1151"
+    );
+    let client = HipRuntime::client(&device);
+    let g = PackedGeometry {
+        requests: 17,
+        rows: 66,
+        columns: 64,
+        weight_pitch: 80,
+    };
+    let words = |xs: &[u16]| {
+        xs.chunks_exact(2)
+            .map(|v| u32::from(v[0]) | (u32::from(v[1]) << 16))
+            .collect::<Vec<_>>()
+    };
+    let upload = |xs: &[u16]| client.create_from_slice(u32::as_bytes(&words(xs)));
+    let mut seed = 127u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ((seed & 0x807f) | 0x3d80) as u16
+    };
+    let source: Vec<_> = (0..g.rows * g.columns).map(|_| random()).collect();
+    // Nonfinite padding must not enter the complete logical K.
+    let mut pitched = vec![0x7fc0u16; g.rows * g.weight_pitch];
+    for row in 0..g.rows {
+        pitched[row * g.weight_pitch..row * g.weight_pitch + g.columns]
+            .copy_from_slice(&source[row * g.columns..(row + 1) * g.columns]);
+    }
+    let inputs: Vec<_> = (0..g.requests * g.columns).map(|_| random()).collect();
+    let wh = upload(&source);
+    let ph = upload(&pitched);
+    let xh = upload(&inputs);
+    let n = g.requests * g.rows;
+    let flags = client.create_from_slice(u32::as_bytes(&[4]));
+    let packed_flags = client.create_from_slice(u32::as_bytes(&[4]));
+    let out = client.create_from_slice(u32::as_bytes(&vec![0u32; n]));
+    let backing = client.create_from_slice(u32::as_bytes(&vec![0xdead_beefu32; n / 2 + 32]));
+    let compact = backing.clone().offset_end(32 * 4);
+    unsafe {
+        Geometry {
+            requests: g.requests,
+            rows: g.rows,
+            columns: g.columns,
+            output_stride: g.rows,
+        }
+        .enqueue(&client, &wh, &xh, &out, &flags)
+        .unwrap();
+        g.enqueue(&client, &ph, &xh, &compact, &packed_flags)
+            .unwrap();
+    }
+    let old = client.read_one(out).unwrap();
+    let expected: Vec<_> = u32::from_bytes(&old)
+        .chunks_exact(2)
+        .map(|v| (v[0] >> 16) | (v[1] & 0xffff0000))
+        .collect();
+    let new = client.read_one(backing).unwrap();
+    let actual = u32::from_bytes(&new);
+    assert_eq!(&actual[..n / 2], &expected);
+    assert_eq!(&actual[n / 2..], &[0xdead_beef; 32]);
+    assert_eq!(u32::from_bytes(&client.read_one(flags).unwrap()), &[4]);
+    assert_eq!(
+        u32::from_bytes(&client.read_one(packed_flags).unwrap()),
+        &[4]
+    );
+
+    // Finite inputs with overflowing accumulation still fail the native flight.
+    let input = upload(&vec![0x7f7f; g.requests * g.columns]);
+    let weights = upload(&vec![0x7f7f; g.rows * g.weight_pitch]);
+    let status = client.create_from_slice(u32::as_bytes(&[4]));
+    let output = client.create_from_slice(u32::as_bytes(&vec![0u32; n / 2]));
+    unsafe {
+        g.enqueue(&client, &weights, &input, &output, &status)
+            .unwrap();
+    }
+    assert_eq!(
+        u32::from_bytes(&client.read_one(status).unwrap()),
+        &[4 | crate::program_kernels::NONFINITE_VALUE]
+    );
+    println!("PACKED_FULL_K_PASS pitched=true tails=true sticky_status=true");
+}

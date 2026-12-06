@@ -535,31 +535,39 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   traversal, tail, epilogue and selection constraints for each merge; then use
   one authenticated immutable parent and exact member views. Do not pin a
   solver by name or duplicate weights merely to force the candidate.
-- [ ] Independently reduce sibling output-placement kernels without changing
-  any GEMM descriptor. Reuse disjoint existing compact result scratch prefixes
-  (accumulation and flags) in the original flight and combine adjacent
-  independently rounded results into one widening grid; preserve status,
-  odd sibling fallback, output offsets and tails. Only native V2 cached decode
-  is a candidate; leave prefill and original compact FFN unchanged.
-  Local patch `tmp/rocblas-placement-candidate.patch` is still not selected
-  or landed. Nix dev shell plus locked vendor derivation resolved the
-  dependency cache gap; direct Cargo fetch had a certificate error.
-  Physical paired-placement differential passed. Actual 2B/0.8B C1/C8
-  ABBA completed 360 exact timed requests and joined all ordinary servers.
-  2B C8 pooled 163.7999→164.6750, 0.8B C8 262.3475→261.8552 tok/s;
-  delivered and commit ITL slightly lower. Separate finite SDK diagnostic
-  replaced 1560 widening kernels with 780 paired launches across the
-  complete trace, but both arms failed the same existing host retirement
-  assertion. HTTP profiling shutdown also failed on control. No qualified
-  pure-D8 count or material speedup claim. Resolve the control assertion,
-  verify original state/logit/withheld/ragged/tight admission and actual
-  clean worker counts, then run the assembled gate before selection.
-  [Measured results](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-output-placement-validated-diagnostic).
-  Keep the reusable primitive if the consumer loses; do not weaken gates.
-  Do not equate planner commands, graph submissions and device executions.
-  Target fewer than 389 pure D8 actual GPU executions over successive
-  measured improvements, not at the expense of correct state or throughput.
-  The independent 27B CUDA correctness and desktop lanes are unchanged.
+- [x] Paired output placement: exact reusable widening kernel, zero
+  production consumers. 360 timed public requests matched; 2B C8 pooled
+  +0.53%, 0.8B C8 -0.19%, so reject the consumer rather than extend
+  qualification of a losing candidate. Retain original separate stock
+  descriptors. [Comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-paired-output-placement-validated-diagnostic).
+- [x] Repair fresh-process SDK retirement expectations after 11ae77f7
+  retained the compiler context. Exactly 2+8 GiB, two Scratch reservations,
+  original backend owner, no fence and no model/tokenizer reader retained.
+  Physical 2B profiler/0.8B ordinary SDK lifecycle passes; clean selected
+  D8 counts 736/187 total/weight.
+- [x] Screen output-channel-parallel full-K WMMA without changing BF16
+  rounding. 24 original 2B matrices, all widths 1–8, 3,538,944 exact BF16
+  comparisons, rotating twelve matrices per shape: 15–16% lower
+  2048×2048 and 24% lower 6144×2048 event time. Retain pitched compact
+  BF16 primitive in shared WMMA module, exact Rust physical guards and
+  original widened/paired regressions pass. No consumer selected.
+  [Details](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-full-k-small-tile-bf16-projection-screen).
+- [x] Repair stale projection status-tree test for both actual reduction
+  branches. X2 HIP units: 182 passed, 22 ignored.
+- [ ] Complete assembled gate: L5 source passed, GPU phase timed out during
+  dependency compilation; subsequent phases not reached.
+- [ ] Next: integrate the full-K candidate only for geometries whose
+  actual admitted stock per-row accumulation/epilogue is equivalent.
+  Cold capability and prepared catalogue, original authenticated weight
+  views/flight, no new allocator or per-token discovery. Qualify full
+  original 2B/0.8B state/logits, withheld and unequal-frontier appends,
+  tight admission and ordinary C1/C8 ABBA. Reuse a widened destination
+  when legal to remove output conversion; keep compact FFN rounding
+  boundaries. Reject losing consumers. Row merge remains independent
+  (stagger counterexample above); no unconditional source concatenation.
+  Target fewer than 389 actual D8 executions while reducing critical
+  execution time. CUDA 27B and desktop lanes remain separate.
+
 
 
 ### 19 Nov 2026 — P12-C paged B1 in-flight cancellation accepted

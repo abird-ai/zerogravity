@@ -16,7 +16,7 @@ pub(super) struct Harness {
     arbiter: ResourceArbiter,
     host: PhysicalDeviceKey,
     device: PhysicalDeviceKey,
-    baseline: u64,
+    baseline: DeviceBudgetSnapshot,
     _support: zerogravity::resource_arbiter::GlobalResourceLease,
     _serving: ServingHost,
 }
@@ -85,7 +85,7 @@ impl Harness {
             zerogravity::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
         let serving = ServingHost::from_process_admission(&admission).unwrap();
         drop(bootstrap);
-        let baseline = arbiter.snapshot(&host).unwrap().reserved;
+        let baseline = arbiter.snapshot(&host).unwrap();
         let runtime = Runtime::builder()
             .limits(SchedulerLimits {
                 max_active: active,
@@ -322,7 +322,8 @@ impl Harness {
         let held = self.arbiter.snapshot(&self.host).unwrap();
         assert!(
             !held.fenced
-                && held.reserved >= self.baseline + 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024
+                && held.reserved
+                    >= self.baseline.reserved + RETAINED_HIP_HOST_BYTES + 64 * 1024 * 1024
         );
         assert!(
             !self
@@ -333,8 +334,7 @@ impl Harness {
         );
         drop(self.tokenizer);
         let host = self.arbiter.snapshot(&self.host).unwrap();
-        assert_eq!(host.reserved, self.baseline + 2 * 1024 * 1024 * 1024);
-        assert!(!host.fenced);
+        assert_retained_hip_host(&self.baseline, &host);
         println!(
             "SOURCE_POPULATION_RETIRE device_context_bytes={} host_with_support_bytes={} native_retired=true tokenizer_final_reader=true fenced=false",
             device.reserved, host.reserved

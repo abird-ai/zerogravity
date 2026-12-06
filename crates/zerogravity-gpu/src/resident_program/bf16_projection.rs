@@ -977,6 +977,44 @@ pub(crate) fn widen_columns(
     }
 }
 
+/// Place two independently rounded compact results into adjacent output columns.
+#[cfg(feature = "hip-source")]
+#[allow(dead_code)] // Retained for other projection consumers.
+#[cube(launch_unchecked)]
+pub(crate) fn widen_columns_pair(
+    first: &[u32],
+    second: &[u32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    first_width: u32,
+    second_width: u32,
+    stride: u32,
+    offset: u32,
+) {
+    let col =
+        usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
+    let row = usize::cast_from(CUBE_POS_Y);
+    let width = first_width as usize;
+    if col < width + second_width as usize {
+        let value = if col < width {
+            widen_at(
+                first,
+                row * width + col,
+                status,
+                crate::program_kernels::NONFINITE_VALUE,
+            )
+        } else {
+            widen_at(
+                second,
+                row * second_width as usize + col - width,
+                status,
+                crate::program_kernels::NONFINITE_VALUE,
+            )
+        };
+        output[row * stride as usize + offset as usize + col] = value;
+    }
+}
+
 /// Gather one source-exact packed BF16 matrix row selected by a committed
 /// device token. No host ID upload or intermediate packed row allocation.
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]

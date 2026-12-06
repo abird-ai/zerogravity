@@ -86,6 +86,70 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 6 Dec — X2 ROCm: full-K small-tile BF16 projection screen
+
+Original stock rocBLAS on gfx1151/ROCm 7.2.4, full-K WMMA (16×16×16)
+with one or four independent waves, logical K=2048, pitch=2112 BF16 words,
+compact output. No split-K or source layout change. Synthetic fractional
+and cancellation-heavy inputs: both candidates bitwise match stock at
+D1/D8 on 2048- and 6144-output shapes (294,912 comparisons). The first
+diagnostic needed a HIPRTC flag correction and a double-destroy fix; the
+first rotating-source run needed a host bytearray upload fix. Only the
+complete corrected run, with normal retirement, establishes the result.
+
+On the existing original 2B Safetensors snapshot, six GDN layers' z/out
+matrices (12 × 2048×2048) and six layers' gate/up matrices
+(12 × 6144×2048), padded only outside logical K, independently allocated.
+The four-wave variant matched **3,538,944 BF16 result words**, all widths
+1–8, against ordinary stock GEMMs with fractional inputs. No new source
+acquisition. This reads original cached tensor windows for a diagnostic,
+not a production authenticated-weight-owner acceptance.
+
+| Geometry / active width | Stock µs | Four-wave full-K µs |
+|---|---:|---:|
+| 2048×2048 D1 | 54.987 | 46.330 |
+| 2048×2048 D8 | 54.942 | 46.522 |
+| 6144×2048 D1 | 169.159 | 128.215 |
+| 6144×2048 D8 | 169.266 | 128.179 |
+
+Each event interval covers 12 distinct resident operands (103,809,024 B
+or 311,427,072 B), divided by 12; 12 alternating timed rounds after warmup.
+Single-matrix repetition produced much larger savings (cache effects);
+use the rotating-set result for planning. Diagnostic timings exclude the
+Rust flight/finite-status integration and are not full-model throughput.
+The four-wave packed primitive is retained in the shared WMMA module,
+reusing accumulation, rounding and checked launch geometry. Existing
+widened WMMA remains. Physical Rust differential verified pitched tails,
+compact packing, nonfinite padding exclusion, finite overflow/sticky
+status and output canaries. Original WMMA and paired widening physical
+tests also passed. No production selector or native numerical profile
+change. Next: prove the actual admitted stock traversal and epilogue for
+compatible shapes; cold catalogue/selection and original authenticated
+weight views on the existing actor; real source all-domain/logit,
+withheld/ragged/tight-admission and C1/C8 service A/B. Explore direct
+widened destination where it eliminates a conversion without changing
+rounding. Keep unsupported/staggered geometries on stock.
+
+SDK retirement correction: 11ae77f7 introduced the retained 8 GiB
+compiler-context reservation in addition to the original 2 GiB context.
+The older fresh-process SDK checks expected only 2 GiB. Corrected both
+checks to require the exact 10 GiB Scratch delta, two additional
+reservations, only the backend/hip owner addition, and no fence; still
+require tokenizer/model readers to retire. No change to resource
+policy. Fresh 2B profiled and 0.8B ordinary finite SDK 47+3 C8 each
+delivered 72 tokens and nine fused batches each, complete declared
+pipeline and exact retirement. The 2B trace joined and finalized
+normally; two clean aligned steps had 736 executions and 187 weight
+GEMMs each. Device settled at 259,776,512 B, idle, empty KFD.
+
+The complete X2 HIP unit suite passed after updating the stale projection
+status-tree source-extraction test to exercise both actual reduction
+branches (182 passed, 22 ignored). The earlier outside-shell run lacked
+the compiler path; rerun in the declared Nix environment. L5 assembled
+gate: source passed; GPU phase timed out during dependency compilation
+in the Nix shell. Full assembled qualification remains pending; no
+production selection.
+
 ## 6 Dec — X2 ROCm: paired output placement, validated diagnostic
 
 Candidate retains each original BF16 GEMM descriptor and uses two original
@@ -125,11 +189,13 @@ do not repin or relax the assertion. Across the entire SDK trace
 2610→1050 plus 780 widen_columns_pair; 1560 separate placements replaced
 by 780. Total kernel trace records 24126→23339, not a matched pure-D8
 census or proof of clean actor retirement. Both processes exited; idle,
-empty KFD and 259,776,512 B settled VRAM restored. No candidate production
-selection: all-state/withheld/ragged and assembled gate not run; resolve
-the control qualification assertion and obtain a clean physical count
-before promoting. Candidate remains in local ignored scratch patch.
-The current selected baseline stays 736 pure D8 executions.
+empty KFD and 259,776,512 B settled VRAM restored. Subsequent SDK control
+corrected the stale retained-compiler-context expectation (see above).
+Reject the paired-placement consumer for negligible 2B C8 benefit and
+slight 0.8B C8 loss. Retain the exact generic widening kernel and physical
+differential, with no production consumer. No candidate all-state or
+qualified pure-D8 claim. Current selected baseline stays 736 pure D8
+executions.
 
 ## 6 Dec — X2 ROCm: row-merge arithmetic screen, no selection
 

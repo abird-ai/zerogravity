@@ -26,7 +26,8 @@ use zerogravity::{
     cache::CacheOptions,
     models::{ModelLoadRequest, QwenServingProfile},
     resource_arbiter::{
-        AllocationClass, AllocationRequest, PhysicalDeviceKey, ResourceArbiter, ResourceOwner,
+        AllocationClass, AllocationRequest, DeviceBudgetSnapshot, PhysicalDeviceKey,
+        ResourceArbiter, ResourceOwner,
     },
     run::{TaskInput, TaskRequest},
     runtime::{
@@ -54,6 +55,25 @@ struct Reference {
     active_context: usize,
     calls: Vec<Call>,
 }
+// The reusable native HIP context owns these two process-lifetime Scratch
+// reservations (hip/native.rs). Neither belongs to the retired model/tokenizer.
+const RETAINED_HIP_HOST_BYTES: u64 = (2 + 8) * 1024 * 1024 * 1024;
+
+fn assert_retained_hip_host(baseline: &DeviceBudgetSnapshot, host: &DeviceBudgetSnapshot) {
+    let mut owners = baseline.active_models.clone();
+    assert!(
+        owners.insert("backend/hip".into()),
+        "fresh HIP context required"
+    );
+    let mut classes = baseline.per_class.clone();
+    *classes.entry(AllocationClass::Scratch).or_default() += RETAINED_HIP_HOST_BYTES;
+    assert_eq!(host.reserved, baseline.reserved + RETAINED_HIP_HOST_BYTES);
+    assert_eq!(host.reservations, baseline.reservations + 2);
+    assert_eq!(host.per_class, classes);
+    assert_eq!(host.active_models, owners);
+    assert!(!host.fenced);
+}
+
 fn source_snapshot(label: &str) -> &'static str {
     match label {
         "08" => "d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c",
@@ -263,7 +283,7 @@ fn original_source_public_sdk_completion_cancellation_and_retirement() {
         },
     )
     .unwrap();
-    let host_baseline = arbiter.snapshot(&host).unwrap().reserved;
+    let host_baseline = arbiter.snapshot(&host).unwrap();
     let runtime = Runtime::builder()
         .limits(SchedulerLimits {
             max_active: 2,
@@ -393,12 +413,11 @@ fn original_source_public_sdk_completion_cancellation_and_retirement() {
     assert!(weak.upgrade().is_none());
     let held = arbiter.snapshot(&host).unwrap();
     assert!(!held.fenced);
-    assert!(held.reserved >= host_baseline + 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024);
+    assert!(held.reserved >= host_baseline.reserved + RETAINED_HIP_HOST_BYTES + 64 * 1024 * 1024);
     assert_eq!(tokenizer.prompt_tokens(&tail, false).unwrap().len(), 65);
     drop(tokenizer);
     let final_host = arbiter.snapshot(&host).unwrap();
-    assert_eq!(final_host.reserved, host_baseline + 2 * 1024 * 1024 * 1024);
-    assert!(!final_host.fenced);
+    assert_retained_hip_host(&host_baseline, &final_host);
     drop((reference, support, bootstrap, serving));
     println!(
         "SOURCE_PUBLIC_SDK_PASS model={label} mode={mode} original_ids=6 prompt_tail65=replayed independent_sessions=true fused_cohorts=false device_context_bytes={} host_with_support_bytes={} full_float_comparisons=0",
