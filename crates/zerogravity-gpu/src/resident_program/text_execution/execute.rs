@@ -296,7 +296,6 @@ impl Cold {
         device_token: Option<&Handle>,
     ) -> Result<usize> {
         let rows = d.invocation().tokens().len();
-        let base = d.invocation().tokens().base();
         let input_lengths = d.input_elements()?;
         let output_lengths = d.output_elements()?;
         if node.inputs.len() != input_lengths.len() || node.outputs.len() != output_lengths.len() {
@@ -320,7 +319,7 @@ impl Cold {
             d,
             states,
             rows,
-            base,
+            None,
             &self.slots,
             &inputs,
             &outputs,
@@ -337,12 +336,14 @@ impl Cold {
         d: &SourceOperator,
         states: &BTreeMap<StateSlot, &StateBinding>,
         rows: usize,
-        base: usize,
+        ragged_decode: Option<&[&TextInvocation]>,
         slots: &[ResidentLease],
         inputs: &[Handle],
         outputs: &[Handle],
         device_token: Option<&Handle>,
     ) -> Result<usize> {
+        // Private operations bind position and roots from the same member.
+        let base = d.invocation().tokens().base();
         let input_lengths = d.input_elements()?;
         let output_lengths = d.output_elements()?;
         let client = self.service.client();
@@ -618,7 +619,7 @@ impl Cold {
                         client,
                         grid(rows * q),
                         dim(),
-                        arg(&inputs[0], input_lengths[0]),
+                        arg(&inputs[0], rows * 2 * (q + k)),
                         arg(&rawq, rows * q),
                         arg(&rawk, rows * k),
                         arg(&outputs[2], rows * q),
@@ -641,33 +642,39 @@ impl Cold {
                     )?;
                 }
                 if self.layout.native_row_regions()
-                    && d.invocation().phase() == InvocationPhase::Prefill
+                    && (d.invocation().phase() == InvocationPhase::Prefill
+                        || ragged_decode.is_some())
                 {
                     use crate::source_rotary::kernels as rotary;
-                    let span = d.invocation().tokens();
-                    if rows != span.len() || base != span.base() {
-                        return Err(Error::State(
-                            "prefill rotary requires one token span".into(),
-                        ));
+                    let call = d.invocation();
+                    // One contiguous prefill span, or one original decode span per member.
+                    let spans = ragged_decode.unwrap_or(std::slice::from_ref(&call));
+                    let span_rows = call.tokens().len();
+                    if rows != spans.len() * span_rows {
+                        return Err(Error::State("rotary token span coverage".into()));
                     }
                     let width = g.attention.width;
                     let half = g.rotary_dimensions / 2;
-                    // NORMAL is idle throughout QkRmsRotaryGated. Borrow a checked
-                    // view of its admitted MAX_ROWS * max_query_heads * width capacity.
+                    // NORMAL is idle here. Produce trig in flattened row order, without
+                    // flattening the positions: each kernel sees only its own span.
                     let words = rows * g.rotary_dimensions;
+                    let span_words = span_rows * g.rotary_dimensions;
                     let trig = self.s(layout::NORMAL, words)?;
                     unsafe {
-                        rotary::prefill_trig::launch_unchecked(
-                            client,
-                            grid(rows * half),
-                            dim(),
-                            arg(&freq, half),
-                            arg(&table, crate::source_trig::cpu::TABLES.len()),
-                            arg(&trig, words),
-                            arg(&status, 1),
-                            span.base() as u32,
-                            half,
-                        );
+                        for (lane, span) in spans.iter().enumerate() {
+                            let target = subview(&trig, lane * span_words * 4, span_words * 4)?;
+                            rotary::prefill_trig::launch_unchecked(
+                                client,
+                                grid(span_rows * half),
+                                dim(),
+                                arg(&freq, half),
+                                arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                arg(&target, span_words),
+                                arg(&status, 1),
+                                span.tokens().base() as u32,
+                                half,
+                            );
+                        }
                         for (norm, target, heads) in
                             [(&normq, &outputs[0], qh), (&normk, &outputs[1], kh)]
                         {
@@ -686,7 +693,7 @@ impl Cold {
                             );
                         }
                     }
-                    return Ok(count + 3);
+                    return Ok(count + spans.len() + 2);
                 }
                 let angles = self.s(layout::ANGLES, 32)?;
                 let trig = self.s(layout::TRIG, 64)?;
@@ -852,7 +859,7 @@ impl Cold {
             } => {
                 let b = states[&StateSlot::Kv(domain)];
                 let next = b.candidate.handles();
-                let tokens = base + rows;
+                let tokens = d.invocation().tokens().frontier();
                 let kv = g.kv_heads * 256;
                 let geometry = crate::source_attention::rows::Geometry::new(
                     g.query_heads,

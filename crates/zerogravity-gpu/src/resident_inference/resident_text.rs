@@ -783,9 +783,16 @@ impl ResidentTextModel {
         Err(Error::Unsupported("source prefill cohort backend".into()))
     }
 
-    /// HIP's mixed-operator cohort requires aligned decode frontiers; CUDA's does not.
+    /// Decode capability of the loaded route, not permission to mix prefill positions.
     pub fn supports_unequal_decode_frontiers(&self) -> bool {
-        !self.contract.uses_torch_mixed_operators()
+        match self.contract {
+            NumericalContract::CudaSm86Bf16ReferenceV1 => true,
+            // HIP cold preparation admits V2 only on the qualified native device.
+            NumericalContract::HipRocBlasBf16MixedV2 => {
+                matches!(self.admission.cohort_width, 4 | 8)
+            }
+            _ => false,
+        }
     }
 
     /// Compact readout and committed-token feedback are part of the selected

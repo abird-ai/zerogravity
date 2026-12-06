@@ -1,0 +1,363 @@
+//! HIP V2 decode at unequal committed positions; the oracle uses aligned cohorts,
+//! not B1 decode (a different GEMM reduction). No synthesized roots or packets.
+use super::*;
+use crate::{
+    accelerator::program::{InvocationPhase, StateSlot},
+    gpu::{
+        InferenceReadback, ResidentModel, ResidentOutput, ResidentTextCohortPending,
+        ResidentTextCohortPreparation, ResidentTextPreparation, ResidentTextPublication,
+        ResidentTextReadback, ResidentToken,
+    },
+    numerics::greedy_finite,
+    qwen35::plan::QwenForwardInvocation,
+};
+use sha2::{Digest, Sha256};
+
+const SHORT: usize = 31;
+const LONG: usize = 47;
+const DECODE_STEPS: usize = 2;
+
+type Read = ResidentTextReadback<InferenceReadback>;
+type Domains = BTreeMap<StateSlot, [u8; 32]>;
+
+// Keep only per-domain digests, not C8 × steps complete host state copies.
+async fn domains(session: &ResidentTextSession, frontier: usize) -> Domains {
+    assert_eq!(session.binding().frontier(), frontier as u64);
+    let state = session.snapshot().unwrap().read_domains().await.unwrap();
+    let mut hashes = Domains::new();
+    let mut counts = [0; 3];
+    for (slot, words) in state.iter() {
+        let (kind, len) = match slot {
+            StateSlot::Kv(_) => (0, 2 * 512 * frontier), // active K and V
+            StateSlot::Conv(_) => (1, 24_576),
+            StateSlot::Recurrent(_) => (2, 262_144),
+        };
+        counts[kind] += 1;
+        assert_eq!(words.len(), len, "{slot:?} at {frontier}");
+        assert!(
+            words.iter().any(|&v| v != 0.0),
+            "zero {slot:?} at {frontier}"
+        );
+        // SAFETY: an initialized contiguous f32 slice has no padding. This byte
+        // view is borrowed only while hashing; both sides run on the same host.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                words.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(&words[..]),
+            )
+        };
+        assert!(hashes.insert(*slot, Sha256::digest(bytes).into()).is_none());
+    }
+    assert_eq!(counts, [6, 18, 18]); // original 0.8B source
+    hashes
+}
+
+struct Reference {
+    logits: Vec<u32>,
+    greedy: (u32, u32),
+    domains: Domains,
+}
+
+fn selected(read: &Read, compact: bool) -> (u32, u32) {
+    if compact {
+        assert!(read.logits.is_empty());
+        assert_eq!(read.bytes, 12);
+        let packet = read.device_token.as_ref().unwrap();
+        (packet.id, packet.max_bits)
+    } else {
+        assert!(read.device_token.is_none());
+        assert_eq!(read.logits.len(), 248_320);
+        let (id, max) = greedy_finite(&read.logits).unwrap();
+        (id, max.to_bits())
+    }
+}
+
+async fn prefill(
+    session: &mut ResidentTextSession,
+    call: &QwenForwardInvocation,
+    compact: bool,
+) -> Read {
+    let input = call.bound_invocation();
+    let pending = if compact {
+        session
+            .prepare_greedy(input, InvocationPhase::Prefill, None)
+            .await
+    } else {
+        session
+            .prepare(
+                input,
+                InvocationPhase::Prefill,
+                ResidentOutput::Logits,
+                None,
+            )
+            .await
+    };
+    let ResidentTextPreparation::Ready(pending) = pending.unwrap() else {
+        panic!("prefill refused")
+    };
+    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+        panic!("prefill discarded")
+    };
+    read
+}
+
+async fn decode(
+    model: &Arc<ResidentTextModel>,
+    sessions: &[ResidentTextSession],
+    calls: &[QwenForwardInvocation],
+    packets: Option<&[&ResidentToken]>,
+) -> crate::Result<ResidentTextCohortPending> {
+    let rows = sessions
+        .iter()
+        .zip(calls)
+        .map(|(s, c)| (s, c.bound_invocation()))
+        .collect::<Vec<_>>();
+    let result = if let Some(packets) = packets {
+        let rows = rows
+            .iter()
+            .zip(packets)
+            .map(|(&(s, c), &p)| (s, c, p))
+            .collect::<Vec<_>>();
+        model.prepare_greedy_decode_cohort_admitted(&rows).await?
+    } else {
+        model.prepare_decode_cohort_admitted(&rows).await?
+    };
+    let ResidentTextCohortPreparation::Ready(pending) = result else {
+        panic!("decode capacity refused")
+    };
+    assert!(pending.fused_dispatches() > 0);
+    assert_eq!(pending.native_greedy_dispatches() > 0, packets.is_some());
+    Ok(pending)
+}
+
+async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, prompts: &[Vec<u32>]) {
+    let width = prompts.len();
+    let true_length = |row: usize| [SHORT, LONG][row % 2];
+    let mut reference: Vec<Vec<Reference>> = (0..width).map(|_| Vec::new()).collect();
+    // Two controls, not one per row: keep the same lane, peers' batch width,
+    // actual token history and physical decode shape in each control. Never
+    // relabel an advanced root. All four runs independently replay prefill.
+    for (aligned, compact) in [
+        (Some(SHORT), false),
+        (Some(LONG), false),
+        (None, false),
+        (None, true),
+    ] {
+        let mut sessions = Vec::new();
+        let mut reads = Vec::new();
+        let length = |row| aligned.unwrap_or_else(|| true_length(row));
+        for (row, prompt) in prompts.iter().enumerate() {
+            let mut session = model.session().await.unwrap();
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Prefill,
+                    0,
+                    Arc::from(&prompt[..length(row)]),
+                    true,
+                )
+                .unwrap();
+            reads.push(prefill(&mut session, &call, compact).await);
+            sessions.push(session);
+        }
+        let roots = |rows: &[ResidentTextSession]| {
+            rows.iter()
+                .map(ResidentTextSession::binding)
+                .collect::<Vec<_>>()
+        };
+        for step in 0..=DECODE_STEPS {
+            assert_eq!(reads.len(), width);
+            let mut calls = Vec::new();
+            for (row, (session, read)) in sessions.iter().zip(&reads).enumerate() {
+                let frontier = length(row) + step;
+                assert_eq!(session.binding().frontier(), frontier as u64);
+                let greedy = selected(read, compact);
+                if step < DECODE_STEPS {
+                    calls.push(
+                        plan.bind_invocation(
+                            InvocationPhase::Decode,
+                            frontier,
+                            Arc::from([greedy.0]),
+                            true,
+                        )
+                        .unwrap(),
+                    );
+                }
+                if length(row) != true_length(row) {
+                    continue;
+                } // aligned filler peer
+                let state = domains(session, frontier).await;
+                if aligned.is_some() {
+                    assert_eq!(reference[row].len(), step);
+                    reference[row].push(Reference {
+                        logits: read.logits.iter().map(|v| v.to_bits()).collect(),
+                        greedy,
+                        domains: state,
+                    });
+                } else {
+                    let expected = &reference[row][step];
+                    let label = format!("C{width} row {row} frontier {frontier} compact={compact}");
+                    assert_eq!(expected.greedy, greedy, "{label} id/max bits");
+                    if !compact {
+                        assert_eq!(read.logits.len(), expected.logits.len());
+                        if let Some(i) = read
+                            .logits
+                            .iter()
+                            .zip(&expected.logits)
+                            .position(|(a, b)| a.to_bits() != *b)
+                        {
+                            panic!(
+                                "{label} logit {i}: {:08x} != {:08x}",
+                                read.logits[i].to_bits(),
+                                expected.logits[i]
+                            );
+                        }
+                    }
+                    assert_eq!(state, expected.domains, "{label} state");
+                }
+            }
+            if step == DECODE_STEPS {
+                break;
+            }
+            let before = roots(&sessions);
+            let packets = compact.then(|| {
+                reads
+                    .iter()
+                    .map(|r| r.device_token.as_ref().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            if let Some(packets) = packets.as_deref().filter(|_| step == 0) {
+                let last = width - 1;
+                let mut foreign = packets.to_vec();
+                foreign[last] = packets[0];
+                // Match even the foreign packet's ID at the last lane's *true*
+                // base; this is a producer-root error, not a token-ID mismatch.
+                let mut bad_calls = calls.clone();
+                bad_calls[last] = plan
+                    .bind_invocation(
+                        InvocationPhase::Decode,
+                        length(last),
+                        Arc::from([foreign[last].id]),
+                        true,
+                    )
+                    .unwrap();
+                assert!(
+                    decode(model, &sessions, &bad_calls, Some(&foreign))
+                        .await
+                        .is_err()
+                );
+                assert_eq!(roots(&sessions), before);
+
+                let private = decode(model, &sessions, &calls, Some(packets))
+                    .await
+                    .unwrap();
+                assert_eq!(roots(&sessions), before);
+                if width == 4 {
+                    let mut wrong = sessions.iter_mut().collect::<Vec<_>>();
+                    wrong.swap(last - 1, last); // valid leading sessions must not publish
+                    assert!(private.commit(&mut wrong).is_err());
+                } else {
+                    drop(private);
+                }
+                assert_eq!(roots(&sessions), before);
+                for (row, s) in sessions.iter().enumerate() {
+                    assert_eq!(
+                        domains(s, length(row)).await,
+                        reference[row][step].domains,
+                        "C{width} row {row} withheld"
+                    );
+                }
+            }
+            let pending = decode(model, &sessions, &calls, packets.as_deref())
+                .await
+                .unwrap();
+            reads = pending
+                .commit(&mut sessions.iter_mut().collect::<Vec<_>>())
+                .unwrap();
+            for (s, old) in sessions.iter().zip(before) {
+                let now = s.binding();
+                assert_eq!(
+                    (now.session(), now.session_epoch(), now.source()),
+                    (old.session(), old.session_epoch(), old.source())
+                );
+                assert_eq!(
+                    (now.root(), now.frontier()),
+                    (old.root() + 1, old.frontier() + 1)
+                );
+            }
+        }
+    }
+    eprintln!(
+        "HIP_RAGGED_DECODE_PASS width={width} prefixes={SHORT}/{LONG} decode_steps={DECODE_STEPS} full_and_packet=true"
+    );
+}
+
+#[test]
+#[ignore = "approved original 0.8B source, native HIP V2, isolated process"]
+fn native_hip_ragged_decode_matches_aligned_peers() {
+    let arbiter = ResourceArbiter::process_shared();
+    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    arbiter
+        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
+        .unwrap();
+    let admission = TransferAdmission {
+        arbiter,
+        resource,
+        owner: ResourceOwner::new("source-feedback", "differential").unwrap(),
+    };
+    let host = ServingHost::from_process_admission(&admission).unwrap();
+    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
+    let parts = open_source(
+        "source-feedback",
+        CacheOptions::new(
+            std::env::var_os("ZG_QWEN_CACHE_ROOT").map(Into::into),
+            96 * 1024 * 1024 * 1024,
+        ),
+        select_snapshot(&std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").expect("approved snapshot"))
+            .unwrap(),
+        512,
+        &host,
+        NumericalContract::HipRocBlasBf16MixedV2,
+    )
+    .unwrap();
+    let plan = &parts.source.plan;
+    let prompts: Vec<_> = (1..=8).map(|digit| {
+        let prompt = format!("<|im_start|>user\nContinue this list of integers, separated by commas, for many more terms: {digit}, 2, 3, 4, 5, 6, 7, 8,<|im_end|>\n<|im_start|>assistant\n");
+        let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
+        assert_eq!(ids.len(), LONG);
+        ids
+    }).collect();
+    assert_eq!(
+        prompts
+            .iter()
+            .map(|v| &v[..SHORT])
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        8
+    );
+    let model = block_on(
+        ResidentModel::load_hip_forward_source_with_budget_and_cohort(
+            Device::Hip(Default::default()),
+            plan.source().clone(),
+            parts.source.clone(),
+            plan.plan().clone(),
+            8,
+            8,
+            crate::gpu::HipSourceBudget::default(),
+            None,
+        ),
+    )
+    .unwrap();
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(async {
+            for width in [2, 4, 8] {
+                check_width(&model, plan, &prompts[..width]).await;
+            }
+        })
+    }));
+    let closed = block_on(model.shutdown());
+    if let Err(failure) = checked {
+        eprintln!("ragged decode shutdown after failure: {closed:?}");
+        std::panic::resume_unwind(failure);
+    }
+    closed.unwrap();
+}

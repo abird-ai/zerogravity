@@ -2,7 +2,38 @@
 //! Share projections and compatible row-wise work while retaining each session's
 //! private state roots, admitted flight and completion authority.
 use super::*;
-use zerogravity_core::resource_arbiter::{AllocationClass, AllocationRequest, ResourceOwner};
+use zerogravity_core::{
+    accelerator::program::TextInvocation,
+    resource_arbiter::{AllocationClass, AllocationRequest, ResourceOwner},
+};
+
+fn admit_roots(
+    bases: &[RootBinding],
+    phase: InvocationPhase,
+    unequal_decode: bool,
+) -> Result<ResidentBatchRows> {
+    let roots = ResidentBatchRows::new(bases, 1)?;
+    if roots.frontier().is_none() && !(phase == InvocationPhase::Decode && unequal_decode) {
+        return Err(Error::Unsupported(
+            "HIP cohort requires aligned frontiers".into(),
+        ));
+    }
+    Ok(roots)
+}
+
+fn call_matches_root(
+    call: &TextInvocation,
+    root: RootBinding,
+    capacity: usize,
+    vocab: u64,
+) -> bool {
+    let span = call.tokens();
+    call.source() == root.source()
+        && span.base() as u64 == root.frontier()
+        && span.capacity() == capacity
+        && span.frontier() <= capacity
+        && span.vocabulary() as u64 == vocab
+}
 
 impl ResidentTextModel {
     pub async fn prepare_decode_cohort_admitted(
@@ -32,7 +63,9 @@ impl ResidentTextModel {
         let mut requests = Vec::with_capacity(rows.len());
         let mut scopes = Vec::with_capacity(rows.len());
         let mut sessions = Vec::with_capacity(rows.len());
-        let frontier = rows[0].0.binding().frontier();
+        let unequal_decode = self.supports_unequal_decode_frontiers();
+        let aligned_frontier = (phase != InvocationPhase::Decode || !unequal_decode)
+            .then(|| rows[0].0.binding().frontier());
         let tokens = rows[0].1.input().token_count();
         let emit_logits = rows[0].1.input().emit_logits();
         if !(1..=64).contains(&tokens)
@@ -56,11 +89,12 @@ impl ResidentTextModel {
             (true, true) => Readout::Greedy,
         };
         for (index, (session, invocation)) in rows.iter().enumerate() {
+            let frontier = session.binding().frontier();
             if !Arc::ptr_eq(&session.model, self)
                 || invocation.input().emit_logits() != emit_logits
                 || invocation.input().token_count() != tokens
                 || invocation.input().base() as u64 != frontier
-                || session.binding().frontier() != frontier
+                || aligned_frontier.is_some_and(|aligned| frontier != aligned)
             {
                 return Err(Error::State("source HIP cohort row/root differs".into()));
             }
@@ -74,7 +108,14 @@ impl ResidentTextModel {
         }
         let Some(inner) = self
             .inner
-            .prepare_text_execution_cohort(&sessions, &requests, &scopes, readout, device_tokens)
+            .prepare_text_execution_cohort(
+                &sessions,
+                &requests,
+                &scopes,
+                readout,
+                device_tokens,
+                unequal_decode,
+            )
             .await?
         else {
             return Ok(ResidentTextCohortPreparation::Capacity);
@@ -93,6 +134,7 @@ impl ResidentModel {
         scopes: &[Arc<ReaderScope>],
         readout: Readout,
         device_tokens: Option<&[&ResidentToken]>,
+        unequal_decode: bool,
     ) -> Result<Option<PreparedResidentCohort>> {
         let width = sessions.len();
         let emit_logits = !matches!(readout, Readout::None);
@@ -107,17 +149,6 @@ impl ResidentModel {
             .iter()
             .map(|session| session.binding())
             .collect::<Vec<_>>();
-        let roots = ResidentBatchRows::new(&bases, 1)?;
-        let frontier = roots
-            .frontier()
-            .ok_or_else(|| Error::Unsupported("HIP cohort requires an aligned frontier".into()))?;
-        if roots.source() != self.service.source_identity()
-            || sessions
-                .iter()
-                .any(|session| !Arc::ptr_eq(&session.model, self))
-        {
-            return Err(Error::State("HIP cohort model/source differs".into()));
-        }
         let calls = requests
             .iter()
             .map(|request| {
@@ -128,21 +159,25 @@ impl ResidentModel {
             .collect::<Result<Vec<_>>>()?;
         let tokens = calls[0].tokens().len();
         let phase = calls[0].phase();
+        let roots = admit_roots(&bases, phase, unequal_decode)?;
+        if roots.source() != self.service.source_identity()
+            || sessions
+                .iter()
+                .any(|session| !Arc::ptr_eq(&session.model, self))
+        {
+            return Err(Error::State("HIP cohort model/source differs".into()));
+        }
         if !(1..=64).contains(&tokens)
             || phase == InvocationPhase::Prefill && tokens == 1
             || phase == InvocationPhase::Decode && (tokens != 1 || !emit_logits)
             || calls.iter().zip(&bases).any(|(call, base)| {
                 call.phase() != phase
                     || call.tokens().len() != tokens
-                    || call.tokens().base() as u64 != frontier
-                    || base.frontier() != frontier
-                    || call.source() != base.source()
-                    || call.tokens().capacity() != self.capacity
-                    || call.tokens().vocabulary() as u64 != self.vocab
+                    || !call_matches_root(call, *base, self.capacity, self.vocab)
             })
         {
             return Err(Error::Unsupported(
-                "HIP cohort requires aligned invocation rows".into(),
+                "HIP cohort invocation differs from row shape or committed root".into(),
             ));
         }
 
@@ -169,7 +204,9 @@ impl ResidentModel {
         let mut attempts = Vec::with_capacity(width);
         for (session, call) in sessions.iter().zip(&calls) {
             self.validate_domains(&session.domains, true)?;
-            let attempt = session.authority.begin_advance(tokens as u64)?;
+            let attempt = session
+                .authority
+                .begin_advance(call.tokens().len() as u64)?;
             call.require_attempt(session.binding(), &attempt)?;
             attempts.push(attempt);
         }
@@ -179,11 +216,10 @@ impl ResidentModel {
             .ok_or_else(|| Error::Limit("HIP cohort staging bytes".into()))?;
         let allocation = self.allocation.lock().await;
         let mut candidates = Vec::with_capacity(width);
-        for session in sessions {
-            let position = usize::try_from(session.binding().frontier())
-                .map_err(|_| Error::Limit("HIP cohort frontier".into()))?;
+        for (session, call) in sessions.iter().zip(&calls) {
+            let span = call.tokens();
             match self
-                .forward_candidate_state(&session.domains, tokens, position)
+                .forward_candidate_state(&session.domains, span.len(), span.base())
                 .await
             {
                 Ok(candidate) => candidates.push(candidate),
@@ -420,5 +456,49 @@ impl ResidentModel {
             native_greedy_dispatches,
             execution_mode: zerogravity_core::provider::ExecutionMode::Native,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zerogravity_core::accelerator::program::{TextCallGeometry, TokenSpan};
+
+    #[test]
+    fn unequal_decode_preserves_each_original_frontier_and_capacity() -> Result<()> {
+        let source = SourceIdentity::for_new_allocation()?;
+        let mut left = SessionAuthority::new(source)?;
+        let mut right = SessionAuthority::new(source)?;
+        let aligned = [left.binding(), right.binding()];
+        admit_roots(&aligned, InvocationPhase::Prefill, false)?;
+        for (session, frontier) in [(&mut left, 17), (&mut right, 63)] {
+            let advance = session.begin_advance(frontier)?;
+            session.prepare_publish(advance)?.commit();
+        }
+        let bases = [left.binding(), right.binding()];
+        let roots = admit_roots(&bases, InvocationPhase::Decode, true)?;
+        assert!(admit_roots(&bases, InvocationPhase::Decode, false).is_err());
+        assert!(admit_roots(&bases, InvocationPhase::Prefill, true).is_err());
+        assert!(admit_roots(&[bases[1], bases[1]], InvocationPhase::Decode, true).is_err());
+
+        let geometry = TextCallGeometry::new(source, 100, 64)?;
+        for (lane, root) in bases.iter().enumerate() {
+            let span = TokenSpan::new(geometry, root.frontier() as usize, Arc::from([99]))?;
+            let call = TextInvocation::new(span, InvocationPhase::Decode)?;
+            assert!(call_matches_root(&call, *root, 64, 100));
+            assert!(!call_matches_root(&call, bases[1 - lane], 64, 100));
+            assert!(!call_matches_root(&call, *root, 63, 100));
+            assert!(!call_matches_root(&call, *root, 64, 99));
+        }
+        roots.require_current(&bases)?;
+        assert!(roots.require_current(&[bases[1], bases[0]]).is_err());
+        let advance = right.begin_advance(1)?;
+        right.prepare_publish(advance)?.commit();
+        assert!(
+            roots
+                .require_current(&[left.binding(), right.binding()])
+                .is_err()
+        );
+        Ok(())
     }
 }

@@ -5,6 +5,71 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: decode requests at different committed positions
+
+Original Qwen3.5-0.8B, HIP V2, context 1,024, 24 GiB. A one-token cohort of
+2/4/8 keeps each row's original RoPE position, KV append offset, causal extent,
+feedback packet and private state. The aligned path still broadcasts one
+position. Mixed positions use disjoint slices of already admitted trig scratch;
+no extra device allocation, scheduler wait or prefill relaxation.
+
+**Causal arrival:** offer seven followers *after reading the leader's first
+real token*. All eight have a 47-token prompt and generate 64 tokens. Against
+`f25b2233`, four fresh loads A/B/B/A, one warm and five timed waves/load.
+Every offered window counts; all 160 timed responses matched token IDs, hashes,
+frontiers, usage and finish. Client delivery and provider commit are distinct
+clocks. TTFT below is the median wave p95.
+
+| Staggered C8 47+64 | Control | Mixed decode |
+| --- | ---: | ---: |
+| Output tokens / summed offered seconds | 5,120 / 50.841 | 5,120 / 20.480 |
+| Pooled / median output tok/s | 100.71 / 100.75 | **250.01 / 250.08** |
+| TTFT, ms | 206.67 | 207.68 |
+| Delivered / provider-commit interval, ms | 77.59 / 77.58 | **26.30 / 26.25** |
+| Publications by actual width (1/2/4/8) | 1,280 / 640 / 640 / 0 | 100 / 50 / 50 / **590** |
+| Planner commands per offered wave (median) | 226,126 | 78,567 |
+
+All ten candidate waves had **59 shared width-eight publications**, with eight
+distinct roots and different positions in each. For example, publication 72
+in the first timed wave joined the leader at 52 with seven followers at 48.
+The control never formed a mixed cohort. Seven live rows alone do not form B8.
+These were uninstrumented serving runs: planner counts are not GPU kernel
+timings. No device-time or CPU-time speedup is inferred from them.
+
+**Simultaneous arrivals**, separate six-cell A/B/B/A, 540 timed responses
+matched. Rates include splits; +1 has no token interval.
+
+| Offered | Median tok/s | Pooled tok/s | TTFT ms | Delivered / commit interval ms |
+| --- | ---: | ---: | ---: | ---: |
+| C8 47+1 | 60.14 → 59.90 | 58.41 → 59.10 | 129.17 → 129.49 | — |
+| C8 47+3 | 131.47 → 132.16 | 131.48 → 131.77 | 128.02 → 126.28 | 25.25/25.91 → 25.45/25.97 |
+| C8 47+16 | 245.84 → 246.10 | 245.09 → 236.63 | 128.55 → 129.10 | 25.99/25.99 → 25.90/25.87 |
+| C1 47+1 | 23.45 → 22.40 | 23.21 → 22.72 | 40.32 → 42.26 | — |
+| C1 47+3 | 37.75 → 36.61 | 37.72 → 37.10 | 40.85 → 42.93 | 18.15/18.25 → 18.10/18.21 |
+| C1 47+16 | 50.17 → 50.22 | 50.12 → 50.30 | 43.24 → 43.05 | 18.20/18.23 → 18.18/18.19 |
+
+One candidate C8 47+16 wave started split (176.75 tok/s); no control wave
+split. The all-offered pooled rate **fell 3.45%** in that cell. Full-width
+medians were 245.84 → 246.56; unchanged planner counts at C8 +1/+3/+16:
+2,542/4,500/17,227; at C1: 1,147/2,821/13,702. Short C1 TTFT rose about
+2 ms. Select for the **2.48× staggered pooled rate** and shorter intervals,
+not an aligned speedup or a change in split probability. No staggered vLLM
+comparison; its prior **405.02 tok/s** is for simultaneous 47+16 only.
+
+Same-width aligned controls at the original nonzero 31/47 prefixes matched
+two mixed decode steps at each of C2/4/8: full-vocabulary logit bits, greedy
+ID/max bits, compact feedback and all 42 active state domains per row.
+Foreign packets, withheld and reordered candidates left original roots intact.
+Separately, disconnecting a follower after 16 real IDs left seven exact
+64-token survivors; one cancellation, zero failed requests, empty queue and
+exact replay. At tight 8,466 MiB the dense fallback preserved width eight,
+including 59 mixed steps. Four actor cycles retired model charge to zero.
+Ordinary model-required bytes stayed 4,710,153,632; sampled whole-device
+peaks ~3.521 GB aligned / ~3.011 GB staggered in both arms. All accepted
+processes retired to exactly 259,776,512 B, idle and KFD empty. All 13
+isolated workspace phases passed on the landing code; the interrupted
+portable-release phase and remaining tooling phase ran to completion on resume.
+
 ## 6 Dec — X2 ROCm: private GDN cohorts and ordered row normalization
 
 Original Qwen3.5-0.8B, context 1,024, 24 GiB. The native prefill forms seven

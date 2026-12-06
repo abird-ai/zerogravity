@@ -68,6 +68,7 @@ impl Cold {
     fn cohort_calls<'a>(
         &self,
         requests: &'a [ForwardPlan],
+        emit_logits: bool,
     ) -> Result<Vec<&'a zerogravity_core::accelerator::program::TextInvocation>> {
         if !matches!(requests.len(), 2 | 4 | 8) {
             return Err(Error::Unsupported("text cohort width".into()));
@@ -77,13 +78,17 @@ impl Cold {
             .map(|r| self.validate_request(r))
             .collect::<Result<Vec<_>>>()?;
         let first = calls[0];
+        let independent_bases = self.layout.native_row_regions()
+            && first.phase() == InvocationPhase::Decode
+            && first.tokens().len() == 1
+            && emit_logits;
         if calls.iter().any(|call| {
             call.phase() != first.phase()
                 || call.tokens().len() != first.tokens().len()
-                || call.tokens().base() != first.tokens().base()
+                || (!independent_bases && call.tokens().base() != first.tokens().base())
         }) {
             return Err(Error::Unsupported(
-                "text cohort requires equal aligned invocations".into(),
+                "text cohort invocation shape/frontier".into(),
             ));
         }
         Ok(calls)
@@ -94,7 +99,7 @@ impl Cold {
         requests: &[ForwardPlan],
         emit_logits: bool,
     ) -> Result<Option<CohortBuffers>> {
-        let calls = self.cohort_calls(requests)?;
+        let calls = self.cohort_calls(requests, emit_logits)?;
         let width = calls.len();
         let rows = calls[0].tokens().len();
         let nodes = if emit_logits {
@@ -266,18 +271,21 @@ impl Cold {
         buffers: &CohortBuffers,
         device_tokens: Option<&[Handle]>,
     ) -> Result<CohortSubmission> {
-        let calls = self.cohort_calls(requests)?;
+        let emit_logits = buffers.logits.is_some();
+        let calls = self.cohort_calls(requests, emit_logits)?;
         let width = calls.len();
         if states.len() != width {
             return Err(Error::State("text cohort state count".into()));
         }
-        let base = calls[0].tokens().base();
+        let ragged_decode = calls[1..]
+            .iter()
+            .any(|call| call.tokens().base() != calls[0].tokens().base())
+            .then_some(calls.as_slice());
         let rows = calls[0].tokens().len();
         let decode = calls[0].phase() == InvocationPhase::Decode;
         if device_tokens.is_some_and(|tokens| !decode || tokens.len() != width || rows != 1) {
             return Err(Error::State("HIP cohort device-token extent/phase".into()));
         }
-        let emit_logits = buffers.logits.is_some();
         let maps = calls
             .iter()
             .zip(states)
@@ -396,7 +404,7 @@ impl Cold {
             if decode && matches!(first.kind(), SourceOperatorKind::CausalConvSplit { .. }) {
                 dispatches = dispatches
                     .checked_add(
-                        self.convolution_decode_cohort(node, first, &maps, width, base, buffers)?,
+                        self.convolution_decode_cohort(node, first, &maps, width, buffers)?,
                     )
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
@@ -416,8 +424,8 @@ impl Cold {
                 | SourceOperatorKind::Sigmoid { .. }
                 | SourceOperatorKind::Multiply { .. }
                 | SourceOperatorKind::SiluAndMul { .. } => true,
-                // Rotary positions repeat per prompt, not across the flattened
-                // token axis. Only the existing aligned decode path shares it.
+                // Decode shares split + RMS; rotary uses the original positions.
+                // Prefill is one contiguous token span per prompt.
                 SourceOperatorKind::QkRmsRotaryGated(_) => decode,
                 _ => false,
             };
@@ -467,7 +475,7 @@ impl Cold {
                             first,
                             &maps[0],
                             width * rows,
-                            base,
+                            ragged_decode,
                             &buffers.slots,
                             &inputs,
                             &outputs,
@@ -544,7 +552,7 @@ impl Cold {
                             descriptor,
                             &maps[row],
                             rows,
-                            base,
+                            None,
                             &buffers.slots,
                             &inputs,
                             &outputs,
@@ -574,7 +582,6 @@ impl Cold {
         descriptor: &SourceOperator,
         states: &[BTreeMap<StateSlot, &StateBinding>],
         width: usize,
-        base: usize,
         buffers: &CohortBuffers,
     ) -> Result<usize> {
         let SourceOperatorKind::CausalConvSplit {
@@ -685,7 +692,7 @@ impl Cold {
                 arg(n(7), state_words),
                 arg(&status, 1),
                 self.silu_table_arg()?,
-                u32::from(base != 0),
+                1u32, // Every validated Decode span has a nonzero prior.
                 width,
                 g.qkv_channels,
                 g.z_channels,

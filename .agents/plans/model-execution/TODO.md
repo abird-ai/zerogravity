@@ -91,15 +91,20 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next: recover native HIP decode cohorts with different real committed
-  frontiers. Validate each packet/root independently; use its own RoPE
-  position, KV append offset and causal extent. Keep the aligned path, shared
-  projections and private GDN state. Require exact logits/state, cancellation
-  and staggered long-decode delivery with a single width-eight publication
-  carrying distinct producer frontiers. Seven live rows alone cannot make B8.
-  No artificial gather delay. For aligned prefill, target remaining GDN and
-  attention work, not a K-order change or zero-prior assumption. Unequal-M
-  projections remain open; do not use the rejected hipBLASLt 128×48 tile.
+  Next: screen the existing two-pass source RMS for narrow, many-row GDN
+  prefill. On the same C8 47-token geometry, prior two-pass RMS brackets
+  totaled 1.98 ms vs 3.68 ms for one workgroup per row across 18 layers.
+  This is a ~1.7 ms screen, not a projected serving gain. Reuse admitted
+  inverse scratch; preserve BF16-before-gamma, ordered reduction and status.
+  Leave cached and wider RMS alone. Unequal-M projections remain open;
+  do not use the rejected hipBLASLt 128×48 tile or assume zero priors.
+- [x] Rejoin one-token native HIP V2 decodes at different committed frontiers.
+  The unchanged worker ran 59 mixed width-eight steps per causal 1+7 wave
+  instead of zero. C8 47+64: **100.71 → 250.01 tok/s pooled**, delivered ITL
+  **77.59 → 26.30 ms**. Genuine 31/47 prefixes matched same-width aligned
+  logits, feedback and all state domains; cancellation, retry and tight dense
+  fallback passed. Not an aligned speedup: simultaneous 47+16 pooled lost
+  3.45% with one split. [Serving and qualification](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-decode-requests-at-different-committed-positions).
 - [x] Batch eight actual private cached GDN updates on one grid without
   packing state. Prepare padded chunk operands directly, reuse ordered row
   decay, and fuse source RMS without reassociation. Keep ordinary root clears

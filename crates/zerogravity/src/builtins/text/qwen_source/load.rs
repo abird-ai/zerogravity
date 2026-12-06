@@ -717,6 +717,9 @@ fn open_source(
     })
 }
 
+#[cfg(all(test, feature = "model-qwen35", feature = "hip"))]
+mod ragged_decode_tests;
+
 #[cfg(all(test, all(feature = "model-qwen35", feature = "hip")))]
 mod tests {
     use super::*;
