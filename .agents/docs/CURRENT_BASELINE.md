@@ -5,6 +5,32 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: device-local fresh-root clear, not selected
+
+Eight fresh Qwen3.5-0.8B requests on F upload **349.5 MiB of zeros** before
+prefill: 384 H2Ds, one real completion per root. The byte count comes from the
+admitted layout; the SDK confirmed the copy count and direction. The two timed
+diagnostic waves spent 33.60/51.94 ms from first submission to last root fence,
+including staging; device DMA occupied 7.36/8.82 ms. No clear on cached steps.
+
+A checked full-plane `hipMemsetAsync` on the original actor preserved exact
+zeros, exclusive initialization and completion. On the experimental GDN/RMS
+arm with this clear, each traced C8 wave had **8 × 48 device fills, no root
+H2Ds**. In the two timed waves the separate root-group intervals summed to
+5.06/5.36 ms, with 1.95/1.86 ms of fill-kernel busy time. Only five/six roots
+completed before the first model kernel. The first-to-last root interval now
+includes model execution and is not comparable to F's unsplit prelude.
+
+**Keep the actor primitive dormant.** In an ordinary F/with-fill/with-fill/F
+comparison, all 540 timed responses matched. All 30 timed C8 waves split in
+the experimental arm; none did in its two controls. C8 47+16 median throughput
+fell **229.07 → 122.84 tok/s**, pooled **228.61 → 111.33** across all windows;
+TTFT **132.46 → 200.52 ms**, delivered ITL **28.22 → 60.43 ms**. The long waves
+split 4+2+2 or 4+2+1+1. C1 47+16 improved **48.16 → 51.33 tok/s**. These are
+whole-arm results, not standalone memset timings or a proof of split cause.
+No serving selector, intentional queue delay or assumption that restored
+frontier-zero priors contain positive zero.
+
 ## 6 Dec — X2 ROCm: paired BF16 projections, not selected
 
 **Keep `de32a7fe` for serving.** On original Qwen3.5-0.8B/gfx1151, one

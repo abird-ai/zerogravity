@@ -173,6 +173,54 @@ impl HipServer {
             _ => Err(failure("HIP native cache identity/state differs")),
         }
     }
+    /// Full-plane overwrite only. No pointer escapes this actor command and no
+    /// recorded work may retain the address for a later stream or replay.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn zero_private_root_plane(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        handle: Handle,
+        bytes: usize,
+    ) -> Result<(), ServerError> {
+        self.require_native(key)?;
+        self.ctx.native.require_stream(stream)?;
+        if !self.ctx.native.is_scoped()
+            || stream.value != key
+            || handle.stream != stream
+            || handle.service != self.utilities.service
+            || bytes == 0
+            || handle.size() != bytes as u64
+            || handle.offset_start.unwrap_or(0) != 0
+            || handle.offset_end.unwrap_or(0) != 0
+        {
+            return Err(failure("HIP private root original allocation/stream"));
+        }
+        let target = handle.binding();
+        // An uncertain previous write is not a reusable plane.
+        self.streams.ensure_written(std::iter::once(&target))?;
+        let mut written = self.write_set();
+        written.push(target.clone());
+        ExecuteScope::over(self, stream, written)
+            .execute(move |server| {
+                let mut command = server.command(stream, std::iter::once(&target))?;
+                if command.stream().capturing.is_recording() {
+                    return Err(failure("HIP private root fill during capture"));
+                }
+                let resource = command.resource(target)?;
+                resource.require_known_retirement()?;
+                if resource.size != bytes as u64 || resource.ptr.is_null() {
+                    return Err(failure("HIP private root physical extent"));
+                }
+                // SAFETY: the original command resolved exactly this complete
+                // allocation. The initializing Write retains it through sync.
+                crate::compute::status::checked("hipMemsetAsync(private root)", unsafe {
+                    cubecl_hip_sys::hipMemsetAsync(resource.ptr, 0, bytes, command.stream().sys)
+                })?;
+                Ok(())
+            })
+            .into_result()
+    }
     pub(crate) fn retire_native(&mut self, key: u64) -> Result<(), ServerError> {
         self.require_known_storage_retirement()?;
         let prepared = self

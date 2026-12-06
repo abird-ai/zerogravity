@@ -292,6 +292,25 @@ impl PreparedHipNative {
     pub fn inventory(&self) -> HipNativeInventory {
         self.inventory
     }
+    /// Enqueue an all-bits-zero overwrite on the registered source stream.
+    ///
+    /// # Safety
+    /// The original initialization must own exclusive Write access to this
+    /// complete private allocation and retain it and the set until physical
+    /// completion (or quarantine). This is not completion or publication.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn zero_private_root_plane(
+        &self,
+        client: &Client,
+        handle: cubecl_core::server::Handle,
+        bytes: usize,
+    ) -> Result<(), ServerError> {
+        // Same serialized, pinned-client checked actor handoff as native BLAS;
+        // the fill has no provider handle, workspace, or compilation key.
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.zero_private_root_plane(key, stream, handle, bytes)
+        })
+    }
     /// Attach rocBLAS to the original prepared set. The caller's persistent
     /// context admission must already cover library caches/opaque memory.
     ///

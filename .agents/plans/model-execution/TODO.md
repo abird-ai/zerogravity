@@ -99,6 +99,11 @@ the source, physical owner, state/root, completion or cancellation contracts.
   measuring; removing 126 boundaries need not shorten the 3.25 ms update.
   No state concatenation or capture-specific selector. Unequal-M projections
   remain open; do not use the rejected hipBLASLt 128×48 tile.
+- [x] Measure and eliminate the host upload for fresh private root clears on
+  the original HIP actor. **Do not select for serving:** eight roots × 48 device
+  fills replaced 349.5 MiB of host zeros, but all 30 offered C8 waves split in
+  the combined trial. Retain the checked full-plane zero primitive only. No
+  queue delay or zero-prior shortcut. [Trace and ordinary comparison](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-device-local-fresh-root-clear-not-selected).
 - [x] Qualify equal-shape BF16 pointer-array GEMM on the stock gfx1151 actor.
   **Keep `de32a7fe` serving.** Both members exact in all 30 primitive cells;
   source state/logits/withheld roots matched. The actual C8 prefill and cached
