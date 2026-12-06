@@ -5,6 +5,61 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 6 Dec — X2 ROCm: two-pass GDN prefill RMS, not selected
+
+**Keep `592e7664` serving.** The candidate replaced one workgroup per RMS row
+with a 32-thread inverse kernel and a separate normalization/gamma kernel.
+Only packed, multi-token GDN prefill with at least 1,024 independent head
+rows took the new route. C8 47-token prefill has 6,016 such rows and reused
+24,064 bytes of already admitted inverse scratch. Cached, singleton, residual
+and wider RMS were unchanged.
+
+Original Qwen3.5-0.8B, context 1,024, 24 GiB. Four fresh loads A/B/B/A,
+one warmup and five timed waves per load/cell. All **540 timed responses**
+matched. Pooled rate divides output tokens by summed offered windows,
+including every split. TTFT is median wave p95; delivered and commit token
+intervals are separate clocks.
+
+| Offered | Pooled tok/s | Median tok/s | TTFT ms | Delivered / commit interval ms |
+| --- | ---: | ---: | ---: | ---: |
+| C8 47+1 | 59.74 → 59.93 | 60.14 → 61.15 | 127.914 → 127.922 | — |
+| C8 47+3 | 121.46 → 133.96 | 131.62 → 132.87 | 128.30 → 125.57 | 25.54/26.09 → 25.54/26.05 |
+| C8 47+16 | 245.86 → 237.53 | 246.07 → 247.39 | 127.80 → 125.12 | 25.97/25.97 → 25.86/25.92 |
+| C1 47+1 | 23.75 → 22.50 | 24.04 → 22.11 | 39.30 → 42.54 | — |
+| C1 47+3 | 36.73 → 37.55 | 36.81 → 37.00 | 42.20 → 42.00 | 18.17/18.26 → 18.12/18.23 |
+| C1 47+16 | 50.24 → 50.51 | 50.29 → 50.49 | 41.97 → 42.02 | 18.24/18.24 → 18.19/18.20 |
+
+For the primary C8 47+1 cell the predeclared rule required higher pooled
+throughput, lower aggregate TTFT, and lower TTFT in *both* paired load
+comparisons. All 20 waves were full width. Pooled throughput rose 0.33%,
+but TTFT was flat in aggregate: the first pair worsened, 127.761 → 128.913 ms;
+the second improved, 128.447 → 127.431 ms. The control split once at C8 +3
+(71.52 tok/s); the candidate split once at C8 +16 (175.68 tok/s). Neither
+was retried or omitted. No new vLLM comparison.
+
+A separate SDK trace confirmed that the operation itself got faster. In a
+full, timed C8 47+1 frame, summed RMS spans across 18 GDN layers fell
+**3.668 → 1.811 ms**, including the gaps between the inverse and tail.
+Kernel busy within those spans fell **3.668 → 1.763 ms**, with 18 → 36
+RMS dispatches. Whole-frame span/busy was 92.931/83.952 → 77.320/68.654 ms
+(2,677 → 2,695 physical dispatches). These single instrumented frames neither
+isolate CPU time nor establish an ordinary serving improvement.
+
+The physical operator matched staged output bitwise at width 128 × 6,016
+rows and preserved sticky status for invalid input and gamma. Original C1/C8,
+cached and nonzero 7+40 continuation matched the prior aligned oracle: 2,184
+state digests, 26 full-vocabulary logit digests, 52 greedy ID/max-bit pairs;
+a withheld append preserved 336 prior domains. Compact C8 47-token planner
+commands increased 2,542 → 2,560; cached stayed at 979. The candidate added
+two modules to the diagnostic inventory (+56,954 code-object bytes); ordinary
+model+context admission stayed at 9,005,120,928 B. Tight 8,466 MiB admission
+kept the dense width-eight fallback and its original inventory. Four actor
+cycles retired model charge to zero. All accepted physical runs returned to
+259,776,512 B, idle with KFD empty. Retain the checked two-pass primitive
+and its cold constructors for other consumers; no serving selector, extra
+prepared IDs or allocation in the landed route. The retained implementation
+passed the physical operator differential and all 13 isolated workspace phases.
+
 ## 6 Dec — X2 ROCm: decode requests at different committed positions
 
 Original Qwen3.5-0.8B, HIP V2, context 1,024, 24 GiB. A one-token cohort of

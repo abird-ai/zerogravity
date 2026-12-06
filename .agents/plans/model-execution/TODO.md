@@ -91,14 +91,21 @@ the source, physical owner, state/root, completion or cancellation contracts.
   convolution40.85ms, normalization16.60ms. Instrumented shutdown
   rejected; diagnostic only. Ordinary C8 prefill already shares the 187 weight
   projections; don't change the scheduler to address private per-layer work.
-  Next: screen the existing two-pass source RMS for narrow, many-row GDN
-  prefill. On the same C8 47-token geometry, prior two-pass RMS brackets
-  totaled 1.98 ms vs 3.68 ms for one workgroup per row across 18 layers.
-  This is a ~1.7 ms screen, not a projected serving gain. Reuse admitted
-  inverse scratch; preserve BF16-before-gamma, ordered reduction and status.
-  Leave cached and wider RMS alone. Unequal-M projections remain open;
-  do not use the rejected hipBLASLt 128×48 tile or assume zero priors.
-- [x] Rejoin one-token native HIP V2 decodes at different committed frontiers.
+  Next prefill lead: the two padded Gram products share a decay epilogue
+  (~3.80 ms across the 18 GDN layers in the prior timed C8 profile).
+  Screen a source-exact fast path for its bounded exponential only after
+  proving every intermediate rounding, table boundary and exceptional case;
+  compare both complete padded planes and sticky status. Keep the actual
+  `exp(sub(c[t], c[s]))`, both contractions and masked-dot validation. The
+  whole epilogue time is a ceiling, not an expected gain. Unequal-M
+  projections remain open; do not use the rejected hipBLASLt 128×48 tile.
+- [x] Screen two-pass GDN prefill RMS on the original packed geometry.
+  **Do not select for serving.** C8 47+1 pooled rose 0.33% but median wave
+  p95 TTFT was flat and one of two load pairs worsened. The reusable inverse
+  and vector tail remain available with checked views and a bitwise/sticky
+  status differential. No extra production catalogue entries, selector or
+  device bytes. [Six-cell comparison and numerical scope](../../docs/CURRENT_BASELINE.md#6-dec--x2-rocm-two-pass-gdn-prefill-rms-not-selected).
+- [x] `592e7664`: rejoin one-token native HIP V2 decodes at different committed frontiers.
   The unchanged worker ran 59 mixed width-eight steps per causal 1+7 wave
   instead of zero. C8 47+64: **100.71 → 250.01 tok/s pooled**, delivered ITL
   **77.59 → 26.30 ms**. Genuine 31/47 prefixes matched same-width aligned

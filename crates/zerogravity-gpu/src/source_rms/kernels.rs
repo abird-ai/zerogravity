@@ -177,6 +177,41 @@ fn inverse_value(total: f32, status: &[Atomic<u32>], #[comptime] width: usize) -
     y
 }
 
+/// One 32-thread wave per row, writing only the inverse for the vector tail.
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+#[cube(launch_unchecked)]
+pub(crate) fn region_inverse(
+    input: &[f32],
+    zero: &[f32],
+    inverse: &mut [f32],
+    status: &[Atomic<u32>],
+    #[comptime] width: usize,
+) {
+    let lane = usize::cast_from(UNIT_POS);
+    let row = usize::cast_from(CUBE_POS_X);
+    let z = zero[0];
+    let mut subtotal = z;
+    let mut carry = z;
+    let mut invalid = false;
+    for iteration in 0..width / 32usize {
+        let x = input[row * width + iteration * 32usize + lane];
+        let square = mul_bf16(x, x);
+        invalid |= !source_bf16(x) || !finite(square);
+        subtotal = add_normal(subtotal, square);
+        if (iteration + 1usize).is_multiple_of(16usize) {
+            carry = add_normal(carry, subtotal);
+            subtotal = z;
+        }
+    }
+    if invalid {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    let total = fold_lanes(subtotal, carry, z, true);
+    if lane == 0usize {
+        inverse[row] = inverse_value(total, status, width);
+    }
+}
+
 /// Each stripe is one source lane in one 16-iteration segment. Stripes
 /// are independent, so publish their ordered subtotals in-place in LDS.
 /// Only complete segments enter carry; the last partial stays in subtotal.
@@ -367,8 +402,7 @@ pub(crate) fn store(input: &[f32], output: &mut [f32], status: &[Atomic<u32>]) {
     }
 }
 
-/// Retained alternate RMS vector tail with the same normalize, gamma and store
-/// sequence. Current gfx1150 Qwen keeps separate passes because this loses wall time.
+/// Shared vector tail for a materialized inverse: normalize, gamma and store.
 #[allow(dead_code)]
 #[cube(launch_unchecked)]
 pub(crate) fn normalize_weight_store(

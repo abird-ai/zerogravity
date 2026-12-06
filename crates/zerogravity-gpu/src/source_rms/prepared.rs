@@ -104,3 +104,49 @@ pub(crate) fn region_kernels(
     };
     Ok(vec![row])
 }
+
+/// Cold identities for `region::launch_two_pass`; not in the production catalogue.
+#[allow(dead_code)]
+pub(crate) fn two_pass_kernels(
+    client: &Client,
+    width: usize,
+    mode: Gamma,
+) -> Result<Vec<Box<dyn CubeKernel>>> {
+    super::scratch_words(width, 1)?;
+    let settings = || {
+        KernelSettings::new(
+            super::region::two_pass_dim().into(),
+            ExecutionMode::Unchecked,
+            AddressType::U32,
+        )
+    };
+    let b = || BufferCompilationArg { inplace: None };
+    let p = client.properties_shared();
+    let t = client.target_properties_shared();
+    Ok(vec![
+        Box::new(super::kernels::region_inverse::RegionInverse::new(
+            settings(),
+            p.clone(),
+            t.clone(),
+            b(),
+            b(),
+            b(),
+            b(),
+            width,
+        )),
+        Box::new(
+            super::kernels::normalize_weight_store::NormalizeWeightStore::new(
+                settings(),
+                p,
+                t,
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                width,
+                mode.mode(),
+            ),
+        ),
+    ])
+}

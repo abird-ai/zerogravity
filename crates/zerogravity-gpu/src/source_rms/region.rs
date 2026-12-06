@@ -6,10 +6,14 @@ pub(super) fn row_dim(width: usize) -> CubeDim {
     CubeDim::new_1d(width.min(256) as u32)
 }
 
-/// One CTA per row. Keep validating the admitted scalar arena for physical
-/// range and overlap, even though the fused kernel never binds or writes it.
+pub(super) fn two_pass_dim() -> CubeDim {
+    CubeDim::new_1d(32)
+}
+
+/// Both launches must admit the same scalar arena, including its range and
+/// overlap, even though the one-pass row kernel never binds or writes it.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn launch(
+fn bind_region(
     client: &Client,
     inverse: &Handle,
     input: RmsInput<'_>,
@@ -20,7 +24,7 @@ pub(crate) fn launch(
     width: usize,
     groups: usize,
     mode: Gamma,
-) -> Result<usize> {
+) -> Result<(usize, u32, BufferArg)> {
     // Keep the original physical admission envelope (including the grid limit).
     scratch_words(width, 1)?;
     let count = width
@@ -44,11 +48,30 @@ pub(crate) fn launch(
         count,
         mode,
     )?;
-    let dim = row_dim(width);
     let gamma = arg(
         gamma.unwrap_or(zero),
         if gamma.is_some() { width } else { 1 },
     );
+    Ok((count, tail_grid, gamma))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch(
+    client: &Client,
+    inverse: &Handle,
+    input: RmsInput<'_>,
+    gamma: Option<&Handle>,
+    output: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    width: usize,
+    groups: usize,
+    mode: Gamma,
+) -> Result<usize> {
+    let (count, _, gamma) = bind_region(
+        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+    )?;
+    let dim = row_dim(width);
     let grid = CubeCount::Static(groups as u32, 1, 1);
     unsafe {
         match input {
@@ -87,6 +110,56 @@ pub(crate) fn launch(
     Ok(1)
 }
 
+/// Retained direct-input alternative. Not selected by production lowering.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) fn launch_two_pass(
+    client: &Client,
+    inverse: &Handle,
+    input: RmsInput<'_>,
+    gamma: Option<&Handle>,
+    output: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    width: usize,
+    groups: usize,
+    mode: Gamma,
+) -> Result<usize> {
+    let RmsInput::Direct(source) = input else {
+        return Err(Error::Unsupported(
+            "two-pass RMS requires direct input".into(),
+        ));
+    };
+    let (count, tail_grid, gamma) = bind_region(
+        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+    )?;
+    let dim = two_pass_dim();
+    unsafe {
+        kernels::region_inverse::launch_unchecked(
+            client,
+            CubeCount::Static(groups as u32, 1, 1),
+            dim,
+            arg(source, count),
+            arg(zero, 1),
+            arg(inverse, groups),
+            arg(status, 1),
+            width,
+        );
+        kernels::normalize_weight_store::launch_unchecked(
+            client,
+            CubeCount::Static(tail_grid, 1, 1),
+            dim,
+            arg(source, count),
+            arg(inverse, groups),
+            gamma,
+            arg(output, count),
+            arg(status, 1),
+            width,
+            mode.mode(),
+        );
+    }
+    Ok(2)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,16 +183,17 @@ mod tests {
         };
         // One test exercises the whole shared region at actual source widths,
         // including more than the staged path's 64-group tile.
-        for (width, groups, residual, mode) in [
-            (128, 129, false, Gamma::DirectF32AfterBf16),
-            (256, 65, false, Gamma::OnePlusRaw),
-            (1024, 1, true, Gamma::OnePlusRaw),
-            (2048, 17, true, Gamma::OnePlusRaw),
-            (5120, 2, true, Gamma::OnePlusRaw),
+        for (width, groups, residual, mode, passes) in [
+            (128, 8 * 47 * 16, false, Gamma::DirectF32AfterBf16, 2),
+            (128, 129, false, Gamma::DirectF32AfterBf16, 1),
+            (256, 65, false, Gamma::OnePlusRaw, 1),
+            (1024, 1, true, Gamma::OnePlusRaw, 1),
+            (2048, 17, true, Gamma::OnePlusRaw, 1),
+            (5120, 2, true, Gamma::OnePlusRaw, 1),
         ] {
             let n = width * groups;
             let input: Vec<_> = (0..n)
-                .map(|i| f32::from_bits(pattern[(i * 7 + i / width) % pattern.len()]))
+                .map(|i| f32::from_bits(pattern[(i % width * 7 + i / width) % pattern.len()]))
                 .collect();
             let prior: Vec<_> = input
                 .iter()
@@ -141,7 +215,12 @@ mod tests {
             let residual_out = client.empty(n * 4);
             let output = client.empty(n * 4);
             let inv = client.empty(groups * 4);
-            let status = client.create_from_slice(u32::as_bytes(&[0]));
+            let seed = if passes == 2 {
+                crate::program_kernels::VIEW_OUT_OF_BOUNDS
+            } else {
+                0
+            };
+            let status = client.create_from_slice(u32::as_bytes(&[seed]));
             let binding = if residual {
                 RmsInput::Residual {
                     input: &source,
@@ -151,8 +230,9 @@ mod tests {
             } else {
                 RmsInput::Direct(&source)
             };
-            assert_eq!(
-                launch(
+            let run = |passes| {
+                let submit = if passes == 2 { launch_two_pass } else { launch };
+                submit(
                     &client,
                     &inv,
                     binding,
@@ -162,12 +242,15 @@ mod tests {
                     &zero,
                     width,
                     groups,
-                    mode
-                )?,
-                1
-            );
+                    mode,
+                )
+            };
+            if residual {
+                assert!(matches!(run(2), Err(Error::Unsupported(_))));
+            }
+            assert_eq!(run(passes)?, passes);
             let actual = read(output)?;
-            assert_eq!(u32::from_bytes(&read(status)?), &[0]);
+            assert_eq!(u32::from_bytes(&read(status)?), &[seed]);
             let actual_residual = if residual {
                 Some(read(residual_out)?)
             } else {
@@ -219,24 +302,41 @@ mod tests {
                 }
             }
         }
-        // An invalid widened BF16 input must still poison the shared status.
-        let mut input = vec![1.0f32; 128];
-        input[31] = f32::from_bits(0x3f800001);
-        let input = upload(&input);
-        let status = client.create_from_slice(u32::as_bytes(&[0]));
-        launch(
-            &client,
-            &client.empty(4),
-            RmsInput::Direct(&input),
-            None,
-            &client.empty(128 * 4),
-            &status,
-            &zero,
-            128,
-            1,
-            Gamma::Unit,
-        )?;
-        assert_ne!(u32::from_bytes(&read(status)?), &[0]);
+        // Independent invalid input (inverse) and invalid gamma (tail) must
+        // add the same error bit without clearing an unrelated sticky error.
+        use crate::program_kernels::{NONFINITE_VALUE, VIEW_OUT_OF_BOUNDS};
+        for (passes, bad_input) in [(1, true), (2, true), (2, false)] {
+            let mut input = [1.0; 128];
+            let mut gamma = [1.0; 128];
+            if bad_input {
+                input[31] = f32::from_bits(0x3f800001);
+            } else {
+                gamma[127] = f32::INFINITY;
+            }
+            let (mode, gamma) = if passes == 1 {
+                (Gamma::Unit, None)
+            } else {
+                (Gamma::DirectF32AfterBf16, Some(upload(&gamma)))
+            };
+            let status = client.create_from_slice(u32::as_bytes(&[VIEW_OUT_OF_BOUNDS]));
+            let submit = if passes == 2 { launch_two_pass } else { launch };
+            submit(
+                &client,
+                &client.empty(4),
+                RmsInput::Direct(&upload(&input)),
+                gamma.as_ref(),
+                &client.empty(128 * 4),
+                &status,
+                &zero,
+                128,
+                1,
+                mode,
+            )?;
+            assert_eq!(
+                u32::from_bytes(&read(status)?),
+                &[VIEW_OUT_OF_BOUNDS | NONFINITE_VALUE]
+            );
+        }
         client
             .memory_cleanup()
             .map_err(|e| Error::State(format!("RMS region cleanup: {e}")))?;
