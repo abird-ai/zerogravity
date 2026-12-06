@@ -95,30 +95,7 @@ pub(crate) fn kernels_with_dense(
         b(),
         b()
     );
-    if native_solve {
-        kernel!(
-            crate::program_kernels::copy_strided_words::CopyStridedWords,
-            b(),
-            b(),
-            b(),
-            (),
-            (),
-            (),
-            (),
-            heads,
-            8192usize,
-            true
-        );
-        kernel!(
-            crate::program_kernels::certify_finite_strided::CertifyFiniteStrided,
-            b(),
-            b(),
-            (),
-            (),
-            heads,
-            8192usize
-        );
-    } else if guarded_triangular {
+    if !native_solve && guarded_triangular {
         kernel!(
             super::triangular_guarded::TriangularGuarded,
             b(),
@@ -129,7 +106,7 @@ pub(crate) fn kernels_with_dense(
             b(),
             heads
         );
-    } else {
+    } else if !native_solve {
         kernel!(
             super::triangular::Triangular,
             b(),
@@ -142,7 +119,14 @@ pub(crate) fn kernels_with_dense(
         );
     }
     if native_products {
-        kernel!(super::prior_epilogue::PriorEpilogue, b(), b(), b(), b());
+        kernel!(
+            super::prior_epilogue::PriorEpilogue,
+            b(),
+            b(),
+            b(),
+            b(),
+            b()
+        );
     } else {
         kernel!(
             super::prior_products::PriorProducts,

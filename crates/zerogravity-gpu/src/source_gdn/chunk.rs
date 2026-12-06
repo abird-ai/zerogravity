@@ -2,7 +2,10 @@
 //! Active vectors are lane-major `[lane,row,head,128]`; internal padded vectors
 //! are `[lane*head,64,128]`. State stacks complete key-major private matrices.
 use crate::program_kernels::NONFINITE_VALUE;
-use crate::source_arithmetic::{add, bf16, div, finite, fused, mul, source_bf16, sub};
+use crate::source_arithmetic::{
+    add, add_normal, bf16, div, finite, fused, mul, mul_normal, mul_then_add_normal, neg,
+    source_bf16, sub,
+};
 use crate::source_standalone_exp::negative::{add64, lane as exp};
 use cubecl::prelude::*;
 pub(crate) mod execution;
@@ -493,8 +496,18 @@ pub(crate) fn state_product(
     }
 }
 
-// Dense products may be supplied by the native matrix provider. These
-// epilogues preserve the original pointwise math and private state layout.
+// The source SGEMM adds its separately initialized +0 plane. For finite
+// words that changes only -0, including on devices that flush subnormals.
+// Nonfinite products still reach the epilogues' sticky refusal checks.
+#[cube]
+fn plus_zero(dot: f32) -> f32 {
+    if u32::reinterpret(dot) == 0x80000000u32 {
+        0.0f32
+    } else {
+        dot
+    }
+}
+
 #[cube(launch_unchecked)]
 pub(crate) fn gram_epilogue(
     system: &mut [f32],
@@ -504,8 +517,8 @@ pub(crate) fn gram_epilogue(
 ) {
     let at = ABSOLUTE_POS;
     if at < system.len() {
-        let a = mul(add(0.0f32, system[at]), decay[at]);
-        let b = mul(add(0.0f32, attention[at]), decay[at]);
+        let a = mul_normal(plus_zero(system[at]), decay[at]);
+        let b = mul_normal(plus_zero(attention[at]), decay[at]);
         system[at] = a;
         attention[at] = b;
         if !finite(a) || !finite(b) {
@@ -517,17 +530,20 @@ pub(crate) fn gram_epilogue(
 #[cube(launch_unchecked)]
 pub(crate) fn prior_epilogue(
     values: &[f32],
+    cumulative_key: &[f32],
     correction: &mut [f32],
     inter: &mut [f32],
     status: &[Atomic<u32>],
 ) {
     let at = ABSOLUTE_POS;
     if at < correction.len() {
-        let a = sub(values[at], add(0.0f32, correction[at]));
-        let b = add(0.0f32, inter[at]);
+        let value = values[at];
+        let a = add_normal(value, neg(plus_zero(correction[at])));
+        let b = plus_zero(inter[at]);
         correction[at] = a;
         inter[at] = b;
-        if !finite(a) || !finite(b) {
+        // Certify the solve results themselves, not just the two products.
+        if !finite(value) || !finite(cumulative_key[at]) || !finite(a) || !finite(b) {
             status[0].fetch_or(NONFINITE_VALUE);
         }
     }
@@ -547,7 +563,7 @@ pub(crate) fn core_epilogue(
         let h = at / 8192usize;
         let row = (at / 128usize) % 64usize;
         let col = at % 128usize;
-        let y = add(inter[at], add(0.0f32, core[at]));
+        let y = add_normal(inter[at], plus_zero(core[at]));
         core[at] = y;
         if row < usize::cast_from(rows) {
             let out = bf16(y);
@@ -572,7 +588,7 @@ pub(crate) fn state_epilogue(
     let at = ABSOLUTE_POS;
     if at < output.len() {
         let h = at / 16384usize;
-        let y = add(mul(prior[at], chunk_decay[h]), add(0.0f32, output[at]));
+        let y = mul_then_add_normal(prior[at], chunk_decay[h], plus_zero(output[at]));
         output[at] = y;
         if !finite(y) {
             status[0].fetch_or(NONFINITE_VALUE);

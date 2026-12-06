@@ -103,7 +103,11 @@ fn temporal_convolution_rows_match_source() {
             unsafe {
                 launch(
                     &client,
-                    grid(if candidate { rows * C } else { C }),
+                    grid(if candidate {
+                        rows.div_ceil(kernels::CONV_TILE_ROWS) * C
+                    } else {
+                        C
+                    }),
                     dim(),
                     arg(&input, packed.len()),
                     arg(&prior, HISTORY),
@@ -150,7 +154,7 @@ fn temporal_convolution_rows_match_source() {
             }
             words
         });
-        // The two schedules share frame arithmetic: independently replay the FIFO
+        // Independently replay the FIFO
         // and split gate words directly from the original packed rows.
         for (c, frame) in history.chunks_exact(4).enumerate() {
             let mut taps: [u32; 4] = std::array::from_fn(|i| frame[i].to_bits());

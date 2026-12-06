@@ -1,7 +1,9 @@
 //! Runtime-row transports and source BF16 arithmetic. No state publication.
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_activation::silu_bf16;
-use crate::source_arithmetic::{add, bf16, finite, mul, neg, source_bf16};
+use crate::source_arithmetic::{
+    add, bf16, finite, mul, mul_normal, mul_then_add_normal, neg, source_bf16,
+};
 use cubecl::prelude::*;
 
 #[cube(launch_unchecked)]
@@ -131,8 +133,10 @@ pub(super) fn convolution(
     }
 }
 
-/// Temporal windows overlap only in immutable input. Give each output time/channel
-/// a unit, without interleaving sessions or changing the private history layout.
+pub(super) const CONV_TILE_ROWS: usize = 4;
+
+/// A channel owns a short run of consecutive frames. Keep the four weights
+/// and the three overlapping samples in registers; adjacent units span channels.
 #[cube(launch_unchecked)]
 pub(super) fn convolution_rows(
     packed: &[f32],
@@ -150,24 +154,71 @@ pub(super) fn convolution_rows(
     #[comptime] lookup: bool,
 ) {
     let at = ABSOLUTE_POS;
-    if at < rows as usize * channels {
-        convolution_frame(
-            packed,
-            previous,
-            weights,
-            activated,
-            gate,
-            proposed,
-            status,
-            table,
-            rows,
-            initialized,
-            channels,
-            gates,
-            lookup,
-            at % channels,
-            at / channels,
-        );
+    let c = at % channels;
+    let first = (at / channels) * CONV_TILE_ROWS;
+    let rows = rows as usize;
+    if first < rows {
+        let stride = channels + gates;
+        let h = c * 4usize;
+        let w0 = weights[h];
+        let w1 = weights[h + 1usize];
+        let w2 = weights[h + 2usize];
+        let w3 = weights[h + 3usize];
+        if !source_bf16(w0) || !source_bf16(w1) || !source_bf16(w2) || !source_bf16(w3) {
+            status[0].fetch_or(NONFINITE_VALUE);
+        }
+        if first == 0usize {
+            for j in 0..4usize {
+                let x = previous[h + j];
+                if !source_bf16(x) || (initialized == 0u32 && u32::reinterpret(x) != 0u32) {
+                    status[0].fetch_or(NONFINITE_VALUE);
+                }
+            }
+        }
+        // On later tiles these leading samples were certified at their input row.
+        let mut a = if first == 0usize {
+            previous[h + 1usize]
+        } else {
+            packed[(first - 3usize) * stride + c]
+        };
+        let mut b = if first == 0usize {
+            previous[h + 2usize]
+        } else {
+            packed[(first - 2usize) * stride + c]
+        };
+        let mut d = if first == 0usize {
+            previous[h + 3usize]
+        } else {
+            packed[(first - 1usize) * stride + c]
+        };
+        for t in first..usize::min(first + CONV_TILE_ROWS, rows) {
+            let x = packed[t * stride + c];
+            let p = mul_normal(a, w0);
+            let p = mul_then_add_normal(b, w1, p);
+            let p = mul_then_add_normal(d, w2, p);
+            let raw = bf16(mul_then_add_normal(x, w3, p));
+            let y = bf16(silu_bf16(raw, table, lookup));
+            activated[t * channels + c] = y;
+            if !source_bf16(x) || !finite(y) {
+                status[0].fetch_or(NONFINITE_VALUE);
+            }
+            if c < gates {
+                let z = packed[t * stride + channels + c];
+                gate[t * gates + c] = z;
+                if !source_bf16(z) {
+                    status[0].fetch_or(NONFINITE_VALUE);
+                }
+            }
+            if t + 1usize == rows {
+                proposed[h] = a;
+                proposed[h + 1usize] = b;
+                proposed[h + 2usize] = d;
+                proposed[h + 3usize] = x;
+            }
+            a = b;
+            b = d;
+            d = x;
+        }
     }
 }
 

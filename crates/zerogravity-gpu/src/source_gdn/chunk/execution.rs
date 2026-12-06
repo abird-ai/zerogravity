@@ -119,6 +119,9 @@ pub(crate) fn launch(
     )
 }
 
+/// For a private native solve only the next state and active core (17, 18)
+/// escape. Slots 3 and 8 are reserved workspace, not stage outputs in that
+/// mode. Use `launch` for the inspectable direct, full-stage schedule.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn launch_with_dense(
     client: &Client,
@@ -202,6 +205,11 @@ pub(crate) fn launch_with_dense(
     };
     let nn = Transpose::None;
     let tr = Transpose::Transposed;
+    // Native solves update their RHS in place. Have the pointwise producers
+    // initialize those destinations directly. Only the staged reference needs
+    // the separate pre-solve value and decayed-beta planes.
+    let value_rhs = if native_solve.is_some() { o[9] } else { o[3] };
+    let key_rhs = if native_solve.is_some() { o[10] } else { o[8] };
     let mut count = 10;
     unsafe {
         // Native V2 uses one 32-lane cube per padded row/head, not one unit.
@@ -234,7 +242,7 @@ pub(crate) fn launch_with_dense(
             f(i[2], g.rows * h * 128),
             f(i[3], g.rows * h),
             f(o[2], h * 8192),
-            f(o[3], h * 8192),
+            f(value_rhs, h * 8192),
             status_arg(),
             rows,
             heads,
@@ -310,7 +318,7 @@ pub(crate) fn launch_with_dense(
             f(o[2], h * 8192),
             f(s[0], h * 64),
             f(s[1], h * 64),
-            f(o[8], h * 8192),
+            f(key_rhs, h * 8192),
             f(o[11], h * 8192),
             f(o[12], h * 8192),
             status_arg(),
@@ -318,9 +326,6 @@ pub(crate) fn launch_with_dense(
         if let Some(method) = native_solve {
             let dense = dense.as_mut().expect("validated dense provider");
             let geometry = g.solve();
-            // Both RHS copies and their certificates use the original bounded
-            // per-sequence word grid. The solves themselves span *all* batches.
-            let tile = crate::program_kernels::checked_copy_words(heads, 8192, 8192, 8192)?;
             // o[14] is disjoint private scratch, dead until the first prior-product
             // GEMM below. That overwrite follows both factor reads on this stream.
             let factor = (method == NativeSolve::Factored).then_some(o[14]);
@@ -332,46 +337,17 @@ pub(crate) fn launch_with_dense(
                 })?;
                 count += 1;
             }
-            for (input, rhs) in [(o[3], o[9]), (o[8], o[10])] {
-                for lane in 0..g.lanes {
-                    let offset = (lane * tile) as u32;
-                    crate::program_kernels::copy_strided_words::launch_unchecked(
-                        client,
-                        grid(tile),
-                        dim,
-                        f(input, h * 8192),
-                        f(rhs, h * 8192),
-                        status_arg(),
-                        offset,
-                        offset,
-                        8192u32,
-                        8192u32,
-                        heads,
-                        8192usize,
-                        true,
-                    );
-                }
+            // Producers certified both input planes. Neither solution is
+            // overwritten before prior_epilogue certifies every solved word.
+            for rhs in [value_rhs, key_rhs] {
                 dense(Command::Solve {
                     geometry,
                     lower: o[6],
                     rhs,
                     factor,
                 })?;
-                for lane in 0..g.lanes {
-                    crate::program_kernels::certify_finite_strided::launch_unchecked(
-                        client,
-                        grid(tile),
-                        dim,
-                        f(rhs, h * 8192),
-                        status_arg(),
-                        (lane * tile) as u32,
-                        8192u32,
-                        heads,
-                        8192usize,
-                    );
-                }
             }
-            count += 4 * g.lanes + 1;
+            count += 1; // two solves in place of the triangular kernel
         } else {
             let triangular = if guarded_triangular {
                 triangular_guarded::launch_unchecked
@@ -409,6 +385,7 @@ pub(crate) fn launch_with_dense(
                 grid(h * 8192),
                 dim,
                 f(o[9], h * 8192),
+                f(o[10], h * 8192),
                 f(o[14], h * 8192),
                 f(o[15], h * 8192),
                 status_arg(),

@@ -509,7 +509,7 @@ impl Cold {
                     kernels::convolution::launch_unchecked
                 };
                 let elements = if temporal {
-                    rows * g.qkv_channels
+                    rows.div_ceil(kernels::CONV_TILE_ROWS) * g.qkv_channels
                 } else {
                     g.qkv_channels
                 };
