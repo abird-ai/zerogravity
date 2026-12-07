@@ -619,12 +619,14 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   (pooled gain affected by control outlier), unchanged0.8B within0.3%.
   All13 assembled phases pass on candidate.
   [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-staggered-kv-pair-selection-pending).
-- [!] Open staggered pair cold qualification only after real-source
-  full-state/withheld and finite control/candidate/tight profiles.
-  X2 control cold host fit refused2GiB with975,179,176B usable;
-  respect real admission, restore available capacity without touching
-  unrelated owners. Integrated candidate retained dormant. Predicted
-  D8 591 vs609, zero stock weight calls; not a measured census.
+- [x] Select the qualified staggered pair. X2 real host fit recovered
+  without overrides. Original 2B/0.8B singleton and C2/C4/C8 state,
+  logits, packet and withheld/replay digests match exactly. Finite
+  control/candidate/tight profiles each deliver 72 tokens, nine fused
+  batches and clean retirement. Four steady D8 steps each: 609→591,
+  12→0 stock weight calls; tight 10769 MiB stays stock at 736.
+  Reuse the prior matched serving comparison; no additional fixture.
+  [Selected baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-qualified-staggered-kv).
 - [ ] Next performance slice: improve GDN state access bandwidth and
   occupancy before more large fusion. Screen independent candidates
   with real service performance. Row merge remains independent;

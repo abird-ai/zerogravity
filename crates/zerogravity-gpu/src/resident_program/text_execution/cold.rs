@@ -349,16 +349,13 @@ impl Admission {
             None
         };
         let pad = stock_bbs.is_some();
-        // Exact operator and serving screens passed. Keep pair selection
-        // closed until real-source state/retirement and physical traces pass.
-        const QUALIFIED_STAGGERED_PAIR: bool = false;
         let full_k_shape = |d: &zerogravity_core::accelerator::program::SourceTensor| match (
             d.rows,
             d.columns,
             row_pad(d),
         ) {
             (248320, 2048, 0) => FullKProjection::Vectorized,
-            (512, 2048, 128) if QUALIFIED_STAGGERED_PAIR => FullKProjection::StaggeredPair,
+            (512, 2048, 128) => FullKProjection::StaggeredPair,
             (16 | 2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::Tiled,
             _ => FullKProjection::Disabled,
         };

@@ -5,6 +5,48 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: select qualified staggered K/V
+
+The pending state and physical gates below are now complete. On the
+same inspected rocBLAS 7.2.4 closure, real-source 2B and 0.8B singleton
+and unequal-frontier C2/C4/C8 full-vocabulary, packet, all 42 state domains
+and withheld/replay controls pass, with identical cross-binary digests.
+No new fixture retained. The existing sibling primitive is selected by
+the common cold provider/geometry/admission check; no runtime gate,
+extra weight owner or traversal change.
+
+Finite 2B SDK 47+3 C8, three waves each, 1024 context, normal 24 GiB
+and tight 10769 MiB. All profiles deliver the same 72 tokens, nine fused
+batches, zero failed GPU quanta, declared HF pipeline and replay, closed
+lifecycle. X2 returned to its original 259776512 B GPU baseline and empty
+KFD process list.
+
+| Physical steady D8 | Control | Selected | Tight fallback |
+|---|---:|---:|---:|
+| Actual GPU executions (four steps each) | 609 | 591 | 736 |
+| Logical weight projections | 187 | 187 | 187 |
+| Physical weight launches | 187 | 181 | 187 |
+| Stock weight GEMMs | 12 | 0 | 187 |
+| Staggered pair launches | 0 | 6 | 0 |
+
+First of the four steady D8 samples, busy/span 30.058/35.119→29.648/34.474 ms;
+all four busy samples 30.058/30.336/31.672/43.868 vs
+29.648/29.501/29.722/29.804 ms. These are finite trace measurements,
+not ordinary serving throughput. Retain the previous matched 360-request
+ABBA (+0.84% pooled 2B C8, +1.31% median C1, unchanged 0.8B within 0.3%);
+no new vLLM timing claim. Default Nix shell ROCm 7.2.3 used stock
+fallback; an initial 7.2.4 load on its older glibc was refused before
+inference. The already-installed compatible 7.2.4 runtime/loader was used
+for the matched test executables, without changing dependency pins.
+Host fit passed with real available RAM; no admission override. All 13 isolated
+workspace gate phases passed on selected source.
+
+Next: GDN recurrence (18 cached updates, ~2.1 ms at steady D8), the
+largest remaining non-weight family. Weight kernels still consume
+~23.5 ms. Prefer state access/occupancy improvements over launch count
+alone; preserve ordered recurrence and exact original numerical policy.
+Measure ordinary service against matched control and optimized vLLM.
+
 ## 6 Dec — X2 ROCm: selected cached decode on original 2B
 
 Matched Qwen3.5-2B (`88606494…`), gfx1151, 24 GiB, context 1,024, eight
