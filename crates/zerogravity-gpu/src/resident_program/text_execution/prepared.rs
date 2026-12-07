@@ -41,15 +41,31 @@ pub(super) fn kernels(
             ()
         );
     }
-    if operands.values().any(|p| p.uses_k64_full_k()) {
+    if operands.values().any(|p| p.uses_streaming_k64()) {
         out.push(Box::new(
-            crate::hip::wmma::Bf16Wmma::<true, false, true, 64, 2>,
+            crate::hip::wmma::Bf16Wmma::<
+                true,
+                false,
+                true,
+                64,
+                2,
+                1,
+                { crate::hip::wmma::STREAM_WEIGHTS },
+            >,
         ));
         out.push(Box::new(
-            crate::hip::wmma::Bf16Wmma::<false, true, true, 64, 2>,
+            crate::hip::wmma::Bf16Wmma::<
+                false,
+                true,
+                true,
+                64,
+                2,
+                1,
+                { crate::hip::wmma::STREAM_WEIGHTS },
+            >,
         ));
-        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true, 64, 2>));
-        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false, 64, 2>));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true,64,2,1,{crate::hip::wmma::STREAM_WEIGHTS}>));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false,64,2,1,{crate::hip::wmma::STREAM_WEIGHTS}>));
     }
     if operands.values().any(|p| p.uses_k128_full_k()) {
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true, false, true>));

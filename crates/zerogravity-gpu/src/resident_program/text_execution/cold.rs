@@ -356,7 +356,7 @@ impl Admission {
         ) {
             (248320, 2048, 0) | (16, 2048, 128) => FullKProjection::VectorizedK128,
             (512, 2048, 128) => FullKProjection::StaggeredPair,
-            (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::VectorizedK64,
+            (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::StreamingK64,
             _ => FullKProjection::Disabled,
         };
         let full_k = layout.native_row_regions()

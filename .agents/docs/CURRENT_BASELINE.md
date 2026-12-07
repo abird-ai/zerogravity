@@ -5,6 +5,103 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: non-temporal full-K projection operands
+
+Screen one-use weight load hints, inactive-row replication and two
+independent output tiles per wave on authenticated original 2B
+matrices. Shared vector body retains exact ordered K16 WMMA, original
+matrix pitch, independent accumulators and packed/widened BF16 stores.
+No extra weight backing or runtime tuning. Initial 12 variants on 55
+rotating matrices (including full tied head), D1/D8, seven alternating
+device-event windows. All output words match the cached full-K reference;
+the screen's default shared body loaded activations before weights,
+unlike the original production source. Integrated candidate restores
+weight-then-activation order and compares with the exact prior binary.
+
+| Matrix | D1 cached→non-temporal µs | D8 cached→non-temporal µs |
+|---|---:|---:|
+| 16×2048 | 10.994→10.926 | 10.890→11.086 |
+| 2048×2048 | 43.119→32.776 | 42.529→33.143 |
+| 2048×6144 | 126.173→118.484 | 126.903→117.329 |
+| 4096×2048 | 86.901→65.178 | 87.358→66.505 |
+| 6144×2048 | 124.520→116.314 | 127.375→116.294 |
+| 248320×2048 | 6762.265→6831.703 | 6921.552→6701.306 |
+
+Neither inactive replication nor multi-output tiling improves the
+selected route. Retain reusable compile-time variants, no additional
+production consumer. Candidate uses non-temporal hints only on the
+previous K64/two-wave medium geometries, including paired projections.
+K128 vocabulary/tiny and staggered K/V remain at existing policy.
+The hint is not a guarantee of cache bypass.
+
+Integrated exact-binary ABBA, original 2B and0.8B, context1024,
+24 GiB, 47+1/16, one warm and five timed waves per cell/load:
+680 exact timed requests, all eight servers retire. Pooled tok/s;
+median-wave p95 TTFT/ITL milliseconds:
+
+| Model / workload | Rate | TTFT | Delivered ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 48.940→51.254 | 159.337→150.596 | — |
+| 2B C8 47+16 | 190.573→210.130 | 150.208→133.623 | 35.380→32.310 |
+| 2B C1 47+16 | 34.955→37.449 | 48.348→47.064 | 29.342→26.196 |
+| 0.8B C8 47+1 | 52.508→58.271 | 144.605→119.930 | — |
+| 0.8B C8 47+16 | 201.649→223.033 | 137.835→119.707 | 54.785→32.327 |
+| 0.8B C1 47+16 | 34.665→47.048 | 34.427→32.596 | 36.442→21.704 |
+
+Host timing conditions varied substantially across loads, including
+unchanged prefill and 0.8B policy. Do not attribute pooled differences
+to the cache hint. Initial 2B C8 +16 adjacent pair212.275→214.507,
+C1 37.794→38.083; second pair172.897→205.928,32.512→36.835.
+Retain all offered windows. Exact cause of drift not established.
+
+Independent reverse-order 2B C1/C8 47+16, five timed waves per
+load/cell, 180 exact timed requests. Pooled rates C1 31.026→34.908,
+C8 158.761→180.566. All four neighboring pairs across the original
+and repeat campaigns favor the candidate for both sustained cells.
+Combined all 40 waves per width: C1 32.873→36.134, TTFT
+51.769→47.138 ms, delivered ITL34.147→27.076 ms; C8
+173.219→194.229, TTFT165.713→138.214 ms, ITL43.806→34.438 ms.
+No excluded observations. All860 timed requests exact, all12
+servers retire. The substantial host drift makes the pooled
+percentage an observed result, not an isolated kernel gain.
+
+Separate original 2B C8 finite SDK traces: P8 remains1174 and D8
+380 actual executions,121 native weight calls, no stock decode weights.
+For two representative D8 frames, 24 packed gate/up pairs combined
+7.713/7.545→6.047/6.028 ms (~21% reduction); widened pairs
+3.047/2.962→3.087/3.064 ms; medium singles with grid4096
+4.285/4.226→4.233/4.218 ms. Unchanged head worsened
+6.890/7.033→8.283/8.150 ms. Total weight busy
+22.763/22.328/22.582/22.582→22.631/22.193/22.417/22.821 ms;
+whole D8 busy27.177/26.801/27.092/27.052→29.013/28.446/28.722/29.190
+ms, span32.128/31.110/31.327/31.067→47.337/42.077/35.386/35.661 ms.
+P8 busy88.735/87.700→101.841/100.095 ms, span130.807/129.418→149.009/185.521
+ms. Separate runs, not matched timing; no causal claim from total
+time changes. The localized packed pair result is the clear device gain.
+
+Both models' singleton, aligned/ragged C2/4/8, full and split-prefill,
+withheld state/packet/full-vocabulary digests match previous witnesses.
+Integrated physical packed/widened pitched/tail/guard/sticky-status
+regression exercises non-temporal and two-tile alternatives.
+Normal/tight10769 MiB SDK each pass72 tokens, nine full-width fused
+batches, replay/pipeline and clean retirement. All 13 isolated workspace
+phases pass on integrated candidate. No temporary witness committed.
+
+Select the exact medium K64 non-temporal policy given positive
+sustained paired comparisons and the localized packed-pair device
+gain. Keep two-tile and inactive replication primitives available,
+without selecting them. Total device busy time and stable-host
+end-to-end gain remain unestablished. No fresh vLLM measurement:
+shared host timing instability and turn boundary favor a clean
+matched comparator in the next unit. GPU idle,259776512 B, empty KFD.
+No new persistent runner or fixture; original screen runner removed.
+
+Next: reduce actual head/weight bandwidth and host submission overhead;
+attribute memory conditions and run fresh optimized vLLM comparison
+on a stable admitted host. Further count-only fusion is not the goal.
+Retain original exact numerical profiles and private ownership.
+CUDA27B and desktop independent.
+
 ## 7 Dec — X2 ROCm: packed normalization and gated projection edges
 
 Direct/residual RMS produces the original widened activation and the

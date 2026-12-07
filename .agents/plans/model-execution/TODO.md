@@ -688,12 +688,21 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   0.8B combined first-token −1.42% pooled, median TTFT slightly lower.
   Execution-count milestone achieved; throughput/latency parity open.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-packed-normalization-and-gated-projection-edges).
-- [ ] Close actual throughput/latency gap: prioritize projection
-  bandwidth (including C1 head/medium shapes), actor submission
+- [x] Non-temporal K64 medium full-K projection operands; original
+  pitches and independent paired accumulations. Screen12 variants on55
+  authenticated original matrices, all exact; retain two-tile/inactive
+  replication alternatives unselected. Packed gate/up device aggregate
+  7.713/7.545→6.047/6.028 ms; unchanged380 D8/1174 P8. Both models'
+  exact state/packet/logit/withheld witnesses, physical guards,860
+  matched requests, normal/tight SDK and13 gates pass. Sustained paired
+  comparisons favor candidate, but substantial shared-host timing drift
+  prevents causal pooled gain attribution.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-non-temporal-full-k-projection-operands).
+- [ ] Close actual throughput/latency gap: stable-host matched
+  optimized vLLM comparison, C1 head bandwidth, actor submission
   overhead and prefill FP32 chunk products. Remaining attention packs
-  are optional useful fusion, not count-only priority. Refresh matched
-  optimized vLLM comparison when substantive changes warrant it;
-  recheck both model guards. Row merge independent; CUDA 27B/desktop separate.
+  optional useful fusion, not count-only priority. Recheck both model
+  guards. Row merge independent; CUDA 27B/desktop separate.
 
 
 

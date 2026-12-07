@@ -224,7 +224,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         }
         .enqueue(&client, &wh, &xh, &out, &flags)
         .unwrap();
-        g.enqueue::<false, 128, 4>(&client, &ph, &xh, &compact, &packed_flags)
+        g.enqueue::<false, 128, 4, 1, 0>(&client, &ph, &xh, &compact, &packed_flags)
             .unwrap();
     }
     let old = client.read_one(out).unwrap();
@@ -244,7 +244,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
 
     let compact64 = client.empty(n * 2);
     unsafe {
-        g.enqueue::<true, 64, 2>(&client, &ph, &xh, &compact64, &packed_flags)
+        g.enqueue::<true, 64, 2, 1, 0>(&client, &ph, &xh, &compact64, &packed_flags)
             .unwrap();
     }
     assert_eq!(
@@ -256,6 +256,15 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         &[4]
     );
 
+    let streaming = client.empty(n * 2);
+    unsafe {
+        g.enqueue::<true, 64, 2, 1, STREAM_WEIGHTS>(&client, &ph, &xh, &streaming, &packed_flags)
+            .unwrap();
+    }
+    assert_eq!(
+        u32::from_bytes(&client.read_one(streaming).unwrap()),
+        &expected
+    );
     // Same full-K primitive, independently pitched unequal sibling shapes.
     let second = PackedGeometry {
         rows: 18,
@@ -269,18 +278,23 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         }
     }
     let peer = upload(&data);
-    for tile in [64, 128] {
+    for (tile, stream, tiles) in [
+        (64, false, 1),
+        (128, false, 1),
+        (64, true, 1),
+        (64, false, 2),
+    ] {
         let p0 = client.empty(n * 2);
         let p1 = client.empty(second.requests * second.rows * 2);
         let status = client.create_from_slice(u32::as_bytes(&[0x40]));
         unsafe {
             if tile == 64 {
                 second
-                    .enqueue::<true, 64, 2>(&client, &peer, &xh, &p1, &status)
+                    .enqueue::<true, 64, 2, 1, 0>(&client, &peer, &xh, &p1, &status)
                     .unwrap();
             } else {
                 second
-                    .enqueue::<true, 128, 4>(&client, &peer, &xh, &p1, &status)
+                    .enqueue::<true, 128, 4, 1, 0>(&client, &peer, &xh, &p1, &status)
                     .unwrap();
             }
         }
@@ -288,10 +302,15 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         unsafe {
             let args = [&ph, &peer, &xh, &status];
             let output = PairOutput::Packed([&p0, &p1]);
-            if tile == 64 {
-                enqueue_vector_pair::<64, 2>(&client, [g, second], args, output).unwrap();
+            if stream {
+                enqueue_vector_pair::<64, 2, 1, STREAM_WEIGHTS>(&client, [g, second], args, output)
+                    .unwrap();
+            } else if tiles == 2 {
+                enqueue_vector_pair::<64, 2, 2, 0>(&client, [g, second], args, output).unwrap();
+            } else if tile == 64 {
+                enqueue_vector_pair::<64, 2, 1, 0>(&client, [g, second], args, output).unwrap();
             } else {
-                enqueue_vector_pair::<128, 4>(&client, [g, second], args, output).unwrap();
+                enqueue_vector_pair::<128, 4, 1, 0>(&client, [g, second], args, output).unwrap();
             }
         }
         assert_eq!(u32::from_bytes(&client.read_one(p0).unwrap()), &expected);
@@ -305,10 +324,15 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
                 stride,
                 offset: 4,
             };
-            if tile == 64 {
-                enqueue_vector_pair::<64, 2>(&client, [g, second], args, output).unwrap();
+            if stream {
+                enqueue_vector_pair::<64, 2, 1, STREAM_WEIGHTS>(&client, [g, second], args, output)
+                    .unwrap();
+            } else if tiles == 2 {
+                enqueue_vector_pair::<64, 2, 2, 0>(&client, [g, second], args, output).unwrap();
+            } else if tile == 64 {
+                enqueue_vector_pair::<64, 2, 1, 0>(&client, [g, second], args, output).unwrap();
             } else {
-                enqueue_vector_pair::<128, 4>(&client, [g, second], args, output).unwrap();
+                enqueue_vector_pair::<128, 4, 1, 0>(&client, [g, second], args, output).unwrap();
             }
         }
         let result = client.read_one(out).unwrap();
@@ -340,7 +364,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         let wide_flags = client.create_from_slice(u32::as_bytes(&[4]));
         unsafe {
             assert!(
-                g.enqueue_widened::<false, 128, 4>(
+                g.enqueue_widened::<false, 128, 4, 1, 0>(
                     &client,
                     [&ph, &xh, &widened, &wide_flags],
                     stride,
@@ -349,7 +373,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
                 .is_err()
             );
             if tile == 128 {
-                g.enqueue_widened::<true, 128, 4>(
+                g.enqueue_widened::<true, 128, 4, 1, 0>(
                     &client,
                     [&ph, &xh, &widened, &wide_flags],
                     stride,
@@ -357,7 +381,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
                 )
                 .unwrap();
             } else if tile == 64 {
-                g.enqueue_widened::<true, 64, 2>(
+                g.enqueue_widened::<true, 64, 2, 1, 0>(
                     &client,
                     [&ph, &xh, &widened, &wide_flags],
                     stride,
@@ -365,7 +389,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
                 )
                 .unwrap();
             } else {
-                g.enqueue_widened::<false, 128, 4>(
+                g.enqueue_widened::<false, 128, 4, 1, 0>(
                     &client,
                     [&ph, &xh, &widened, &wide_flags],
                     stride,
@@ -396,7 +420,7 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
     let status = client.create_from_slice(u32::as_bytes(&[4]));
     let output = client.create_from_slice(u32::as_bytes(&vec![0u32; n / 2]));
     unsafe {
-        g.enqueue::<true, 128, 4>(&client, &weights, &input, &output, &status)
+        g.enqueue::<true, 128, 4, 1, 0>(&client, &weights, &input, &output, &status)
             .unwrap();
     }
     assert_eq!(
@@ -495,7 +519,7 @@ fn staggered_pair_preserves_independent_matrix_order_and_columns() {
                 for row in rotated.chunks_exact_mut(g.columns) {
                     row.rotate_left(start);
                 }
-                tile.enqueue_widened::<false, 128, 4>(
+                tile.enqueue_widened::<false, 128, 4, 1, 0>(
                     &client,
                     [&upload(&w), &upload(&rotated), &reference, &flags[1]],
                     stride,

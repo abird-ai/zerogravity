@@ -6,12 +6,20 @@
 #ifndef ZG_WMMA_WAVES
 #define ZG_WMMA_WAVES 4
 #endif
+#ifndef ZG_WMMA_OUTPUT_TILES
+#define ZG_WMMA_OUTPUT_TILES 1
+#endif
+#ifndef ZG_WMMA_LOAD_POLICY
+#define ZG_WMMA_LOAD_POLICY 0
+#endif
 typedef short bf16xblock __attribute__((ext_vector_type(ZG_WMMA_K_BLOCK), aligned(32)));
 union Bf16Block {
     bf16xblock block;
     bf16x16 tiles[ZG_WMMA_K_BLOCK / 16];
 };
 
+// An output tile has its own accumulator and original logical row index.
+// Several tiles may reuse the activation fragment, with no cross-tile sum.
 template<bool Packed>
 __device__ __forceinline__ void vectorized_projection(
     const short* weights, const short* input, void* output,
@@ -20,27 +28,50 @@ __device__ __forceinline__ void vectorized_projection(
     const unsigned lane = threadIdx.x & 31;
     const unsigned wave = threadIdx.x / 32;
     const unsigned i = blockIdx.y * 16 + (lane & 15);
-    const unsigned j = (block * ZG_WMMA_WAVES + wave) * 16 + (lane & 15);
-    f32x8 acc = {};
+    const unsigned first = (block * ZG_WMMA_WAVES * ZG_WMMA_OUTPUT_TILES + wave) * 16 + (lane & 15);
+    f32x8 acc[ZG_WMMA_OUTPUT_TILES] = {};
     for (unsigned base = 0; base < k; base += ZG_WMMA_K_BLOCK) {
-        Bf16Block w, x;
-        w.block = {}; x.block = {};
-        if (j < n) w.block = *reinterpret_cast<const bf16xblock*>(weights + j*pitch + base);
-        if (i < m) x.block = *reinterpret_cast<const bf16xblock*>(input + i*k + base);
+        Bf16Block w[ZG_WMMA_OUTPUT_TILES], x;
         #pragma unroll
-        for (unsigned t = 0; t < ZG_WMMA_K_BLOCK / 16; ++t)
-            acc = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(x.tiles[t], w.tiles[t], acc);
+        for (unsigned t = 0; t < ZG_WMMA_OUTPUT_TILES; ++t) {
+            const unsigned j=first+t*16*ZG_WMMA_WAVES;
+            w[t].block={};
+            if (j < n) {
+                const auto* src=reinterpret_cast<const bf16xblock*>(weights+j*pitch+base);
+                if constexpr (ZG_WMMA_LOAD_POLICY & 2)
+                    w[t].block=__builtin_nontemporal_load(src);
+                else w[t].block=*src;
+            }
+        }
+        if constexpr (ZG_WMMA_LOAD_POLICY & 1) {
+            // Inactive rows are never stored. Replicate a valid activation
+            // instead of issuing divergent loads, without reading padding.
+            x.block = *reinterpret_cast<const bf16xblock*>(input + min(i,m-1)*k + base);
+        } else {
+            x.block = {};
+            if (i < m) x.block = *reinterpret_cast<const bf16xblock*>(input + i*k + base);
+        }
+        #pragma unroll
+        for (unsigned k16 = 0; k16 < ZG_WMMA_K_BLOCK / 16; ++k16) {
+            #pragma unroll
+            for(unsigned t=0;t<ZG_WMMA_OUTPUT_TILES;++t)
+                acc[t] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(x.tiles[k16], w[t].tiles[k16], acc[t]);
+        }
     }
     unsigned invalid = 0;
     #pragma unroll
-    for (unsigned t = 0; t < 8; ++t) {
-        const unsigned row = blockIdx.y * 16 + 2*t + lane/16;
-        if (row < m && j < n) {
-            unsigned bits = rounded(acc[t], invalid);
-            if (Packed)
-                static_cast<unsigned short*>(output)[row*n + j] = static_cast<unsigned short>(bits >> 16);
-            else
-                static_cast<float*>(output)[row * stride + offset + j] = __uint_as_float(bits);
+    for(unsigned tile=0;tile<ZG_WMMA_OUTPUT_TILES;++tile){
+        const unsigned j=first+tile*16*ZG_WMMA_WAVES;
+        #pragma unroll
+        for (unsigned t = 0; t < 8; ++t) {
+            const unsigned row = blockIdx.y * 16 + 2*t + lane/16;
+            if (row < m && j < n) {
+                unsigned bits = rounded(acc[tile][t], invalid);
+                if (Packed)
+                    static_cast<unsigned short*>(output)[row*n + j] = static_cast<unsigned short>(bits >> 16);
+                else
+                    static_cast<float*>(output)[row * stride + offset + j] = __uint_as_float(bits);
+            }
         }
     }
     if (invalid) atomicOr(status, 2u);

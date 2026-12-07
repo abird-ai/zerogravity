@@ -27,7 +27,7 @@ pub(crate) enum Bf16ProjectionStorage {
 pub(crate) enum FullKProjection {
     Disabled,
     #[cfg(feature = "hip-source")]
-    VectorizedK64,
+    StreamingK64,
     #[cfg(feature = "hip-source")]
     VectorizedK128,
     #[cfg(feature = "hip-source")]
@@ -372,8 +372,8 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
-    pub(crate) fn uses_k64_full_k(&self) -> bool {
-        self.full_k == FullKProjection::VectorizedK64
+    pub(crate) fn uses_streaming_k64(&self) -> bool {
+        self.full_k == FullKProjection::StreamingK64
     }
 
     #[cfg(feature = "hip-source")]
@@ -394,7 +394,7 @@ impl PreparedBf16Projection {
     ) -> Option<crate::hip::wmma::PackedGeometry> {
         (matches!(
             self.full_k,
-            FullKProjection::VectorizedK64 | FullKProjection::VectorizedK128
+            FullKProjection::StreamingK64 | FullKProjection::VectorizedK128
         ) && decode
             && (1..=8).contains(&input_rows))
         .then(|| crate::hip::wmma::PackedGeometry {
@@ -431,11 +431,18 @@ impl PreparedBf16Projection {
     ) -> Result<()> {
         if self.uses_k128_full_k() {
             unsafe {
-                crate::hip::wmma::enqueue_vector_pair::<128, 4>(client, geometry, handles, output)
+                crate::hip::wmma::enqueue_vector_pair::<128, 4, 1, 0>(
+                    client, geometry, handles, output,
+                )
             }
         } else {
             unsafe {
-                crate::hip::wmma::enqueue_vector_pair::<64, 2>(client, geometry, handles, output)
+                crate::hip::wmma::enqueue_vector_pair::<
+                    64,
+                    2,
+                    1,
+                    { crate::hip::wmma::STREAM_WEIGHTS },
+                >(client, geometry, handles, output)
             }
         }
     }
@@ -453,9 +460,11 @@ impl PreparedBf16Projection {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
             unsafe {
                 if self.uses_k128_full_k() {
-                    geometry.enqueue::<true, 128, 4>(client, weights, input, output, status)
+                    geometry.enqueue::<true, 128, 4, 1, 0>(client, weights, input, output, status)
                 } else {
-                    geometry.enqueue::<true, 64, 2>(client, weights, input, output, status)
+                    geometry.enqueue::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
+                        client, weights, input, output, status,
+                    )
                 }
             }
         } else {
@@ -722,14 +731,14 @@ impl PreparedBf16Projection {
                 if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
                     let handles = [&weight_handle, &packed, b.output, &status];
                     if member.uses_k128_full_k() {
-                        geometry.enqueue_widened::<true, 128, 4>(
+                        geometry.enqueue_widened::<true, 128, 4, 1, 0>(
                             service.client(),
                             handles,
                             stride,
                             offset,
                         )?;
                     } else {
-                        geometry.enqueue_widened::<true, 64, 2>(
+                        geometry.enqueue_widened::<true, 64, 2,1,{crate::hip::wmma::STREAM_WEIGHTS}>(
                             service.client(),
                             handles,
                             stride,
