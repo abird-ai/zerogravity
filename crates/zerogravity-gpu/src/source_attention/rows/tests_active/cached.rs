@@ -1,7 +1,7 @@
 //! Independent one-query calls over each root's actual history.
 use super::*;
 use crate::source_attention::rows::members::{
-    DecodeKv, launch_active_members, launch_append_members,
+    MemberKv, launch_active_members, launch_append_members,
 };
 
 const B: usize = 8;
@@ -34,8 +34,8 @@ impl Cache {
             expected,
         }
     }
-    fn member(&self, base: usize) -> DecodeKv<'_> {
-        DecodeKv {
+    fn member(&self, base: usize) -> MemberKv<'_> {
+        MemberKv {
             base,
             keys: &self.planes[0],
             values: &self.planes[1],
@@ -74,7 +74,7 @@ fn cached_members_match_private_histories() {
     let zero = upload(&[0.0]);
     let mut sample = samples(42);
     let blank = || vec![POISON; 2 * PLANE + 3 * GUARD];
-    let mut bases = [47, 1, 31, 7, 8, 253, 256, 258];
+    let mut bases = [47, 0, 31, 7, 8, 253, 256, 257];
     let mut roots = bases.map(|base| {
         let mut data = blank();
         for i in 0..base * KV {
@@ -87,14 +87,14 @@ fn cached_members_match_private_histories() {
     const OFFSET: usize = Q * 2 + KV;
     const STRIDE: usize = OFFSET + KV;
     const WITHHELD: usize = 4;
-    for (step, order) in [[0, 1, 2, 3, 4, 5, 6, 7], [6, 4, 0, 7, 1, 2, 5, 3]]
+    for (step, (rows, order)) in [(2, [0, 1, 2, 3, 4, 5, 6, 7]), (1, [6, 4, 0, 7, 1, 2, 5, 3])]
         .into_iter()
         .enumerate()
     {
         let mut next = bases.map(|_| Cache::new(&client, blank()));
-        let mut q: Vec<_> = (0..B * Q).map(|_| sample()).collect();
-        let k: Vec<_> = (0..B * KV).map(|_| sample()).collect();
-        let mut packed = vec![POISON; B * STRIDE];
+        let mut q: Vec<_> = (0..B * rows * Q).map(|_| sample()).collect();
+        let k: Vec<_> = (0..B * rows * KV).map(|_| sample()).collect();
+        let mut packed = vec![POISON; B * rows * STRIDE];
         for (m, row) in packed.chunks_exact_mut(STRIDE).enumerate() {
             for (c, dst) in row[OFFSET..].iter_mut().enumerate() {
                 *dst = value(m + c, &mut sample);
@@ -103,13 +103,13 @@ fn cached_members_match_private_histories() {
         // Only one active value is nonfinite. Check append and PV independently:
         // a sticky failure from append must not hide a missing PV certificate.
         if step == 1 {
-            q[(B - 1) * Q..].fill(0.0); // uniform positive p; no 0 * inf
-            packed[B * STRIDE - 1] = f32::INFINITY;
+            q[(B - 1) * rows * Q..].fill(0.0); // uniform positive p; no 0 * inf
+            packed[B * rows * STRIDE - 1] = f32::INFINITY;
         }
         let query = upload(&q);
         let key = upload(&k);
         let packed_input = upload(&packed);
-        let out = upload(&vec![POISON; B * Q + 2 * GUARD]);
+        let out = upload(&vec![POISON; B * rows * Q + 2 * GUARD]);
         let [append_status, attention_status] = [(); 2].map(|_| flag());
         assert_eq!(
             launch_append_members(
@@ -118,6 +118,7 @@ fn cached_members_match_private_histories() {
                 KV,
                 STRIDE,
                 OFFSET,
+                rows,
                 &order.map(|id| roots[id].member(bases[id])),
                 &order.map(|id| next[id].planes.each_ref()),
                 &key,
@@ -131,15 +132,16 @@ fn cached_members_match_private_histories() {
             launch_active_members(
                 &client,
                 g,
+                rows,
                 &order.map(|id| next[id].member(bases[id])),
                 &query,
-                &view(&out, GUARD, B * Q),
+                &view(&out, GUARD, B * rows * Q),
                 &scores,
                 &attention_status,
                 &zero
             )
             .unwrap(),
-            Some(2)
+            Some(2 * rows)
         );
         let status = 0x40 | if step == 1 { NONFINITE_VALUE } else { 0 };
         assert_eq!(read(append_status), [status]);
@@ -148,19 +150,25 @@ fn cached_members_match_private_histories() {
         assert!(
             actual[..GUARD]
                 .iter()
-                .chain(&actual[GUARD + B * Q..])
+                .chain(&actual[GUARD + B * rows * Q..])
                 .all(|&w| w == POISON.to_bits())
         );
 
         for (m, id) in order.into_iter().enumerate() {
             let base = bases[id];
-            let n = (base + 1) * KV;
+            let n = (base + rows) * KV;
             let prev = &roots[id];
             let cand = &mut next[id];
             // Host transport oracle, not the append body shared by both GPU paths.
+            let current_values = (0..rows)
+                .flat_map(|r| {
+                    let off = (m * rows + r) * STRIDE + OFFSET;
+                    packed[off..off + KV].iter().copied()
+                })
+                .collect::<Vec<_>>();
             let private_kv = [
-                (&k[m * KV..(m + 1) * KV], START[0]),
-                (&packed[m * STRIDE + OFFSET..(m + 1) * STRIDE], START[1]),
+                (&k[m * rows * KV..(m + 1) * rows * KV], START[0]),
+                (&current_values[..], START[1]),
             ]
             .map(|(current, start)| {
                 let plane = &mut cand.expected[start..start + PLANE];
@@ -171,14 +179,14 @@ fn cached_members_match_private_histories() {
             });
             // The reference sees only the independently reconstructed prefix,
             // and uses the original capacity-pitched QK/softmax/PV kernels.
-            let private_query = upload(&q[m * Q..(m + 1) * Q]);
-            let expected = client.empty(Q * 4);
+            let private_query = upload(&q[m * rows * Q..(m + 1) * rows * Q]);
+            let expected = client.empty(rows * Q * 4);
             let status = flag();
             launch(
                 &client,
                 g,
                 base,
-                1,
+                rows,
                 &private_query,
                 &private_kv[0],
                 &private_kv[1],
@@ -193,7 +201,7 @@ fn cached_members_match_private_histories() {
             let private = read(expected);
             for (i, &word) in private.iter().enumerate() {
                 assert_eq!(
-                    actual[GUARD + m * Q + i],
+                    actual[GUARD + m * rows * Q + i],
                     word,
                     "step={step} member={id} context[{i}]"
                 );
@@ -206,7 +214,7 @@ fn cached_members_match_private_histories() {
                 // Retry this member from its old root, not its computed candidate.
                 if id != WITHHELD {
                     roots[id] = cand;
-                    bases[id] += 1;
+                    bases[id] += rows;
                 }
             }
         }

@@ -629,6 +629,74 @@ impl Cold {
                 let kh = g.attention.kv_heads;
                 let q = qh * 256;
                 let k = kh * 256;
+                if self.layout.native_row_regions() {
+                    let call = d.invocation();
+                    let span_rows = call.tokens().len();
+                    let spans = ragged_decode.unwrap_or(std::slice::from_ref(&call));
+                    if !rows.is_multiple_of(span_rows)
+                        || ragged_decode.is_some_and(|s| s.len() != rows || span_rows != 1)
+                    {
+                        return Err(Error::State("native rotary span coverage".into()));
+                    }
+                    let trig_rows = if ragged_decode.is_some() {
+                        rows
+                    } else {
+                        span_rows
+                    };
+                    let trig = self.s(layout::NORMAL, trig_rows * 64)?;
+                    let gammaq = self.parameter(&d.parameters()[0])?;
+                    let gammak = self.parameter(&d.parameters()[1])?;
+                    let freq = self.table(3, 32 * 4)?;
+                    let table = self.trig_table()?;
+                    let zero = self.zero_view()?;
+                    use crate::source_rotary::kernels as rotary;
+                    unsafe {
+                        if ragged_decode.is_some() {
+                            let position =
+                                |i: usize| spans.get(i).unwrap_or(&spans[0]).tokens().base() as u32;
+                            rotary::decode_trig::launch_unchecked(
+                                client,
+                                grid(trig_rows * 32),
+                                dim(),
+                                arg(&freq, 32),
+                                arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                arg(&trig, trig_rows * 64),
+                                arg(&status, 1),
+                                position(0),
+                                position(1),
+                                position(2),
+                                position(3),
+                                position(4),
+                                position(5),
+                                position(6),
+                                position(7),
+                                32,
+                            );
+                        } else {
+                            rotary::prefill_trig::launch_unchecked(
+                                client,
+                                grid(trig_rows * 32),
+                                dim(),
+                                arg(&freq, 32),
+                                arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                arg(&trig, trig_rows * 64),
+                                arg(&status, 1),
+                                call.tokens().base() as u32,
+                                32,
+                            );
+                        }
+                        crate::hip::ordered_rows::OrderedRows::attention_qk(
+                            client,
+                            rows,
+                            [qh, kh],
+                            trig_rows,
+                            [&inputs[0], &gammaq, &gammak, &trig, &zero],
+                            [&outputs[0], &outputs[1], &outputs[2]],
+                            &status,
+                        )?;
+                    }
+                    return Ok(2);
+                }
                 let rawq = self.s(layout::QUERY, rows * q)?;
                 let rawk = self.s(layout::KEY, rows * k)?;
                 let normq = self.s(layout::CORE, rows * q)?;
@@ -663,60 +731,6 @@ impl Cold {
                         rows * heads,
                         crate::source_rms::Gamma::OnePlusRaw,
                     )?;
-                }
-                if self.layout.native_row_regions()
-                    && (d.invocation().phase() == InvocationPhase::Prefill
-                        || ragged_decode.is_some())
-                {
-                    use crate::source_rotary::kernels as rotary;
-                    let call = d.invocation();
-                    // One contiguous prefill span, or one original decode span per member.
-                    let spans = ragged_decode.unwrap_or(std::slice::from_ref(&call));
-                    let span_rows = call.tokens().len();
-                    if rows != spans.len() * span_rows {
-                        return Err(Error::State("rotary token span coverage".into()));
-                    }
-                    let width = g.attention.width;
-                    let half = g.rotary_dimensions / 2;
-                    // NORMAL is idle here. Produce trig in flattened row order, without
-                    // flattening the positions: each kernel sees only its own span.
-                    let words = rows * g.rotary_dimensions;
-                    let span_words = span_rows * g.rotary_dimensions;
-                    let trig = self.s(layout::NORMAL, words)?;
-                    unsafe {
-                        for (lane, span) in spans.iter().enumerate() {
-                            let target = subview(&trig, lane * span_words * 4, span_words * 4)?;
-                            rotary::prefill_trig::launch_unchecked(
-                                client,
-                                grid(span_rows * half),
-                                dim(),
-                                arg(&freq, half),
-                                arg(&table, crate::source_trig::cpu::TABLES.len()),
-                                arg(&target, span_words),
-                                arg(&status, 1),
-                                span.tokens().base() as u32,
-                                half,
-                            );
-                        }
-                        for (norm, target, heads) in
-                            [(&normq, &outputs[0], qh), (&normk, &outputs[1], kh)]
-                        {
-                            let elements = rows * heads * width;
-                            rotary::apply_copy_rows::launch_unchecked(
-                                client,
-                                grid(rows * heads * (width - half)),
-                                dim(),
-                                arg(norm, elements),
-                                arg(&trig, words),
-                                arg(target, elements),
-                                arg(&status, 1),
-                                width,
-                                heads,
-                                half,
-                            );
-                        }
-                    }
-                    return Ok(count + spans.len() + 2);
                 }
                 let angles = self.s(layout::ANGLES, 32)?;
                 let trig = self.s(layout::TRIG, 64)?;

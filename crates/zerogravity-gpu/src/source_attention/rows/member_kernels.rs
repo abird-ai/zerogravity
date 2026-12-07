@@ -53,6 +53,7 @@ pub(super) fn append_members(
     next_values: &mut Sequence<Box<[f32]>>,
     status: &[Atomic<u32>],
     value_offset: u32,
+    rows: u32,
     #[comptime] width: usize,
     #[comptime] packed_stride: usize,
     #[comptime] capacity: usize,
@@ -65,17 +66,18 @@ pub(super) fn append_members(
         if member == b {
             let p = &prior_keys[b];
             let base = p.len() / width;
+            let rows = rows as usize;
             append_row(
                 p,
                 &prior_values[b],
-                &key[b * width..(b + 1usize) * width],
-                &packed[b * packed_stride..(b + 1usize) * packed_stride],
+                &key[b * rows * width..(b + 1usize) * rows * width],
+                &packed[b * rows * packed_stride..(b + 1usize) * rows * packed_stride],
                 &mut next_keys[b],
                 &mut next_values[b],
                 status,
                 i,
                 base,
-                1usize,
+                rows,
                 value_offset as usize,
                 width,
                 packed_stride,
@@ -112,6 +114,8 @@ pub(super) fn score_members(
     scores: &mut [f32],
     status: &[Atomic<u32>],
     zero: &[f32],
+    rows: u32,
+    tile: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
 ) {
@@ -127,8 +131,8 @@ pub(super) fn score_members(
         status,
         zero,
         n,
-        m as u32,
-        n,
+        m as u32 * rows + tile,
+        n - rows + tile + 1u32,
         heads,
         kv_heads,
     );
@@ -142,6 +146,8 @@ pub(super) fn value_members(
     output: &mut [f32],
     status: &[Atomic<u32>],
     zero: &[f32],
+    rows: u32,
+    tile: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
 ) {
@@ -157,7 +163,7 @@ pub(super) fn value_members(
         status,
         zero,
         n,
-        m as u32,
+        m as u32 * rows + tile,
         heads,
         kv_heads,
     );

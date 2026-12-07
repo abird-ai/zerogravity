@@ -666,16 +666,24 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   680 matched requests, physical differentials and normal/tight SDK pass.
   P8 2082→1564, D8 591→507, native weight calls181→121; 2B C8 +1/+16
   +3.85%/+1.41%, 0.8B C8 +16 +4.16%.
-  Workspace gate 10/13; CPU scheduler retry passed unchanged.
+  Workspace gate 13/13; CPU scheduler retry passed unchanged.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-gathers-and-independent-projection-grids).
-- [ ] Finish acquisition, portable-release and tooling gate phases
-  on the shared-gather checkpoint (retry timed out in acquisition).
-- [ ] Group QK/rotary using admitted scratch and private prefill
-  attention grids, then lower packed RMS/projection edges and larger
-  cached GDN/attention regions. Attribute remaining FP32 chunk products
-  and actor submission overhead. C1 projection bandwidth remains open.
-  Prioritize delivered performance and fewer than 389 actual D8
-  executions. Row merge remains independent; CUDA 27B/desktop separate.
+- [x] Acquisition, portable-release and tooling gate phases passed
+  on 3041e585; previous checkpoint's 13-phase gate complete.
+- [x] Shared native ordered QK/rotary with aligned span reuse and
+  private ragged positions; generalized member append and bounded
+  multirow score/value grids. Three physical differentials, both
+  models' state/packet/logit/withheld witnesses, 1000 exact serving
+  requests, normal/tight SDK, all 13 gates. P8 1564→1174
+  (below prior vLLM1334); D8 507→465 (prior vLLM389).
+  2B C8 +1/+16 +2.47%/+0.52%; 0.8B combined C8 +1 −1.60%
+  pooled with lower median TTFT, sustained +0.09%. Retain all waves.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-rotary-and-private-member-attention).
+- [ ] Lower packed RMS/projection edges and larger cached GDN/attention
+  regions; target fewer than 389 actual D8 executions and measured
+  delivered gains. Attribute FP32 chunk products and actor submission
+  gaps; C1 projection bandwidth remains open. Recheck 0.8B C8 +1
+  guard. Row merge independent; CUDA 27B/desktop separate.
 
 
 

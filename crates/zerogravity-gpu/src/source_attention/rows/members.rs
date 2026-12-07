@@ -1,8 +1,8 @@
-//! One cached row per independent member. No KV gather or device offsets table:
+//! Independent member spans with bounded query tiles. No KV gather or device offsets table:
 //! exact borrowed prefix views carry the frontiers in ordinary binding lengths.
 use super::{member_kernels as k, *};
 
-pub(crate) struct DecodeKv<'a> {
+pub(crate) struct MemberKv<'a> {
     pub(crate) base: usize,
     pub(crate) keys: &'a Handle,
     pub(crate) values: &'a Handle,
@@ -69,24 +69,25 @@ fn arg(h: &Handle, words: usize) -> BufferArg {
     unsafe { BufferArg::from_raw_parts(h.clone(), words) }
 }
 
-impl DecodeKv<'_> {
-    fn check_base(&self, capacity: usize) -> Result<()> {
-        if !(1..capacity).contains(&self.base) {
-            return Err(Error::State(
-                "source attention cached member frontier".into(),
-            ));
+impl MemberKv<'_> {
+    fn frontier(&self, capacity: usize, rows: usize) -> Result<usize> {
+        if !(1..=64).contains(&rows) {
+            return Err(Error::State("source attention member span rows".into()));
         }
-        Ok(())
+        self.base
+            .checked_add(rows)
+            .filter(|&n| n <= capacity)
+            .ok_or_else(|| Error::State("source attention member frontier".into()))
     }
 
-    /// Full views were validated against the source capacity. Bind only
-    /// committed words for append, or the appended extent for attention.
-    fn prefix(&self, h: &Handle, width: usize, capacity: usize, appended: bool) -> BufferArg {
-        let tokens = self.base + usize::from(appended);
+    /// A zero-length logical prior binds one unread word, so no null/empty
+    /// descriptor is required. The kernel derives base as words / width.
+    fn prefix(&self, h: &Handle, width: usize, capacity: usize, appended: usize) -> BufferArg {
+        let words = ((self.base + appended) * width).max(1);
         let view = h
             .clone()
-            .offset_end(((capacity - tokens) * width * 4) as u64);
-        arg(&view, tokens * width)
+            .offset_end(((capacity * width - words) * 4) as u64);
+        arg(&view, words)
     }
 }
 
@@ -97,7 +98,8 @@ pub(crate) fn launch_append_members<'a>(
     width: usize,
     packed_stride: usize,
     value_offset: usize,
-    priors: &[DecodeKv<'_>],
+    rows: usize,
+    priors: &[MemberKv<'_>],
     candidates: &[[&Handle; 2]],
     key: &Handle,
     packed: &Handle,
@@ -115,7 +117,8 @@ pub(crate) fn launch_append_members<'a>(
         || value_offset
             .checked_add(width)
             .is_none_or(|n| n > packed_stride)
-        || packed_stride > u32::MAX as usize / members / 4
+        || !(1..=64).contains(&rows)
+        || packed_stride > u32::MAX as usize / members / rows / 4
     {
         return Err(Error::State(
             "source attention member append geometry".into(),
@@ -127,7 +130,7 @@ pub(crate) fn launch_append_members<'a>(
         return Ok(None);
     }
     for p in priors {
-        p.check_base(capacity)?;
+        p.frontier(capacity, rows)?;
     }
     validate_ranges(
         client,
@@ -138,7 +141,10 @@ pub(crate) fn launch_append_members<'a>(
         priors
             .iter()
             .flat_map(|p| [(p.keys, words), (p.values, words)])
-            .chain([(key, members * width), (packed, members * packed_stride)]),
+            .chain([
+                (key, members * rows * width),
+                (packed, members * rows * packed_stride),
+            ]),
     )?;
     unsafe {
         k::append_members::launch_unchecked(
@@ -147,18 +153,19 @@ pub(crate) fn launch_append_members<'a>(
             CubeDim::new_1d(32),
             priors
                 .iter()
-                .map(|p| p.prefix(p.keys, width, capacity, false))
+                .map(|p| p.prefix(p.keys, width, capacity, 0))
                 .collect(),
             priors
                 .iter()
-                .map(|p| p.prefix(p.values, width, capacity, false))
+                .map(|p| p.prefix(p.values, width, capacity, 0))
                 .collect(),
-            arg(key, members * width),
-            arg(packed, members * packed_stride),
+            arg(key, members * rows * width),
+            arg(packed, members * rows * packed_stride),
             candidates.iter().map(|c| arg(c[0], words)).collect(),
             candidates.iter().map(|c| arg(c[1], words)).collect(),
             arg(status, 1),
             value_offset as u32,
+            rows as u32,
             width,
             packed_stride,
             capacity,
@@ -176,7 +183,8 @@ fn score_words(g: Geometry, members: usize, longest: usize, available_bytes: u64
 pub(crate) fn launch_active_members<'a>(
     on: impl Into<Launch<'a>>,
     g: Geometry,
-    candidates: &[DecodeKv<'_>],
+    rows: usize,
+    candidates: &[MemberKv<'_>],
     query: &Handle,
     output: &Handle,
     scores: &Handle,
@@ -190,26 +198,26 @@ pub(crate) fn launch_active_members<'a>(
     }
     let mut longest = 0;
     for c in candidates {
-        c.check_base(g.capacity)?;
-        longest = longest.max(c.base + 1);
+        longest = longest.max(c.frontier(g.capacity, rows)?);
     }
     let cubes = longest.div_ceil(4) as u32;
-    if cubes.max(g.heads as u32) > limits.grid.0
-        || g.heads as u32 > limits.grid.1
-        || members as u32 > limits.grid.2
-    {
+    if cubes > limits.grid.0 || members as u32 > limits.grid.2 {
         return Ok(None);
     }
-    let available = scores
-        .size()
-        .checked_sub(scores.offset_start.unwrap_or(0))
-        .and_then(|n| n.checked_sub(scores.offset_end.unwrap_or(0)))
-        .ok_or_else(|| Error::State("source attention member score view".into()))?;
-    let Some(words) = score_words(g, members, longest, available) else {
+    let available = scores.size_in_used();
+    let Some(one_row) = score_words(g, members, longest, available) else {
         return Ok(None);
     };
+    let tile_rows = rows
+        .min((available / (one_row * 4) as u64) as usize)
+        .min(limits.grid.0 as usize / g.heads)
+        .min(limits.grid.1 as usize / g.heads);
+    if tile_rows == 0 {
+        return Ok(None);
+    }
+    let words = one_row * tile_rows;
     let scores = scores.clone().offset_end(available - (words * 4) as u64);
-    let q = members * g.heads * 256;
+    let q = members * rows * g.heads * 256;
     let width = g.kv_heads * 256;
     let kv = width * g.capacity;
     validate_ranges(
@@ -221,41 +229,48 @@ pub(crate) fn launch_active_members<'a>(
             .chain([(query, q), (zero, 1)]),
     )?;
     let first = &candidates[0];
-    unsafe {
-        k::score_members::launch_unchecked(
-            client,
-            CubeCount::Static(cubes, g.heads as u32, members as u32),
-            CubeDim::new_1d(128),
-            arg(query, q),
-            first.prefix(first.keys, width, g.capacity, true),
-            candidates[1..]
-                .iter()
-                .map(|c| c.prefix(c.keys, width, g.capacity, true))
-                .collect(),
-            arg(&scores, words),
-            arg(status, 1),
-            arg(zero, 1),
-            g.heads,
-            g.kv_heads,
-        );
-        k::value_members::launch_unchecked(
-            client,
-            CubeCount::Static(g.heads as u32, 1, members as u32),
-            CubeDim::new_1d(256),
-            arg(&scores, words),
-            first.prefix(first.values, width, g.capacity, true),
-            candidates[1..]
-                .iter()
-                .map(|c| c.prefix(c.values, width, g.capacity, true))
-                .collect(),
-            arg(output, q),
-            arg(status, 1),
-            arg(zero, 1),
-            g.heads,
-            g.kv_heads,
-        );
+    for tile in (0..rows).step_by(tile_rows) {
+        let groups = (rows - tile).min(tile_rows) * g.heads;
+        unsafe {
+            k::score_members::launch_unchecked(
+                client,
+                CubeCount::Static(cubes, groups as u32, members as u32),
+                CubeDim::new_1d(128),
+                arg(query, q),
+                first.prefix(first.keys, width, g.capacity, rows),
+                candidates[1..]
+                    .iter()
+                    .map(|c| c.prefix(c.keys, width, g.capacity, rows))
+                    .collect(),
+                arg(&scores, words),
+                arg(status, 1),
+                arg(zero, 1),
+                rows as u32,
+                tile as u32,
+                g.heads,
+                g.kv_heads,
+            );
+            k::value_members::launch_unchecked(
+                client,
+                CubeCount::Static(groups as u32, 1, members as u32),
+                CubeDim::new_1d(256),
+                arg(&scores, words),
+                first.prefix(first.values, width, g.capacity, rows),
+                candidates[1..]
+                    .iter()
+                    .map(|c| c.prefix(c.values, width, g.capacity, rows))
+                    .collect(),
+                arg(output, q),
+                arg(status, 1),
+                arg(zero, 1),
+                rows as u32,
+                tile as u32,
+                g.heads,
+                g.kv_heads,
+            );
+        }
     }
-    Ok(Some(2))
+    Ok(Some(rows.div_ceil(tile_rows) * 2))
 }
 
 #[cfg(test)]

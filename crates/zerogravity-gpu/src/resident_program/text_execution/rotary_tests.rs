@@ -143,6 +143,30 @@ fn packed_decode_rotary_matches_independent_head_regions() {
                 HALF,
             );
         }
+        let native_q = output(R * Q * W);
+        let native_k = output(R * K * W);
+        let native_gate = output(R * Q * W);
+        let native_status = client.create_from_slice(u32::as_bytes(&[VIEW_OUT_OF_BOUNDS]));
+        unsafe {
+            crate::hip::ordered_rows::OrderedRows::attention_qk(
+                &client,
+                R,
+                [Q, K],
+                R,
+                [&packed, &qgamma, &kgamma, &trig, &zero],
+                [
+                    &native_q.clone().offset_end(128),
+                    &native_k.clone().offset_end(128),
+                    &native_gate.clone().offset_end(128),
+                ],
+                &native_status,
+            )
+            .unwrap();
+        }
+        assert_eq!(read(native_q), read(q.clone()));
+        assert_eq!(read(native_k), read(k.clone()));
+        assert_eq!(read(native_gate), read(gate.clone()));
+        assert_eq!(read(native_status), read(b_status.clone()));
         for (raw, gamma, result, heads) in [(&rawq, &qgamma, q, Q), (&rawk, &kgamma, k, K)] {
             let count = R * heads * W;
             let norm = client.empty(count * 4);

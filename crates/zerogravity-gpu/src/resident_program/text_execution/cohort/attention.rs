@@ -4,17 +4,17 @@ use crate::{
     resident_program::StateBuffers,
     source_attention::rows::{
         Geometry,
-        members::{self, DecodeKv},
+        members::{self, MemberKv},
     },
 };
 
-fn kv(buffers: &StateBuffers, base: usize) -> Result<DecodeKv<'_>> {
+fn kv(buffers: &StateBuffers, base: usize) -> Result<MemberKv<'_>> {
     let StateBuffers::Kv { keys, values } = buffers else {
         return Err(Error::State(
             "decode attention private KV pair absent".into(),
         ));
     };
-    Ok(DecodeKv {
+    Ok(MemberKv {
         base,
         keys: &keys.handle,
         values: &values.handle,
@@ -22,7 +22,7 @@ fn kv(buffers: &StateBuffers, base: usize) -> Result<DecodeKv<'_>> {
 }
 
 impl Cold {
-    pub(super) fn decode_attention_node(
+    pub(super) fn member_attention_node(
         &self,
         node: &PlanNode,
         descriptors: &[&SourceOperator],
@@ -36,6 +36,7 @@ impl Cold {
             _ => unreachable!("validated decode attention operator"),
         };
         let capacity = self.layout.plan.prefix_capacity();
+        let rows = first.invocation().tokens().len();
         // execute_cohort authenticated all distinct roots/leases and retained
         // their accesses. Never substitute row zero's state or position here.
         let mut priors = Vec::new();
@@ -45,7 +46,7 @@ impl Cold {
                 .get(&StateSlot::Kv(domain))
                 .ok_or_else(|| Error::State("decode attention domain absent".into()))?;
             let span = d.invocation().tokens();
-            if span.capacity() != capacity || span.len() != 1 || span.base() != b.prior_tokens {
+            if span.capacity() != capacity || span.len() != rows || span.base() != b.prior_tokens {
                 return Err(Error::State("decode attention member span".into()));
             }
             if append {
@@ -83,10 +84,11 @@ impl Cold {
                     key_width,
                     packed_value.row_stride,
                     packed_value.offset,
+                    rows,
                     &priors,
                     &next,
-                    &value(*key, key_width)?,
-                    &value(*packed, packed_value.row_stride)?,
+                    &value(*key, rows * key_width)?,
+                    &value(*packed, rows * packed_value.row_stride)?,
                     &status,
                 )
             }
@@ -98,10 +100,11 @@ impl Cold {
                     return Ok(None);
                 };
                 let geometry = Geometry::new(g.query_heads, g.kv_heads, capacity)?;
-                let q = g.query_heads * g.width;
+                let q = rows * g.query_heads * g.width;
                 members::launch_active_members(
                     launch,
                     geometry,
+                    rows,
                     &candidates,
                     &value(*query, q)?,
                     &value(*output, q)?,

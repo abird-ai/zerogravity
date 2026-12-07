@@ -35,6 +35,7 @@ pub(crate) fn append_kernels(
                 roots(),
                 b(),
                 (),
+                (),
                 width,
                 stride,
                 capacity,
@@ -96,6 +97,8 @@ pub(crate) fn kernels(
                 b(),
                 b(),
                 b(),
+                (),
+                (),
                 g.heads,
                 g.kv_heads
             );
@@ -108,6 +111,8 @@ pub(crate) fn kernels(
                 b(),
                 b(),
                 b(),
+                (),
+                (),
                 g.heads,
                 g.kv_heads
             );

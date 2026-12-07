@@ -522,6 +522,37 @@ pub(super) fn kernels(
             SourceOperatorKind::QkRmsRotaryGated(g) => {
                 let qh = g.attention.query_heads;
                 let kh = g.attention.kv_heads;
+                if l.native_row_regions() {
+                    out.push(Box::new(crate::hip::ordered_rows::OrderedRows::AttentionQk));
+                    add!(
+                        crate::source_rotary::kernels::prefill_trig::PrefillTrig,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        32usize
+                    );
+                    add!(
+                        crate::source_rotary::kernels::decode_trig::DecodeTrig,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        (),
+                        (),
+                        (),
+                        (),
+                        (),
+                        (),
+                        (),
+                        32usize
+                    );
+                    continue;
+                }
                 add!(
                     super::kernels::split_attention::SplitAttention,
                     32,
@@ -550,32 +581,7 @@ pub(super) fn kernels(
                     b(),
                     32usize
                 );
-                if l.native_row_regions() {
-                    add!(
-                        crate::source_rotary::kernels::prefill_trig::PrefillTrig,
-                        32,
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        (),
-                        g.rotary_dimensions / 2
-                    );
-                }
                 for heads in [qh, kh] {
-                    if l.native_row_regions() {
-                        add!(
-                            crate::source_rotary::kernels::apply_copy_rows::ApplyCopyRows,
-                            32,
-                            b(),
-                            b(),
-                            b(),
-                            b(),
-                            g.attention.width,
-                            heads,
-                            g.rotary_dimensions / 2
-                        );
-                    }
                     let n = heads * 256;
                     out.extend(rms_kernels(
                         256,

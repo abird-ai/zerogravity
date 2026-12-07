@@ -208,3 +208,53 @@ void zg_rms_residual(const float* input,const float* prior,float* residual,
                      unsigned* status,const unsigned long long* info) {
     rms<true>(input,prior,residual,zero,gamma,output,status,info);
 }
+
+// Packed Q/gate/K/V -> source RMS + split-half rotary, one wave per head.
+// Every intermediate is still rounded at its original BF16 boundary.
+extern "C" __global__ __launch_bounds__(128)
+void zg_attention_qk(const float* packed, const float* gamma_q,
+    const float* gamma_k, const float* trig, const float* zero,
+    float* query, float* key, float* gate, unsigned* status,
+    const unsigned long long* info) {
+    const unsigned rows=info[0], qh=info[1], kh=info[2], trig_rows=info[3];
+    const unsigned at=blockIdx.x*4+threadIdx.x/32, lane=threadIdx.x&31;
+    if(at>=rows*(qh+kh)) return;
+    const unsigned row=at/(qh+kh), head=at%(qh+kh);
+    const bool q=head<qh;
+    const unsigned base=row*2*(qh+kh)*256;
+    const unsigned raw=base+(q?head*512:(qh+head)*256);
+    const unsigned dst=(row*(q?qh:kh)+(q?head:head-qh))*256;
+    const float* gamma=q?gamma_q:gamma_k;
+    float* out=q?query:key;
+    const float z=zero[0];
+    float x[8], part=z;
+    bool invalid=false;
+    #pragma unroll
+    for(unsigned i=0;i<8;++i){
+        const unsigned j=i*32+lane;
+        x[i]=packed[raw+j];
+        const float sq=ordered_mul(x[i],x[i]);
+        part=ordered_add(part,sq);
+        invalid|=!bf16_word(x[i])||!finite_word(sq);
+        if(q) gate[dst+j]=packed[raw+256+j];
+    }
+    const float total=fold32(ordered_add(ordered_add(ordered_add(part,z),z),z),z);
+    float inv=0.0f;
+    if(lane==0) inv=rms_inverse(ordered_add(z,total),256,invalid);
+    inv=__shfl(inv,0,32);
+    #pragma unroll
+    for(unsigned i=0;i<8;++i){
+        x[i]=normalize_word(x[i],inv,gamma,i*32+lane,2,invalid);
+    }
+    const unsigned pair=(row%trig_rows)*64+lane*2;
+    const float sin=bf16_round(trig[pair]), cos=bf16_round(trig[pair+1]);
+    const float a=x[0], b=x[1];
+    x[0]=bf16_round(ordered_add(bf16_round(ordered_mul(a,cos)),bf16_round(ordered_mul(-b,sin))));
+    x[1]=bf16_round(ordered_add(bf16_round(ordered_mul(b,cos)),bf16_round(ordered_mul(a,sin))));
+    #pragma unroll
+    for(unsigned i=0;i<8;++i){
+        invalid|=!bf16_word(x[i]);
+        out[dst+i*32+lane]=x[i];
+    }
+    if(invalid) atomicOr(status,2u);
+}

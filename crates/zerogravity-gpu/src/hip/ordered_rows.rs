@@ -23,6 +23,7 @@ const SOURCE: &str = concat!(
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum OrderedRows {
     Qkv,
+    AttentionQk,
     Rms,
     ResidualRms,
 }
@@ -52,6 +53,7 @@ impl CubeKernel for OrderedRows {
             source: SOURCE.into(),
             entrypoint_name: match self {
                 Self::Qkv => "zg_gdn_qkv",
+                Self::AttentionQk => "zg_attention_qk",
                 Self::Rms => "zg_rms_direct",
                 Self::ResidualRms => "zg_rms_residual",
             }
@@ -147,6 +149,48 @@ impl OrderedRows {
             ],
             status,
             &[rows, keys, heads, batches],
+        )
+    }
+
+    /// # Safety
+    /// Qualified native FP mode, original packed activation and immutable
+    /// gamma/trig inputs, distinct output/status views retained by the flight.
+    pub(crate) unsafe fn attention_qk(
+        client: &Client,
+        rows: usize,
+        heads: [usize; 2],
+        trig_rows: usize,
+        [packed, gamma_q, gamma_k, trig, zero]: [&Handle; 5],
+        [query, key, gate]: [&Handle; 3],
+        status: &Handle,
+    ) -> Result<()> {
+        let [qh, kh] = heads;
+        if !(1..=512).contains(&rows)
+            || !(1..=24).contains(&qh)
+            || !(1..=4).contains(&kh)
+            || !qh.is_multiple_of(kh)
+            || trig_rows == 0
+            || !rows.is_multiple_of(trig_rows)
+        {
+            return Err(Error::State("native attention QK geometry".into()));
+        }
+        let ro = BufferIOAttr::ReadOnly;
+        let wo = BufferIOAttr::WriteOnly;
+        Self::AttentionQk.enqueue(
+            client,
+            (rows * (qh + kh)).div_ceil(4),
+            &[
+                (packed, rows * 2 * (qh + kh) * 256, ro),
+                (gamma_q, 256, ro),
+                (gamma_k, 256, ro),
+                (trig, trig_rows * 64, ro),
+                (zero, 1, ro),
+                (query, rows * qh * 256, wo),
+                (key, rows * kh * 256, wo),
+                (gate, rows * qh * 256, wo),
+            ],
+            status,
+            &[rows, qh, kh, trig_rows],
         )
     }
 

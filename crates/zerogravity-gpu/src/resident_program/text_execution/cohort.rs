@@ -499,15 +499,14 @@ impl Cold {
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
-            if decode
-                && rows == 1
+            if self.layout.native_row_regions()
                 && width <= self.decode_attention.max_members
                 && matches!(
                     first.kind(),
                     SourceOperatorKind::KvAppend { .. } | SourceOperatorKind::Attention { .. }
                 )
                 && let Some(count) =
-                    self.decode_attention_node(node, &descriptors, &maps, buffers)?
+                    self.member_attention_node(node, &descriptors, &maps, buffers)?
             {
                 dispatches = dispatches
                     .checked_add(count)
@@ -520,9 +519,11 @@ impl Cold {
                 | SourceOperatorKind::Sigmoid { .. }
                 | SourceOperatorKind::Multiply { .. }
                 | SourceOperatorKind::SiluAndMul { .. } => true,
-                // Decode shares split + RMS; rotary uses the original positions.
-                // Prefill is one contiguous token span per prompt.
-                SourceOperatorKind::QkRmsRotaryGated(_) => decode,
+                // Native head-local region uses exact private positions or
+                // broadcasts the same original contiguous span across members.
+                SourceOperatorKind::QkRmsRotaryGated(_) => {
+                    decode || self.layout.native_row_regions()
+                }
                 _ => false,
             };
             if rowwise {

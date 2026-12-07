@@ -5,6 +5,82 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: shared rotary and private member attention
+
+The qualified V2 native ordered row primitive consumes the original
+Q/gate/K/V projection, with one wave per head and independent source
+RMS, gamma and rotary BF16 boundaries. Equal position spans share
+trig; heterogeneous decode retains the actual private positions.
+Reuse the member-indexed KV append and score/value bodies across
+prefill spans: original candidate prefixes, causal visibility and
+complete PV reductions, bounded query tiles in admitted score scratch.
+Zero-length logical priors bind one unread word, without reading an
+uninitialized history. No new backing, altered publication, reduction
+or scheduler policy. Portable source path and independent member
+fallback remain.
+
+Matched ABBA, original 2B and 0.8B, context1024, 24 GiB, 47+1/16,
+one warm and five timed waves per load/cell. All 680 requests
+match exact IDs/text/usage/finish. Pooled tokens/s and median-wave
+p95 TTFT/delivered ITL (ms):
+
+| Model / workload | Tokens/s | TTFT | Delivered ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 58.117→59.550 (+2.47%) | 132.279→130.434 | — |
+| 2B C8 47+16 | 212.324→213.430 (+0.52%) | 131.424→129.968 | 31.954→31.834 |
+| 2B C1 47+16 | 37.580→37.871 (+0.78%) | 47.056→47.077 | 25.924→25.498 |
+| 0.8B C8 47+1 | 73.477→71.422 (−2.80%) | 103.062→107.879 | — |
+| 0.8B C8 47+16 | 278.241→278.481 (+0.09%) | 102.927→100.243 | 24.171→23.920 |
+| 0.8B C1 47+16 | 53.030→53.844 (+1.53%) | 30.929→30.389 | 18.023→17.679 |
+
+Independent reversed 0.8B C8 +1: ten timed waves per load, 320
+exact requests; 74.946→74.208 tok/s, TTFT104.121→101.814 ms.
+Combined both campaigns (all 60 waves, no excluded observations):
+74.449→73.255 tok/s (−1.60%), median-wave p95 TTFT
+103.997→102.318 ms (−1.61%); median wave throughput
+75.078→76.020 tok/s. All twelve servers retire. Accept this small
+pooled first-token tradeoff given the substantial physical launch
+reduction, exact numerical state, lower combined median TTFT and
+positive sustained/C1 results. No assertion that every workload
+improves.
+
+Separate original 2B C8 47+3 finite traces: two complete P8 frames
+1564→1174 actual kernel executions (−390, −24.94%); four steady
+D8 frames 507→465 (−42, −8.28%). QK/rotary 288→12 per P8;
+KV append48→6, attention score/value96→24. Native decode weight
+launches remain121, zero stock. P8 busy
+87.908/87.004→113.654/86.891 ms; span
+131.183/132.343→176.258/130.189 ms. First candidate P8 shows
+unchanged stock weights35–37 ms ordinarily but58.571 ms in that
+frame, plus slower sigmoid calls7.148 vs2.367 ms. Cause not
+established; retain both frames, do not infer a speedup from counts.
+D8 busy27.114/27.860/27.320/27.686→27.194/27.632/27.053/26.803 ms;
+span31.840/32.251/31.830/32.317→32.513/32.197/31.380/31.107 ms.
+Prior optimized vLLM full eight-request first-token wave (two
+portions)1334 executions; steady D8 389. New native P8 is12.0%
+below that execution count, not latency parity; D8 still19.5%
+above. No fresh vLLM serving run.
+
+Three physical attention differentials (private multirow history,
+bounded score tiles, rotary head-local/staged) pass, including
+zero-length priors and sticky status. Both models' full-state,
+full-vocabulary and compact packet digests match prior singleton,
+aligned/ragged C2/C4/C8 and split/withheld continuations. Normal
+and tight10769 MiB finite SDK each pass72 output tokens, nine
+width-eight fused batches, replay/pipeline and retirement. All
+13 workspace phases pass on the candidate. Previous 3041e585
+acquisition/portable-release/tooling also completed. All GPU
+processes retired, VRAM259776512 B, idle, empty KFD. Temporary
+state witness removed; no additional permanent fixture.
+
+Next: close the remaining 76 D8 launches through larger packed
+projection/RMS and GDN/attention regions, with actual device
+and delivered performance selection. Prioritize projection
+bandwidth (especially C1), actor submission cost and large
+prefill chunk GEMMs rather than count-only wins. Recheck the
+0.8B C8 first-token guard on subsequent changes. Keep original
+native/portable paths and independent state contract.
+
 ## 7 Dec — X2 ROCm: shared gathers and independent projection grids
 
 Reuse the existing exact prompt gather and temporal Conv4 member kernels.
@@ -66,10 +142,10 @@ The unchanged CPU mixed encoder/generation scheduler test initially
 observed one active slot rather than two; passed unchanged on retry.
 CPU, SDK, cache, references, CPU product, serving, native protocol and
 native UI all passed on retry, for 10/13 phases on the same candidate.
-The retry command reached its time limit during acquisition; acquisition,
-portable release and tooling remain open for the next checkpoint.
-No scheduler or assertion changes. Physical/runtime qualification above
-is complete; do not represent this as a complete workspace gate.
+The retry command reached its time limit during acquisition. The three
+remaining acquisition, portable-release and tooling phases subsequently
+passed on 3041e585 before the attention-region changes: all 13 phases
+complete. No scheduler or assertion changes.
 
 Next: grouped QK/rotary on the admitted activation scratch and
 private prefill attention grids, then lower packed RMS/projection
