@@ -27,9 +27,9 @@ pub(crate) enum Bf16ProjectionStorage {
 pub(crate) enum FullKProjection {
     Disabled,
     #[cfg(feature = "hip-source")]
-    Tiled,
+    VectorizedK64,
     #[cfg(feature = "hip-source")]
-    Vectorized,
+    VectorizedK128,
     #[cfg(feature = "hip-source")]
     StaggeredPair,
 }
@@ -372,13 +372,13 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
-    pub(crate) fn uses_tiled_full_k(&self) -> bool {
-        self.full_k == FullKProjection::Tiled
+    pub(crate) fn uses_k64_full_k(&self) -> bool {
+        self.full_k == FullKProjection::VectorizedK64
     }
 
     #[cfg(feature = "hip-source")]
-    pub(crate) fn uses_vectorized_full_k(&self) -> bool {
-        self.full_k == FullKProjection::Vectorized
+    pub(crate) fn uses_k128_full_k(&self) -> bool {
+        self.full_k == FullKProjection::VectorizedK128
     }
 
     #[cfg(feature = "hip-source")]
@@ -394,7 +394,7 @@ impl PreparedBf16Projection {
     ) -> Option<crate::hip::wmma::PackedGeometry> {
         (matches!(
             self.full_k,
-            FullKProjection::Tiled | FullKProjection::Vectorized
+            FullKProjection::VectorizedK64 | FullKProjection::VectorizedK128
         ) && decode
             && (1..=8).contains(&input_rows))
         .then(|| crate::hip::wmma::PackedGeometry {
@@ -417,10 +417,10 @@ impl PreparedBf16Projection {
     ) -> Result<()> {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
             unsafe {
-                if self.uses_vectorized_full_k() {
-                    geometry.enqueue::<true>(client, weights, input, output, status)
+                if self.uses_k128_full_k() {
+                    geometry.enqueue::<true, 128, 4>(client, weights, input, output, status)
                 } else {
-                    geometry.enqueue::<false>(client, weights, input, output, status)
+                    geometry.enqueue::<true, 64, 2>(client, weights, input, output, status)
                 }
             }
         } else {
@@ -559,15 +559,15 @@ impl PreparedBf16Projection {
                 }
                 if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
                     let handles = [&weight_handle, &packed, b.output, &status];
-                    if member.uses_vectorized_full_k() {
-                        geometry.enqueue_widened::<true>(
+                    if member.uses_k128_full_k() {
+                        geometry.enqueue_widened::<true, 128, 4>(
                             service.client(),
                             handles,
                             stride,
                             offset,
                         )?;
                     } else {
-                        geometry.enqueue_widened::<false>(
+                        geometry.enqueue_widened::<true, 64, 2>(
                             service.client(),
                             handles,
                             stride,

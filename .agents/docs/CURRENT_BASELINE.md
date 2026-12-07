@@ -5,6 +5,75 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: vectorized full-K projection tiles
+
+Parameterize operand loads and waves at compile time, retaining the original
+ordered K16 accumulation, packed/widened outputs, weight pitch and
+admission. Select K64/two waves for medium matrices and K128/four waves
+for 16-column projections and the existing vocabulary head. Keep the
+generic alternatives and K16 reference. Staggered K/V is unchanged;
+unsupported profiles and capacity fallback retain their original routes.
+No additional weight backing, split-K, runtime tuning or persistent fixture.
+
+Nine K32/64/128 × one/two/four-wave variants match packed BF16 exactly on
+54 rotating authenticated original 2B matrices at D1/D8. Qualified event
+times (µs), prior→selected:
+
+| Geometry | D1 | D8 |
+|---|---:|---:|
+| 16 × 2048 | 17.592→10.736 | 16.655→8.641 |
+| 2048 × 2048 | 47.049→42.172 | 47.719→42.766 |
+| 2048 × 6144 | 140.660→127.087 | 141.712→127.350 |
+| 4096 × 2048 | 90.025→86.171 | 90.078→86.764 |
+| 6144 × 2048 | 129.183→126.193 | 130.020→126.020 |
+
+Integrated packed/widened pitched, tail, guard and sticky-status regression
+passes. Both original real-source models match the previous singleton
+and unequal-frontier C2/C4/C8 full-state/logit/packet/withheld/replay
+digests exactly. All 13 isolated workspace gate phases pass.
+
+Ordinary matched native ABBA, context 1024, 24 GiB, 47+16 tokens, one
+warmup and five timed waves per width/load. All 360 timed requests match
+IDs/output/usage/finish; eight processes retire cleanly. Pooled rates
+and median-wave p95 latencies:
+
+| Model / width | Tokens/s | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C1 | 35.528→36.147 (+1.74%) | 50.154→49.799 | 27.079→26.058 |
+| 2B C8 | 197.325→202.767 (+2.76%) | 148.870→148.438 | 33.934→32.818 |
+| 0.8B C1 | 53.712→53.620 (−0.17%) | 31.187→31.635 | 18.092→18.004 |
+| 0.8B C8 | 269.740→267.901 (−0.68%) | 115.072→116.264 | 24.319→24.645 |
+
+0.8B selection is unchanged; retain the observed timing drift. Native
+commit ITL p95 for 2B C1/C8 is 27.038→25.938 / 33.561→32.527 ms.
+Fresh separate optimized vLLM 0.33.0+rocm72 load on the same original
+2B weights and request workload, context/active limit and 24 GiB memory
+budget: 49.180/235.951 tok/s (C1/C8), TTFT 39.111/98.845 ms, delivered
+ITL 19.670/30.091 ms. All 45 timed requests match outputs and usage;
+provider retires. The combined comparison's native arm refused before
+inference due to a mistyped temporary HIPRTC device-library path; use
+the successful separate native ABBA with the qualified installed runtime.
+No pin or admission change. Native reaches 73.5%/85.9% of this fresh
+vLLM rate. Fresh vLLM physical trace was not collected.
+
+Finite native 2B SDK C8 47+3, normal budget: 72 output tokens, nine
+actual width-eight fused batches, zero failed GPU quanta, pipeline/replay
+complete and clean retirement. All four steady D8 frames still have 591
+actual GPU executions (181 native weight launches, zero stock weight
+GEMMs). Separate finite trace from the prior baseline vs candidate:
+busy 28.869/28.712/28.512/28.371→27.387/27.328/28.318/27.629 ms;
+weight busy 24.341/23.931/23.886/23.826→22.764/22.665/23.553/22.905 ms.
+Candidate span 32.310/31.880/33.433/33.421 ms. Do not treat these
+separate traces as a matched timing campaign. GPU returns to 259776512 B,
+empty KFD process list. Tight fallback selection/ownership unchanged;
+previous tight acceptance applies, no new tight run.
+
+Next: attribute C8 prefill/TTFT and submission overhead against a fresh
+physical vLLM trace; C1 still has the larger relative throughput gap.
+Prioritize large regions and meaningful delivered gains, not further
+small tile variants. The earlier 389 actual vLLM D8 executions remains
+historical, not a new physical measurement.
+
 ## 7 Dec — X2 ROCm: native cached GDN recurrence
 
 Retain the existing resident-flight owners, canonical key-major state,

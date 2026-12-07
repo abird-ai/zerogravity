@@ -354,9 +354,9 @@ impl Admission {
             d.columns,
             row_pad(d),
         ) {
-            (248320, 2048, 0) => FullKProjection::Vectorized,
+            (248320, 2048, 0) | (16, 2048, 128) => FullKProjection::VectorizedK128,
             (512, 2048, 128) => FullKProjection::StaggeredPair,
-            (16 | 2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::Tiled,
+            (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::VectorizedK64,
             _ => FullKProjection::Disabled,
         };
         let full_k = layout.native_row_regions()

@@ -31,29 +31,38 @@ pub(crate) struct Bf16Wmma<
     const PACKED: bool = false,
     const TILED: bool = false,
     const VECTOR: bool = false,
+    const K: usize = 128,
+    const WAVES: usize = 4,
 >;
-impl<const PACKED: bool, const TILED: bool, const VECTOR: bool> KernelMetadata
-    for Bf16Wmma<PACKED, TILED, VECTOR>
+impl<const PACKED: bool, const TILED: bool, const VECTOR: bool, const K: usize, const WAVES: usize>
+    Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES>
+{
+    const THREADS: u32 = if VECTOR {
+        (32 * WAVES) as u32
+    } else if PACKED || TILED {
+        128
+    } else {
+        32
+    };
+}
+impl<const PACKED: bool, const TILED: bool, const VECTOR: bool, const K: usize, const WAVES: usize>
+    KernelMetadata for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES>
 {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(if PACKED || TILED || VECTOR {
-                128
-            } else {
-                32
-            }))
+            .cube_dim(Dim3::new_1d(Self::THREADS))
             .info(source_hash(if VECTOR { VECTOR_SOURCE } else { SOURCE }))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl<const PACKED: bool, const TILED: bool, const VECTOR: bool> CubeKernel
-    for Bf16Wmma<PACKED, TILED, VECTOR>
+impl<const PACKED: bool, const TILED: bool, const VECTOR: bool, const K: usize, const WAVES: usize>
+    CubeKernel for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES>
 {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
-            Dim3::new_1d(if PACKED || TILED || VECTOR { 128 } else { 32 }),
+            Dim3::new_1d(Self::THREADS),
             ExecutionMode::Checked,
             AddressType::U32,
         );
@@ -65,7 +74,15 @@ impl<const PACKED: bool, const TILED: bool, const VECTOR: bool> CubeKernel
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: if VECTOR { VECTOR_SOURCE } else { SOURCE }.into(),
+            source: if VECTOR && (K != 128 || WAVES != 4) {
+                format!(
+                    "#define ZG_WMMA_K_BLOCK {K}\n#define ZG_WMMA_WAVES {WAVES}\n{VECTOR_SOURCE}"
+                )
+            } else if VECTOR {
+                VECTOR_SOURCE.into()
+            } else {
+                SOURCE.into()
+            },
             entrypoint_name: if VECTOR && PACKED {
                 "zg_bf16_wmma_vector_packed"
             } else if VECTOR {
@@ -208,7 +225,7 @@ impl Geometry {
     ) -> Result<()> {
         let [w, x, y] = self.extents()?;
         let grid = (self.rows.div_ceil(16), self.requests.div_ceil(16), 1usize);
-        enqueue::<false, false, false>(
+        enqueue::<false, false, false, 128, 4>(
             client,
             [weights, input, output, status],
             [w, x, y],
@@ -262,7 +279,7 @@ impl PackedGeometry {
     /// Same original-flight and non-aliasing requirements as Geometry::enqueue.
     /// Both BF16 inputs must be finite, with the enclosing attempt preserving
     /// pack/weight status. Native numerical identity is separately qualified.
-    pub(crate) unsafe fn enqueue<const VECTOR: bool>(
+    pub(crate) unsafe fn enqueue<const VECTOR: bool, const K: usize, const WAVES: usize>(
         self,
         client: &Client,
         weights: &Handle,
@@ -270,13 +287,16 @@ impl PackedGeometry {
         output: &Handle,
         status: &Handle,
     ) -> Result<()> {
-        self.check_vector::<VECTOR>()?;
-        enqueue::<true, false, VECTOR>(
+        self.check_vector::<VECTOR, K, WAVES>()?;
+        enqueue::<true, false, VECTOR, K, WAVES>(
             client,
             [weights, input, output, status],
             self.extents()?,
             &[self.requests, self.rows, self.columns, self.weight_pitch],
-            [self.rows.div_ceil(64), self.requests.div_ceil(16)],
+            [
+                self.rows.div_ceil(16 * if VECTOR { WAVES } else { 4 }),
+                self.requests.div_ceil(16),
+            ],
         )
     }
 
@@ -401,14 +421,14 @@ impl PackedGeometry {
     ///
     /// # Safety
     /// Same original-flight, finite-input and disjoint-view contract as enqueue.
-    pub(crate) unsafe fn enqueue_widened<const VECTOR: bool>(
+    pub(crate) unsafe fn enqueue_widened<const VECTOR: bool, const K: usize, const WAVES: usize>(
         self,
         client: &Client,
         [weights, input, output, status]: [&Handle; 4],
         stride: usize,
         offset: usize,
     ) -> Result<()> {
-        self.check_vector::<VECTOR>()?;
+        self.check_vector::<VECTOR, K, WAVES>()?;
         let [w, x, _] = self.extents()?;
         if offset.checked_add(self.rows).is_none_or(|end| end > stride) {
             return Err(Error::State("WMMA output column range".into()));
@@ -419,7 +439,7 @@ impl PackedGeometry {
             .filter(|&n| n <= u32::MAX as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| Error::Limit("WMMA widened output extent".into()))?;
-        enqueue::<false, true, VECTOR>(
+        enqueue::<false, true, VECTOR, K, WAVES>(
             client,
             [weights, input, output, status],
             [w, x, y],
@@ -431,15 +451,20 @@ impl PackedGeometry {
                 stride,
                 offset,
             ],
-            [self.rows.div_ceil(64), self.requests.div_ceil(16)],
+            [
+                self.rows.div_ceil(16 * if VECTOR { WAVES } else { 4 }),
+                self.requests.div_ceil(16),
+            ],
         )
     }
 
-    fn check_vector<const VECTOR: bool>(self) -> Result<()> {
-        if VECTOR && !self.columns.is_multiple_of(128) {
-            return Err(Error::Limit(
-                "vectorized WMMA requires K128 alignment".into(),
-            ));
+    fn check_vector<const VECTOR: bool, const K: usize, const WAVES: usize>(self) -> Result<()> {
+        if VECTOR
+            && (!matches!(K, 32 | 64 | 128)
+                || !matches!(WAVES, 1 | 2 | 4)
+                || !self.columns.is_multiple_of(K))
+        {
+            return Err(Error::Limit("vectorized WMMA tile geometry".into()));
         }
         Ok(())
     }
@@ -447,7 +472,13 @@ impl PackedGeometry {
 
 /// Common raw launch. Both checked geometry adapters borrow the original
 /// handles; callers retain their flight and non-aliasing authority.
-fn enqueue<const PACKED: bool, const TILED: bool, const VECTOR: bool>(
+fn enqueue<
+    const PACKED: bool,
+    const TILED: bool,
+    const VECTOR: bool,
+    const K: usize,
+    const WAVES: usize,
+>(
     client: &Client,
     [weights, input, output, status]: [&Handle; 4],
     [w, x, y]: [usize; 3],
@@ -465,7 +496,7 @@ fn enqueue<const PACKED: bool, const TILED: bool, const VECTOR: bool>(
         ],
     )?;
     client.launch(
-        Box::new(Bf16Wmma::<PACKED, TILED, VECTOR>),
+        Box::new(Bf16Wmma::<PACKED, TILED, VECTOR, K, WAVES>),
         CubeCount::Static(gx as u32, gy as u32, 1),
         KernelArguments::new()
             .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)

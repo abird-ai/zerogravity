@@ -635,10 +635,19 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   digests pass. 360 exact matched requests: 2B C1/C8 +0.95%/+2.13%,
   0.8B +1.00%/+2.96%, all 13 workspace phases pass.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-native-cached-gdn-recurrence).
-- [ ] Fresh optimized vLLM comparison and attribution of remaining
-  weight-projection/row-region cost; target substantial delivered
-  performance gains and fewer than 389 actual D8 executions. Row
-  merge remains independent. CUDA 27B and desktop lanes stay separate.
+- [x] Select vectorized full-K projection tiles: nine compile-time variants
+  exact on 54 rotating original matrices. K64/two-wave medium and
+  K128/four-wave tiny/head use existing owners and K16 order. Physical
+  packed/widened guards, both real-source full-state/withheld digests,
+  all 360 matched native requests and 13 workspace phases pass.
+  2B C1/C8 +1.74%/+2.76%; unchanged 0.8B within 0.7%. Finite native
+  trace still 591 D8 executions/181 native weight launches/zero stock.
+  Fresh optimized vLLM ordinary 2B C1/C8 49.180/235.951 tok/s.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-vectorized-full-k-projection-tiles).
+- [ ] Attribute C8 prefill/TTFT, C1 projection cost and submission overhead
+  against fresh physical vLLM trace. Target substantial delivered
+  performance gains and fewer than the historical 389 actual D8 executions.
+  Row merge remains independent. CUDA 27B and desktop lanes stay separate.
 
 
 

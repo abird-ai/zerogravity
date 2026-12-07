@@ -172,10 +172,10 @@ pub(crate) fn enqueue(
         );
         if let Some(geometry) = down.full_k_geometry(rows, true) {
             let handles = [&wd, &a, b.output, &status];
-            if down.uses_vectorized_full_k() {
-                geometry.enqueue_widened::<true>(client, handles, n, 0)?;
+            if down.uses_k128_full_k() {
+                geometry.enqueue_widened::<true, 128, 4>(client, handles, n, 0)?;
             } else {
-                geometry.enqueue_widened::<false>(client, handles, n, 0)?;
+                geometry.enqueue_widened::<true, 64, 2>(client, handles, n, 0)?;
             }
             Ok(Some(5))
         } else {
