@@ -147,6 +147,44 @@ pub(crate) fn angles_batched_repeated(
     }
 }
 
+#[cube]
+#[allow(clippy::too_many_arguments)]
+fn explicit_position(
+    row: usize,
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+    p4: u32,
+    p5: u32,
+    p6: u32,
+    p7: u32,
+) -> u32 {
+    let mut position = p0;
+    if row == 1usize {
+        position = p1;
+    }
+    if row == 2usize {
+        position = p2;
+    }
+    if row == 3usize {
+        position = p3;
+    }
+    if row == 4usize {
+        position = p4;
+    }
+    if row == 5usize {
+        position = p5;
+    }
+    if row == 6usize {
+        position = p6;
+    }
+    if row == 7usize {
+        position = p7;
+    }
+    position
+}
+
 /// Row-indexed angle generation with the bounded positions carried directly in
 /// the launch packet. This keeps heterogeneous small cohorts allocation-free:
 /// no device position buffer and no host-to-device position write are needed.
@@ -170,30 +208,49 @@ pub(crate) fn angles_batched_explicit(
     if i < rows * half {
         let row = i / half;
         let lane = i % half;
-        let mut position = p0;
-        if row == 1usize {
-            position = p1;
-        }
-        if row == 2usize {
-            position = p2;
-        }
-        if row == 3usize {
-            position = p3;
-        }
-        if row == 4usize {
-            position = p4;
-        }
-        if row == 5usize {
-            position = p5;
-        }
-        if row == 6usize {
-            position = p6;
-        }
-        if row == 7usize {
-            position = p7;
-        }
+        let position = explicit_position(row, p0, p1, p2, p3, p4, p5, p6, p7);
         output[i] = mul(frequencies[lane], f32::cast_from(position));
     }
+}
+
+/// One trig row per actual private decode call; positions travel in the
+/// launch packet, not a device allocation or flattened sequence offset.
+#[cfg(feature = "hip-source")]
+#[allow(dead_code)] // Retained with the packed rotary region.
+#[cube(launch_unchecked)]
+pub(crate) fn decode_trig(
+    frequencies: &[f32],
+    table: &[u32],
+    trig: &mut [f32],
+    status: &[Atomic<u32>],
+    p0: u32,
+    p1: u32,
+    p2: u32,
+    p3: u32,
+    p4: u32,
+    p5: u32,
+    p6: u32,
+    p7: u32,
+    #[comptime] half: usize,
+) {
+    let i = ABSOLUTE_POS;
+    if i < trig.len() / 2usize {
+        let row = i / half;
+        let position = explicit_position(row, p0, p1, p2, p3, p4, p5, p6, p7);
+        crate::source_trig::cpu::store_sincos(
+            angle(frequencies[i % half], position),
+            table,
+            trig,
+            status,
+            i,
+        );
+    }
+}
+
+/// Preserve the separate BF16 products and sum of the source rotary profile.
+#[cube]
+pub(crate) fn rotate_component(a: f32, b: f32, cos: f32, sin: f32) -> f32 {
+    bf16(add(bf16(mul(a, cos)), bf16(mul(b, sin))))
 }
 
 #[cube(launch_unchecked)]
@@ -230,8 +287,8 @@ fn apply_pair(
     let b = input[second];
     let sin = bf16(trig[pair * 2usize]);
     let cos = bf16(trig[pair * 2usize + 1usize]);
-    let x = bf16(add(bf16(mul(a, cos)), bf16(mul(neg(b), sin))));
-    let y = bf16(add(bf16(mul(b, cos)), bf16(mul(a, sin))));
+    let x = rotate_component(a, neg(b), cos, sin);
+    let y = rotate_component(b, a, cos, sin);
     output[first] = x;
     output[second] = y;
     if !source_bf16(a) || !source_bf16(b) || !finite(x) || !finite(y) {

@@ -602,11 +602,20 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   pooled, later D8 610→609, stock 13→12, head busy 9.1–9.3→6.8–7.2 ms.
   Tight 10769 MiB stock fallback, all 13 workspace phases passed.
   [Measured baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-vectorized-full-k-output-head).
-- [ ] Next performance slice: reduce larger GDN/attention and activation
-  regions via existing owners; reproduce exact stock staggered K/V
-  traversal. Screen independent candidates with real service performance,
-  not launch counts alone. Row merge remains independent. Target fewer
-  than 389 actual D8 executions and higher delivered performance.
+- [x] Screen packed attention RMS/rotary/gate extraction and explicit
+  member trig. Physical exact differential, 360 exact public timed
+  requests; D8 candidate 609→567, C8 2B +0.27% / 0.8B -1.60%.
+  Reject consumer, retain reusable kernels and test with no catalogue.
+- [x] Screen complete-head GDN recurrence + RMS/gate. Exact next-state
+  and output words, D8 register-retaining 303.382 vs 91.317 µs staged;
+  simpler reread 101.597 vs 80.368 µs staged. Keep reread primitive
+  unselected; avoid collapsing tiles into occupancy-limited head blocks.
+  [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-larger-attention-and-gdn-regions-not-selected).
+- [ ] Next performance slice: reproduce exact stock staggered K/V
+  traversal and improve state update bandwidth/occupancy before more
+  large fusion. Screen independent candidates with real service
+  performance. Row merge remains independent; target fewer than 389
+  actual D8 executions and higher delivered performance.
   CUDA 27B and desktop lanes remain separate.
 
 

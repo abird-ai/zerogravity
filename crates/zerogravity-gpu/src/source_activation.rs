@@ -111,7 +111,7 @@ pub(crate) fn gated_rows(
 }
 
 #[cube]
-fn gated_value(
+pub(crate) fn gated_value(
     normalized: f32,
     gate: f32,
     silu: f32,

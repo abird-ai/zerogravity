@@ -86,6 +86,72 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 7 Dec — X2 ROCm: larger attention and GDN regions, not selected
+
+Packed Q/gate/K/V decode region: one explicit-position trig launch and
+one independent head-local ordered RMS/rotary/gate extraction launch.
+Share original normalized-store, inverse and rotary arithmetic. No
+new resident allocation or token-position upload. Mixed member positions
+and BF16 signed-zero/subnormal, invalid source status and output canaries
+match staged physical Rust operators. Prefill unchanged. The integrated
+experiment used native V2 decode 256-wide heads/64 rotary dimensions.
+
+Matched release CLI ABBA vs 88962411, original 2B and 0.8B, 24 GiB,
+1024 context, eight slots, 47+16, one warm/five timed waves per cell/load.
+All 360 timed requests exact IDs, text hashes, usage and finish, all
+1200 cached C8 token publications per arm/model full-width; all eight
+ordinary servers joined.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivery/commit ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 34.6580→34.8297 | 49.338→49.641 | 27.388/27.381→27.223/27.224 |
+| 2B C8 | 190.4568→190.9740 | 148.765→148.495 | 34.492/34.460→34.395/34.364 |
+| 0.8B C1 | 52.1686→52.7388 | 31.867→31.257 | 17.919/17.921→17.923/17.932 |
+| 0.8B C8 | 263.0913→258.8820 | 114.574→115.756 | 24.459/24.429→24.668/24.689 |
+
+2B C8 +0.27%, guard C8 -1.60%; retain every wave. Clean finite SDK
+47+3 C8 trace each arm 72 tokens/nine fused batches, declared pipeline,
+exact replay and retirement. Later aligned D8 609→567 actual executions,
+187 weight calls unchanged. Six attention layers' 9-launch preparation
+becomes 2 launches (42 saved); first frame 646→597, whole diagnostic
+21,970→21,371. Later GPU busy 30.160/30.209→30.050/30.065 ms,
+span 38.875/36.244→34.513/34.562 ms, weight busy 24.359/24.296→
+24.362/24.468 ms. Fused preparation six trig and six packed-region
+kernels together ~0.090/0.087 ms. No significant busy or serving win.
+Remove consumer and cold catalogue, retain shared exact reusable kernels
+and focused physical regression. No additional full-state campaign for
+rejected consumer.
+
+Separate complete-head GDN recurrence plus source RMS/SiLU gate:
+512 threads per head, two original 16-key subtotals per lane, eight
+subtotals folded in original order; independent original prior and next
+views, exact BF16 core/epilogue. Compare selected 256-thread tiled
+update + RMS + gate on 16 heads at D1/D8, synthetic finite dense state
+with signed-zero/subnormal cases. All 2,359,296 next-state words and
+18,432 output words exact for each variant, sticky flags retained.
+Nine alternating device-event intervals, per operator:
+
+| Screen | D1 staged→fused µs | D8 staged→fused µs |
+|---|---:|---:|
+| Keep 32 decayed values per lane | 37.569→51.399 | 91.317→303.382 |
+| Reread immutable prior | 39.509→39.349 | 80.368→101.597 |
+
+Actual trace of first variant: 248/256 VGPRs vs 24 tiled, no scratch
+spill; D8 update median 54.079 µs vs fused 275.033 µs (profiler
+scope, not unprofiled event time). Reread avoids huge live private array
+and unrolled inner loop; simpler and much faster than first fusion,
+still 26% slower than matched D8 staged route. Retain reread primitive
+and exact differential only, no production consumer or cold catalogue.
+The original 609 selected decode executions remain unchanged. Next
+prioritize bandwidth, vectorized state access and exact stock staggered
+K/V rather than fusing across all head columns at the cost of occupancy.
+Independent CUDA/desktop lanes untouched. Final retained source/GPU/CPU
+validation phases passed. Earlier candidate build imports and retained
+range-check lint corrected; intermediate CPU run hit a Gemma tokenizer
+temporary-directory AlreadyExists fixture failure (no Gemma change),
+cleared on final rerun. Remaining workspace phases not rerun in this
+slice; previous selected route passed all 13.
+
 ## 7 Dec — X2 ROCm: select vectorized full-K output head
 
 The contiguous original tied 2B head (248320×2048, 1,017,118,720 B)

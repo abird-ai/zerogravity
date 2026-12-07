@@ -217,7 +217,7 @@ pub(crate) fn region_inverse(
 /// Only complete segments enter carry; the last partial stays in subtotal.
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 #[cube]
-fn row_inverse(
+pub(crate) fn row_inverse(
     squares: &mut Shared<[f32]>,
     status: &[Atomic<u32>],
     z: f32,
@@ -429,7 +429,7 @@ pub(crate) fn normalize_weight_store(
 }
 
 #[cube]
-fn normalized_store(
+pub(crate) fn normalized_store(
     x: f32,
     inverse: f32,
     gamma: &[f32],

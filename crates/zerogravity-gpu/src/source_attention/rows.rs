@@ -8,6 +8,7 @@ mod member_kernels;
 pub(crate) mod members;
 pub(crate) use member_kernels::append_row;
 mod prepared;
+pub(crate) mod rotary;
 pub(crate) use prepared::{append_kernels, kernels};
 #[cfg(test)]
 mod tests_active;

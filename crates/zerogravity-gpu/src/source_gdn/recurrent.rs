@@ -10,6 +10,9 @@ use crate::source_arithmetic::{
 };
 use cubecl::prelude::*;
 
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+pub(crate) mod head;
+
 #[cube(launch_unchecked)]
 pub(crate) fn convolution(
     input: &[f32],

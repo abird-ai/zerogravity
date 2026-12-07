@@ -26,6 +26,8 @@ mod layout;
 mod math;
 mod observation;
 mod prepared;
+#[cfg(test)]
+mod rotary_tests;
 pub(crate) use cohort::{CohortBuffers, CohortSubmission};
 pub(super) use cold::Cold;
 
