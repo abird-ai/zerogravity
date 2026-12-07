@@ -149,7 +149,29 @@ pub(super) fn kernels(
         // root addresses, layer and prefix/base.
         out.extend(crate::hip::gdn::kernels(greedy_width.unwrap_or(1)));
     }
-    let mut packed_heads = std::collections::BTreeSet::new();
+    if l.packed_gdn.is_some() {
+        for members in [2, 4, 8]
+            .into_iter()
+            .filter(|&m| m <= greedy_width.unwrap_or(0))
+        {
+            add!(
+                crate::source_gdn::chunk::gather_prior::GatherPrior,
+                32,
+                (0..members).map(|_| b()).collect(),
+                b(),
+                b()
+            );
+            add!(
+                crate::source_gdn::chunk::state_epilogue_members::StateEpilogueMembers,
+                32,
+                b(),
+                b(),
+                b(),
+                (0..members).map(|_| b()).collect(),
+                b()
+            );
+        }
+    }
     for node in l.plan.nodes() {
         let PlanOperation::SourceOperatorTemplate { descriptor: d, .. } = &node.operation else {
             unreachable!()
@@ -284,11 +306,6 @@ pub(super) fn kernels(
                 let kh = g.key_heads;
                 let vh = g.value_heads;
                 let values = vh * 128;
-                if l.packed_gdn.is_some() && packed_heads.insert(vh) {
-                    // Lane count and active length are runtime data. Only the
-                    // model's actual head geometry specializes the packed kernels.
-                    out.extend(super::math::cohort_gdn_kernels(client, vh)?);
-                }
                 let native_chunk = g.contract
                     == zerogravity_core::accelerator::program::GdnContract::HipRocBlasF32SolveV2;
                 if !native_chunk {

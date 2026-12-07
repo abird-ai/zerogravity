@@ -404,16 +404,18 @@ impl Cold {
             let descriptors = cohort_descriptors(&node_lists, index)?;
             let first = descriptors[0];
             if matches!(first.kind(), SourceOperatorKind::Projection { .. }) {
-                if decode
-                    && rows == 1
-                    && self.layout.compact_ffn_starts.binary_search(&index).is_ok()
+                if self.layout.compact_ffn_starts.binary_search(&index).is_ok()
                     && let Some(region) = nodes.get(index..index + 3)
                 {
                     let act = cohort_descriptors(&node_lists, index + 1)?[0];
                     let down = cohort_descriptors(&node_lists, index + 2)?[0];
-                    if let Some(actual) =
-                        self.compact_ffn_cohort(flight, region, [first, act, down], width, buffers)?
-                    {
+                    if let Some(actual) = self.compact_ffn_cohort(
+                        flight,
+                        region,
+                        [first, act, down],
+                        width * rows,
+                        buffers,
+                    )? {
                         dispatches += actual;
                         fused_dispatches += first.matrices().len() + down.matrices().len();
                         let _ = pending.nth(1);
@@ -882,7 +884,8 @@ impl Cold {
                                 ..bindings
                             },
                             count,
-                            descriptor.invocation().phase() == InvocationPhase::Decode,
+                            descriptor.invocation().phase() == InvocationPhase::Decode
+                                || selected_row.is_some(),
                         )
                         .await?,
                     )

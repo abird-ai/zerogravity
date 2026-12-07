@@ -1,4 +1,4 @@
-//! Closed projection → gated activation → projection edges on a shared decode flight.
+//! Closed projection → gated activation → projection edges on a shared flight.
 use super::*;
 use zerogravity_core::accelerator::program::{
     SourceOperatorTemplate, SourceRowSelection, ValueLifetime, ValueStoragePlan,
@@ -98,7 +98,7 @@ impl Cold {
         flight: &mut Flight<'_>,
         nodes: &[PlanNode],
         [gate, act, down]: [&SourceOperator; 3],
-        members: usize,
+        rows: usize,
         buffers: &CohortBuffers,
     ) -> Result<Option<usize>> {
         let Some(workspace) = &self.rocblas_workspace else {
@@ -128,8 +128,8 @@ impl Cold {
         let output = output_node.outputs[0];
         let input_lease = self.value_lease_in(&buffers.slots, input)?;
         let output_lease = self.value_lease_in(&buffers.slots, output)?;
-        let input = buffers.value(self, input, g.columns * members)?;
-        let output = buffers.value(self, output, d.rows * members)?;
+        let input = buffers.value(self, input, g.columns * rows)?;
+        let output = buffers.value(self, output, d.rows * rows)?;
         let bindings = Bf16ProjectionBindings {
             input: &input,
             input_lease,
@@ -151,11 +151,12 @@ impl Cold {
             weights,
             flight,
             bindings,
-            members,
+            rows,
             &self.native,
             workspace,
             table,
             self.layout.silu_lookup,
+            gate.invocation().phase() == InvocationPhase::Decode,
         )
     }
 }

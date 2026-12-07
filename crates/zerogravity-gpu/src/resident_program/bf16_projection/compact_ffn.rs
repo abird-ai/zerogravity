@@ -55,6 +55,7 @@ pub(crate) fn enqueue(
     workspace: &ResidentLease,
     table: &ResidentLease,
     lookup: bool,
+    decode: bool,
 ) -> Result<Option<usize>> {
     let k = gate.matrix.columns();
     let hidden = gate.matrix.rows();
@@ -157,8 +158,8 @@ pub(crate) fn enqueue(
             arg(&x, inputs / 2),
             arg(&status, 1),
         );
-        gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], true)?;
-        up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], true)?;
+        gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], decode)?;
+        up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], decode)?;
         silu_mul_pack::launch_unchecked(
             client,
             grid(middle / 2),
@@ -170,7 +171,7 @@ pub(crate) fn enqueue(
             arg(&table, table_words),
             lookup,
         );
-        if let Some(geometry) = down.full_k_geometry(rows, true) {
+        if let Some(geometry) = down.full_k_geometry(rows, decode) {
             let handles = [&wd, &a, b.output, &status];
             if down.uses_k128_full_k() {
                 geometry.enqueue_widened::<true, 128, 4>(client, handles, n, 0)?;

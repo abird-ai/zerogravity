@@ -6,7 +6,7 @@ use super::{
     cold::{Cold, view},
     *,
 };
-pub(super) use cohort_gdn::{cohort_gdn_kernels, cohort_gdn_words};
+pub(super) use cohort_gdn::cohort_gdn_words;
 use cubecl::{prelude::*, server::Handle};
 use zerogravity_core::accelerator::program::{InvocationPhase, SourceGdnGeometry, SourceParameter};
 
@@ -14,6 +14,7 @@ pub(super) enum GdnState<'a> {
     Chunk {
         prior: &'a Handle,
         next: &'a Handle,
+        private_next: Option<&'a [Handle]>,
     },
     Cached {
         priors: &'a [Handle],
@@ -281,7 +282,11 @@ impl Cold {
             gate,
             ba,
             match mode {
-                InvocationPhase::Prefill => GdnState::Chunk { prior, next },
+                InvocationPhase::Prefill => GdnState::Chunk {
+                    prior,
+                    next,
+                    private_next: None,
+                },
                 InvocationPhase::Decode => GdnState::Cached {
                     priors: std::slice::from_ref(prior),
                     candidates: std::slice::from_ref(next),
@@ -377,14 +382,22 @@ impl Cold {
         // 16 heads and odd rows), not by the size of the pooled activation.
         let lane_coeff = rows_per_lane * vh;
         match state {
-            GdnState::Chunk { prior, next } => {
-                for lane in 0..lanes {
-                    let offset = lane * lane_coeff * 4;
-                    count += self.sigmoid(
-                        &subview(&beta_input, offset, lane_coeff * 4)?,
-                        &subview(&beta, offset, lane_coeff * 4)?,
-                        lane_coeff,
-                    )?;
+            GdnState::Chunk {
+                prior,
+                next,
+                private_next,
+            } => {
+                if coeff <= self.scratch[layout::SIGMOID_SHIFT].bytes() / 8 {
+                    count += self.sigmoid_calls(&beta_input, &beta, lane_coeff, lanes)?;
+                } else {
+                    for lane in 0..lanes {
+                        let offset = lane * lane_coeff * 4;
+                        count += self.sigmoid(
+                            &subview(&beta_input, offset, lane_coeff * 4)?,
+                            &subview(&beta, offset, lane_coeff * 4)?,
+                            lane_coeff,
+                        )?;
+                    }
                 }
                 use crate::source_gdn::chunk::execution::{Geometry, Inputs, Vectors};
                 let native_solve = (geometry.contract
@@ -473,6 +486,7 @@ impl Cold {
                     &rare,
                     &status,
                     native_solve,
+                    private_next,
                     dense.as_ref().map(|dense| {
                         move |command: crate::dense::Command<'_>| {
                             // SAFETY: the original flight and shared chunk validate all views,

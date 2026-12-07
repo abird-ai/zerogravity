@@ -3,8 +3,6 @@
 //! device allocation, host readback or separate native workspace here.
 use super::*;
 use crate::{resident_program::BufferRange, source_gdn::chunk::execution::Geometry};
-use cubecl::client::Client;
-use cubecl_server::kernel::CubeKernel;
 use zerogravity_core::accelerator::program::GdnContract;
 
 const PRIOR: usize = layout::CHUNK_SCRATCH.end;
@@ -66,34 +64,6 @@ pub(in crate::resident_program::text_execution) fn cohort_gdn_words(
     Ok(Arena::new(rows, lanes, geometry)?.words)
 }
 
-/// Dense and pointwise kernels keep their existing model-head identities. The
-/// only new transport identity is one complete per-session FP32 state matrix set.
-pub(in crate::resident_program::text_execution) fn cohort_gdn_kernels(
-    client: &Client,
-    vh: usize,
-) -> Result<Vec<Box<dyn CubeKernel>>> {
-    Geometry::new(1, vh)?;
-    crate::program_kernels::checked_copy_words(vh, 16384, 16384, 16384)?;
-    let b = || BufferCompilationArg { inplace: None };
-    Ok(vec![Box::new(
-        crate::program_kernels::copy_strided_words::CopyStridedWords::new(
-            KernelSettings::new(dim().into(), ExecutionMode::Unchecked, AddressType::U32),
-            client.properties_shared(),
-            client.target_properties_shared(),
-            b(),
-            b(),
-            b(),
-            (),
-            (),
-            (),
-            (),
-            vh,
-            16384usize,
-            true,
-        ),
-    )])
-}
-
 impl Cold {
     /// All external values are `[lane,token,...]`. Gather *actual* prior key-major
     /// matrices even at nonzero base; scatter only into private candidates.
@@ -150,34 +120,16 @@ impl Cold {
         let packed_prior = arena.view(&scratch, PRIOR, lanes * state)?;
         let packed_next = arena.view(&scratch, NEXT, lanes * state)?;
         let status = self.status_view()?;
-        let transport = |private: &[Handle], packed: &Handle, gather: bool| {
-            for (lane, root) in private.iter().enumerate() {
-                let offset = (lane * state) as u32;
-                let (from, to, src_offset, dst_offset) = if gather {
-                    (arg(root, state), arg(packed, state * lanes), 0, offset)
-                } else {
-                    (arg(packed, state * lanes), arg(root, state), offset, 0)
-                };
-                unsafe {
-                    crate::program_kernels::copy_strided_words::launch_unchecked(
-                        client,
-                        grid(state),
-                        dim(),
-                        from,
-                        to,
-                        arg(&status, 1),
-                        src_offset,
-                        dst_offset,
-                        16384u32,
-                        16384u32,
-                        vh,
-                        16384usize,
-                        true,
-                    );
-                }
-            }
-        };
-        transport(prior, &packed_prior, true);
+        unsafe {
+            crate::source_gdn::chunk::gather_prior::launch_unchecked(
+                client,
+                CubeCount::Static(state.div_ceil(32) as u32, lanes as u32, 1),
+                dim(),
+                prior.iter().map(|root| arg(root, state)).collect(),
+                arg(&packed_prior, lanes * state),
+                arg(&status, 1),
+            );
+        }
         let count = self.gdn_with_scratch(
             flight,
             activated,
@@ -186,6 +138,7 @@ impl Cold {
             GdnState::Chunk {
                 prior: &packed_prior,
                 next: &packed_next,
+                private_next: Some(candidate),
             },
             output,
             parameters,
@@ -195,7 +148,6 @@ impl Cold {
             method,
             |slot, n| arena.view(&scratch, slot, n),
         )?;
-        transport(candidate, &packed_next, false);
-        Ok(count + lanes * 2)
+        Ok(count + 1)
     }
 }

@@ -644,10 +644,21 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   trace still 591 D8 executions/181 native weight launches/zero stock.
   Fresh optimized vLLM ordinary 2B C1/C8 49.180/235.951 tok/s.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-vectorized-full-k-projection-tiles).
-- [ ] Attribute C8 prefill/TTFT, C1 projection cost and submission overhead
-  against fresh physical vLLM trace. Target substantial delivered
-  performance gains and fewer than the historical 389 actual D8 executions.
-  Row merge remains independent. CUDA 27B and desktop lanes stay separate.
+- [x] Compact prefill FFN, selected terminal full-K projection, private GDN
+  gather and direct state epilogue; reuse scratch-sized independent sigmoid
+  calls. Both real models' aligned 2/4/8 full-state/packet/logit/withheld
+  digests, physical transport, 680 matched requests, all 13 gates and
+  normal/tight SDK replay pass. P8 actual executions 2677→2082, D8 still
+  591; 2B/0.8B C8 first-token TTFT −6.30%/−4.72%. Fresh vLLM trace:
+  C8 47+1 1334 kernels, steady D8 389. Instrumented native span increased;
+  ordinary delivered gains are the acceptance result.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-compact-prefill-regions-and-private-gdn-states).
+- [ ] Reduce remaining substantial prefill GDN chunk dense/QKV/Gram-decay
+  and RMS regions, and attribute actor submission gaps against vLLM.
+  C1 decode projection bandwidth remains a separate target. Prioritize
+  delivered performance and fewer than 389 actual D8 executions, not
+  smaller fixture grids. Row merge remains independent; CUDA 27B and
+  desktop lanes stay separate.
 
 
 

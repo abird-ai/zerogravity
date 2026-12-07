@@ -5,6 +5,73 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: compact prefill regions and private GDN states
+
+Extend the existing exclusive compact FFN region to prefill, retaining
+stock prefill GEMM shapes and the original BF16 activation boundary.
+Use the qualified full-K projection for the actual selected terminal
+rows. Reuse the existing GDN prior gather and private-destination state
+epilogue: one gather, no separate per-member scatter. Batch independent
+sigmoid calls when the original scratch fits, preserving each call's
+vector/scalar tail; retain the original fallback. All source weights,
+flight leases, publication authority and resident scratch sizes remain
+unchanged. No additional persistent fixture.
+
+Ordinary matched ABBA on X2, original 2B and 0.8B, context 1024, 24 GiB,
+one warm and five timed waves per width/output/load. All 680 timed
+requests match IDs, output, usage and finish; all eight servers retire.
+Pooled tokens/s and median-wave p95 TTFT/delivered ITL (ms):
+
+| Model / workload | Tokens/s | TTFT | Delivered ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 52.842→54.951 (+3.99%) | 149.495→140.077 | — |
+| 2B C8 47+16 | 203.223→206.470 (+1.60%) | 148.374→139.627 | 32.652→32.448 |
+| 2B C1 47+16 | 36.872→37.038 (+0.45%) | 49.692→48.074 | 25.938→26.083 |
+| 0.8B C8 47+1 | 64.833→70.066 (+8.07%) | 117.625→112.076 | — |
+| 0.8B C8 47+16 | 270.278→272.960 (+0.99%) | 115.350→112.085 | 24.411→24.360 |
+| 0.8B C1 47+16 | 53.707→53.688 (−0.04%) | 31.314→31.478 | 17.842→18.116 |
+
+C8 2B first-token improvement holds in both load orders. Native commit
+ITL p95 for 2B C1/C8 47+16: 25.930→25.887 / 32.241→32.182 ms.
+The 0.8B C1 throughput is effectively unchanged, with modest delivered
+ITL drift; do not claim universal latency gains.
+
+Physical attribution, separate finite instrumented runs, original 2B:
+optimized vLLM 0.33.0+rocm72 C8 47+1 executes two prefill portions, 1334
+worker kernels total, 82.061 ms busy / 98.029 ms span. Fourteen steady
+D8 steps each execute 389 kernels, about 28.21–28.67 ms busy. Worker
+bursts were identified from sampler boundaries and gaps because the
+window markers used MONOTONIC_RAW rather than the profiler's monotonic
+clock; the parent overwrote the worker HIP API trace. The profiled
+engine needed forced termination during profiler finalization, though
+the finite run returned exact expected IDs, exit 0 and settled GPU
+memory. Do not infer graceful profiled worker shutdown or fresh HTTP
+latency from this trace.
+
+Native SDK 47+3 C8 physical P8 frames: 2677→2082 actual executions in
+each of two measured frames (−595 / −22.2%); busy
+102.588/102.750→94.023/93.837 ms, span
+148.816/148.868→156.654/155.763 ms. First-frame weight busy
+47.287→42.808 ms (186 stock + one native terminal head). Steady D8
+remains 591 actual executions. The instrumented span regressed despite
+less GPU work; use ordinary matched serving for delivered gains, not
+separate trace span as an A/B latency result. Remaining substantial
+P8 work includes FP32 chunk dense (~10.4 ms), QKV preparation (~4.4 ms),
+Gram/decay (~3.9 ms), and RMS regions. Optimize these larger regions
+and measure actor submission gaps; C1 decode weight bandwidth remains
+a separate gap. Fresh vLLM physical data confirms the 389 count; ordinary
+vLLM rates below are the previous comparison.
+
+Both actual models: singleton and aligned C2/C4/C8 prefill 47 and
+7+40 continuation, withheld nonzero roots, all 42 state domains,
+full-vocabulary decode and compact feedback digests match exactly
+across control/candidate. 2B C8 prefill planner commands 2542→1947
+(physical count above is authoritative). Physical private state
+transport regression and all 13 isolated workspace gate phases pass.
+Normal and tight 10769 MiB finite SDK runs each deliver 72 output tokens,
+nine width-eight fused batches, zero failed GPU quanta, exact replay,
+pipeline and retirement. GPU settles to 259776512 B, empty KFD list.
+
 ## 7 Dec — X2 ROCm: vectorized full-K projection tiles
 
 Parameterize operand loads and waves at compile time, retaining the original

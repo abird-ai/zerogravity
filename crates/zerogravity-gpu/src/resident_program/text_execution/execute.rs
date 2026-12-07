@@ -497,7 +497,8 @@ impl Cold {
                                 ..bindings
                             },
                             active,
-                            d.invocation().phase() == InvocationPhase::Decode,
+                            d.invocation().phase() == InvocationPhase::Decode
+                                || selected_row.is_some(),
                         )
                         .await?;
                     if !direct {

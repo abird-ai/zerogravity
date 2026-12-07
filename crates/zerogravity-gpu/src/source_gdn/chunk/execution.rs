@@ -138,6 +138,7 @@ pub(crate) fn launch(
         rare,
         status_handle,
         None,
+        None,
         None::<fn(Command<'_>) -> Result<()>>,
     )
 }
@@ -157,6 +158,7 @@ pub(crate) fn launch_with_dense(
     rare: &Handle,
     status_handle: &Handle,
     native_solve: Option<NativeSolve>,
+    private_next: Option<&[Handle]>,
     mut dense: Option<impl FnMut(Command<'_>) -> Result<()>>,
 ) -> Result<usize> {
     use crate::resident_program::BufferRange;
@@ -165,6 +167,11 @@ pub(crate) fn launch_with_dense(
             "native triangular solve requires dense provider".into(),
         ));
     }
+    if private_next
+        .is_some_and(|roots| native_solve.is_none() || g.lanes == 1 || roots.len() != g.lanes)
+    {
+        return Err(Error::State("source chunk GDN private destinations".into()));
+    }
     let mut writes = Vec::with_capacity(22);
     for (handle, bytes) in o
         .iter()
@@ -172,6 +179,12 @@ pub(crate) fn launch_with_dense(
         .zip(g.output_words().map(|n| n * 4))
         .chain(s.iter().copied().zip(g.scratch_words().map(|n| n * 4)))
         .chain([(status_handle, 4)])
+        .chain(
+            private_next
+                .into_iter()
+                .flatten()
+                .map(|root| (root, g.heads * 16384 * 4)),
+        )
     {
         let range = BufferRange::new(handle)?;
         range.require_exact_len(bytes)?;
@@ -527,15 +540,29 @@ pub(crate) fn launch_with_dense(
                 right: o[14],
                 output: o[17],
             })?;
-            state_epilogue::launch_unchecked(
-                client,
-                grid(h * 16384),
-                dim,
-                f(i.prior, h * 16384),
-                f(o[13], h),
-                f(o[17], h * 16384),
-                status_arg(),
-            );
+            if let Some(roots) = private_next {
+                let words = heads * 16384;
+                state_epilogue_members::launch_unchecked(
+                    client,
+                    CubeCount::Static(words.div_ceil(32) as u32, g.lanes as u32, 1),
+                    dim,
+                    f(i.prior, h * 16384),
+                    f(o[13], h),
+                    f(o[17], h * 16384),
+                    roots.iter().map(|root| f(root, words)).collect(),
+                    status_arg(),
+                );
+            } else {
+                state_epilogue::launch_unchecked(
+                    client,
+                    grid(h * 16384),
+                    dim,
+                    f(i.prior, h * 16384),
+                    f(o[13], h),
+                    f(o[17], h * 16384),
+                    status_arg(),
+                );
+            }
             count += 1;
         } else {
             state_product::launch_unchecked(
