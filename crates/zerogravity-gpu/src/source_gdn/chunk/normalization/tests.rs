@@ -86,7 +86,8 @@ fn chunk_normalize_plane32_matches_scalar() {
         });
         let seed = if rows == 47 { 0u32 } else { 0x40 };
         let expected_status = seed | if fault.is_none() { 0 } else { NONFINITE_VALUE };
-        let [scalar, parallel] = [false, true].map(|plane| {
+        let [scalar, parallel, native] = [0, 1, 2].map(|variant| {
+            let plane = variant != 0;
             let inputs = vectors.each_ref().map(|v| upload(v));
             let poison = if plane { -37.0f32 } else { 19.0 };
             let out = [(); 7].map(|_| upload(&vec![poison; padded + 128]));
@@ -99,26 +100,41 @@ fn chunk_normalize_plane32_matches_scalar() {
             unsafe {
                 if plane {
                     let packed = upload(&activated);
-                    prepare_qkv_plane32::launch_unchecked(
-                        &client,
-                        CubeCount::Static((heads * 64) as u32, 1, 1),
-                        dim,
-                        arg(&packed, activated.len()),
-                        arg(&b, beta.len()),
-                        arg(&factors[0], heads * 64),
-                        arg(&factors[1], heads * 64),
-                        rhs(0),
-                        rhs(1),
-                        rhs(2),
-                        rhs(3),
-                        rhs(4),
-                        rhs(5),
-                        rhs(6),
-                        arg(&status, 1),
-                        rows as u32,
-                        kh,
-                        heads,
-                    );
+                    if variant == 2 {
+                        let views = out.each_ref().map(|h| h.clone().offset_end(128 * 4));
+                        crate::hip::ordered_rows::OrderedRows::qkv(
+                            &client,
+                            rows,
+                            kh,
+                            heads,
+                            heads,
+                            [&packed, &b, &factors[0], &factors[1]],
+                            views.each_ref(),
+                            &status,
+                        )
+                        .unwrap();
+                    } else {
+                        prepare_qkv_plane32::launch_unchecked(
+                            &client,
+                            CubeCount::Static((heads * 64) as u32, 1, 1),
+                            dim,
+                            arg(&packed, activated.len()),
+                            arg(&b, beta.len()),
+                            arg(&factors[0], heads * 64),
+                            arg(&factors[1], heads * 64),
+                            rhs(0),
+                            rhs(1),
+                            rhs(2),
+                            rhs(3),
+                            rhs(4),
+                            rhs(5),
+                            rhs(6),
+                            arg(&status, 1),
+                            rows as u32,
+                            kh,
+                            heads,
+                        );
+                    }
                     assert_eq!(
                         read(packed),
                         activated.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
@@ -192,6 +208,17 @@ fn chunk_normalize_plane32_matches_scalar() {
                 bits
             })
         });
+        for (a, b) in parallel.iter().zip(&native) {
+            for (&x, &y) in a.iter().zip(b) {
+                assert!(
+                    x == y
+                        || (!f32::from_bits(x).is_finite()
+                            && !f32::from_bits(y).is_finite()
+                            && f32::from_bits(x).is_nan() == f32::from_bits(y).is_nan()),
+                    "native QKV mismatch rows={rows} heads={heads} {x:08x} {y:08x}"
+                );
+            }
+        }
         assert_eq!(parallel[0][0], 0x3db5_04e9, "Q ordered groups + scale");
         assert_eq!(parallel[1][0], 0x3f80_0000, "K ordered blocks");
         assert_eq!(parallel[0][127], (-0.0f32).to_bits());

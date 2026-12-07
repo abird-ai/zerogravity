@@ -192,6 +192,7 @@ fn chunk_gram_decay_matches_original() {
                 arg(&rare, 128),
                 arg(&status[1], 1),
                 rows as u32,
+                true,
             );
         }
         let flag = seed

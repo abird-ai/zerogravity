@@ -110,6 +110,51 @@ pub(crate) fn launch(
     Ok(1)
 }
 
+/// Native V2 row region, with the same complete owner/extent admission.
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_native(
+    client: &Client,
+    inverse: &Handle,
+    input: RmsInput<'_>,
+    gamma: Option<&Handle>,
+    output: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    width: usize,
+    groups: usize,
+    mode: Gamma,
+) -> Result<usize> {
+    bind_region(
+        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+    )?;
+    let (source, residual) = match input {
+        RmsInput::Direct(input) => (input, None),
+        RmsInput::Residual {
+            input,
+            prior,
+            residual,
+        } => (input, Some((prior, residual))),
+    };
+    // SAFETY: the checked region and original flight own all distinct views;
+    // this caller is the admitted gfx1151 V2 route.
+    unsafe {
+        crate::hip::ordered_rows::OrderedRows::rms(
+            client,
+            width,
+            groups,
+            mode.mode(),
+            source,
+            residual,
+            zero,
+            gamma.unwrap_or(zero),
+            output,
+            status,
+        )?;
+    }
+    Ok(1)
+}
+
 /// Retained direct-input alternative. Not selected by production lowering.
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn launch_two_pass(
@@ -249,6 +294,48 @@ mod tests {
                 assert!(matches!(run(2), Err(Error::Unsupported(_))));
             }
             assert_eq!(run(passes)?, passes);
+            #[cfg(target_os = "linux")]
+            {
+                let native_out = client.empty(n * 4);
+                let native_residual = client.empty(n * 4);
+                let native_status = client.create_from_slice(u32::as_bytes(&[seed]));
+                let native_binding = if residual {
+                    RmsInput::Residual {
+                        input: &source,
+                        prior: &previous,
+                        residual: &native_residual,
+                    }
+                } else {
+                    RmsInput::Direct(&source)
+                };
+                assert_eq!(
+                    launch_native(
+                        &client,
+                        &inv,
+                        native_binding,
+                        Some(&gamma),
+                        &native_out,
+                        &native_status,
+                        &zero,
+                        width,
+                        groups,
+                        mode
+                    )?,
+                    1
+                );
+                assert_eq!(
+                    &read(native_out)?[..],
+                    &read(output.clone())?[..],
+                    "native RMS width={width} groups={groups}"
+                );
+                if residual {
+                    assert_eq!(
+                        &read(native_residual)?[..],
+                        &read(residual_out.clone())?[..]
+                    );
+                }
+                assert_eq!(u32::from_bytes(&read(native_status)?), &[seed]);
+            }
             let actual = read(output)?;
             assert_eq!(u32::from_bytes(&read(status)?), &[seed]);
             let actual_residual = if residual {
@@ -305,7 +392,10 @@ mod tests {
         // Independent invalid input (inverse) and invalid gamma (tail) must
         // add the same error bit without clearing an unrelated sticky error.
         use crate::program_kernels::{NONFINITE_VALUE, VIEW_OUT_OF_BOUNDS};
-        for (passes, bad_input) in [(1, true), (2, true), (2, false)] {
+        for (passes, bad_input) in [(1, true), (2, true), (2, false), (3, true), (3, false)] {
+            if passes == 3 && !cfg!(target_os = "linux") {
+                continue;
+            }
             let mut input = [1.0; 128];
             let mut gamma = [1.0; 128];
             if bad_input {
@@ -320,6 +410,8 @@ mod tests {
             };
             let status = client.create_from_slice(u32::as_bytes(&[VIEW_OUT_OF_BOUNDS]));
             let submit = if passes == 2 { launch_two_pass } else { launch };
+            #[cfg(target_os = "linux")]
+            let submit = if passes == 3 { launch_native } else { submit };
             submit(
                 &client,
                 &client.empty(4),

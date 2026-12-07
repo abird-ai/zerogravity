@@ -36,25 +36,8 @@ pub(crate) fn kernels_with_dense(
         };
     }
     let native_solve = native_keys.is_some();
-    if let Some(keys) = native_keys {
-        kernel!(
-            super::normalization::prepare_qkv_plane32::PrepareQkvPlane32,
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            (),
-            keys,
-            heads
-        );
+    if native_keys.is_some() {
+        output.push(Box::new(crate::hip::ordered_rows::OrderedRows::Qkv));
         kernel!(
             super::decay_rows::DecayRows,
             b(),
@@ -65,17 +48,20 @@ pub(crate) fn kernels_with_dense(
             b(),
             b()
         );
-        kernel!(
-            super::gram_decay_epilogue::GramDecayEpilogue,
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            b(),
-            ()
-        );
+        for bounded in [false, true] {
+            kernel!(
+                super::gram_decay_epilogue::GramDecayEpilogue,
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                (),
+                bounded
+            );
+        }
     } else {
         kernel!(
             super::normalize::Normalize,

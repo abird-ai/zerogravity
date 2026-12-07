@@ -8,7 +8,7 @@ use cubecl::prelude::*;
 
 /// Native V2 only. Form the seven actual dense operands from the Conv4
 /// activation. Nothing crosses a row, head repeat group, or request boundary.
-#[allow(clippy::manual_range_contains)]
+#[allow(dead_code, clippy::manual_range_contains)]
 #[cube(launch_unchecked)]
 pub(crate) fn prepare_qkv_plane32(
     activated: &[f32],

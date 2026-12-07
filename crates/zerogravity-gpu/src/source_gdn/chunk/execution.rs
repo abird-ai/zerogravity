@@ -310,26 +310,16 @@ pub(crate) fn launch_with_dense(
                 f(o[13], h),
                 status_arg(),
             );
-            normalization::prepare_qkv_plane32::launch_unchecked(
+            crate::hip::ordered_rows::OrderedRows::qkv(
                 client,
-                CubeCount::Static((h * 64) as u32, 1, 1),
-                dim,
-                f(qkv, g.activated_words(key_heads)?),
-                f(i.beta, g.rows * h),
-                f(s[0], h * 64),
-                f(s[1], h * 64),
-                f(o[0], h * 8192),
-                f(o[1], h * 8192),
-                f(o[2], h * 8192),
-                f(o[9], h * 8192), // in-place solve destinations
-                f(o[10], h * 8192),
-                f(o[11], h * 8192),
-                f(o[12], h * 8192),
-                status_arg(),
-                rows,
+                g.rows,
                 key_heads,
                 heads,
-            );
+                h,
+                [qkv, i.beta, s[0], s[1]],
+                [o[0], o[1], o[2], o[9], o[10], o[11], o[12]],
+                status_handle,
+            )?;
             count -= 2; // one producer in place of normalize, beta_vectors and decay_vectors
         } else {
             decays::launch_unchecked(
@@ -372,6 +362,7 @@ pub(crate) fn launch_with_dense(
                     arg(rare, 128, 8),
                     status_arg(),
                     rows,
+                    g.lanes > 1,
                 );
             } else {
                 gram_epilogue::launch_unchecked(

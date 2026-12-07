@@ -16,7 +16,7 @@ use cubecl_server::kernel::{
 };
 use zerogravity_core::{Error, Result};
 
-const SOURCE: &str = include_str!("gdn.hip");
+const SOURCE: &str = concat!(include_str!("ordered.hip"), include_str!("gdn.hip"));
 
 pub(crate) struct CachedGdn<const MEMBERS: usize, const COLUMNS: usize, const REGISTERS: bool>;
 

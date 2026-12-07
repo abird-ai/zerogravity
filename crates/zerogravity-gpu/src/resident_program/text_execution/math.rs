@@ -135,7 +135,12 @@ impl Cold {
                 },
                 None => RmsInput::Direct(input),
             };
-            return region::launch(
+            let launch = if residual.is_some() {
+                region::launch
+            } else {
+                region::launch_native
+            };
+            return launch(
                 self.service.client(),
                 &self.s(layout::RMS.start, groups)?,
                 input,

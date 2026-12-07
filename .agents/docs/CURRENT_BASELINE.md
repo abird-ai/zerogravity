@@ -5,6 +5,74 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: exact ordered QKV and direct RMS
+
+Share the existing native ordered FP32 arithmetic with QKV and RMS.
+QKV forms all seven planes with four independent wave-local ordered
+reductions per workgroup; short RMS rows share the same fold, and wide
+rows retain only ordered stripe subtotals. No extra arena, approximate
+rsqrt, changed source rounding or state owners. Reuse the previously
+qualified bounded Gram exponential only for grouped chunks. Retain the
+CubeCL reference and the native residual RMS primitive; the latter is
+not selected because the physical trace shows a substantial regression.
+
+Initial all-native candidate, ordinary ABBA, original models, 24 GiB,
+47-token prompt, C1/C8 +1/+16, five timed waves per load, 720 exact
+requests. Pooled tokens/s; median-wave p95 TTFT (ms):
+
+| Model / cell | Rate control→candidate | TTFT control→candidate |
+|---|---:|---:|
+| 2B C8 +1 | 56.429→55.642 | 139.636→136.593 |
+| 2B C8 +16 | 206.426→207.797 | 138.848→135.576 |
+| 2B C1 +1 | 20.456→20.725 | 47.551→46.855 |
+| 2B C1 +16 | 37.009→37.146 | 47.799→46.872 |
+| 0.8B C8 +1 | 69.295→69.507 | 112.888→112.569 |
+| 0.8B C8 +16 | 271.562→272.829 | 111.524→105.669 |
+| 0.8B C1 +1 | 31.394→32.037 | 30.926→30.046 |
+| 0.8B C1 +16 | 53.619→53.844 | 31.577→31.238 |
+
+Independent reversed 2B C8 +1 (10 timed waves/load, 320 requests):
+55.542→56.292 tok/s. Combined all 60 waves, including the original
+slow candidate waves: 55.834→56.074 (+0.43%), TTFT 140.562→136.745 ms.
+All 1040 requests match exact IDs/text/usage/finish and all twelve
+servers retire. These are measurements of the initial candidate, not
+the refined selected route.
+
+Separate P8 device traces (first timed frame, same 2082 actual
+executions): QKV 4.436→3.754 ms, Gram/decay 3.866→1.177 ms, direct RMS
+5.014→1.549 ms, residual RMS 3.416→6.690 ms. Total busy
+94.023→90.829 ms. D8 remains 591. Native residual is kept as an exact
+reusable alternative, but restore original residual region selection
+and cold catalogue. Both models' singleton, ragged/aligned 2/4/8 and
+7+40 continuation state/packet/full-vocabulary digests match all
+previous accepted witnesses on the initial candidate, including
+withheld and replay. Four physical differential tests, all 13 gate
+phases, and normal/tight SDK lifecycle pass on that candidate.
+Temporary lint and witness-syntax failures were corrected before the
+successful runs. Source and GPU gates pass on the refined selector.
+
+Refined selector: one matched 2B control/selected load, five timed
+waves per cell, 170 exact requests and two clean server retirements.
+C8 +1 54.579→55.355 tok/s (+1.42%), TTFT 140.667→134.860 ms;
+C8 +16 206.730→209.034 (+1.11%), TTFT 138.681→132.397 ms;
+C1 +16 37.087→36.954 (−0.36%), TTFT 47.483→47.310 ms.
+This shorter comparison verifies the final selector; not a new full
+ABBA or both-model full-state campaign. It reuses the original exact
+residual implementation. Selected SDK 72 tokens, nine width-eight
+batches, replay/pipeline and clean retirement pass. Separate physical
+P8 frames remain 2082 executions: busy 94.023/93.837→87.492/88.151 ms,
+span 156.654/155.763→135.557/133.703 ms. First frame QKV/Gram/direct
+RMS/residual RMS now 3.703/1.173/1.576/3.401 ms. All four steady D8
+frames remain 591 executions. GPU settles to 259776512 B, idle, empty
+KFD list. No new full 13-phase run on the selector-only refinement;
+the affected source/GPU phases passed.
+
+Next: prioritize eliminating pack/row-intermediate launches and larger
+GDN/attention regions; the remaining FP32 chunk products and actor
+submission gaps dominate prefill outside weights. Avoid selecting a
+slower fused primitive merely to reduce the count. C1 projection
+bandwidth remains open. No new vLLM timing claim.
+
 ## 7 Dec — X2 ROCm: compact prefill regions and private GDN states
 
 Extend the existing exclusive compact FFN region to prefill, retaining

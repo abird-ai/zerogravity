@@ -653,12 +653,18 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   C8 47+1 1334 kernels, steady D8 389. Instrumented native span increased;
   ordinary delivered gains are the acceptance result.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-compact-prefill-regions-and-private-gdn-states).
-- [ ] Reduce remaining substantial prefill GDN chunk dense/QKV/Gram-decay
-  and RMS regions, and attribute actor submission gaps against vLLM.
-  C1 decode projection bandwidth remains a separate target. Prioritize
-  delivered performance and fewer than 389 actual D8 executions, not
-  smaller fixture grids. Row merge remains independent; CUDA 27B and
-  desktop lanes stay separate.
+- [x] Exact native ordered QKV/direct RMS and grouped bounded Gram.
+  Reuse the cached GDN FP32 primitives and ordered row folds, with
+  original residual RMS selected (native residual doubles P8 time).
+  Initial candidate: 1040 exact requests, full-state witnesses on both
+  models, normal/tight SDK, four physical differentials and 13 gates.
+  Refined selector passes affected source/GPU gates.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-ordered-qkv-and-direct-rms).
+- [ ] Reduce pack/row-intermediate launches and larger GDN/attention
+  regions; attribute remaining FP32 chunk products and actor submission
+  overhead. C1 projection bandwidth remains independent. Prioritize
+  delivered performance and fewer than 389 actual D8 executions.
+  Row merge remains independent; CUDA 27B and desktop lanes stay separate.
 
 
 

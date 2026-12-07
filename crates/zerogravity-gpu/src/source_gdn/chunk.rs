@@ -561,6 +561,7 @@ pub(crate) fn gram_decay_epilogue(
     rare: &[u64],
     status: &[Atomic<u32>],
     rows: u32,
+    #[comptime] bounded: bool,
 ) {
     let at = ABSOLUTE_POS;
     if at < system.len() {
@@ -574,12 +575,12 @@ pub(crate) fn gram_decay_epilogue(
         } else if t + 1usize >= rows as usize {
             final_exponents[base + s]
         } else {
-            exp(
-                sub(cumulative[base + t], cumulative[base + s]),
-                normal,
-                rare,
-                status,
-            )
+            let delta = sub(cumulative[base + t], cumulative[base + s]);
+            if comptime!(bounded) {
+                crate::source_standalone_exp::negative::bounded_lane(delta, normal, rare, status)
+            } else {
+                exp(delta, normal, rare, status)
+            }
         };
         scale_grams(system, attention, at, d, status);
     }

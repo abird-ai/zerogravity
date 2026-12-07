@@ -139,7 +139,14 @@ pub(super) fn kernels(
     }
     let rms_kernels = |width, groups, mode, residual| {
         if l.native_row_regions() {
-            crate::source_rms::prepared::region_kernels(client, width, mode, residual)
+            if residual {
+                crate::source_rms::prepared::region_kernels(client, width, mode, true)
+            } else {
+                crate::source_rms::scratch_words(width, 1)?;
+                Ok(vec![
+                    Box::new(crate::hip::ordered_rows::OrderedRows::Rms) as Box<dyn CubeKernel>
+                ])
+            }
         } else {
             crate::source_rms::prepared::kernels(client, width, groups, mode, residual)
         }
