@@ -25,10 +25,10 @@ fn span(h: &Handle, start: usize, count: usize) -> Handle {
 }
 
 fn isolated_x2_client() -> cubecl::client::Client {
-    assert_eq!(
+    assert!(matches!(
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
-        Ok("unshare-user-network")
-    );
+        Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
+    ));
     let device = cubecl::device::AmdDevice::new(0);
     let physical = cubecl::hip::observe_device(device.clone()).unwrap();
     assert_eq!(physical.arch_name, "gfx1151");
@@ -88,6 +88,50 @@ fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
         for (&id, actual) in ids.iter().zip(active.chunks_exact(WIDTH)) {
             let row = source.get(id as usize).copied().unwrap_or([0; WIDTH]);
             assert_eq!(actual, row.map(|word| u32::from(word) << 16), "id={id}");
+        }
+        assert_eq!(
+            u32::from_bytes(&client.read_one(status).unwrap()),
+            &[VIEW_OUT_OF_BOUNDS | flags]
+        );
+        // Same physical row gather with actual committed packet bindings.
+        // A disagreeing host ID cannot authorize a different device token.
+        let expected = upload(&ids);
+        let actual_ids = [ids[0], ids[1], ids[2], ids[3] ^ 1];
+        let handles = actual_ids.map(|id| upload(&[id]));
+        let output = upload(&[GUARD; 4 * WIDTH + 32]);
+        let status = upload(&[VIEW_OUT_OF_BOUNDS]);
+        unsafe {
+            crate::resident_program::bf16_projection::gather_committed_rows::launch_unchecked(
+                &client,
+                CubeCount::Static(WIDTH.div_ceil(32) as u32, 4, 1),
+                threads(),
+                arg(&matrix, packed.len()),
+                arg(&expected, 4),
+                handles.iter().map(|h| arg(h, 1)).collect(),
+                arg(&output, 4 * WIDTH),
+                arg(&status, 1),
+                source.len(),
+                WIDTH,
+            );
+        }
+        let bytes = client.read_one(output).unwrap();
+        let (active, guard) = u32::from_bytes(&bytes).split_at(4 * WIDTH);
+        assert_eq!(guard, &[GUARD; 32]);
+        let mut flags = INVALID_REDUCTION;
+        for (i, actual) in active.chunks_exact(WIDTH).enumerate() {
+            let row = if i == 3 {
+                None
+            } else {
+                source.get(ids[i] as usize)
+            };
+            if row.is_none() {
+                flags |= INVALID_REDUCTION;
+            }
+            let row = row.copied().unwrap_or([0; WIDTH]);
+            if row.iter().any(|b| b & 0x7f80 == 0x7f80) {
+                flags |= NONFINITE_VALUE;
+            }
+            assert_eq!(actual, row.map(|word| u32::from(word) << 16));
         }
         assert_eq!(
             u32::from_bytes(&client.read_one(status).unwrap()),

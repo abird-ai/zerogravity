@@ -100,6 +100,157 @@ impl<const PACKED: bool, const TILED: bool, const VECTOR: bool, const K: usize, 
     }
 }
 
+/// Independent full-K projections, concatenating only their workgroup grids.
+pub(crate) struct Bf16VectorPair<const PACKED: bool, const K: usize, const WAVES: usize>;
+impl<const P: bool, const K: usize, const W: usize> KernelMetadata for Bf16VectorPair<P, K, W> {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .cube_dim(Dim3::new_1d((32 * W) as u32))
+            .info(source_hash(VECTOR_SOURCE))
+    }
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+impl<const P: bool, const K: usize, const W: usize> CubeKernel for Bf16VectorPair<P, K, W> {
+    fn define(&self) -> KernelDefinition {
+        let settings = KernelSettings::new(
+            Dim3::new_1d((32 * W) as u32),
+            ExecutionMode::Checked,
+            AddressType::U32,
+        );
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: format!(
+                "#define ZG_WMMA_K_BLOCK {K}\n#define ZG_WMMA_WAVES {W}\n{VECTOR_SOURCE}"
+            ),
+            entrypoint_name: if P {
+                "zg_bf16_wmma_vector_pair_packed"
+            } else {
+                "zg_bf16_wmma_vector_pair_widened"
+            }
+            .into(),
+            lang: "hip",
+        })
+    }
+}
+/// Packed independent result planes or two adjacent widened result columns.
+pub(crate) enum PairOutput<'a> {
+    Packed([&'a Handle; 2]),
+    Widened {
+        output: &'a Handle,
+        stride: usize,
+        offset: usize,
+    },
+}
+/// # Safety
+/// The original flight validates finite source inputs, disjoint views and
+/// the exact provider reduction order of both independent projections.
+pub(crate) unsafe fn enqueue_vector_pair<const K: usize, const W: usize>(
+    client: &Client,
+    [a, b]: [PackedGeometry; 2],
+    [first, second, input, status]: [&Handle; 4],
+    output: PairOutput<'_>,
+) -> Result<()> {
+    a.check_vector::<true, K, W>()?;
+    b.check_vector::<true, K, W>()?;
+    let [wa, xa, ya] = a.extents()?;
+    let [wb, xb, yb] = b.extents()?;
+    if a.requests != b.requests || a.columns != b.columns || xa != xb {
+        return Err(Error::State("vector pair shared input geometry".into()));
+    }
+    let split = a.rows.div_ceil(16 * W);
+    let gx = split
+        .checked_add(b.rows.div_ceil(16 * W))
+        .ok_or_else(|| Error::Limit("vector pair grid".into()))?;
+    let gy = a.requests.div_ceil(16);
+    let ro = BufferIOAttr::ReadOnly;
+    let wo = BufferIOAttr::WriteOnly;
+    let args = KernelArguments::new()
+        .with_buffer_io(first.clone().binding(), ro)
+        .with_buffer_io(second.clone().binding(), ro)
+        .with_buffer_io(input.clone().binding(), ro);
+    let bindings = [
+        (first, wa, 32),
+        (second, wb, 32),
+        (input, xa, 32),
+        (status, 4, 4),
+    ];
+    let (kernel, args, stride, offset): (Box<dyn CubeKernel>, _, _, _) = match output {
+        PairOutput::Packed([out0, out1]) => {
+            check_launch(
+                client,
+                [gx, gy],
+                bindings.into_iter().chain([(out0, ya, 4), (out1, yb, 4)]),
+            )?;
+            (
+                Box::new(Bf16VectorPair::<true, K, W>),
+                args.with_buffer_io(out0.clone().binding(), wo)
+                    .with_buffer_io(out1.clone().binding(), wo),
+                0,
+                0,
+            )
+        }
+        PairOutput::Widened {
+            output,
+            stride,
+            offset,
+        } => {
+            if offset
+                .checked_add(a.rows)
+                .and_then(|n| n.checked_add(b.rows))
+                .is_none_or(|end| end > stride)
+            {
+                return Err(Error::State("vector pair widened columns".into()));
+            }
+            let y = a
+                .requests
+                .checked_mul(stride)
+                .filter(|&n| n <= u32::MAX as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| Error::Limit("vector pair output extent".into()))?;
+            check_launch(
+                client,
+                [gx, gy],
+                bindings.into_iter().chain([(output, y, 4)]),
+            )?;
+            (
+                Box::new(Bf16VectorPair::<false, K, W>),
+                args.with_buffer_io(output.clone().binding(), wo),
+                stride,
+                offset,
+            )
+        }
+    };
+    client.launch(
+        kernel,
+        CubeCount::Static(gx as u32, gy as u32, 1),
+        args.with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
+            .with_info(MetadataBindingInfo::custom(
+                [
+                    a.requests,
+                    a.columns,
+                    a.rows,
+                    b.rows,
+                    a.weight_pitch,
+                    b.weight_pitch,
+                    split,
+                    stride,
+                    offset,
+                ]
+                .map(|n| n as u64)
+                .to_vec(),
+            )),
+    );
+    Ok(())
+}
+
 /// Paired full-K projection with the independently rounded table epilogue.
 #[allow(dead_code)] // Retained without a selected consumer.
 pub(crate) struct Bf16GateUp;

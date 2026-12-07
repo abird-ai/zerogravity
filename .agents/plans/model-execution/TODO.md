@@ -660,11 +660,22 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   models, normal/tight SDK, four physical differentials and 13 gates.
   Refined selector passes affected source/GPU gates.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-ordered-qkv-and-direct-rms).
-- [ ] Reduce pack/row-intermediate launches and larger GDN/attention
-  regions; attribute remaining FP32 chunk products and actor submission
-  overhead. C1 projection bandwidth remains independent. Prioritize
-  delivered performance and fewer than 389 actual D8 executions.
-  Row merge remains independent; CUDA 27B and desktop lanes stay separate.
+- [x] Shared prompt/committed gathers, prefill member Conv4, adjacent
+  projection pack reuse and independent vectorized sibling workgroups.
+  Original exact state/packet/logit/withheld witnesses on both models,
+  680 matched requests, physical differentials and normal/tight SDK pass.
+  P8 2082→1564, D8 591→507, native weight calls181→121; 2B C8 +1/+16
+  +3.85%/+1.41%, 0.8B C8 +16 +4.16%.
+  Workspace gate 10/13; CPU scheduler retry passed unchanged.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-gathers-and-independent-projection-grids).
+- [ ] Finish acquisition, portable-release and tooling gate phases
+  on the shared-gather checkpoint (retry timed out in acquisition).
+- [ ] Group QK/rotary using admitted scratch and private prefill
+  attention grids, then lower packed RMS/projection edges and larger
+  cached GDN/attention regions. Attribute remaining FP32 chunk products
+  and actor submission overhead. C1 projection bandwidth remains open.
+  Prioritize delivered performance and fewer than 389 actual D8
+  executions. Row merge remains independent; CUDA 27B/desktop separate.
 
 
 

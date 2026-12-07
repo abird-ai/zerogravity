@@ -16,7 +16,7 @@ use crate::{
         bf16_projection::{Bf16ProjectionBindings, Bf16ProjectionStorage, PreparedBf16Projection},
     },
 };
-use cubecl::{bytes::Bytes, server::Handle};
+use cubecl::{bytes::Bytes, prelude::CubeCount, server::Handle};
 use zerogravity_core::{
     accelerator::program::{InvocationPhase, PlanNode, SourceOperator, SourceOperatorKind},
     device_events::{BufferRole, DeviceAccess},
@@ -403,6 +403,36 @@ impl Cold {
         while let Some((index, node)) = pending.next() {
             let descriptors = cohort_descriptors(&node_lists, index)?;
             let first = descriptors[0];
+            if self.layout.native_row_regions()
+                && matches!(first.kind(), SourceOperatorKind::EmbeddingRows)
+            {
+                let tensor = &first.matrices()[0];
+                let operand = &self.operands[&tensor.name];
+                if operand.storage() == Bf16ProjectionStorage::Resident {
+                    if !node.inputs.is_empty()
+                        || node.outputs.len() != 1
+                        || first.output_elements()? != [rows * tensor.columns]
+                    {
+                        return Err(Error::State("cohort embedding topology".into()));
+                    }
+                    let ids: Vec<_> = calls
+                        .iter()
+                        .flat_map(|call| call.tokens().ids().iter().copied())
+                        .collect();
+                    let output =
+                        buffers.value(self, node.outputs[0], width * rows * tensor.columns)?;
+                    dispatches += operand.gather_rows(
+                        flight,
+                        &ids,
+                        device_tokens,
+                        &output,
+                        self.value_lease_in(&buffers.slots, node.outputs[0])?,
+                        &buffers.packed,
+                        &self.status,
+                    )?;
+                    continue;
+                }
+            }
             if matches!(first.kind(), SourceOperatorKind::Projection { .. }) {
                 if self.layout.compact_ffn_starts.binary_search(&index).is_ok()
                     && let Some(region) = nodes.get(index..index + 3)
@@ -422,6 +452,25 @@ impl Cold {
                         continue;
                     }
                 }
+                if self.layout.native_row_regions()
+                    && let Some(next) = nodes.get(index + 1)
+                    && node.inputs == next.inputs
+                    && let Some(actual) = self.adjacent_projections(
+                        flight,
+                        node,
+                        next,
+                        first,
+                        &node_lists,
+                        index + 1,
+                        width,
+                        buffers,
+                    )?
+                {
+                    dispatches += actual.0;
+                    fused_dispatches += actual.1;
+                    let _ = pending.next();
+                    continue;
+                }
                 let (actual, fused) = self
                     .projection_cohort(flight, node, first, width, buffers)
                     .await?;
@@ -433,11 +482,11 @@ impl Cold {
                     .ok_or_else(|| Error::Limit("text cohort fused count".into()))?;
                 continue;
             }
-            if decode && matches!(first.kind(), SourceOperatorKind::CausalConvSplit { .. }) {
+            if (decode || self.layout.native_row_regions())
+                && matches!(first.kind(), SourceOperatorKind::CausalConvSplit { .. })
+            {
                 dispatches = dispatches
-                    .checked_add(
-                        self.convolution_decode_cohort(node, first, &maps, width, buffers)?,
-                    )
+                    .checked_add(self.convolution_cohort(node, first, &maps, width, buffers)?)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
@@ -623,7 +672,7 @@ impl Cold {
         })
     }
 
-    fn convolution_decode_cohort(
+    fn convolution_cohort(
         &self,
         node: &PlanNode,
         descriptor: &SourceOperator,
@@ -638,6 +687,8 @@ impl Cold {
         else {
             unreachable!("validated convolution")
         };
+        let rows = descriptor.invocation().tokens().len();
+        let decode = descriptor.invocation().phase() == InvocationPhase::Decode;
         let input_lengths = descriptor.input_elements()?;
         let output_lengths = descriptor.output_elements()?;
         let [packed_elements, coefficient_elements] = input_lengths.as_slice() else {
@@ -650,15 +701,13 @@ impl Cold {
         };
         if node.inputs.len() != 2
             || node.outputs.len() != 2
-            || *packed_elements != g.qkv_channels + g.z_channels
-            || *coefficient_elements != g.coefficient_channels
-            || *activated_elements != g.qkv_channels
-            || *gate_elements != g.z_channels
+            || *packed_elements != rows * (g.qkv_channels + g.z_channels)
+            || *coefficient_elements != rows * g.coefficient_channels
+            || *activated_elements != rows * g.qkv_channels
+            || *gate_elements != rows * g.z_channels
             || descriptor.parameters().len() != 1
         {
-            return Err(Error::State(
-                "decode cohort convolution one-row geometry".into(),
-            ));
+            return Err(Error::State("cohort convolution geometry".into()));
         }
         let packed = buffers.value(
             self,
@@ -695,7 +744,11 @@ impl Cold {
                 .ok_or_else(|| Error::State("decode cohort convolution state absent".into()))?;
             let p = binding.prior.handles();
             let n = binding.candidate.handles();
-            if p.len() != 1 || n.len() != 1 {
+            if p.len() != 1
+                || n.len() != 1
+                || p[0].size_in_used() != (state_words * 4) as u64
+                || n[0].size_in_used() != (state_words * 4) as u64
+            {
                 return Err(Error::State(
                     "decode cohort convolution vector state".into(),
                 ));
@@ -713,40 +766,162 @@ impl Cold {
         let status = self.status_view()?;
         let client = self.service.client();
         unsafe {
-            super::kernels::convolution_cohort::launch_unchecked(
-                client,
-                grid(width * g.qkv_channels),
-                dim(),
-                arg(&packed, width * packed_elements),
-                arg(p(0), state_words),
-                arg(p(1), state_words),
-                arg(p(2), state_words),
-                arg(p(3), state_words),
-                arg(p(4), state_words),
-                arg(p(5), state_words),
-                arg(p(6), state_words),
-                arg(p(7), state_words),
-                arg(&weights, g.qkv_channels * 4),
-                arg(&activated, width * activated_elements),
-                arg(&gate, width * gate_elements),
-                arg(n(0), state_words),
-                arg(n(1), state_words),
-                arg(n(2), state_words),
-                arg(n(3), state_words),
-                arg(n(4), state_words),
-                arg(n(5), state_words),
-                arg(n(6), state_words),
-                arg(n(7), state_words),
-                arg(&status, 1),
-                self.silu_table_arg()?,
-                1u32, // Every validated Decode span has a nonzero prior.
-                width,
-                g.qkv_channels,
-                g.z_channels,
-                self.layout.silu_lookup,
-            );
+            if !decode {
+                super::kernels::convolution_rows_members::launch_unchecked(
+                    client,
+                    CubeCount::Static(
+                        (rows.div_ceil(super::kernels::CONV_TILE_ROWS) * g.qkv_channels)
+                            .div_ceil(32) as u32,
+                        width as u32,
+                        1,
+                    ),
+                    dim(),
+                    arg(&packed, width * packed_elements),
+                    arg(&prior[0], state_words),
+                    prior[1..].iter().map(|p| arg(p, state_words)).collect(),
+                    arg(&weights, state_words),
+                    arg(&activated, width * activated_elements),
+                    arg(&gate, width * gate_elements),
+                    arg(&candidate[0], state_words),
+                    candidate[1..].iter().map(|n| arg(n, state_words)).collect(),
+                    arg(&status, 1),
+                    self.silu_table_arg()?,
+                    rows as u32,
+                    u32::from(descriptor.invocation().tokens().base() != 0),
+                    g.qkv_channels,
+                    g.z_channels,
+                    self.layout.silu_lookup,
+                );
+            } else {
+                super::kernels::convolution_cohort::launch_unchecked(
+                    client,
+                    grid(width * g.qkv_channels),
+                    dim(),
+                    arg(&packed, width * packed_elements),
+                    arg(p(0), state_words),
+                    arg(p(1), state_words),
+                    arg(p(2), state_words),
+                    arg(p(3), state_words),
+                    arg(p(4), state_words),
+                    arg(p(5), state_words),
+                    arg(p(6), state_words),
+                    arg(p(7), state_words),
+                    arg(&weights, g.qkv_channels * 4),
+                    arg(&activated, width * activated_elements),
+                    arg(&gate, width * gate_elements),
+                    arg(n(0), state_words),
+                    arg(n(1), state_words),
+                    arg(n(2), state_words),
+                    arg(n(3), state_words),
+                    arg(n(4), state_words),
+                    arg(n(5), state_words),
+                    arg(n(6), state_words),
+                    arg(n(7), state_words),
+                    arg(&status, 1),
+                    self.silu_table_arg()?,
+                    1u32, // Every validated Decode span has a nonzero prior.
+                    width,
+                    g.qkv_channels,
+                    g.z_channels,
+                    self.layout.silu_lookup,
+                );
+            }
         }
         Ok(1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn adjacent_projections(
+        &self,
+        flight: &mut Flight<'_>,
+        first_node: &PlanNode,
+        second_node: &PlanNode,
+        first: &SourceOperator,
+        node_lists: &[&[PlanNode]],
+        second_index: usize,
+        width: usize,
+        buffers: &CohortBuffers,
+    ) -> Result<Option<(usize, usize)>> {
+        if self.rocblas_workspace.is_none()
+            || !matches!(
+                first.kind(),
+                SourceOperatorKind::Projection { selected_row: None }
+            )
+            || first_node.inputs.len() != 1
+            || first_node.inputs != second_node.inputs
+            || first_node.outputs.len() != 1
+            || second_node.outputs.len() != 1
+            || first_node.state.is_some()
+            || second_node.state.is_some()
+            || first.matrices().len() < 2
+            || first_node.outputs == second_node.outputs
+            || Some(second_node.outputs[0]) == self.layout.plan.logits()
+        {
+            return Ok(None);
+        }
+        let second = cohort_descriptors(node_lists, second_index)?[0];
+        if !matches!(
+            second.kind(),
+            SourceOperatorKind::Projection { selected_row: None }
+        ) || second.matrices().len() < 2
+            || first.matrices()[0].columns != second.matrices()[0].columns
+        {
+            return Ok(None);
+        }
+        let rows = first.invocation().tokens().len() * width;
+        let columns = first.matrices()[0].columns;
+        let input_lease = self.value_lease_in(&buffers.slots, first_node.inputs[0])?;
+        let first_lease = self.value_lease_in(&buffers.slots, first_node.outputs[0])?;
+        let second_lease = self.value_lease_in(&buffers.slots, second_node.outputs[0])?;
+        if input_lease.id() == first_lease.id()
+            || input_lease.id() == second_lease.id()
+            || first_lease.id() == second_lease.id()
+            || [first_lease, second_lease]
+                .iter()
+                .any(|lease| lease.role() != BufferRole::Activation)
+        {
+            return Ok(None);
+        }
+        let input = buffers.value(self, first_node.inputs[0], rows * columns)?;
+        let strides = [first, second].map(|d| d.matrices().iter().map(|m| m.rows).sum::<usize>());
+        let member_rows = first.invocation().tokens().len();
+        for (d, stride) in [(first, strides[0]), (second, strides[1])] {
+            if d.input_elements()? != [member_rows * columns]
+                || d.output_elements()? != [member_rows * stride]
+            {
+                return Err(Error::State("adjacent projection original geometry".into()));
+            }
+        }
+        let outputs = [
+            buffers.value(self, first_node.outputs[0], rows * strides[0])?,
+            buffers.value(self, second_node.outputs[0], rows * strides[1])?,
+        ];
+        let mut count = 0;
+        for (i, (d, lease)) in [(first, first_lease), (second, second_lease)]
+            .into_iter()
+            .enumerate()
+        {
+            let bindings = Bf16ProjectionBindings {
+                input: &input,
+                input_lease,
+                output: &outputs[i],
+                output_lease: lease,
+                packed: &buffers.packed,
+                accumulation: &buffers.projection[1],
+                flags: &buffers.projection[2],
+                status: &self.status,
+                zero: &self.zero,
+            };
+            count += self
+                .native_siblings(flight, d, bindings, rows, strides[i], i == 0)?
+                .ok_or_else(|| {
+                    Error::State("adjacent native projection lost its bound pack".into())
+                })?;
+        }
+        Ok(Some((
+            count,
+            first.matrices().len() + second.matrices().len(),
+        )))
     }
 
     async fn projection_cohort(
@@ -841,7 +1016,9 @@ impl Cold {
             status: &self.status,
             zero: &self.zero,
         };
-        if let Some(group) = self.native_siblings(flight, descriptor, bindings, active, combined)? {
+        if let Some(group) =
+            self.native_siblings(flight, descriptor, bindings, active, combined, true)?
+        {
             return Ok((dispatches + group, descriptor.matrices().len()));
         }
         let mut offset = 0usize;

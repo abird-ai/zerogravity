@@ -256,6 +256,79 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
         &[4]
     );
 
+    // Same full-K primitive, independently pitched unequal sibling shapes.
+    let second = PackedGeometry {
+        rows: 18,
+        weight_pitch: 160,
+        ..g
+    };
+    let mut data = vec![0x7fc0u16; second.rows * second.weight_pitch];
+    for row in data.chunks_exact_mut(second.weight_pitch) {
+        for v in &mut row[..second.columns] {
+            *v = random();
+        }
+    }
+    let peer = upload(&data);
+    for tile in [64, 128] {
+        let p0 = client.empty(n * 2);
+        let p1 = client.empty(second.requests * second.rows * 2);
+        let status = client.create_from_slice(u32::as_bytes(&[0x40]));
+        unsafe {
+            if tile == 64 {
+                second
+                    .enqueue::<true, 64, 2>(&client, &peer, &xh, &p1, &status)
+                    .unwrap();
+            } else {
+                second
+                    .enqueue::<true, 128, 4>(&client, &peer, &xh, &p1, &status)
+                    .unwrap();
+            }
+        }
+        let expected1 = client.read_one(p1.clone()).unwrap();
+        unsafe {
+            let args = [&ph, &peer, &xh, &status];
+            let output = PairOutput::Packed([&p0, &p1]);
+            if tile == 64 {
+                enqueue_vector_pair::<64, 2>(&client, [g, second], args, output).unwrap();
+            } else {
+                enqueue_vector_pair::<128, 4>(&client, [g, second], args, output).unwrap();
+            }
+        }
+        assert_eq!(u32::from_bytes(&client.read_one(p0).unwrap()), &expected);
+        assert_eq!(&client.read_one(p1).unwrap()[..], &expected1[..]);
+        let stride = g.rows + second.rows + 8;
+        let out = client.create_from_slice(u32::as_bytes(&vec![0xdead_beef; g.requests * stride]));
+        unsafe {
+            let args = [&ph, &peer, &xh, &status];
+            let output = PairOutput::Widened {
+                output: &out,
+                stride,
+                offset: 4,
+            };
+            if tile == 64 {
+                enqueue_vector_pair::<64, 2>(&client, [g, second], args, output).unwrap();
+            } else {
+                enqueue_vector_pair::<128, 4>(&client, [g, second], args, output).unwrap();
+            }
+        }
+        let result = client.read_one(out).unwrap();
+        let word = |p: &[u32], i: usize| ((p[i / 2] >> (16 * (i % 2))) & 0xffff) << 16;
+        for (row, actual) in u32::from_bytes(&result).chunks_exact(stride).enumerate() {
+            assert_eq!(&actual[..4], &[0xdead_beef; 4]);
+            assert_eq!(&actual[stride - 4..], &[0xdead_beef; 4]);
+            for j in 0..g.rows {
+                assert_eq!(actual[4 + j], word(&expected, row * g.rows + j));
+            }
+            for j in 0..second.rows {
+                assert_eq!(
+                    actual[4 + g.rows + j],
+                    word(u32::from_bytes(&expected1), row * second.rows + j)
+                );
+            }
+        }
+        assert_eq!(u32::from_bytes(&client.read_one(status).unwrap()), &[0x40]);
+    }
+
     // Direct widening keeps the exact packed result and only writes its columns.
     let stride = g.rows + 12;
     let offset = 4;

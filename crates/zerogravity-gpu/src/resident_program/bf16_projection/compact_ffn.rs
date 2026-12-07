@@ -158,8 +158,19 @@ pub(crate) fn enqueue(
             arg(&x, inputs / 2),
             arg(&status, 1),
         );
-        gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], decode)?;
-        up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], decode)?;
+        let projections = if let Some(pair) = gate.vector_pair_geometry(up, rows, decode) {
+            gate.enqueue_vector_pair(
+                client,
+                pair,
+                [&wg, &wu, &x, &status],
+                crate::hip::wmma::PairOutput::Packed([&g, &u]),
+            )?;
+            1
+        } else {
+            gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], decode)?;
+            up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], decode)?;
+            2
+        };
         silu_mul_pack::launch_unchecked(
             client,
             grid(middle / 2),
@@ -178,7 +189,7 @@ pub(crate) fn enqueue(
             } else {
                 geometry.enqueue_widened::<true, 64, 2>(client, handles, n, 0)?;
             }
-            Ok(Some(5))
+            Ok(Some(3 + projections))
         } else {
             down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;
             widen::launch_unchecked(
@@ -190,7 +201,7 @@ pub(crate) fn enqueue(
                 arg(&status, 1),
                 NONFINITE_VALUE,
             );
-            Ok(Some(6))
+            Ok(Some(4 + projections))
         }
     }
 }

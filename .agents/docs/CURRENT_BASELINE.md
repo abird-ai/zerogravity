@@ -5,6 +5,79 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: shared gathers and independent projection grids
+
+Reuse the existing exact prompt gather and temporal Conv4 member kernels.
+Host prompt IDs occupy the already-admitted packed scratch prefix;
+committed-device gathers still read and verify each original packet
+against its own source invocation. Contiguous authenticated embedding
+only, original streamed fallback unchanged. Adjacent native projection
+groups with the same input and distinct output leases reuse the first
+pack, with no intervening writer. Concatenate independent compatible
+vectorized WMMA workgroup grids, not weights or K reductions. Each
+matrix retains its own shape, pitch and rounded output; compact FFN
+gate/up writes both independent packed planes. No new device backing,
+extra pointer tables or changed numerical/admission contract.
+
+Ordinary matched ABBA, X2, original 2B/0.8B, context 1024, 24 GiB,
+one warmup and five timed waves per cell/load. All 680 requests
+match IDs/text/usage/finish; all eight servers retire. Pooled
+tokens/s and median-wave p95 TTFT/delivered ITL (ms):
+
+| Model / workload | Tokens/s | TTFT | Delivered ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 57.221→59.423 (+3.85%) | 132.744→132.617 | — |
+| 2B C8 47+16 | 208.580→211.521 (+1.41%) | 133.601→132.249 | 32.635→32.047 |
+| 2B C1 47+16 | 37.014→37.636 (+1.68%) | 47.879→47.123 | 26.206→25.860 |
+| 0.8B C8 47+1 | 74.383→74.035 (−0.47%) | 103.972→104.013 | — |
+| 0.8B C8 47+16 | 266.881→277.989 (+4.16%) | 105.666→103.921 | 24.268→24.183 |
+| 0.8B C1 47+16 | 53.990→53.623 (−0.68%) | 30.875→30.355 | 17.809→17.962 |
+
+Retain all measured cells; the 0.8B first-token and singleton rates are
+slightly lower. 2B C8 commit ITL 32.368→31.708 ms.
+
+Separate finite physical traces of original 2B C8 47+3, two full
+prefill frames 2082→1564 actual executions (−518, −24.9%);
+busy 87.492/88.151→87.908/87.004 ms, span
+135.557/133.703→131.183/132.343 ms. Do not infer speed proportional
+to count. Embedding 376→1 gather plus small ID upload; prefill Conv4
+144→18; packs 91→73. Four steady D8 frames 591→507 each (−84,
+−14.2%); busy 27.533/27.822/27.761/27.863→27.114/27.860/27.320/27.686
+ms, span 32.565/32.608/33.084/32.534→31.840/32.251/31.830/32.317 ms.
+Weight launches 181→121, including 36 widened and 24 compact
+vector pairs, zero stock decode weights. Committed gathers 8→1,
+packs 91→73. These separate traces are not matched timing campaigns.
+Prior optimized vLLM physical count 1334 for the full first-token
+wave (two portions) and 389 for steady D8; no new vLLM run.
+
+Actual 2B/0.8B singleton, aligned/ragged C2/C4/C8, prefill 47 and
+7+40 nonzero-prior continuation, withheld and full-vocabulary/packet
+digests match previous exact witnesses. Existing physical pitched
+WMMA differential now exercises independent unequal matrices with
+packed/widened guards and status; embedding covers host and actual
+committed ID mismatch, and temporal Conv4 distinct histories passes.
+Normal and tight 10769 MiB finite SDK each deliver 72 tokens, nine
+width-eight fused batches, replay/pipeline and clean retirement.
+GPU returns to 259776512 B, idle, empty KFD. Initial two compiler
+integration errors corrected.
+
+Workspace gate: source and GPU (including strict Clippy) passed.
+The unchanged CPU mixed encoder/generation scheduler test initially
+observed one active slot rather than two; passed unchanged on retry.
+CPU, SDK, cache, references, CPU product, serving, native protocol and
+native UI all passed on retry, for 10/13 phases on the same candidate.
+The retry command reached its time limit during acquisition; acquisition,
+portable release and tooling remain open for the next checkpoint.
+No scheduler or assertion changes. Physical/runtime qualification above
+is complete; do not represent this as a complete workspace gate.
+
+Next: grouped QK/rotary on the admitted activation scratch and
+private prefill attention grids, then lower packed RMS/projection
+edges and GDN/attention regions across cached decode. 230 excess
+first-token kernels and 118 excess steady D8 kernels remain against
+the earlier physical vLLM comparator. C1 projection bandwidth remains
+a separate target; no count-only selection.
+
 ## 7 Dec — X2 ROCm: exact ordered QKV and direct RMS
 
 Share the existing native ordered FP32 arithmetic with QKV and RMS.

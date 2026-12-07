@@ -48,10 +48,14 @@ pub(super) fn kernels(
         out.push(Box::new(
             crate::hip::wmma::Bf16Wmma::<false, true, true, 64, 2>,
         ));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true, 64, 2>));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false, 64, 2>));
     }
     if operands.values().any(|p| p.uses_k128_full_k()) {
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true, false, true>));
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true, true>));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true, 128, 4>));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false, 128, 4>));
     }
     if operands.values().any(|p| p.uses_staggered_pair()) {
         out.push(Box::new(crate::hip::wmma::Bf16StaggeredPair));
@@ -274,6 +278,28 @@ pub(super) fn kernels(
                         g.z_channels,
                         l.silu_lookup
                     );
+                    for members in [2usize, 4, 8] {
+                        let roots = || (1..members).map(|_| b()).collect();
+                        add!(
+                            super::kernels::convolution_rows_members::ConvolutionRowsMembers,
+                            32,
+                            b(),
+                            b(),
+                            roots(),
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            roots(),
+                            b(),
+                            b(),
+                            (),
+                            (),
+                            g.qkv_channels,
+                            g.z_channels,
+                            l.silu_lookup
+                        );
+                    }
                 }
                 for rows in [2usize, 4, 8] {
                     add!(
@@ -641,8 +667,20 @@ pub(super) fn kernels(
                 );
             }
             SourceOperatorKind::EmbeddingRows => {
-                if greedy_width.is_some() {
-                    let tensor = &d.matrices()[0];
+                let tensor = &d.matrices()[0];
+                if l.native_row_regions() {
+                    add!(
+                        super::super::bf16_projection::gather_prompt_rows::GatherPromptRows,
+                        32,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        tensor.rows,
+                        tensor.columns
+                    );
+                }
+                if let Some(width) = greedy_width {
                     add!(
                         super::super::bf16_projection::gather_widened_row::GatherWidenedRow,
                         32,
@@ -654,6 +692,10 @@ pub(super) fn kernels(
                         tensor.rows,
                         tensor.columns
                     );
+                    for members in [2usize, 4, 8].into_iter().filter(|&m| m <= width) {
+                        add!(super::super::bf16_projection::gather_committed_rows::GatherCommittedRows,
+                            32,b(),b(),(0..members).map(|_|b()).collect(),b(),b(),tensor.rows,tensor.columns);
+                    }
                 }
             }
             SourceOperatorKind::Sigmoid { .. } | SourceOperatorKind::Multiply { .. } => {}

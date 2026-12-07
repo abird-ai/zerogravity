@@ -63,6 +63,7 @@ impl Cold {
                 &self.native,
                 workspace,
                 decode,
+                true,
             )
         } else {
             operand
@@ -78,6 +79,7 @@ impl Cold {
         b: Bf16ProjectionBindings<'_>,
         rows: usize,
         stride: usize,
+        pack_input: bool,
     ) -> Result<Option<usize>> {
         let Some(workspace) = &self.rocblas_workspace else {
             return Ok(None);
@@ -101,6 +103,7 @@ impl Cold {
             &self.native,
             workspace,
             d.invocation().phase() == InvocationPhase::Decode,
+            pack_input,
         )
         .map(Some)
     }
@@ -398,6 +401,19 @@ impl Cold {
                         },
                     );
                 }
+                if self.layout.native_row_regions()
+                    && p.storage() == Bf16ProjectionStorage::Resident
+                {
+                    return p.gather_rows(
+                        flight,
+                        d.invocation().tokens().ids(),
+                        None,
+                        &outputs[0],
+                        self.value_lease_in(slots, node.outputs[0])?,
+                        &self.packed,
+                        &self.status,
+                    );
+                }
                 for (row, &id) in d.invocation().tokens().ids().iter().enumerate() {
                     let target = subview(&outputs[0], row * width * 4, width * 4)?;
                     let range = id as usize..id as usize + 1;
@@ -473,7 +489,9 @@ impl Cold {
                     status: &self.status,
                     zero: &self.zero,
                 };
-                if let Some(count) = self.native_siblings(flight, d, bindings, active, combined)? {
+                if let Some(count) =
+                    self.native_siblings(flight, d, bindings, active, combined, true)?
+                {
                     return Ok(count);
                 }
                 let direct = active == 1 && input_lease.id() != output_lease.id();
