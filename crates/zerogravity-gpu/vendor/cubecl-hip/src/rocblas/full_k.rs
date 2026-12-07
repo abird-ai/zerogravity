@@ -83,16 +83,36 @@ fn catalogue(library: &Path) -> Option<PathBuf> {
     readable(&path).then_some(path)
 }
 
-fn identity(library: &Path, catalogue: &Path) -> Option<[u8; 32]> {
+// Stock strided FP32 NN/NT/TN, MT32x32x8, GSU1, FMA, SU32,
+// SUM0/SUS256. For K64 the start is zero; K128 starts at
+// (original output-column tile & 1)*64. Same source order in all heads.
+const INSPECTED_F32: [u8; 32] = [
+    0x02, 0x4c, 0x55, 0xe8, 0x9c, 0xb0, 0x56, 0xe7, 0x6d, 0xe1, 0x49, 0xd4, 0x4e, 0x51, 0xf2, 0x02,
+    0x36, 0xcd, 0x7d, 0xaf, 0x5d, 0x65, 0x26, 0x86, 0x31, 0xf6, 0x7a, 0x61, 0x3f, 0xd0, 0x7a, 0x68,
+];
+
+fn identity(library: &Path, catalogue: &Path, f32_products: bool) -> Option<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut bytes = [0; 64 * 1024];
-    for path in [
-        library.to_owned(),
-        catalogue.join("TensileLibrary_lazy_gfx1151.dat"),
-        catalogue.join(format!("{TABLE}.dat")),
-        catalogue.join(format!("{TABLE}.co")),
-        catalogue.join("Kernels.so-000-gfx1151.hsaco"),
-    ] {
+    let mut paths = vec![library.to_owned(), catalogue.join("TensileLibrary_lazy_gfx1151.dat")];
+    if f32_products {
+        paths.push(catalogue.join("Kernels.so-000-gfx1151.hsaco"));
+        for layout in ["Ailk_Bjlk","Ailk_Bljk","Alik_Bljk"] {
+            let table=format!("TensileLibrary_Type_SS_Contraction_l_{layout}_Cijk_Dijk");
+            paths.extend([
+                catalogue.join(format!("{table}_gfx1151.dat")),
+                catalogue.join(format!("{table}_gfx1151.co")),
+                catalogue.join(format!("{table}_fallback_gfx1151.hsaco")),
+            ]);
+        }
+    } else {
+        paths.extend([
+            catalogue.join(format!("{TABLE}.dat")),
+            catalogue.join(format!("{TABLE}.co")),
+            catalogue.join("Kernels.so-000-gfx1151.hsaco"),
+        ]);
+    }
+    for path in paths {
         let mut file = File::open(path).ok()?;
         let metadata = file.metadata().ok()?;
         // Trusted installed libraries only; keep optional cold inspection bounded.
@@ -141,6 +161,14 @@ fn same_architecture() -> bool {
 }
 
 pub(super) fn matches(provider: &Provider) -> bool {
+    matches_identity(provider,false)
+}
+
+pub(super) fn matches_f32_products(provider: &Provider) -> bool {
+    matches_identity(provider,true)
+}
+
+fn matches_identity(provider: &Provider, f32_products:bool) -> bool {
     // Do not bypass user-requested numeric checks, alternate selection,
     // architecture overrides, or any previous external provider initialization.
     if std::env::vars_os().any(|(key, value)| {
@@ -183,5 +211,5 @@ pub(super) fn matches(provider: &Provider) -> bool {
     let Some(catalogue) = catalogue(library) else {
         return false;
     };
-    identity(library, &catalogue) == Some(INSPECTED) && same_architecture()
+    identity(library, &catalogue, f32_products) == Some(if f32_products {INSPECTED_F32} else {INSPECTED}) && same_architecture()
 }

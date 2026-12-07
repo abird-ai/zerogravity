@@ -494,6 +494,7 @@ impl Cold {
                     &status,
                     native_solve,
                     private_next,
+                    self.layout.ordered_f32_products,
                     dense.as_ref().map(|dense| {
                         move |command: crate::dense::Command<'_>| {
                             // SAFETY: the original flight and shared chunk validate all views,

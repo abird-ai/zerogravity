@@ -95,6 +95,7 @@ pub(super) struct Layout {
     pub vocabulary: usize,
     pub packed_gdn: Option<PackedGdn>,
     pub silu_lookup: bool,
+    pub ordered_f32_products: bool,
     pub preflight: ResidentPreflight,
 }
 
@@ -603,6 +604,7 @@ impl Layout {
             vocabulary,
             packed_gdn: None,
             silu_lookup: false,
+            ordered_f32_products: false,
             preflight,
         })
     }

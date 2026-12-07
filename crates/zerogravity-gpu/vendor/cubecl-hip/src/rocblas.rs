@@ -56,6 +56,11 @@ impl StockBbsProvider {
         self.1 && full_k::matches(&self.0)
     }
 
+    /// Original FP32 strided-batched selection closure for ordered small products.
+    pub fn supports_ordered_f32_products(&self) -> bool {
+        self.1 && full_k::matches_f32_products(&self.0)
+    }
+
     /// Cold opt-in on this exact library, before attaching it to the actor.
     /// `false` leaves ordinary GEMM available. The caller must separately
     /// qualify the actual gfx1151 device and prepare the table producer.

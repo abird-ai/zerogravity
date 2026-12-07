@@ -352,6 +352,14 @@ impl Admission {
                 .as_ref()
                 .is_some_and(|p| p.supports_full_k_projection());
 
+        // Same original provider and native FP mode, with the independent
+        // strided-batched FP32 table/image closure authenticated as well.
+        let ordered_f32_products = full_k
+            && layout.gdn_geometries().next().is_some()
+            && stock_bbs
+                .as_ref()
+                .is_some_and(|p| p.supports_ordered_f32_products());
+
         // A single original tied head, not a repacked or duplicated tensor.
         // Only last-active projections can use this exact full-K path;
         // a different consumer or insufficient capacity keeps the base pitch.
@@ -435,6 +443,7 @@ impl Admission {
             };
             operands.insert(d.name.clone(), operand);
         }
+        layout.ordered_f32_products = ordered_f32_products;
         let resident_weight_bytes = layout.preflight.source_bytes;
         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
         layout.consume_headroom(weight_padding_bytes);

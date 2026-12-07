@@ -709,13 +709,22 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   All13 phases across initial/fixed source; final strict CLI Clippy
   passes. Exact final full feature-boundary rerun pending.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-matched-optimized-comparator-and-pitched-tied-head).
-- [ ] Complete final source/GPU feature-boundary gate after the
-  placed-view correction (all other phases already passed).
-- [ ] Close remaining singleton and first-token gap: prefill FP32
-  chunk products, stock prefill projections and actor submission
-  overhead. Recheck 0.8B first-token guard and repeat matched
-  optimized comparison after substantive improvements.
-  Row merge independent; CUDA 27B/desktop separate.
+- [x] Complete final source/GPU feature-boundary gate on75827004
+  after the placed-view correction; all13 phases now complete.
+- [x] Ordered paired FP32 Gram/prior products and single core/state
+  tiles, preserving cyclic stock SGEMM FMA order and independently
+  verified FP32 provider closure. Exact screen across16..384 heads;
+  selected bounded16..256 pairs and32..256 singles. Physical P8
+  1174→1138, FP32 product180→144 and10.58→8.77 ms; D8 unchanged380.
+  Both original models' state/packet/logits,340 exact timed requests,
+  normal/tight SDK and retirement pass. 2B C8 +1 TTFT139→126 ms
+  in one matched pair; sustained232.65 tok/s, timing variation retained.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-ordered-paired-fp32-prefill-products).
+- [ ] Complete remaining candidate gate phases: portable-release, tooling.
+- [ ] Close remaining singleton and first-token gap: stock BF16
+  prefill projection and actor submission overhead. Recheck 0.8B
+  first-token guard and repeat matched optimized comparison after
+  substantive improvements. Row merge independent; CUDA27B/desktop separate.
 
 
 

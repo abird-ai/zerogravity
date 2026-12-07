@@ -139,6 +139,7 @@ pub(crate) fn launch(
         status_handle,
         None,
         None,
+        false,
         None::<fn(Command<'_>) -> Result<()>>,
     )
 }
@@ -159,9 +160,12 @@ pub(crate) fn launch_with_dense(
     status_handle: &Handle,
     native_solve: Option<NativeSolve>,
     private_next: Option<&[Handle]>,
+    ordered_f32: bool,
     mut dense: Option<impl FnMut(Command<'_>) -> Result<()>>,
 ) -> Result<usize> {
+    use crate::hip::small_dense::F32Tile;
     use crate::resident_program::BufferRange;
+    let ordered_f32 = ordered_f32 && native_solve.is_some();
     if native_solve.is_some() && dense.is_none() {
         return Err(Error::State(
             "native triangular solve requires dense provider".into(),
@@ -337,18 +341,21 @@ pub(crate) fn launch_with_dense(
             );
         }
         if let Some(dense) = &mut dense {
-            dense(Command::Gemm {
-                geometry: product(64, 64, 128, nn, tr),
-                left: o[2],
-                right: o[1],
-                output: o[6],
-            })?;
-            dense(Command::Gemm {
-                geometry: product(64, 64, 128, nn, tr),
-                left: o[0],
-                right: o[1],
-                output: o[7],
-            })?;
+            let geometry = product(64, 64, 128, nn, tr);
+            if ordered_f32 && F32Tile::NtPair.selected(geometry) {
+                F32Tile::NtPair.enqueue(client, geometry, &[o[2], o[0]], o[1], &[o[6], o[7]])?;
+                count += 1;
+            } else {
+                for (left, output) in [(o[2], o[6]), (o[0], o[7])] {
+                    dense(Command::Gemm {
+                        geometry,
+                        left,
+                        right: o[1],
+                        output,
+                    })?;
+                }
+                count += 2;
+            }
             if native_solve.is_some() {
                 gram_decay_epilogue::launch_unchecked(
                     client,
@@ -375,7 +382,6 @@ pub(crate) fn launch_with_dense(
                     status_arg(),
                 );
             }
-            count += 2;
         } else {
             gram::launch_unchecked(
                 client,
@@ -452,18 +458,27 @@ pub(crate) fn launch_with_dense(
             );
         }
         if let Some(dense) = &mut dense {
-            dense(Command::Gemm {
-                geometry: product(64, 128, 128, nn, nn),
-                left: o[10],
-                right: i.prior,
-                output: o[14],
-            })?;
-            dense(Command::Gemm {
-                geometry: product(64, 128, 128, nn, nn),
-                left: o[11],
-                right: i.prior,
-                output: o[15],
-            })?;
+            let geometry = product(64, 128, 128, nn, nn);
+            if ordered_f32 && F32Tile::NnPair.selected(geometry) {
+                F32Tile::NnPair.enqueue(
+                    client,
+                    geometry,
+                    &[o[10], o[11]],
+                    i.prior,
+                    &[o[14], o[15]],
+                )?;
+                count += 1;
+            } else {
+                for (left, output) in [(o[10], o[14]), (o[11], o[15])] {
+                    dense(Command::Gemm {
+                        geometry,
+                        left,
+                        right: i.prior,
+                        output,
+                    })?;
+                }
+                count += 2;
+            }
             prior_epilogue::launch_unchecked(
                 client,
                 grid(h * 8192),
@@ -474,7 +489,6 @@ pub(crate) fn launch_with_dense(
                 f(o[15], h * 8192),
                 status_arg(),
             );
-            count += 2;
         } else {
             prior_products::launch_unchecked(
                 client,
@@ -491,12 +505,17 @@ pub(crate) fn launch_with_dense(
             );
         }
         if let Some(dense) = &mut dense {
-            dense(Command::Gemm {
-                geometry: product(64, 128, 64, nn, nn),
-                left: o[7],
-                right: o[14],
-                output: o[16],
-            })?;
+            let geometry = product(64, 128, 64, nn, nn);
+            if ordered_f32 && F32Tile::Nn.selected(geometry) {
+                F32Tile::Nn.enqueue(client, geometry, &[o[7]], o[14], &[o[16]])?;
+            } else {
+                dense(Command::Gemm {
+                    geometry,
+                    left: o[7],
+                    right: o[14],
+                    output: o[16],
+                })?;
+            }
             core_epilogue::launch_unchecked(
                 client,
                 grid(h * 8192),
@@ -525,12 +544,17 @@ pub(crate) fn launch_with_dense(
             );
         }
         if let Some(dense) = &mut dense {
-            dense(Command::Gemm {
-                geometry: product(128, 128, 64, tr, nn),
-                left: o[12],
-                right: o[14],
-                output: o[17],
-            })?;
+            let geometry = product(128, 128, 64, tr, nn);
+            if ordered_f32 && F32Tile::Tn.selected(geometry) {
+                F32Tile::Tn.enqueue(client, geometry, &[o[12]], o[14], &[o[17]])?;
+            } else {
+                dense(Command::Gemm {
+                    geometry,
+                    left: o[12],
+                    right: o[14],
+                    output: o[17],
+                })?;
+            }
             if let Some(roots) = private_next {
                 let words = heads * 16384;
                 state_epilogue_members::launch_unchecked(

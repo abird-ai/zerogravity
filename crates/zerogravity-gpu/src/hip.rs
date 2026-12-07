@@ -18,5 +18,8 @@ mod raw;
 #[allow(dead_code)]
 pub(crate) mod wmma;
 
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+pub(crate) mod small_dense;
+
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 pub(crate) mod dense;

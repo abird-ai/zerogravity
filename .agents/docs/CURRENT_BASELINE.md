@@ -5,6 +5,84 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: ordered paired FP32 prefill products
+
+Retain the original padded GDN chunk matrices, private solve/epilogue
+contracts and admitted scratch. Shared-memory FP32 tiles reuse the
+right operand of the two Gram and two prior-state products without
+merging their accumulators. Core/state products use the same tiled
+body. Stock SGEMM DepthU8, SU32/SUS256/SUM0 on the inspected
+gfx1151 closure: K64 starts at0; K128 starts at the original output
+column macro-tile parity times64. Keep cyclic FMA order, canonical
+zero output and original finite epilogues. Initial linear K128 screen
+differed; corrected cyclic traversal exact. Separate installed FP32
+table/image identity and existing native mode/stock closure guard;
+unknown providers and unsupported batches retain ordinary GEMM.
+Pairs selected at16..256 independent heads in multiples of16; singles
+32..256. 384-head screen exact but state tile slower, not selected.
+No additional persistent backing or altered state publication.
+
+Screen six tile variants on four original product geometries at
+128/256 batches, then selected variants at16/32/48/64/96/128/256/384.
+Direct isolated HIP/rocBLAS differential, deterministic fractional
+finite inputs, all output words exact after cyclic-order correction.
+At128 batches, median device-event times (microseconds):
+
+| Product | Stock | Selected |
+|---|---:|---:|
+| Paired Gram | 123.977 | 76.458 |
+| Paired prior | 190.155 | 108.437 |
+| Core | 47.379 | 32.599 |
+| State | 78.678 | 50.719 |
+
+Integrated corrected release, original2B/0.8B, context1024,24 GiB,
+one control/candidate load per model, one warm and five timed waves
+per cell. All340 timed requests exact IDs/text/usage/finish; all four
+servers retire. Pooled rate and median-wave p95 TTFT/ITL:
+
+| Model / workload | Rate tok/s | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 57.625→62.552 | 138.957→125.822 | — |
+| 2B C8 47+16 | 230.890→232.647 | 127.860→126.752 | 28.518→28.796 |
+| 2B C1 47+16 | 42.501→42.516 | 44.527→44.165 | 22.262→22.291 |
+| 0.8B C8 47+1 | 66.800→71.371 | 104.384→111.642 | — |
+| 0.8B C8 47+16 | 283.610→282.941 | 101.249→101.790 | 23.921→23.848 |
+| 0.8B C1 47+16 | 54.485→54.506 | 30.044→30.080 | 17.964→17.629 |
+
+All offered waves retained. 2B C8 +1 control windows141–147 ms
+then129–132; candidate127–129. Smaller model control three106–107
+ms and two137–142, candidate105–117. No causal wall-time claim from
+one pair per model. 2B sustained candidate98.7% of previous separately
+refreshed optimized vLLM235.737 tok/s, not a new cross-engine comparison.
+
+Actual original2B finite SDK trace, two P8 frames1174→1138; all
+four D8 frames remain380. FP32 products180→144 actual launches,
+including72 unchanged solve-related stock calls. Combined stock FP32
+busy10.577/10.505→8.770/8.746 ms; native paired Gram1.629/1.615,
+prior2.913/2.911, core0.780/0.774, state1.417/1.416 ms,
+remaining stock2.031/2.030. Whole P8 busy84.767/84.425→82.476/81.821
+ms; span146.026/140.280→139.935/140.742. D8 busy
+24.015/23.986/24.049/24.113→23.907/24.026/23.968/24.049 ms.
+No fresh vLLM run or count. This confirms actual selected native
+execution and modest device-time gain, not all serving TTFT gain.
+
+Both models' singleton, aligned/ragged C2/4/8, split/withheld
+state, full-vocabulary and compact feedback exact against prior
+witnesses. Normal/tight10769 MiB SDK each pass72 tokens, nine
+full-width fused batches, replay/pipeline and clean retirement.
+Initial cold-plan borrow conflict corrected before integrated release.
+Prior75827004 source/GPU phases separately passed before this change.
+Corrected candidate workspace gate 11/13 phases passed. Bounded
+run stopped; remaining portable-release, tooling.
+GPU idle259776512 B, empty KFD. No temporary screen/witness committed.
+
+Next: stock prefill BF16 projection and host submission costs
+remain the main first-token gap; also singleton bandwidth/latency.
+Recheck smaller-model first-token guard and refresh optimized
+comparator after a substantive improvement. Preserve exact provider
+selection, original weight identities, private roots and admission.
+CUDA27B and desktop separate.
+
 ## 7 Dec — X2 ROCm: matched optimized comparator and pitched tied head
 
 Fresh native→optimized vLLM→native 2B comparison on a127cef6,
@@ -82,8 +160,8 @@ head alone. All13 workspace phases passed across the initial and
 corrected candidate; source/GPU phases preceded the placed-view fix.
 Final formatting and strict default-production CLI Clippy passed,
 and final HIP release/state/SDK/serving qualification passed.
-Full feature-boundary gate on the exact final view change remains
-to be repeated, not claimed as a fresh all13 run. Select the pitched
+Exact final source/GPU feature-boundary phases subsequently passed
+on 75827004 before the FP32 tile changes (all13 phases complete). Select the pitched
 head for the qualified route. GPU idle259776512 B, empty KFD.
 No persistent temporary screen or witness committed.
 
