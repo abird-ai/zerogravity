@@ -160,7 +160,16 @@ impl HipSourceNativePolicy {
     }
 }
 #[cfg(feature = "hip-source")]
-pub(crate) fn source_native_policy(device: &Device) -> Result<(HipSourceNativePolicy, usize)> {
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SourceBindingLimits {
+    pub alignment: usize,
+    pub max_page_bytes: usize,
+}
+
+#[cfg(feature = "hip-source")]
+pub(crate) fn source_native_policy(
+    device: &Device,
+) -> Result<(HipSourceNativePolicy, SourceBindingLimits)> {
     let Device::Hip(device) = device else {
         return Err(Error::State(
             "HIP source native policy requires HIP device".into(),
@@ -183,7 +192,14 @@ pub(crate) fn source_native_policy(device: &Device) -> Result<(HipSourceNativePo
     } else {
         Fallback
     };
-    Ok((policy, observed.binding_alignment))
+    Ok((
+        policy,
+        SourceBindingLimits {
+            alignment: observed.binding_alignment,
+            max_page_bytes: usize::try_from(observed.total_memory / 4)
+                .map_err(|_| Error::Limit("HIP source binding limit".into()))?,
+        },
+    ))
 }
 #[cfg(feature = "hip-source")]
 #[allow(dead_code)]

@@ -187,13 +187,7 @@ pub(crate) fn enqueue(
         );
         if let Some(geometry) = down.full_k_geometry(rows, decode) {
             let handles = [&wd, &a, b.output, &status];
-            if down.uses_k128_full_k() {
-                geometry.enqueue_widened::<true, 128, 4, 1, 0>(client, handles, n, 0)?;
-            } else {
-                geometry.enqueue_widened::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
-                    client, handles, n, 0,
-                )?;
-            }
+            down.native_widened(client, geometry, handles, n, 0)?;
             Ok(Some(2 + usize::from(pack_input) + projections))
         } else {
             down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;

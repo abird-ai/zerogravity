@@ -73,6 +73,40 @@ pub(super) fn kernels(
         out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true, 128, 4>));
         out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false, 128, 4>));
     }
+    if operands.values().any(|p| p.uses_streaming_k128()) {
+        out.push(Box::new(
+            crate::hip::wmma::Bf16Wmma::<
+                true,
+                false,
+                true,
+                128,
+                4,
+                1,
+                { crate::hip::wmma::STREAM_WEIGHTS },
+            >,
+        ));
+        out.push(Box::new(
+            crate::hip::wmma::Bf16Wmma::<
+                false,
+                true,
+                true,
+                128,
+                4,
+                1,
+                { crate::hip::wmma::STREAM_WEIGHTS },
+            >,
+        ));
+        out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true,128,4,1,{crate::hip::wmma::STREAM_WEIGHTS}>));
+        out.push(Box::new(
+            crate::hip::wmma::Bf16VectorPair::<
+                false,
+                128,
+                4,
+                1,
+                { crate::hip::wmma::STREAM_WEIGHTS },
+            >,
+        ));
+    }
     if operands.values().any(|p| p.uses_staggered_pair()) {
         out.push(Box::new(crate::hip::wmma::Bf16StaggeredPair));
     }
@@ -701,6 +735,7 @@ pub(super) fn kernels(
             }
             SourceOperatorKind::EmbeddingRows => {
                 let tensor = &d.matrices()[0];
+                let pitch = operands[&tensor.name].weight_pitch();
                 if l.native_row_regions() {
                     add!(
                         super::super::bf16_projection::gather_prompt_rows::GatherPromptRows,
@@ -710,7 +745,8 @@ pub(super) fn kernels(
                         b(),
                         b(),
                         tensor.rows,
-                        tensor.columns
+                        tensor.columns,
+                        pitch
                     );
                 }
                 if let Some(width) = greedy_width {
@@ -723,11 +759,12 @@ pub(super) fn kernels(
                         b(),
                         (),
                         tensor.rows,
-                        tensor.columns
+                        tensor.columns,
+                        pitch
                     );
                     for members in [2usize, 4, 8].into_iter().filter(|&m| m <= width) {
                         add!(super::super::bf16_projection::gather_committed_rows::GatherCommittedRows,
-                            32,b(),b(),(0..members).map(|_|b()).collect(),b(),b(),tensor.rows,tensor.columns);
+                            32,b(),b(),(0..members).map(|_|b()).collect(),b(),b(),tensor.rows,tensor.columns,pitch);
                     }
                 }
             }

@@ -113,7 +113,7 @@ impl Admission {
             budget,
             crate::hip::native::HipSourceNativePolicy::Fallback,
             0,
-            0,
+            Default::default(),
         )
     }
     pub(crate) fn with_cohort(
@@ -123,7 +123,7 @@ impl Admission {
         budget: crate::hip::native::HipSourceBudget,
         native_policy: crate::hip::native::HipSourceNativePolicy,
         cohort_width: usize,
-        binding_alignment: usize,
+        binding_limits: crate::hip::native::SourceBindingLimits,
     ) -> Result<Self> {
         if !(1..=64).contains(&max_sessions)
             || !matches!(cohort_width, 0 | 4 | 8)
@@ -295,8 +295,9 @@ impl Admission {
             layout.enable_silu_lookup()?;
         }
         let lookup = usize::from(layout.silu_lookup);
-        // Only projection-exclusive weights on the qualified native V2 actor.
-        // In particular the tied embedding is still a contiguous row gather.
+        // Preserve the old projection-exclusive padding admission. The
+        // terminal head can additionally share a pitched original embedding
+        // only when all of its consumers understand that physical layout.
         let contiguous = layout
             .plan
             .nodes()
@@ -312,7 +313,6 @@ impl Admission {
             .flatten()
             .map(|m| m.name.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        // Never increase the largest monolithic binding required of the device.
         let largest = layout
             .matrices
             .values()
@@ -329,46 +329,91 @@ impl Admission {
                 0
             }
         };
-        // The direct writer binds every matrix, including the dense embedding.
-        // A rounded Client::empty has a trimmed end, not a whole binding.
-        let whole = binding_alignment != 0
-            && layout.matrices.values().all(|m| {
-                (m.rows * (m.columns * 2 + candidate_pad(m))).is_multiple_of(binding_alignment)
-            });
-        let row_pad = |m: &_| if whole { candidate_pad(m) } else { 0 };
-        let requested = layout::sum(layout.matrices.values().map(|m| m.rows * row_pad(m)))?;
+        let alignment = binding_limits.alignment;
+        let whole = alignment != 0
+            && layout
+                .matrices
+                .values()
+                .all(|m| (m.rows * (m.columns * 2 + candidate_pad(m))).is_multiple_of(alignment));
+        let base_pad = |m: &_| if whole { candidate_pad(m) } else { 0 };
+        let requested = layout::sum(layout.matrices.values().map(|m| m.rows * base_pad(m)))?;
+        let available = headroom - lookup * SILU_TABLE_BYTES;
         let stock_bbs = if requested != 0
-            && layout.immutable_fits(
-                cohort_width,
-                max_sessions,
-                headroom - lookup * SILU_TABLE_BYTES,
-                requested,
-            )? {
+            && layout.immutable_fits(cohort_width, max_sessions, available, requested)?
+        {
             cubecl::hip::StockBbsProvider::detect()
         } else {
             None
         };
         let pad = stock_bbs.is_some();
+        let full_k = layout.native_row_regions()
+            && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
+            && stock_bbs
+                .as_ref()
+                .is_some_and(|p| p.supports_full_k_projection());
+
+        // A single original tied head, not a repacked or duplicated tensor.
+        // Only last-active projections can use this exact full-K path;
+        // a different consumer or insufficient capacity keeps the base pitch.
+        let head = full_k.then(|| layout.plan.nodes().iter().find_map(|node|{
+            let PlanOperation::SourceOperatorTemplate{descriptor,..}=&node.operation else{return None;};
+            let [matrix]=descriptor.matrices() else{return None;};
+            if node.outputs.first().copied()!=layout.plan.logits()
+                || node.outputs.len()!=1
+                || !matches!(descriptor.kind(),SourceOperatorKind::Projection{..})
+                || descriptor.row_selection()!=zerogravity_core::accelerator::program::SourceRowSelection::LastActive
+                || (matrix.rows,matrix.columns)!=(248320,2048)
+                || base_pad(matrix)!=0 {return None;}
+            layout.plan.nodes().iter().all(|peer|{
+                let PlanOperation::SourceOperatorTemplate{descriptor:d,..}=&peer.operation else{return true;};
+                !d.matrices().iter().any(|m|m.name==matrix.name)
+                    || matches!(d.kind(),SourceOperatorKind::EmbeddingRows)
+                    || (matches!(d.kind(),SourceOperatorKind::Projection{..})
+                        && d.row_selection()==zerogravity_core::accelerator::program::SourceRowSelection::LastActive)
+            }).then_some(matrix)
+        })).flatten();
+        let head = if let Some(m) = head {
+            let extra = m.rows * 128;
+            let bytes = m.rows * (m.columns * 2 + 128);
+            if bytes <= binding_limits.max_page_bytes
+                && bytes.is_multiple_of(alignment)
+                && layout.immutable_fits(
+                    cohort_width,
+                    max_sessions,
+                    available,
+                    layout::sum([requested, extra])?,
+                )?
+            {
+                Some(m)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let row_pad = |m: &zerogravity_core::accelerator::program::SourceTensor| {
+            if head.is_some_and(|h| h.name == m.name) {
+                128
+            } else {
+                base_pad(m)
+            }
+        };
         let full_k_shape = |d: &zerogravity_core::accelerator::program::SourceTensor| match (
             d.rows,
             d.columns,
             row_pad(d),
         ) {
+            (248320, 2048, 128) => FullKProjection::StreamingK128,
             (248320, 2048, 0) | (16, 2048, 128) => FullKProjection::VectorizedK128,
             (512, 2048, 128) => FullKProjection::StaggeredPair,
             (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::StreamingK64,
             _ => FullKProjection::Disabled,
         };
-        let full_k = layout.native_row_regions()
-            && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
-            && layout
-                .matrices
-                .values()
-                .any(|d| full_k_shape(d) != FullKProjection::Disabled)
-            && stock_bbs
-                .as_ref()
-                .is_some_and(|p| p.supports_full_k_projection());
-        let weight_padding_bytes = if pad { requested } else { 0 };
+        let weight_padding_bytes = if pad {
+            layout::sum([requested, head.map_or(0, |m| m.rows * 128)])?
+        } else {
+            0
+        };
         let mut operands = BTreeMap::new();
         for d in layout.matrices.values() {
             let m = source.bind_declared_matrix(d)?;

@@ -18,7 +18,7 @@ impl ResidentMatrixView {
         self.rows.clone()
     }
     pub(crate) fn bytes(&self) -> usize {
-        self.rows.len() * self.matrix.layout.row_bytes()
+        self.rows.len() * self.matrix.layout.stride()
     }
 }
 impl ResidentMatrix {
@@ -30,7 +30,28 @@ impl ResidentMatrix {
         rows: Range<usize>,
         enqueue: &mut dyn FnMut(&ResidentMatrixView) -> Result<usize>,
     ) -> Result<usize> {
-        self.require_matrix(source, self.lease.service(), matrix)?;
+        self.with_placed_rows(
+            flight,
+            source,
+            matrix,
+            matrix.columns().saturating_mul(2),
+            rows,
+            enqueue,
+        )
+    }
+
+    /// Borrow complete physical pitches, while authenticating the same
+    /// logical source rows. Contiguous callers keep the original contract.
+    pub(crate) fn with_placed_rows(
+        self: &Arc<Self>,
+        flight: &mut ResidentSubmission<'_>,
+        source: &VerifiedTensorSource,
+        matrix: &VerifiedMatrix,
+        stride_bytes: usize,
+        rows: Range<usize>,
+        enqueue: &mut dyn FnMut(&ResidentMatrixView) -> Result<usize>,
+    ) -> Result<usize> {
+        self.require_placed_matrix(source, self.lease.service(), matrix, stride_bytes)?;
         if rows.is_empty() || rows.end > self.layout.rows() {
             return Err(Error::State(
                 "resident matrix exact full-K row range".into(),
@@ -40,11 +61,11 @@ impl ResidentMatrix {
         flight.retain_completion_owner(self.clone())?;
         let offset = rows
             .start
-            .checked_mul(self.layout.row_bytes())
+            .checked_mul(stride_bytes)
             .ok_or_else(|| Error::Limit("resident matrix row offset".into()))?;
         let bytes = rows
             .len()
-            .checked_mul(self.layout.row_bytes())
+            .checked_mul(stride_bytes)
             .ok_or_else(|| Error::Limit("resident matrix row extent".into()))?;
         let handle = self
             .lease

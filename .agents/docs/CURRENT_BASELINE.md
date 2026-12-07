@@ -5,6 +5,94 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: matched optimized comparator and pitched tied head
+
+Fresh native→optimized vLLM→native 2B comparison on a127cef6,
+original BF16 source, context1024, eight active slots,24 GiB budget,
+one warm and five timed waves per cell/load. vLLM0.33.0+rocm72,
+optimized compilation/graphs, no prefix reuse. All255 requests match
+expected IDs/text/usage/finish; all three servers retire.
+
+| Workload | Native tok/s | vLLM tok/s | Native TTFT/ITL ms | vLLM TTFT/ITL ms |
+|---|---:|---:|---:|---:|
+| C8 47+1 | 58.169 | 79.353 | 130.576/— | 98.599/— |
+| C1 47+16 | 38.377 | 49.451 | 46.643/25.020 | 37.429/19.584 |
+| C8 47+16 | 214.679 | 235.737 | 131.059/31.598 | 99.153/30.161 |
+
+Bracket native rates C1 38.333/38.422, C8 214.065/215.297
+(see run-local compare.log). Initial temporary comparator refused
+before inference because an inherited bitcode path was mistyped;
+fixed from the previously successful state runner. No runtime pin change.
+No new profiled vLLM execution-count measurement.
+
+Screen original tied248320×2048 head: 7 pitch rounds (0/32/64/128/
+256/512/0 bytes padding), eight ordered full-K variants, D1/D8,
+seven alternating device-event samples. Every widened BF16 word
+matches the original contiguous full-K reference, poisoned padding
+unread, sticky status unchanged. Actual binding limit24 GiB,
+alignment256 B. Representative original K128/four-wave head
+6.931/7.112 ms; 128-byte pad with non-temporal loads4.756/4.812 ms;
+256-byte pad4.521/4.536,512-byte pad4.534/4.557. Final contiguous
+reference7.129/7.099. Choose128-byte pad (31,784,960 extra bytes;
+total1,048,903,680 B), reusable existing padding and <1 GiB binding,
+not the small extra gain at twice the padding cost.
+
+Cold admission requires original qualified gfx1151 full-K closure,
+terminal last-active head and only pitch-aware consumers, observed
+binding limit/alignment and full memory headroom; otherwise original
+placement. Same single immutable source backing, no duplicate
+weights. Explicit placed row views preserve original source and
+flight ownership and describe physical pitch extents; original
+contiguous callers retain their contract. Host/committed embedding
+gathers use the prepared pitch. Reuse shared K128 non-temporal body.
+
+Initial integrated candidate loaded but first C8 wave failed on the
+contiguous resident-row borrow guard; shutdown reported retained
+session owners. Process exited2, physical allocation retired. Fix
+the placed-row view boundary, not the guard or scheduler. Corrected
+candidate completes one matched control/candidate pair per model,
+five timed waves/cell,340 exact requests and four clean retirements:
+
+| Model / workload | Rate tok/s | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 60.250→61.350 | 130.042→128.645 | — |
+| 2B C8 47+16 | 214.915→226.096 | 129.356→127.470 | 31.569→28.745 |
+| 2B C1 47+16 | 38.400→42.541 | 46.862→44.812 | 25.136→22.216 |
+| 0.8B C8 47+1 | 75.365→70.571 | 103.487→116.422 | — |
+| 0.8B C8 47+16 | 283.531→280.737 | 101.887→103.268 | 23.804→24.002 |
+| 0.8B C1 47+16 | 54.285→54.466 | 31.166→29.915 | 17.655→17.860 |
+
+2B sustained +10.8%/+5.2% C1/C8; candidate 86.0%/95.9% of fresh
+separate optimized vLLM. 0.8B head layout unmodified; timing guard
+remains open, especially −6.36% pooled first-token. No assertion
+every workload improves. Shortened matched pair, not ABBA.
+
+Both original models' singleton, aligned/ragged C2/4/8, full and
+split-prefill, withheld state/full-vocabulary/packet digests match
+previous accepted witnesses. Physical embedding gather differential
+with poisoned pitch and committed mismatch passes; normal/tight
+10769 MiB SDK each pass72 tokens, nine full-width fused batches,
+replay/pipeline and clean retirement. Separate 2B physical traces
+retain1174 P8 and380 D8 executions. Selected D8 head times
+4.967/4.968/4.978/5.007 ms (previous separate noisy trace
+8.283/7.988/8.150/8.582); total D8 busy24.015/23.986/24.049/24.113
+ms, span29.206/30.284/29.320/29.386 ms. P8 busy84.767/84.425
+ms. Do not attribute total difference between separate traces to
+head alone. All13 workspace phases passed across the initial and
+corrected candidate; source/GPU phases preceded the placed-view fix.
+Final formatting and strict default-production CLI Clippy passed,
+and final HIP release/state/SDK/serving qualification passed.
+Full feature-boundary gate on the exact final view change remains
+to be repeated, not claimed as a fresh all13 run. Select the pitched
+head for the qualified route. GPU idle259776512 B, empty KFD.
+No persistent temporary screen or witness committed.
+
+Next: remaining singleton/first-token gap, reduce actual GDN chunk
+dense and stock prefill projection times, and actor submission
+overhead. Recheck smaller-model timing guard and fresh matched
+comparator after substantive improvements; keep exact private state
+and original weight identity. CUDA27B/desktop independent.
+
 ## 7 Dec — X2 ROCm: non-temporal full-K projection operands
 
 Screen one-use weight load hints, inactive-row replication and two

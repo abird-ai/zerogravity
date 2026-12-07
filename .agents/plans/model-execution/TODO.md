@@ -698,11 +698,24 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   comparisons favor candidate, but substantial shared-host timing drift
   prevents causal pooled gain attribution.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-non-temporal-full-k-projection-operands).
-- [ ] Close actual throughput/latency gap: stable-host matched
-  optimized vLLM comparison, C1 head bandwidth, actor submission
-  overhead and prefill FP32 chunk products. Remaining attention packs
-  optional useful fusion, not count-only priority. Recheck both model
-  guards. Row merge independent; CUDA 27B/desktop separate.
+- [x] Fresh original2B native/vLLM/native comparison on a127cef6:
+  C1 38.377/49.451, C8 214.679/235.737 tok/s,255 exact requests.
+  Pitched tied head selected with128 B row padding and non-temporal
+  K128, original authenticated owner and explicit placed-row views.
+  Device screen6.931/7.112→4.756/4.812 ms D1/D8; integrated matched
+  pair C1 38.400→42.541, C8 214.915→226.096 (+10.8%/+5.2%).
+  Both models' full state/packet/logits, normal/tight SDK and340
+  exact timed requests pass. Initial contiguous-view refusal fixed.
+  All13 phases across initial/fixed source; final strict CLI Clippy
+  passes. Exact final full feature-boundary rerun pending.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-matched-optimized-comparator-and-pitched-tied-head).
+- [ ] Complete final source/GPU feature-boundary gate after the
+  placed-view correction (all other phases already passed).
+- [ ] Close remaining singleton and first-token gap: prefill FP32
+  chunk products, stock prefill projections and actor submission
+  overhead. Recheck 0.8B first-token guard and repeat matched
+  optimized comparison after substantive improvements.
+  Row merge independent; CUDA 27B/desktop separate.
 
 
 

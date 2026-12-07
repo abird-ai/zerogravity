@@ -48,6 +48,7 @@ fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
 
     let client = isolated_x2_client();
     let upload = |v: &[u32]| client.create_from_slice(u32::as_bytes(v));
+    const PITCH: usize = WIDTH + 16;
     const WIDTH: usize = 66; // two packed values per word, partial last workgroup
     let mut source: [[u16; WIDTH]; 4] =
         std::array::from_fn(|row| std::array::from_fn(|col| 0x3e00 + (row * WIDTH + col) as u16));
@@ -57,6 +58,14 @@ fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
         .as_flattened()
         .chunks_exact(2)
         .map(|p| u32::from(p[0]) | (u32::from(p[1]) << 16))
+        .collect();
+    let packed: Vec<_> = packed
+        .chunks_exact(WIDTH / 2)
+        .flat_map(|row| {
+            row.iter()
+                .copied()
+                .chain(std::iter::repeat_n(0x7fc07fc0u32, (PITCH - WIDTH) / 2))
+        })
         .collect();
     let matrix = upload(&packed);
     for (ids, flags) in [
@@ -80,6 +89,7 @@ fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
                 arg(&status, 1),
                 source.len(),
                 WIDTH,
+                PITCH,
             );
         }
         let bytes = client.read_one(output).unwrap();
@@ -112,6 +122,7 @@ fn prompt_gather_matches_selected_bf16_words_and_sticky_status() {
                 arg(&status, 1),
                 source.len(),
                 WIDTH,
+                PITCH,
             );
         }
         let bytes = client.read_one(output).unwrap();

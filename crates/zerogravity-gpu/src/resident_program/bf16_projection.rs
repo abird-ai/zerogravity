@@ -31,6 +31,8 @@ pub(crate) enum FullKProjection {
     #[cfg(feature = "hip-source")]
     VectorizedK128,
     #[cfg(feature = "hip-source")]
+    StreamingK128,
+    #[cfg(feature = "hip-source")]
     StaggeredPair,
 }
 
@@ -372,6 +374,16 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
+    pub(crate) fn weight_pitch(&self) -> usize {
+        self.weight_stride_bytes / 2
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_streaming_k128(&self) -> bool {
+        self.full_k == FullKProjection::StreamingK128
+    }
+
+    #[cfg(feature = "hip-source")]
     pub(crate) fn uses_streaming_k64(&self) -> bool {
         self.full_k == FullKProjection::StreamingK64
     }
@@ -394,7 +406,9 @@ impl PreparedBf16Projection {
     ) -> Option<crate::hip::wmma::PackedGeometry> {
         (matches!(
             self.full_k,
-            FullKProjection::StreamingK64 | FullKProjection::VectorizedK128
+            FullKProjection::StreamingK64
+                | FullKProjection::VectorizedK128
+                | FullKProjection::StreamingK128
         ) && decode
             && (1..=8).contains(&input_rows))
         .then(|| crate::hip::wmma::PackedGeometry {
@@ -429,7 +443,16 @@ impl PreparedBf16Projection {
         handles: [&Handle; 4],
         output: crate::hip::wmma::PairOutput<'_>,
     ) -> Result<()> {
-        if self.uses_k128_full_k() {
+        if self.uses_streaming_k128() {
+            unsafe {
+                crate::hip::wmma::enqueue_vector_pair::<
+                    128,
+                    4,
+                    1,
+                    { crate::hip::wmma::STREAM_WEIGHTS },
+                >(client, geometry, handles, output)
+            }
+        } else if self.uses_k128_full_k() {
             unsafe {
                 crate::hip::wmma::enqueue_vector_pair::<128, 4, 1, 0>(
                     client, geometry, handles, output,
@@ -447,6 +470,30 @@ impl PreparedBf16Projection {
         }
     }
 
+    #[cfg(feature = "hip-source")]
+    unsafe fn native_widened(
+        &self,
+        client: &cubecl::client::Client,
+        geometry: crate::hip::wmma::PackedGeometry,
+        handles: [&Handle; 4],
+        stride: usize,
+        offset: usize,
+    ) -> Result<()> {
+        unsafe {
+            if self.uses_streaming_k128() {
+                geometry.enqueue_widened::<true, 128, 4, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
+                    client, handles, stride, offset,
+                )
+            } else if self.uses_k128_full_k() {
+                geometry.enqueue_widened::<true, 128, 4, 1, 0>(client, handles, stride, offset)
+            } else {
+                geometry.enqueue_widened::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
+                    client, handles, stride, offset,
+                )
+            }
+        }
+    }
+
     /// Independently rounded compact output on the original flight.
     #[cfg(feature = "hip-source")]
     unsafe fn native_compact(
@@ -459,7 +506,11 @@ impl PreparedBf16Projection {
     ) -> Result<()> {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
             unsafe {
-                if self.uses_k128_full_k() {
+                if self.uses_streaming_k128() {
+                    geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
+                        client, weights, input, output, status,
+                    )
+                } else if self.uses_k128_full_k() {
                     geometry.enqueue::<true, 128, 4, 1, 0>(client, weights, input, output, status)
                 } else {
                     geometry.enqueue::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
@@ -483,7 +534,7 @@ impl PreparedBf16Projection {
     }
 
     /// Gather a bounded set of resolved tokens from the exact original
-    /// contiguous embedding. The caller retains the output and scratch.
+    /// resident embedding. The caller retains the output and scratch.
     #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn gather_rows(
@@ -497,6 +548,7 @@ impl PreparedBf16Projection {
         status: &ResidentLease,
     ) -> Result<usize> {
         let width = self.matrix.columns();
+        let pitch = self.weight_pitch();
         let rows = self.matrix.rows();
         let (words, _) = row_extents(ids.len(), width, width)?;
         if ids.iter().any(|&id| id as usize >= rows)
@@ -521,70 +573,79 @@ impl PreparedBf16Projection {
         let resident = self
             .resident()
             .ok_or_else(|| Error::State("embedding not resident".into()))?;
-        resident.with_rows(flight, &self.source, &self.matrix, 0..rows, &mut |actual| {
-            let matrix = actual.handle();
-            let mut ranges = Vec::with_capacity(4);
-            for handle in [matrix, output, &tokens, &status_view] {
-                let range = BufferRange::new(handle)?;
-                if handle.service != client.service_id()
-                    || ranges.iter().any(|r: &BufferRange| r.overlaps(&range))
-                {
-                    return Err(Error::State("embedding distinct original views".into()));
-                }
-                ranges.push(range);
-            }
-            let grid = CubeCount::Static(width.div_ceil(32) as u32, ids.len() as u32, 1);
-            let max_grid = client.properties().hardware.max_cube_count;
-            if width.div_ceil(32) > max_grid.0 as usize || ids.len() > max_grid.1 as usize {
-                return Err(Error::Limit("embedding gather grid".into()));
-            }
-            if let Some(committed) = device_tokens {
-                for h in committed {
-                    let r = BufferRange::new(h)?;
-                    if h.service != client.service_id()
-                        || h.size_in_used() != 4
-                        || ranges.iter().any(|other| other.overlaps(&r))
+        resident.with_placed_rows(
+            flight,
+            &self.source,
+            &self.matrix,
+            self.weight_stride_bytes,
+            0..rows,
+            &mut |actual| {
+                let matrix = actual.handle();
+                let mut ranges = Vec::with_capacity(4);
+                for handle in [matrix, output, &tokens, &status_view] {
+                    let range = BufferRange::new(handle)?;
+                    if handle.service != client.service_id()
+                        || ranges.iter().any(|r: &BufferRange| r.overlaps(&range))
                     {
-                        return Err(Error::State("embedding committed token view".into()));
+                        return Err(Error::State("embedding distinct original views".into()));
+                    }
+                    ranges.push(range);
+                }
+                let grid = CubeCount::Static(width.div_ceil(32) as u32, ids.len() as u32, 1);
+                let max_grid = client.properties().hardware.max_cube_count;
+                if width.div_ceil(32) > max_grid.0 as usize || ids.len() > max_grid.1 as usize {
+                    return Err(Error::Limit("embedding gather grid".into()));
+                }
+                if let Some(committed) = device_tokens {
+                    for h in committed {
+                        let r = BufferRange::new(h)?;
+                        if h.service != client.service_id()
+                            || h.size_in_used() != 4
+                            || ranges.iter().any(|other| other.overlaps(&r))
+                        {
+                            return Err(Error::State("embedding committed token view".into()));
+                        }
                     }
                 }
-            }
-            // IDs are small runtime data, not a new persistent buffer. The
-            // existing scratch is overwritten only after this ordered gather.
-            client.write(
-                &tokens,
-                cubecl::bytes::Bytes::from_bytes_vec(u32::as_bytes(ids).to_vec()),
-            );
-            unsafe {
-                if let Some(committed) = device_tokens {
-                    gather_committed_rows::launch_unchecked(
-                        client,
-                        grid,
-                        threads(),
-                        arg(matrix, rows * width / 2),
-                        arg(&tokens, ids.len()),
-                        committed.iter().map(|h| arg(h, 1)).collect(),
-                        arg(output, words),
-                        arg(&status_view, 1),
-                        rows,
-                        width,
-                    );
-                } else {
-                    gather_prompt_rows::launch_unchecked(
-                        client,
-                        grid,
-                        threads(),
-                        arg(matrix, rows * width / 2),
-                        arg(&tokens, ids.len()),
-                        arg(output, words),
-                        arg(&status_view, 1),
-                        rows,
-                        width,
-                    );
+                // IDs are small runtime data, not a new persistent buffer. The
+                // existing scratch is overwritten only after this ordered gather.
+                client.write(
+                    &tokens,
+                    cubecl::bytes::Bytes::from_bytes_vec(u32::as_bytes(ids).to_vec()),
+                );
+                unsafe {
+                    if let Some(committed) = device_tokens {
+                        gather_committed_rows::launch_unchecked(
+                            client,
+                            grid,
+                            threads(),
+                            arg(matrix, rows * pitch / 2),
+                            arg(&tokens, ids.len()),
+                            committed.iter().map(|h| arg(h, 1)).collect(),
+                            arg(output, words),
+                            arg(&status_view, 1),
+                            rows,
+                            width,
+                            pitch,
+                        );
+                    } else {
+                        gather_prompt_rows::launch_unchecked(
+                            client,
+                            grid,
+                            threads(),
+                            arg(matrix, rows * pitch / 2),
+                            arg(&tokens, ids.len()),
+                            arg(output, words),
+                            arg(&status_view, 1),
+                            rows,
+                            width,
+                            pitch,
+                        );
+                    }
                 }
-            }
-            Ok(1)
-        })
+                Ok(1)
+            },
+        )
     }
 
     /// Share input packing and place each result directly into its output columns.
@@ -730,21 +791,7 @@ impl PreparedBf16Projection {
                 }
                 if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
                     let handles = [&weight_handle, &packed, b.output, &status];
-                    if member.uses_k128_full_k() {
-                        geometry.enqueue_widened::<true, 128, 4, 1, 0>(
-                            service.client(),
-                            handles,
-                            stride,
-                            offset,
-                        )?;
-                    } else {
-                        geometry.enqueue_widened::<true, 64, 2,1,{crate::hip::wmma::STREAM_WEIGHTS}>(
-                            service.client(),
-                            handles,
-                            stride,
-                            offset,
-                        )?;
-                    }
+                    member.native_widened(service.client(), geometry, handles, stride, offset)?;
                     dispatches += usize::from(offset == 0 && pack_input) + 1;
                     offset += rows;
                     continue;
@@ -1255,12 +1302,23 @@ pub(crate) fn gather_prompt_rows(
     status: &[Atomic<u32>],
     #[comptime] rows: usize,
     #[comptime] width: usize,
+    #[comptime] pitch: usize,
 ) {
     let col =
         usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
     if col < width {
         let row = usize::cast_from(CUBE_POS_Y);
-        gather_embedding_word(matrix, output, status, tokens[row], row, col, rows, width);
+        gather_embedding_word(
+            matrix,
+            output,
+            status,
+            tokens[row],
+            row,
+            col,
+            rows,
+            width,
+            pitch,
+        );
     }
 }
 
@@ -1275,11 +1333,12 @@ fn gather_embedding_word(
     col: usize,
     #[comptime] rows: usize,
     #[comptime] width: usize,
+    #[comptime] pitch: usize,
 ) {
     let id = usize::cast_from(id);
     let dst = row * width + col;
     if id < rows {
-        let word = matrix[id * (width / 2usize) + col / 2usize];
+        let word = matrix[id * (pitch / 2usize) + col / 2usize];
         output[dst] = widen_word(word, col, status, crate::program_kernels::NONFINITE_VALUE);
     } else {
         output[dst] = 0.0f32;
@@ -1299,6 +1358,7 @@ pub(crate) fn gather_committed_rows(
     status: &[Atomic<u32>],
     #[comptime] rows: usize,
     #[comptime] width: usize,
+    #[comptime] pitch: usize,
 ) {
     let col =
         usize::cast_from(CUBE_POS_X) * usize::cast_from(CUBE_DIM_X) + usize::cast_from(UNIT_POS);
@@ -1314,7 +1374,7 @@ pub(crate) fn gather_committed_rows(
         if id != expected[row] {
             id = 0xffffffffu32;
         }
-        gather_embedding_word(matrix, output, status, id, row, col, rows, width);
+        gather_embedding_word(matrix, output, status, id, row, col, rows, width, pitch);
     }
 }
 
@@ -1392,6 +1452,7 @@ pub(crate) fn gather_widened_row(
     expected: u32,
     #[comptime] rows: usize,
     #[comptime] width: usize,
+    #[comptime] pitch: usize,
 ) {
     let i = ABSOLUTE_POS;
     if i < width {
@@ -1402,7 +1463,7 @@ pub(crate) fn gather_widened_row(
             }
             output[i] = 0.0f32;
         } else {
-            let word = usize::cast_from(id) * (width / 2usize) + i / 2usize;
+            let word = usize::cast_from(id) * (pitch / 2usize) + i / 2usize;
             let bits =
                 ((matrix[word] >> (u32::cast_from(i % 2usize) * 16u32)) & 0xffffu32) << 16u32;
             if (bits & 0x7f800000u32) == 0x7f800000u32 {

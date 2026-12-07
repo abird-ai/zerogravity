@@ -376,10 +376,11 @@ impl Cold {
                             "HIP device feedback requires original resident embedding".into(),
                         )
                     })?;
-                    return resident.with_rows(
+                    return resident.with_placed_rows(
                         flight,
                         &self.source,
                         p.matrix(),
+                        p.weight_pitch() * 2,
                         0..tensor.rows,
                         &mut |actual| {
                             // The token is selected by the device, but also must agree
@@ -389,13 +390,14 @@ impl Cold {
                                     client,
                                     grid(width),
                                     dim(),
-                                    arg(actual.handle(), tensor.rows * width / 2),
+                                    arg(actual.handle(), tensor.rows * p.weight_pitch() / 2),
                                     arg(token, 1),
                                     arg(&outputs[0], width),
                                     arg(&status, 1),
                                     ids[0],
                                     tensor.rows,
                                     width,
+                                    p.weight_pitch(),
                                 );
                             }
                             Ok(1)
@@ -434,10 +436,11 @@ impl Cold {
                             let resident = p.resident().ok_or_else(|| {
                                 Error::State("text-execution embedding not Ready".into())
                             })?;
-                            resident.with_rows(
+                            resident.with_placed_rows(
                                 flight,
                                 &self.source,
                                 p.matrix(),
+                                p.weight_pitch() * 2,
                                 range,
                                 &mut |actual| {
                                     launch(actual.handle());
