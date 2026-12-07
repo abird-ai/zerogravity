@@ -305,3 +305,115 @@ fn packed_full_k_matches_widened_projection_and_preserves_guards() {
     );
     println!("PACKED_FULL_K_PASS pitched=true tails=true sticky_status=true");
 }
+
+#[test]
+#[ignore = "physical qualified gfx1151 cyclic K pair"]
+fn staggered_pair_preserves_independent_matrix_order_and_columns() {
+    let device = cubecl::hip::AmdDevice::default();
+    let observed = cubecl::hip::observe_device(device.clone()).unwrap();
+    assert_eq!(observed.arch_name, "gfx1151");
+    assert_eq!(
+        observed.physical.pci_address,
+        Some("0000:c6:00.0".parse().unwrap())
+    );
+    assert!(matches!(
+        std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
+        Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
+    ));
+    let client = HipRuntime::client(&device);
+    let g = PackedGeometry {
+        requests: 8,
+        rows: 512,
+        columns: 2048,
+        weight_pitch: 2112,
+    };
+    let upload = |xs: &[u16]| {
+        let words: Vec<_> = xs
+            .chunks_exact(2)
+            .map(|v| u32::from(v[0]) | (u32::from(v[1]) << 16))
+            .collect();
+        client.create_from_slice(u32::as_bytes(&words))
+    };
+    let mut seed = 177u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ((seed & 0x807f) | ((110 + (seed >> 8) % 35) << 7)) as u16
+    };
+    let matrices = [(); 2].map(|_| {
+        let mut w = vec![0x7fc0u16; g.rows * g.weight_pitch];
+        for row in w.chunks_exact_mut(g.weight_pitch) {
+            for v in &mut row[..g.columns] {
+                *v = random();
+            }
+        }
+        w
+    });
+    let mut x: Vec<_> = (0..g.requests * g.columns).map(|_| random()).collect();
+    x[..g.columns].fill(0x3f80);
+    let weights = matrices.each_ref().map(|w| upload(w));
+    let input = upload(&x);
+    let stride = 2 * g.rows + 12;
+    let offset = 4;
+    let count = g.requests * stride;
+    let guard = 0xdeadbeefu32;
+    let actual = client.create_from_slice(u32::as_bytes(&vec![guard; count + 32]));
+    let expected = client.create_from_slice(u32::as_bytes(&vec![guard; count + 32]));
+    let out = actual.clone().offset_end(128);
+    let reference = expected.clone().offset_end(128);
+    let flags = [(); 2].map(|_| client.create_from_slice(u32::as_bytes(&[4])));
+    unsafe {
+        assert!(
+            g.enqueue_staggered_pair(
+                &client,
+                [&weights[0], &weights[1], &input, &out, &flags[0]],
+                stride,
+                13
+            )
+            .is_err()
+        );
+        g.enqueue_staggered_pair(
+            &client,
+            [&weights[0], &weights[1], &input, &out, &flags[0]],
+            stride,
+            offset,
+        )
+        .unwrap();
+        // Independently rotate each logical 128-row tile's operands, then
+        // use the original sequential K16 primitive, including its epilogue.
+        let tile = PackedGeometry { rows: 128, ..g };
+        for (member, matrix) in matrices.iter().enumerate() {
+            for first in (0..g.rows).step_by(tile.rows) {
+                let start = first;
+                let mut w =
+                    matrix[first * g.weight_pitch..(first + tile.rows) * g.weight_pitch].to_vec();
+                for row in w.chunks_exact_mut(g.weight_pitch) {
+                    row[..g.columns].rotate_left(start);
+                }
+                let mut rotated = x.clone();
+                for row in rotated.chunks_exact_mut(g.columns) {
+                    row.rotate_left(start);
+                }
+                tile.enqueue_widened::<false>(
+                    &client,
+                    [&upload(&w), &upload(&rotated), &reference, &flags[1]],
+                    stride,
+                    offset + member * g.rows + first,
+                )
+                .unwrap();
+            }
+        }
+    }
+    let a = client.read_one(actual).unwrap();
+    let b = client.read_one(expected).unwrap();
+    assert_eq!(a, b);
+    for row in u32::from_bytes(&a)[..count].chunks_exact(stride) {
+        assert!(row[..offset].iter().all(|&v| v == guard));
+        assert!(row[offset + 2 * g.rows..].iter().all(|&v| v == guard));
+    }
+    assert_eq!(&u32::from_bytes(&a)[count..], &[guard; 32]);
+    for h in flags {
+        assert_eq!(u32::from_bytes(&client.read_one(h).unwrap()), &[4]);
+    }
+}

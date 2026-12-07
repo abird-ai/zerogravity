@@ -30,6 +30,8 @@ pub(crate) enum FullKProjection {
     Tiled,
     #[cfg(feature = "hip-source")]
     Vectorized,
+    #[cfg(feature = "hip-source")]
+    StaggeredPair,
 }
 
 /// Source/geometry/storage preparation carries no invocation/root authority.
@@ -380,19 +382,27 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_staggered_pair(&self) -> bool {
+        self.full_k == FullKProjection::StaggeredPair
+    }
+
+    #[cfg(feature = "hip-source")]
     fn full_k_geometry(
         &self,
         input_rows: usize,
         decode: bool,
     ) -> Option<crate::hip::wmma::PackedGeometry> {
-        (self.full_k != FullKProjection::Disabled && decode && (1..=8).contains(&input_rows)).then(
-            || crate::hip::wmma::PackedGeometry {
-                requests: input_rows,
-                rows: self.matrix.rows(),
-                columns: self.matrix.columns(),
-                weight_pitch: self.weight_stride_bytes / 2,
-            },
-        )
+        (matches!(
+            self.full_k,
+            FullKProjection::Tiled | FullKProjection::Vectorized
+        ) && decode
+            && (1..=8).contains(&input_rows))
+        .then(|| crate::hip::wmma::PackedGeometry {
+            requests: input_rows,
+            rows: self.matrix.rows(),
+            columns: self.matrix.columns(),
+            weight_pitch: self.weight_stride_bytes / 2,
+        })
     }
 
     /// Independently rounded compact output on the original flight.
@@ -490,7 +500,7 @@ impl PreparedBf16Projection {
         let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?;
         let mut offset = 0;
         let mut dispatches = 0;
-        for member in members {
+        while let Some(member) = members.next() {
             let rows = member.matrix.rows();
             if !columns.is_multiple_of(2) || !rows.is_multiple_of(2) {
                 return Err(Error::Unsupported(
@@ -515,6 +525,37 @@ impl PreparedBf16Projection {
                         arg(&packed, inputs / 2),
                         arg(&status, 1),
                     );
+                }
+                // Same logical M/K and pitch; group only adjacent independent
+                // projections whose stock traversal was qualified at cold load.
+                if decode
+                    && (1..=8).contains(&input_rows)
+                    && member.uses_staggered_pair()
+                    && rows <= (stride - offset) / 2
+                    && members.peek().is_some_and(|peer| {
+                        peer.uses_staggered_pair()
+                            && peer.matrix.rows() == rows
+                            && peer.matrix.columns() == columns
+                            && peer.weight_stride_bytes == member.weight_stride_bytes
+                    })
+                {
+                    let peer = members.next().expect("checked adjacent projection");
+                    let second = peer.native_weight(service, flight, &owners)?;
+                    crate::hip::wmma::PackedGeometry {
+                        requests: input_rows,
+                        rows,
+                        columns,
+                        weight_pitch: member.weight_stride_bytes / 2,
+                    }
+                    .enqueue_staggered_pair(
+                        service.client(),
+                        [&weight_handle, &second, &packed, b.output, &status],
+                        stride,
+                        offset,
+                    )?;
+                    dispatches += usize::from(offset == 0) + 1;
+                    offset += rows * 2;
+                    continue;
                 }
                 if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
                     let handles = [&weight_handle, &packed, b.output, &status];

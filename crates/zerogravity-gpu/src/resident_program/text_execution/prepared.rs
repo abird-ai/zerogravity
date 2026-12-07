@@ -49,6 +49,9 @@ pub(super) fn kernels(
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true, false, true>));
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true, true>));
     }
+    if operands.values().any(|p| p.uses_staggered_pair()) {
+        out.push(Box::new(crate::hip::wmma::Bf16StaggeredPair));
+    }
     if !l.compact_ffn_starts.is_empty() {
         add!(
             super::super::bf16_projection::compact_ffn::silu_mul_pack::SiluMulPack,

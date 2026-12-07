@@ -21,6 +21,8 @@ const VECTOR_SOURCE: &str = concat!(
     include_str!("wmma.hip"),
     include_str!("wmma_vectorized.hip")
 );
+const STAGGERED_SOURCE: &str =
+    concat!(include_str!("wmma.hip"), include_str!("wmma_staggered.hip"));
 const GATE_UP_SOURCE: &str = concat!(include_str!("wmma.hip"), include_str!("wmma_gate_up.hip"));
 const fn source_hash(source: &str) -> u64 {
     let bytes = source.as_bytes();
@@ -117,6 +119,37 @@ impl CubeKernel for Bf16GateUp {
         Some(PrecompiledSource {
             source: GATE_UP_SOURCE.into(),
             entrypoint_name: "zg_bf16_wmma_gate_up".into(),
+            lang: "hip",
+        })
+    }
+}
+
+/// Two independent full-K matrices with cyclic stock traversal.
+pub(crate) struct Bf16StaggeredPair;
+impl KernelMetadata for Bf16StaggeredPair {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .cube_dim(Dim3::new_1d(64))
+            .info(source_hash(STAGGERED_SOURCE))
+    }
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+impl CubeKernel for Bf16StaggeredPair {
+    fn define(&self) -> KernelDefinition {
+        let settings =
+            KernelSettings::new(Dim3::new_1d(64), ExecutionMode::Checked, AddressType::U32);
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: STAGGERED_SOURCE.into(),
+            entrypoint_name: "zg_bf16_wmma_staggered_pair".into(),
             lang: "hip",
         })
     }
@@ -294,6 +327,79 @@ impl PackedGeometry {
                     [self.requests, self.rows, self.columns, self.weight_pitch]
                         .map(|n| n as u64)
                         .to_vec(),
+                )),
+        );
+        Ok(())
+    }
+
+    /// Two original equally shaped matrices, each with its own cyclic
+    /// K order. Directly widen both independent BF16-rounded results.
+    ///
+    /// # Safety
+    /// Original flight, finite inputs and provider-qualified stagger order.
+    /// Both weight views are immutable, disjoint from all writable views.
+    pub(crate) unsafe fn enqueue_staggered_pair(
+        self,
+        client: &Client,
+        [first, second, input, output, status]: [&Handle; 5],
+        stride: usize,
+        offset: usize,
+    ) -> Result<()> {
+        let [w, x, _] = self.extents()?;
+        if !self.columns.is_power_of_two() || self.columns < 128 {
+            return Err(Error::Limit("staggered WMMA K geometry".into()));
+        }
+        if self
+            .rows
+            .checked_mul(2)
+            .and_then(|n| offset.checked_add(n))
+            .is_none_or(|end| end > stride)
+        {
+            return Err(Error::State("staggered WMMA output columns".into()));
+        }
+        let y = self
+            .requests
+            .checked_mul(stride)
+            .filter(|&n| n <= u32::MAX as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| Error::Limit("staggered WMMA output extent".into()))?;
+        let gx = self
+            .rows
+            .div_ceil(32)
+            .checked_mul(2)
+            .ok_or_else(|| Error::Limit("staggered WMMA grid".into()))?;
+        let gy = self.requests.div_ceil(16);
+        check_launch(
+            client,
+            [gx, gy],
+            [
+                (first, w, 32),
+                (second, w, 32),
+                (input, x, 32),
+                (output, y, 4),
+                (status, 4, 4),
+            ],
+        )?;
+        client.launch(
+            Box::new(Bf16StaggeredPair),
+            CubeCount::Static(gx as u32, gy as u32, 1),
+            KernelArguments::new()
+                .with_buffer_io(first.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(second.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(input.clone().binding(), BufferIOAttr::ReadOnly)
+                .with_buffer_io(output.clone().binding(), BufferIOAttr::WriteOnly)
+                .with_buffer_io(status.clone().binding(), BufferIOAttr::ReadWrite)
+                .with_info(MetadataBindingInfo::custom(
+                    [
+                        self.requests,
+                        self.rows,
+                        self.columns,
+                        self.weight_pitch,
+                        stride,
+                        offset,
+                    ]
+                    .map(|n| n as u64)
+                    .to_vec(),
                 )),
         );
         Ok(())

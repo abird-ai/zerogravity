@@ -86,6 +86,86 @@ inputs, K=2,048, physical lda=2,112). Median GPU event time for the pair:
 probe, **not** a verified grouped weight owner or a serving result. It does
 not establish equal accumulation order for any other geometry or solution.
 
+## 7 Dec — X2 ROCm: exact staggered K/V pair, selection pending
+
+The remaining 2B native decode weight calls are six independent 512×2048
+K/V pairs (pitch 2112). On the same inspected stock provider closure,
+the actual nonbatched TN table selects the SU32/SUS256/SUM0, GSU1,
+DepthU32, WGM8, wave32 MI16×16×16 kernel at widths 1–8. The recovered
+declared Tensile source reduces staggerUIter from 32 to 16 (64 unroll
+iterations, stride shift2), then masks logical WorkGroup0 with 15.
+Thus K starts at (logical output tile128 & 15)*128 and wraps in the
+original K16 sequence. Actual code object contains the mask/shift and
+wrap selection, mode 0xf0 and no mode writes. The previous unstaggered
+numerical mismatch was real; do not use ordinary K16 or row merge.
+
+Screen 12 variants: one/two/four waves, K16/K128 loads, separate
+or paired launch. Independent immutable inputs, actual pitch and
+32-byte-offset bases. Each variant: 258,048 words (36,864 synthetic
+and 221,184 from all 12 original language-model K/V tensors);
+all widths 1–8. Exact finite BF16 words, nonfinite category/status,
+signed zero/subnormal, cancellation, overflow, strided column/tail
+guards. Invalid nonfinite payload bits not compared. Two preliminary
+diagnostic attempts stopped before kernels (Python wrapper indentation,
+inventory included unused MTP); corrected before completed screen.
+Alternating events over six original pairs, nine samples per arm:
+
+| Route | D1 µs/pair | D8 µs/pair |
+|---|---:|---:|
+| Two stock GEMMs | 83.098 | 82.918 |
+| Two vectorized WMMA, 2 waves | 15.266 | 15.420 |
+| Paired K128, 2 waves | 8.453 | 8.506 |
+| Paired K128, 4 waves | 8.420 | 8.607 |
+
+Event interval includes submission/stream effects; not isolated kernel
+busy time. Integrated two-wave K128 pair, each member retains its own
+logical tile coordinate. No merged weight layout, allocation, solver
+override or per-token discovery. Existing sibling lowerer authenticates
+both weight owners on original flight and places their separate
+BF16-rounded results into original output columns. Only matching adjacent
+qualified matrices pair; prefill, unmatched members and unknown/tight
+provider routes retain stock. Existing kernel source bytes unchanged.
+Final Rust physical pair regression passed vs independently rotated
+K16 reference operands (8,192 exact values), column bounds and sticky
+status; no extra persisted benchmark fixture.
+
+Matched release CLI ABBA vs 5ce51324, original 2B/0.8B, 24 GiB,
+1024 context, eight slots, 47+16, no prefix sharing. One warm/five
+timed waves per load/width. All 360 timed requests exact IDs, text,
+usage and finish; all eight servers joined, all timed C8 decode
+publications retained real width8. Host performance this session
+slower than prior baseline; use the matched control only.
+
+| Model / width | Pooled tok/s A→B | TTFT p95 ms A→B | Delivery/commit ITL ms A→B |
+|---|---:|---:|---:|
+| 2B C1 | 29.3857→32.1653 | 51.478→51.947 | 29.889/29.899→29.413/29.335 |
+| 2B C8 | 172.0766→173.5156 | 164.516→165.710 | 38.161/38.112→37.757/37.658 |
+| 0.8B C1 | 50.4120→50.2900 | 32.621→32.596 | 18.751/18.752→18.838/18.746 |
+| 0.8B C8 | 240.1211→239.4546 | 128.518→128.656 | 26.555/26.591→26.697/26.641 |
+
+2B C1 160 tokens/5.444829→4.974307 s (+9.46% pooled, inflated
+by a 17.818 tok/s control wave); median31.904→32.321 (+1.31%).
+C8 1280/7.438550→7.376859 s (+0.84%); median172.965→173.591.
+0.8B unchanged route, -0.24%/-0.28% pooled timing drift. No vLLM
+remeasurement. All 13 assembled phases passed on enabled candidate.
+
+Real-source singleton/cohort state and trace campaign stopped on
+the 2B control cold host fit before inference: requested2,147,483,648
+B, usable975,179,176 B after headroom/protected commitments.
+Host MemTotal32,483,084 KiB, observed available declined to
+3,225,288 KiB afterward; no override, eviction or repeat admission.
+Both comparison binaries built; no full-state comparison or finite
+SDK trace/tight acceptance this turn. If selected, six pairs would
+replace 12 stock GEMMs +12 widening launches with six independent
+paired executions: predicted 609→591, 187 logical /181 physical
+weight projections and zero stock weight calls in qualified decode.
+This is not an actual dispatch census. Retain integrated pair with
+closed cold qualification constant; selected baseline remains609.
+Final dormant source/GPU feature-boundary phases passed.
+Resume actual state and finite control/candidate/tight trace on
+adequate real host capacity before opening. Independent CUDA/desktop
+lanes unchanged.
+
 ## 7 Dec — X2 ROCm: larger attention and GDN regions, not selected
 
 Packed Q/gate/K/V decode region: one explicit-position trig launch and

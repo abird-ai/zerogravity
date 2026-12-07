@@ -19,7 +19,10 @@ use std::{
 // BBS TN selects SU0/GSU1/SS1, wave32 MI16x16x16, DepthU32,
 // WGM1/4/8 (workgroup permutation only). Aligned logical K, including
 // the partial M=16 edge, uses consecutive K16 updates and RNE BF16.
-// SS1 swaps input/weight operands. Staggered shapes stay stock.
+// SS1 swaps input/weight operands. M512/K2048/lda2112 selects
+// the SU32/SUS256/SUM0/WGM8 counterpart; start K=(logical M tile
+// & 15)*128 with cyclic K16 updates. Only equal independent siblings
+// use that paired projection; other staggered shapes stay stock.
 const INSPECTED: [u8; 32] = [
     0xec, 0x6b, 0xcb, 0x62, 0x6e, 0x97, 0x59, 0x25, 0x47, 0xbd, 0xf7, 0x50, 0x95, 0x26, 0x4c, 0x10,
     0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,

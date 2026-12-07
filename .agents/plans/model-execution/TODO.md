@@ -611,12 +611,25 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   simpler reread 101.597 vs 80.368 µs staged. Keep reread primitive
   unselected; avoid collapsing tiles into occupancy-limited head blocks.
   [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-larger-attention-and-gdn-regions-not-selected).
-- [ ] Next performance slice: reproduce exact stock staggered K/V
-  traversal and improve state update bandwidth/occupancy before more
-  large fusion. Screen independent candidates with real service
-  performance. Row merge remains independent; target fewer than 389
-  actual D8 executions and higher delivered performance.
-  CUDA 27B and desktop lanes remain separate.
+- [x] Screen exact staggered K/V traversal and integrate independent
+  paired K128 widened outputs. 12 variants ×258,048 finite/category
+  comparisons; actual original 12 matrices, all widths1–8, exact Rust
+  rotated-reference guards. D8 stock pair82.918→8.506 µs event time.
+  All360 exact serving requests; 2B C8 +0.84%, C1 median +1.31%
+  (pooled gain affected by control outlier), unchanged0.8B within0.3%.
+  All13 assembled phases pass on candidate.
+  [Measured results](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-exact-staggered-kv-pair-selection-pending).
+- [!] Open staggered pair cold qualification only after real-source
+  full-state/withheld and finite control/candidate/tight profiles.
+  X2 control cold host fit refused2GiB with975,179,176B usable;
+  respect real admission, restore available capacity without touching
+  unrelated owners. Integrated candidate retained dormant. Predicted
+  D8 591 vs609, zero stock weight calls; not a measured census.
+- [ ] Next performance slice: improve GDN state access bandwidth and
+  occupancy before more large fusion. Screen independent candidates
+  with real service performance. Row merge remains independent;
+  target fewer than 389 actual D8 executions and higher delivered
+  performance. CUDA 27B and desktop lanes remain separate.
 
 
 
