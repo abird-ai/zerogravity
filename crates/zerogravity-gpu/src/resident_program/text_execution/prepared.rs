@@ -141,31 +141,9 @@ pub(super) fn kernels(
         }
     };
     if l.native_row_regions() && l.gdn_geometries().next().is_some() {
-        // One identity per enabled member count, independent of heads, layer,
-        // root addresses and prefix/base. No new transient backing or hot JIT.
-        for &members in super::math::CACHED_TILE_COHORT_WIDTHS {
-            // On V2 greedy_width is the cohort ceiling from max_sessions,
-            // including when this particular submission asks for full logits.
-            if members > greedy_width.unwrap_or(0) {
-                continue;
-            }
-            add!(
-                crate::source_gdn::recurrent::cached_update_members::CachedUpdateMembers,
-                256,
-                b(),
-                (1..members).map(|_| b()).collect(),
-                b(),
-                b(),
-                b(),
-                b(),
-                b(),
-                b(),
-                (1..members).map(|_| b()).collect(),
-                b(),
-                b(),
-                ()
-            );
-        }
+        // One native identity per actual cohort width, independent of heads,
+        // root addresses, layer and prefix/base.
+        out.extend(crate::hip::gdn::kernels(greedy_width.unwrap_or(1)));
     }
     let mut packed_heads = std::collections::BTreeSet::new();
     for node in l.plan.nodes() {
@@ -393,19 +371,6 @@ pub(super) fn kernels(
                         b(),
                         b(),
                         vh
-                    );
-                    add!(
-                        crate::source_gdn::recurrent::cached_update_tile::CachedUpdateTile,
-                        256,
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b()
                     );
                 } else {
                     let state = vh * 16384;

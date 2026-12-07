@@ -627,11 +627,18 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   12→0 stock weight calls; tight 10769 MiB stays stock at 736.
   Reuse the prior matched serving comparison; no additional fixture.
   [Selected baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-select-qualified-staggered-kv).
-- [ ] Next performance slice: improve GDN state access bandwidth and
-  occupancy before more large fusion. Screen independent candidates
-  with real service performance. Row merge remains independent;
-  target fewer than 389 actual D8 executions and higher delivered
-  performance. CUDA 27B and desktop lanes remain separate.
+- [x] Native cached GDN: exact ordered FP32 recurrence, uniform private
+  pointer choice, 1/2/4/8 cohorts with one recurrence launch each.
+  Reusable LDS/register tile choices, original CubeCL reference and
+  shared raw HIP launch checks. Qualified D8 event time 58.184→30.069 µs;
+  eight physical tests and original 2B/0.8B full-state/logit/withheld
+  digests pass. 360 exact matched requests: 2B C1/C8 +0.95%/+2.13%,
+  0.8B +1.00%/+2.96%, all 13 workspace phases pass.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-native-cached-gdn-recurrence).
+- [ ] Fresh optimized vLLM comparison and attribution of remaining
+  weight-projection/row-region cost; target substantial delivered
+  performance gains and fewer than 389 actual D8 executions. Row
+  merge remains independent. CUDA 27B and desktop lanes stay separate.
 
 
 

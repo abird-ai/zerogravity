@@ -1,6 +1,7 @@
 //! RDNA3 wave32 BF16 matrix multiplication with native FP32 accumulation.
 //! Different reduction identity from the CPU64 reference; never substitute it
 //! under that contract. No allocator, stream, model or publication authority.
+use super::raw::{check_launch, source_hash};
 use cubecl::{
     client::Client,
     prelude::{CubeCount, ElemType, KernelId, Scope},
@@ -24,16 +25,6 @@ const VECTOR_SOURCE: &str = concat!(
 const STAGGERED_SOURCE: &str =
     concat!(include_str!("wmma.hip"), include_str!("wmma_staggered.hip"));
 const GATE_UP_SOURCE: &str = concat!(include_str!("wmma.hip"), include_str!("wmma_gate_up.hip"));
-const fn source_hash(source: &str) -> u64 {
-    let bytes = source.as_bytes();
-    let mut hash = 0xcbf29ce484222325u64;
-    let mut i = 0;
-    while i < bytes.len() {
-        hash = (hash ^ bytes[i] as u64).wrapping_mul(0x100000001b3);
-        i += 1;
-    }
-    hash
-}
 
 #[allow(dead_code)]
 pub(crate) struct Bf16Wmma<
@@ -485,33 +476,6 @@ fn enqueue<const PACKED: bool, const TILED: bool, const VECTOR: bool>(
                 info.iter().map(|&n| n as u64).collect(),
             )),
     );
-    Ok(())
-}
-
-fn check_launch<'a>(
-    client: &Client,
-    [gx, gy]: [usize; 2],
-    bindings: impl IntoIterator<Item = (&'a Handle, usize, u64)>,
-) -> Result<()> {
-    let max = client.properties().hardware.max_cube_count;
-    if gx > max.0 as usize || gy > max.1 as usize {
-        return Err(Error::Limit("WMMA projection grid".into()));
-    }
-    for (handle, bytes, alignment) in bindings {
-        let start = handle.offset_start.unwrap_or(0);
-        let size = handle
-            .size()
-            .checked_sub(start)
-            .and_then(|n| n.checked_sub(handle.offset_end.unwrap_or(0)));
-        if handle.service != client.service_id()
-            || size != Some(bytes as u64)
-            || start % alignment != 0
-        {
-            return Err(Error::State(
-                "WMMA projection binding extent/alignment".into(),
-            ));
-        }
-    }
     Ok(())
 }
 

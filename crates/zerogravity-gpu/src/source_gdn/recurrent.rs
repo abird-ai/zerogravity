@@ -619,6 +619,7 @@ pub(crate) fn key_reduce_subtotals(
 /// (key-major), key/value/query/core are `[head,128]`, decay/beta are `[head]`.
 /// The caller owns all views through completion; next/core must be disjoint
 /// from the inputs and each other. Only the caller may publish `next`.
+#[allow(dead_code)]
 #[cube(launch_unchecked)]
 pub(crate) fn cached_update_tile(
     prior: &[f32],
@@ -653,6 +654,7 @@ pub(crate) fn cached_update_tile(
 
 /// Four X tiles/head as in the singleton; grid Y is the actual member count.
 /// `activated` is [member, Q | K | V], not a dense [member, V] tensor.
+#[allow(dead_code)]
 #[cube(launch_unchecked)]
 pub(crate) fn cached_update_members(
     first_prior: &[f32],

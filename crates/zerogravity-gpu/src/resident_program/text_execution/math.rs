@@ -10,10 +10,6 @@ pub(super) use cohort_gdn::{cohort_gdn_kernels, cohort_gdn_words};
 use cubecl::{prelude::*, server::Handle};
 use zerogravity_core::accelerator::program::{InvocationPhase, SourceGdnGeometry, SourceParameter};
 
-// Isolated screen: only the measured width. The empty list selects the old
-// private loop everywhere. The cold catalogue uses the identical list.
-pub(super) const CACHED_TILE_COHORT_WIDTHS: &[usize] = &[8];
-
 pub(super) enum GdnState<'a> {
     Chunk {
         prior: &'a Handle,
@@ -617,52 +613,27 @@ impl Cold {
         };
         if self.layout.native_row_regions() {
             launch_inputs();
-            if CACHED_TILE_COHORT_WIDTHS.contains(&lanes) {
-                // gdn_cohort_node checked all logical extents. execute_cohort
-                // authenticated the disjoint roots/arena and retains them in
-                // the flight. Bind *only* those actual views in member order.
-                unsafe {
-                    r::cached_update_members::launch_unchecked(
-                        client,
-                        CubeCount::Static((vh * 4) as u32, lanes as u32, 1),
-                        CubeDim::new_1d(256),
-                        arg(&priors[0], state),
-                        priors[1..].iter().map(|h| arg(h, state)).collect(),
-                        arg(decay, lanes * vh),
-                        arg(&k, lanes * width),
-                        arg(activated, lanes * channels),
-                        arg(beta, lanes * vh),
-                        arg(&q, lanes * width),
-                        arg(&candidates[0], state),
-                        candidates[1..].iter().map(|h| arg(h, state)).collect(),
-                        arg(core, lanes * width),
-                        arg(status, 1),
-                        (2 * kh * 128) as u32,
-                    );
-                }
-                return Ok(2);
+            // V2 cold admission requires the qualified gfx1151 owner.
+            // The cohort flight has authenticated independent root views.
+            unsafe {
+                crate::hip::gdn::enqueue_cached(
+                    client,
+                    vh,
+                    2 * kh * 128,
+                    priors,
+                    candidates,
+                    [
+                        decay,
+                        &k,
+                        &subview(activated, 0, lanes * channels * 4)?,
+                        beta,
+                        &q,
+                        core,
+                        status,
+                    ],
+                )?;
             }
-            for (lane, (prior, next)) in priors.iter().zip(candidates).enumerate() {
-                let row = |h, words| subview(h, lane * words * 4, words * 4);
-                let value = subview(activated, (lane * channels + 2 * kh * 128) * 4, width * 4)?;
-                unsafe {
-                    r::cached_update_tile::launch_unchecked(
-                        client,
-                        CubeCount::Static((vh * 4) as u32, 1, 1),
-                        CubeDim::new_1d(256),
-                        arg(prior, state),
-                        arg(&row(decay, vh)?, vh),
-                        arg(&row(&k, width)?, width),
-                        arg(&value, width),
-                        arg(&row(beta, vh)?, vh),
-                        arg(&row(&q, width)?, width),
-                        arg(next, state),
-                        arg(&row(core, width)?, width),
-                        arg(status, 1),
-                    );
-                }
-            }
-            return Ok(1 + lanes);
+            return Ok(2);
         }
         let (prior, next) = (&priors[0], &candidates[0]);
         let decayed = self.s(layout::DECAYED, state)?;

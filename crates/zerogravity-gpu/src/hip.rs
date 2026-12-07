@@ -9,6 +9,10 @@ pub(crate) mod native;
 mod qualification;
 
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+pub(crate) mod gdn;
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+mod raw;
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 #[allow(dead_code)]
 pub(crate) mod wmma;
 

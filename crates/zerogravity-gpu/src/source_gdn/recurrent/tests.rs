@@ -213,9 +213,33 @@ fn private_decode_matches_source() {
                 assert_eq!(a, b, "{case:?} {field}[{i}]: {a:08x} vs {b:08x}");
             }
         };
+        let native_next = client.empty(4 * STATE);
+        let native_core = client.empty(4 * VALUES);
+        let native_status = client.create_from_slice(&seed.to_ne_bytes());
+        unsafe {
+            crate::hip::gdn::enqueue_cached(
+                &client,
+                HEADS,
+                PREFIX,
+                std::slice::from_ref(&prior),
+                std::slice::from_ref(&native_next),
+                [
+                    &decay,
+                    &key,
+                    &packed,
+                    &beta,
+                    &query,
+                    &native_core,
+                    &native_status,
+                ],
+            )
+            .unwrap();
+        }
         let (state, output) = (read(next), read(core));
         exact("next", &state, &read(reference_next));
         exact("core", &output, &read(reference_core));
+        exact("native next", &read(native_next), &state);
+        exact("native core", &read(native_core), &output);
         exact(
             "prior",
             &read(prior),
@@ -227,6 +251,7 @@ fn private_decode_matches_source() {
         };
         assert_eq!(read(reference_status), [expected], "{case:?} source status");
         assert_eq!(read(status), [expected], "{case:?} candidate status");
+        assert_eq!(read(native_status), [expected], "{case:?} native status");
         if case == Case::Cached {
             assert_eq!(state[3 * W], 0, "memory subtotal");
             assert_eq!(output[1], 0, "query subtotal");
@@ -416,89 +441,105 @@ fn eight_private_tiles_match_singletons() {
     let prior: Vec<_> = words.iter().map(|v| upload(v)).collect();
     let p: Vec<_> = prior.iter().map(|h| region(h, GUARD, S)).collect();
     for fault in [false, true] {
-        let mut d = (0..B * H)
-            .map(|i| (13 + i) as f32 / 32.0)
-            .collect::<Vec<_>>();
-        if fault {
-            d[B * H - 1] = 1.25;
-        }
-        let decay = upload(&d);
-        let next: Vec<_> = (0..B)
-            .map(|_| upload(&vec![POISON; S + 2 * GUARD]))
-            .collect();
-        let n: Vec<_> = next.iter().map(|h| region(h, GUARD, S)).collect();
-        let core_owner = upload(&vec![POISON; B * W + 2 * GUARD]);
-        let core = region(&core_owner, GUARD, B * W);
-        let seed = 0x40u32;
-        let flags = || client.create_from_slice(&seed.to_ne_bytes());
-        let status = flags();
-        unsafe {
-            cached_update_members::launch_unchecked(
-                &client,
-                CubeCount::Static((H * 4) as u32, B as u32, 1),
-                CubeDim::new_1d(256),
-                arg(&p[0]),
-                p[1..].iter().map(arg).collect(),
-                arg(&decay),
-                arg(&key),
-                arg(&activated),
-                arg(&beta),
-                arg(&query),
-                arg(&n[0]),
-                n[1..].iter().map(arg).collect(),
-                arg(&core),
-                arg(&status),
-                PREFIX as u32,
-            );
-        }
-        let core_bits = read(core_owner);
-        let check_guard = |bits: &[u32], n: usize| {
-            assert!(
-                bits[..GUARD]
-                    .iter()
-                    .chain(&bits[GUARD + n..])
-                    .all(|&w| w == POISON.to_bits())
-            );
-        };
-        check_guard(&core_bits, B * W);
-        let mut expected_flags = seed;
-        for m in 0..B {
-            let reference_next = client.empty(S * 4);
-            let reference_core = client.empty(W * 4);
-            let reference_status = flags();
-            unsafe {
-                cached_update_tile::launch_unchecked(
-                    &client,
-                    CubeCount::Static((H * 4) as u32, 1, 1),
-                    CubeDim::new_1d(256),
-                    arg(&p[m]),
-                    arg(&region(&decay, m * H, H)),
-                    arg(&region(&key, m * W, W)),
-                    arg(&region(&activated, m * (PREFIX + W) + PREFIX, W)),
-                    arg(&region(&beta, m * H, H)),
-                    arg(&region(&query, m * W, W)),
-                    arg(&reference_next),
-                    arg(&reference_core),
-                    arg(&reference_status),
-                );
+        for native in [false, true] {
+            let mut d = (0..B * H)
+                .map(|i| (13 + i) as f32 / 32.0)
+                .collect::<Vec<_>>();
+            if fault {
+                d[B * H - 1] = 1.25;
             }
-            let actual = read(next[m].clone());
-            check_guard(&actual, S);
-            assert_eq!(&actual[GUARD..GUARD + S], read(reference_next));
+            let decay = upload(&d);
+            let next: Vec<_> = (0..B)
+                .map(|_| upload(&vec![POISON; S + 2 * GUARD]))
+                .collect();
+            let n: Vec<_> = next.iter().map(|h| region(h, GUARD, S)).collect();
+            let core_owner = upload(&vec![POISON; B * W + 2 * GUARD]);
+            let core = region(&core_owner, GUARD, B * W);
+            let seed = 0x40u32;
+            let flags = || client.create_from_slice(&seed.to_ne_bytes());
+            let status = flags();
+            if native {
+                unsafe {
+                    crate::hip::gdn::enqueue_cached(
+                        &client,
+                        H,
+                        PREFIX,
+                        &p,
+                        &n,
+                        [&decay, &key, &activated, &beta, &query, &core, &status],
+                    )
+                    .unwrap();
+                }
+            } else {
+                unsafe {
+                    cached_update_members::launch_unchecked(
+                        &client,
+                        CubeCount::Static((H * 4) as u32, B as u32, 1),
+                        CubeDim::new_1d(256),
+                        arg(&p[0]),
+                        p[1..].iter().map(arg).collect(),
+                        arg(&decay),
+                        arg(&key),
+                        arg(&activated),
+                        arg(&beta),
+                        arg(&query),
+                        arg(&n[0]),
+                        n[1..].iter().map(arg).collect(),
+                        arg(&core),
+                        arg(&status),
+                        PREFIX as u32,
+                    );
+                }
+            }
+            let core_bits = read(core_owner);
+            let check_guard = |bits: &[u32], n: usize| {
+                assert!(
+                    bits[..GUARD]
+                        .iter()
+                        .chain(&bits[GUARD + n..])
+                        .all(|&w| w == POISON.to_bits())
+                );
+            };
+            check_guard(&core_bits, B * W);
+            let mut expected_flags = seed;
+            for m in 0..B {
+                let reference_next = client.empty(S * 4);
+                let reference_core = client.empty(W * 4);
+                let reference_status = flags();
+                unsafe {
+                    cached_update_tile::launch_unchecked(
+                        &client,
+                        CubeCount::Static((H * 4) as u32, 1, 1),
+                        CubeDim::new_1d(256),
+                        arg(&p[m]),
+                        arg(&region(&decay, m * H, H)),
+                        arg(&region(&key, m * W, W)),
+                        arg(&region(&activated, m * (PREFIX + W) + PREFIX, W)),
+                        arg(&region(&beta, m * H, H)),
+                        arg(&region(&query, m * W, W)),
+                        arg(&reference_next),
+                        arg(&reference_core),
+                        arg(&reference_status),
+                    );
+                }
+                let actual = read(next[m].clone());
+                check_guard(&actual, S);
+                assert_eq!(&actual[GUARD..GUARD + S], read(reference_next));
+                assert_eq!(
+                    &core_bits[GUARD + m * W..GUARD + (m + 1) * W],
+                    read(reference_core)
+                );
+                assert_eq!(
+                    read(prior[m].clone()),
+                    words[m].iter().map(|f| f.to_bits()).collect::<Vec<_>>()
+                );
+                expected_flags |= read(reference_status)[0];
+            }
+            assert_eq!(read(status), [expected_flags]);
             assert_eq!(
-                &core_bits[GUARD + m * W..GUARD + (m + 1) * W],
-                read(reference_core)
+                expected_flags,
+                seed | if fault { NONFINITE_VALUE } else { 0 }
             );
-            assert_eq!(
-                read(prior[m].clone()),
-                words[m].iter().map(|f| f.to_bits()).collect::<Vec<_>>()
-            );
-            expected_flags |= read(reference_status)[0];
         }
-        assert_eq!(read(status), [expected_flags]);
-        assert_eq!(
-            expected_flags,
-            seed | if fault { NONFINITE_VALUE } else { 0 }
-        );
     }
 }

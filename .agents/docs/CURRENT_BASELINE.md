@@ -5,6 +5,60 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: native cached GDN recurrence
+
+Retain the existing resident-flight owners, canonical key-major state,
+separate FP32 rounding, eight ordered 16-key subtotals and final BF16
+rounding. Native HIP selects each member's original private pointers once
+per workgroup, uses explicit ordered FP32 instructions, and launches one
+recurrence for actual D1/D2/D4/D8. No extra state storage or pointer-array
+transfer. The existing V2 gfx1151 admission and cold catalogue govern this
+route; other profiles retain their original implementation. Share the raw
+launch extent/alignment/service check with WMMA. Keep the CubeCL reference
+and reusable register/alternate tile variants without cold consumers.
+
+Qualified 7.2.4 operator event times, previous tiled recurrence vs selected
+32-column LDS tile (µs): D1 14.805→8.112, D2 27.044→14.942,
+D4 32.259→18.511, D8 58.184→30.069. All eight physical GDN tests pass,
+including exact private state and adversarial arithmetic guards. Register
+retention was similar (D8 29.284 µs in this run; slower in first screen),
+so keep the simpler consistent LDS choice. Real-source 2B and 0.8B
+singleton and unequal-frontier C2/C4/C8 full-vocabulary, packet, all 42
+state domains and withheld/replay controls match the previous selected
+digests exactly. No additional persistent witness fixture.
+
+Matched ordinary 47+16 C1/C8, context 1024, 24 GiB, two cold loads per
+arm in ABBA order for each model, one warm and five timed waves per
+width/load, exact IDs/output/usage/finish across all 360 timed requests.
+Eight serving processes retire cleanly. All offered windows retained:
+
+| Model / width | Pooled tokens/s | Median-wave TTFT p95 ms | Median-wave delivered ITL p95 ms |
+|---|---:|---:|---:|
+| 2B C1 | 35.181→35.517 (+0.95%) | 49.741→50.024 | 27.623→27.151 |
+| 2B C8 | 192.519→196.617 (+2.13%) | 148.213→148.875 | 34.975→33.851 |
+| 0.8B C1 | 52.592→53.119 (+1.00%) | 31.717→31.445 | 18.669→17.935 |
+| 0.8B C8 | 262.772→270.553 (+2.96%) | 115.022→115.711 | 25.325→24.347 |
+
+An initial benchmark accidentally inherited Nix's 7.2.3 runtime before
+7.2.4 and ran the stock-weight fallback; discard its timings. Repeat
+with the compatible installed runtime selected inside the development
+shell, without changing pins or admission. All 13 isolated workspace
+gate phases pass. The historical vLLM comparison is not a fresh timing.
+
+Finite 2B SDK C8 47+3, normal 24 GiB: pipeline and replay complete,
+native retired, tokenizer final reader retired, no fence. Four steady
+D8 steps each remain at 591 actual GPU executions. Busy/span
+28.869/33.980, 28.712/33.235, 28.512/33.317, 28.371/33.015 ms;
+18 cached GDN launches consume 0.884, 0.915, 0.885, 0.867 ms,
+respectively (previous selected ~2.1 ms GDN). D2 and D4 replace
+per-member recurrence launches with one cohort launch (saving 18 and
+54 launches per complete 18-layer decode step respectively).
+X2 returns to 259776512 B and empty KFD process list.
+
+Next: measure the remaining weight-projection and row-region cost against
+a fresh optimized vLLM comparator; target substantial wall-time savings,
+not just fewer launches. Keep CUDA and desktop lanes separate.
+
 ## 7 Dec — X2 ROCm: select qualified staggered K/V
 
 The pending state and physical gates below are now complete. On the
