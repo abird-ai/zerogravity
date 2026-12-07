@@ -1,0 +1,11 @@
+# Starting prompt — ZeroGravity, 7 December 2026
+
+Copy the block below into the next agent session.
+
+> Take over ZeroGravity (p/abird/zerogravity) on the existing main checkout at /home/pvl/spaces/abird/src/zerogravity. Use **dotlink---l5 as the ONLY source-authoring connector**; X2 is AMD/ROCm execution/testing only, A1 execution/testing only. No new branch or worktree.
+>
+> Read AGENTS.md, then .agents/plans/README.md and the active ownership/delivery order in .agents/plans/TODO.md. Read .agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md §§0–11 and its companion .agents/docs/ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md. Follow its reading order for original design, historical decisions, complete history, specs and open work. Read .agents/docs/CURRENT_BASELINE.md, the active model-execution, cpu-gpu-optimization and numerics-and-context TODOs and relevant original source/test owners. Check git status --short --branch, git log -1 --oneline, git worktree list and git log --oneline 0bb9a5a7..HEAD. Preserve any newer/other work; if the source cutoff 0bb9a5a7f48c67fc13f23d9195ee0b77aeb8c03f is absent or not an ancestor, report that instead of resetting or pushing.
+>
+> Brief me on the selected 609-execution path, rejected/dormant experiments, and latest matched results versus historical vLLM. The staggered K/V pair is retained but disabled; 591 executions is projected, not measured. The real 2B control host fit refused 2 GiB with 975,179,176 B usable. Summarize what passed and what remains, and propose a bounded next unit to finish full-state/withheld/finite control-candidate-tight qualification with adequate real X2 host capacity, without weakening admission or touching unrelated owners. Then prioritize GDN state bandwidth/occupancy. Keep independent CUDA 27B correctness and desktop maintenance separate. Follow AGENTS.md, original numerical/state/resource contracts, reusable efficient Rust primitives and the roughly 30-minute coherent signed-checkpoint cadence, without excessive test/evidence administration.
+>
+> This first turn is orientation only: read and report, no code edits, hardware launches, model acquisition, push or deployment. Continue implementation only after I say to proceed. No unsupervised jobs; no authorization inferred from old push approvals.

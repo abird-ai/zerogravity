@@ -1,6 +1,6 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
-> **Start here (6 Dec 2026):** [Comprehensive design, history and current handoff through `6cab5d4e`](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md) · [copyable next-agent prompt](NEXT_AGENT_2026-12-06_CACHED_DECODE.md). The [3 Dec desktop handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md), its [history companion](DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md) and the original 30 Nov body below are historical. Current source, measured results and live plans remain authoritative.
+> **Start here (7 Dec 2026):** [Comprehensive design, history and current handoff through `0bb9a5a7`](FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md) · [history/open-work inventory](ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md) · [copyable next-agent prompt](NEXT_AGENT_2026-12-07_STAGGERED_KV.md). The [6 Dec cached-decode handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md), earlier desktop and programmable-stack packs and the original 30 Nov body below remain historical. Current source, measured results and live plans remain authoritative.
 
 
 Read the [comprehensive native-transfer recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),

@@ -5,7 +5,7 @@
 Historical queue narratives and P-level labels preserve owner scopes, not a competing delivery order. UX-11D and PS-F1/F2/F3 are accepted on their qualified paths. Icebox items and explicit holds are unchanged.
 
 Current source, tests, and this queue are authoritative; Git retains retired history.
-Cross-window entrypoint: [6 Dec design, history, open-work and ROCm decode handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-06_CACHED_DECODE.md).
+Cross-window entrypoint: [7 Dec comprehensive design, history and staggered K/V handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md) · [exact history and all owning open work](../docs/ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-07_STAGGERED_KV.md). Earlier [6 Dec cached-decode snapshot](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md) preserves the original comparator.
 Previous snapshot: [3 Dec desktop portability/release handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md),
 [history and all owning open work](../docs/DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md),
 [next-agent prompt](../docs/NEXT_AGENT_2026-12-03_DESKTOP_PORTABILITY.md).
