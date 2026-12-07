@@ -26,6 +26,9 @@ pub(crate) enum OrderedRows {
     AttentionQk,
     Rms,
     ResidualRms,
+    RmsPacked,
+    ResidualRmsPacked,
+    GatedRmsPacked,
 }
 
 impl KernelMetadata for OrderedRows {
@@ -56,6 +59,9 @@ impl CubeKernel for OrderedRows {
                 Self::AttentionQk => "zg_attention_qk",
                 Self::Rms => "zg_rms_direct",
                 Self::ResidualRms => "zg_rms_residual",
+                Self::RmsPacked => "zg_rms_direct_packed",
+                Self::ResidualRmsPacked => "zg_rms_residual_packed",
+                Self::GatedRmsPacked => "zg_gated_rms_packed",
             }
             .into(),
             lang: "hip",
@@ -208,9 +214,15 @@ impl OrderedRows {
         zero: &Handle,
         gamma: &Handle,
         output: &Handle,
+        packed: Option<&Handle>,
         status: &Handle,
     ) -> Result<()> {
-        if width == 0 || width > 5120 || !width.is_multiple_of(32) || mode > 3 {
+        if width == 0
+            || width > 5120
+            || !width.is_multiple_of(32)
+            || mode > 3
+            || (packed.is_some() && mode == 3)
+        {
             return Err(Error::State("native RMS geometry".into()));
         }
         let n = width
@@ -226,34 +238,93 @@ impl OrderedRows {
         let ro = BufferIOAttr::ReadOnly;
         let wo = BufferIOAttr::WriteOnly;
         let info = [width, groups, mode as usize];
+        let omit = usize::from(packed.is_none());
+        let compact = (packed.unwrap_or(output), n / 2, wo);
         if let Some((prior, r)) = residual {
-            Self::ResidualRms.enqueue(
+            let bindings = [
+                (input, n, ro),
+                (prior, n, ro),
+                (r, n, BufferIOAttr::ReadWrite),
+                (zero, 1, ro),
+                (gamma, gamma_words, ro),
+                (output, n, wo),
+                compact,
+            ];
+            let kind = if packed.is_some() {
+                Self::ResidualRmsPacked
+            } else {
+                Self::ResidualRms
+            };
+            kind.enqueue(
                 client,
                 gx,
-                &[
-                    (input, n, ro),
-                    (prior, n, ro),
-                    (r, n, BufferIOAttr::ReadWrite),
-                    (zero, 1, ro),
-                    (gamma, gamma_words, ro),
-                    (output, n, wo),
-                ],
+                &bindings[..bindings.len() - omit],
                 status,
                 &info,
             )
         } else {
-            Self::Rms.enqueue(
+            let bindings = [
+                (input, n, ro),
+                (zero, 1, ro),
+                (gamma, gamma_words, ro),
+                (output, n, wo),
+                compact,
+            ];
+            let kind = if packed.is_some() {
+                Self::RmsPacked
+            } else {
+                Self::Rms
+            };
+            kind.enqueue(
                 client,
                 gx,
-                &[
-                    (input, n, ro),
-                    (zero, 1, ro),
-                    (gamma, gamma_words, ro),
-                    (output, n, wo),
-                ],
+                &bindings[..bindings.len() - omit],
                 status,
                 &info,
             )
         }
+    }
+
+    /// # Safety
+    /// Same native FP mode and original flight. The immutable SiLU table
+    /// has the admitted source identity; no private state is bound here.
+    pub(crate) unsafe fn gated_rms_packed(
+        client: &Client,
+        groups: usize,
+        bf16_gamma: bool,
+        [input, gate, gamma, table, zero]: [&Handle; 5],
+        [output, packed]: [&Handle; 2],
+        status: &Handle,
+    ) -> Result<()> {
+        let n = groups
+            .checked_mul(128)
+            .filter(|&n| n > 0 && n <= u32::MAX as usize / 4)
+            .ok_or_else(|| Error::Limit("gated RMS extent".into()))?;
+        use crate::resident_program::BufferRange;
+        let mut ranges = Vec::with_capacity(8);
+        for h in [input, gate, gamma, table, zero, output, packed, status] {
+            let r = BufferRange::new(h)?;
+            if ranges.iter().any(|other: &BufferRange| other.overlaps(&r)) {
+                return Err(Error::State("gated RMS distinct views".into()));
+            }
+            ranges.push(r);
+        }
+        let ro = BufferIOAttr::ReadOnly;
+        let wo = BufferIOAttr::WriteOnly;
+        Self::GatedRmsPacked.enqueue(
+            client,
+            groups.div_ceil(4),
+            &[
+                (input, n, ro),
+                (gate, n, ro),
+                (gamma, 128, ro),
+                (table, 65536, ro),
+                (zero, 1, ro),
+                (output, n, wo),
+                (packed, n / 2, wo),
+            ],
+            status,
+            &[groups, usize::from(bf16_gamma)],
+        )
     }
 }

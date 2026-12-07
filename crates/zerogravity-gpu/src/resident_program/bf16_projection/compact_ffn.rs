@@ -56,6 +56,7 @@ pub(crate) fn enqueue(
     table: &ResidentLease,
     lookup: bool,
     decode: bool,
+    pack_input: bool,
 ) -> Result<Option<usize>> {
     let k = gate.matrix.columns();
     let hidden = gate.matrix.rows();
@@ -150,14 +151,16 @@ pub(crate) fn enqueue(
     // SAFETY: exclusive flight accesses and bounded prefixes above. Each GEMM
     // uses its own original weight, pitch and compact C=D. No pointer array.
     unsafe {
-        pack::launch_unchecked(
-            client,
-            grid(inputs / 2),
-            threads(),
-            arg(b.input, inputs),
-            arg(&x, inputs / 2),
-            arg(&status, 1),
-        );
+        if pack_input {
+            pack::launch_unchecked(
+                client,
+                grid(inputs / 2),
+                threads(),
+                arg(b.input, inputs),
+                arg(&x, inputs / 2),
+                arg(&status, 1),
+            );
+        }
         let projections = if let Some(pair) = gate.vector_pair_geometry(up, rows, decode) {
             gate.enqueue_vector_pair(
                 client,
@@ -189,7 +192,7 @@ pub(crate) fn enqueue(
             } else {
                 geometry.enqueue_widened::<true, 64, 2>(client, handles, n, 0)?;
             }
-            Ok(Some(3 + projections))
+            Ok(Some(2 + usize::from(pack_input) + projections))
         } else {
             down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;
             widen::launch_unchecked(
@@ -201,7 +204,7 @@ pub(crate) fn enqueue(
                 arg(&status, 1),
                 NONFINITE_VALUE,
             );
-            Ok(Some(4 + projections))
+            Ok(Some(3 + usize::from(pack_input) + projections))
         }
     }
 }

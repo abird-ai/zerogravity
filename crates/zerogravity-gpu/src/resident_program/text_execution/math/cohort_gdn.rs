@@ -141,6 +141,7 @@ impl Cold {
                 private_next: Some(candidate),
             },
             output,
+            None,
             parameters,
             geometry,
             rows,

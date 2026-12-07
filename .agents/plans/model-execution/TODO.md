@@ -679,11 +679,21 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   2B C8 +1/+16 +2.47%/+0.52%; 0.8B combined C8 +1 −1.60%
   pooled with lower median TTFT, sustained +0.09%. Retain all waves.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-shared-rotary-and-private-member-attention).
-- [ ] Lower packed RMS/projection edges and larger cached GDN/attention
-  regions; target fewer than 389 actual D8 executions and measured
-  delivered gains. Attribute FP32 chunk products and actor submission
-  gaps; C1 projection bandwidth remains open. Recheck 0.8B C8 +1
-  guard. Row merge independent; CUDA 27B/desktop separate.
+- [x] Packed normalization/projection edges, exact gated GDN RMS
+  epilogue, one-use adjacency on the original scratch. D8 465→380
+  actual executions, P8 unchanged1174; below prior vLLM389/1334.
+  Both models' complete state/packet/logit/withheld witnesses,
+  physical differentials, 1000 exact timed requests, normal/tight SDK
+  and all 13 gates pass. 2B/0.8B sustained C8 +0.12%/+0.45%;
+  0.8B combined first-token −1.42% pooled, median TTFT slightly lower.
+  Execution-count milestone achieved; throughput/latency parity open.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-packed-normalization-and-gated-projection-edges).
+- [ ] Close actual throughput/latency gap: prioritize projection
+  bandwidth (including C1 head/medium shapes), actor submission
+  overhead and prefill FP32 chunk products. Remaining attention packs
+  are optional useful fusion, not count-only priority. Refresh matched
+  optimized vLLM comparison when substantive changes warrant it;
+  recheck both model guards. Row merge independent; CUDA 27B/desktop separate.
 
 
 

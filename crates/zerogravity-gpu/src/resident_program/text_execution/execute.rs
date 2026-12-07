@@ -52,6 +52,7 @@ impl Cold {
         bindings: Bf16ProjectionBindings<'_>,
         rows: usize,
         decode: bool,
+        pack_input: bool,
     ) -> Result<usize> {
         if let Some(workspace) = &self.rocblas_workspace {
             PreparedBf16Projection::enqueue_native_rows(
@@ -63,7 +64,7 @@ impl Cold {
                 &self.native,
                 workspace,
                 decode,
-                true,
+                pack_input,
             )
         } else {
             operand
@@ -517,6 +518,7 @@ impl Cold {
                             active,
                             d.invocation().phase() == InvocationPhase::Decode
                                 || selected_row.is_some(),
+                            true,
                         )
                         .await?;
                     if !direct {

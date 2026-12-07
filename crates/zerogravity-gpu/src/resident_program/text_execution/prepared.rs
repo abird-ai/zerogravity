@@ -155,6 +155,17 @@ pub(super) fn kernels(
             crate::source_rms::prepared::kernels(client, width, groups, mode, residual)
         }
     };
+    if l.native_row_regions() && !l.packed_projection_starts.is_empty() {
+        out.push(Box::new(crate::hip::ordered_rows::OrderedRows::RmsPacked));
+        out.push(Box::new(
+            crate::hip::ordered_rows::OrderedRows::ResidualRmsPacked,
+        ));
+        if l.silu_lookup {
+            out.push(Box::new(
+                crate::hip::ordered_rows::OrderedRows::GatedRmsPacked,
+            ));
+        }
+    }
     if l.native_row_regions() && l.gdn_geometries().next().is_some() {
         // One native identity per actual cohort width, independent of heads,
         // root addresses, layer and prefix/base.

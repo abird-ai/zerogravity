@@ -19,6 +19,7 @@ fn bind_region(
     input: RmsInput<'_>,
     gamma: Option<&Handle>,
     output: &Handle,
+    packed: Option<&Handle>,
     status: &Handle,
     zero: &Handle,
     width: usize,
@@ -36,18 +37,33 @@ fn bind_region(
     if groups > max_grid as usize || tail_grid > max_grid {
         return Err(Error::Limit("RMS region grid extent".into()));
     }
-    validate_bindings(
-        std::slice::from_ref(inverse),
-        &[groups],
-        input,
-        gamma,
-        output,
-        status,
-        zero,
-        width,
-        count,
-        mode,
-    )?;
+    if let Some(packed) = packed {
+        validate_bindings(
+            &[inverse.clone(), packed.clone()],
+            &[groups, count / 2],
+            input,
+            gamma,
+            output,
+            status,
+            zero,
+            width,
+            count,
+            mode,
+        )?;
+    } else {
+        validate_bindings(
+            std::slice::from_ref(inverse),
+            &[groups],
+            input,
+            gamma,
+            output,
+            status,
+            zero,
+            width,
+            count,
+            mode,
+        )?;
+    }
     let gamma = arg(
         gamma.unwrap_or(zero),
         if gamma.is_some() { width } else { 1 },
@@ -69,7 +85,7 @@ pub(crate) fn launch(
     mode: Gamma,
 ) -> Result<usize> {
     let (count, _, gamma) = bind_region(
-        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+        client, inverse, input, gamma, output, None, status, zero, width, groups, mode,
     )?;
     let dim = row_dim(width);
     let grid = CubeCount::Static(groups as u32, 1, 1);
@@ -125,8 +141,58 @@ pub(crate) fn launch_native(
     groups: usize,
     mode: Gamma,
 ) -> Result<usize> {
+    launch_native_inner(
+        client, inverse, input, gamma, output, None, status, zero, width, groups, mode,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_native_packed(
+    client: &Client,
+    inverse: &Handle,
+    input: RmsInput<'_>,
+    gamma: Option<&Handle>,
+    output: &Handle,
+    packed: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    width: usize,
+    groups: usize,
+    mode: Gamma,
+) -> Result<usize> {
+    launch_native_inner(
+        client,
+        inverse,
+        input,
+        gamma,
+        output,
+        Some(packed),
+        status,
+        zero,
+        width,
+        groups,
+        mode,
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[allow(clippy::too_many_arguments)]
+fn launch_native_inner(
+    client: &Client,
+    inverse: &Handle,
+    input: RmsInput<'_>,
+    gamma: Option<&Handle>,
+    output: &Handle,
+    packed: Option<&Handle>,
+    status: &Handle,
+    zero: &Handle,
+    width: usize,
+    groups: usize,
+    mode: Gamma,
+) -> Result<usize> {
     bind_region(
-        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+        client, inverse, input, gamma, output, packed, status, zero, width, groups, mode,
     )?;
     let (source, residual) = match input {
         RmsInput::Direct(input) => (input, None),
@@ -149,6 +215,7 @@ pub(crate) fn launch_native(
             zero,
             gamma.unwrap_or(zero),
             output,
+            packed,
             status,
         )?;
     }
@@ -175,7 +242,7 @@ pub(crate) fn launch_two_pass(
         ));
     };
     let (count, tail_grid, gamma) = bind_region(
-        client, inverse, input, gamma, output, status, zero, width, groups, mode,
+        client, inverse, input, gamma, output, None, status, zero, width, groups, mode,
     )?;
     let dim = two_pass_dim();
     unsafe {
@@ -330,9 +397,38 @@ mod tests {
                 );
                 if residual {
                     assert_eq!(
-                        &read(native_residual)?[..],
+                        &read(native_residual.clone())?[..],
                         &read(residual_out.clone())?[..]
                     );
+                }
+                if mode != Gamma::DirectF32AfterBf16 {
+                    let packed = client.empty(n * 2);
+                    let status = client.create_from_slice(u32::as_bytes(&[seed]));
+                    let result = client.empty(n * 4);
+                    assert_eq!(
+                        launch_native_packed(
+                            &client,
+                            &inv,
+                            native_binding,
+                            Some(&gamma),
+                            &result,
+                            &packed,
+                            &status,
+                            &zero,
+                            width,
+                            groups,
+                            mode
+                        )?,
+                        1
+                    );
+                    let bytes = read(result)?;
+                    assert_eq!(&bytes[..], &read(output.clone())?[..]);
+                    let expected: Vec<_> = u32::from_bytes(&bytes)
+                        .iter()
+                        .map(|&w| (w >> 16) as u16)
+                        .collect();
+                    assert_eq!(u16::from_bytes(&read(packed)?), &expected);
+                    assert_eq!(u32::from_bytes(&read(status)?), &[seed]);
                 }
                 assert_eq!(u32::from_bytes(&read(native_status)?), &[seed]);
             }

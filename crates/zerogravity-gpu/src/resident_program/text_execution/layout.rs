@@ -91,6 +91,7 @@ pub(super) struct Layout {
     pub max_columns: usize,
     pub projection_scratch_words: usize,
     pub compact_ffn_starts: Vec<usize>,
+    pub packed_projection_starts: Vec<usize>,
     pub vocabulary: usize,
     pub packed_gdn: Option<PackedGdn>,
     pub silu_lookup: bool,
@@ -281,6 +282,7 @@ impl Layout {
             .collect::<Vec<_>>();
         let bindings = storage.bindings().to_vec();
         let compact_ffn_starts = super::cohort::projections::compact_starts(&plan, &storage);
+        let packed_projection_starts = super::cohort::projections::packed_starts(&plan);
         let mut matrices = BTreeMap::new();
         let mut parameters = BTreeMap::new();
         let mut max_columns = 0;
@@ -597,6 +599,7 @@ impl Layout {
             max_columns,
             projection_scratch_words,
             compact_ffn_starts,
+            packed_projection_starts,
             vocabulary,
             packed_gdn: None,
             silu_lookup: false,

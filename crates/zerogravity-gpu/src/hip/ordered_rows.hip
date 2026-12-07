@@ -132,15 +132,36 @@ __device__ __forceinline__ float rms_inverse(float sum, unsigned width, bool& in
     return inv;
 }
 
-template<bool Residual>
+// Each lane owns its distinct BF16 store; no cross-row packing or
+// changed rounding boundary. Keep the original widened SSA result too.
+template<bool Packed>
+__device__ __forceinline__ void store_rms(float* output, unsigned short* packed,
+    unsigned i, float value, bool& pack_invalid) {
+    output[i]=value;
+    if constexpr(Packed) {
+        pack_invalid |= !bf16_word(value);
+        packed[i]=static_cast<unsigned short>(__float_as_uint(value)>>16);
+    }
+}
+
+__device__ __forceinline__ float short_inverse(float part,float z,unsigned width,bool& invalid) {
+    float carry=width==512?ordered_add(z,part):z;
+    float subtotal=width==512?z:part;
+    float total=fold32(ordered_add(ordered_add(ordered_add(subtotal,carry),z),z),z);
+    float inv=0.0f;
+    if ((threadIdx.x&31)==0) inv=rms_inverse(ordered_add(z,total),width,invalid);
+    return __shfl(inv,0,32);
+}
+
+template<bool Residual, bool Packed=false>
 __device__ __forceinline__ void rms(
     const float* input, const float* prior, float* residual, const float* zero,
-    const float* gamma, float* output, unsigned* status,
+    const float* gamma, float* output, unsigned short* packed, unsigned* status,
     const unsigned long long* info) {
     const unsigned width=info[0], groups=info[1], mode=info[2];
     const unsigned tid=threadIdx.x, lane=tid&31;
     const float z=zero[0];
-    bool invalid=false;
+    bool invalid=false, pack_invalid=false;
     if (width<=512) {
         // One source row per wave; preserve the complete 512-word carry rule.
         const unsigned row=blockIdx.x*4+tid/32;
@@ -151,16 +172,11 @@ __device__ __forceinline__ void rms(
             float sq=ordered_mul(x,x);
             part=ordered_add(part,sq); invalid |= !finite_word(sq);
         }
-        float carry=width==512?ordered_add(z,part):z;
-        float subtotal=width==512?z:part;
-        float total=fold32(ordered_add(ordered_add(ordered_add(subtotal,carry),z),z),z);
-        float inv=0.0f;
-        if (lane==0) inv=rms_inverse(ordered_add(z,total),width,invalid);
-        inv=__shfl(inv,0,32);
+        float inv=short_inverse(part,z,width,invalid);
         for (unsigned j=lane;j<width;j+=32) {
             const unsigned i=row*width+j;
             float x=Residual?residual[i]:input[i];
-            output[i]=normalize_word(x,inv,gamma,j,mode,invalid);
+            store_rms<Packed>(output,packed,i,normalize_word(x,inv,gamma,j,mode,invalid),pack_invalid);
         }
     } else {
         // Ordered 16-iteration stripes. Retain only one partial per stripe,
@@ -190,23 +206,71 @@ __device__ __forceinline__ void rms(
         for (unsigned j=tid;j<width;j+=128) {
             const unsigned i=row*width+j;
             float x=Residual?residual[i]:input[i];
-            output[i]=normalize_word(x,inv,gamma,j,mode,invalid);
+            store_rms<Packed>(output,packed,i,normalize_word(x,inv,gamma,j,mode,invalid),pack_invalid);
         }
     }
-    if (invalid) atomicOr(status,2u);
+    if (invalid||pack_invalid) atomicOr(status,(invalid?2u:0u)|(pack_invalid?1u:0u));
 }
 
 extern "C" __global__ __launch_bounds__(128)
 void zg_rms_direct(const float* input,const float* zero,const float* gamma,
                    float* output,unsigned* status,const unsigned long long* info) {
-    rms<false>(input,nullptr,nullptr,zero,gamma,output,status,info);
+    rms<false>(input,nullptr,nullptr,zero,gamma,output,nullptr,status,info);
 }
 
 extern "C" __global__ __launch_bounds__(128)
 void zg_rms_residual(const float* input,const float* prior,float* residual,
                      const float* zero,const float* gamma,float* output,
                      unsigned* status,const unsigned long long* info) {
-    rms<true>(input,prior,residual,zero,gamma,output,status,info);
+    rms<true>(input,prior,residual,zero,gamma,output,nullptr,status,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_rms_direct_packed(const float* input,const float* zero,const float* gamma,
+    float* output,unsigned short* packed,unsigned* status,const unsigned long long* info) {
+    rms<false,true>(input,nullptr,nullptr,zero,gamma,output,packed,status,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_rms_residual_packed(const float* input,const float* prior,float* residual,
+    const float* zero,const float* gamma,float* output,unsigned short* packed,
+    unsigned* status,const unsigned long long* info) {
+    rms<true,true>(input,prior,residual,zero,gamma,output,packed,status,info);
+}
+
+// Source DirectF32AfterBf16 gamma, optional gamma-result BF16 store, and
+// final SiLU-gated BF16 store. No recurrence or state authority.
+extern "C" __global__ __launch_bounds__(128)
+void zg_gated_rms_packed(const float* input,const float* gate,const float* gamma,
+    const float* table,const float* zero,float* output,unsigned short* packed,
+    unsigned* status,const unsigned long long* info) {
+    const unsigned group=blockIdx.x*4+threadIdx.x/32,lane=threadIdx.x&31;
+    if(group>=info[0]) return;
+    const unsigned base=group*128;
+    const float z=zero[0];
+    float part=z,x[4];
+    bool invalid=false,pack_invalid=false;
+    #pragma unroll
+    for(unsigned i=0;i<4;++i){
+        x[i]=input[base+i*32+lane];
+        float sq=ordered_mul(x[i],x[i]);
+        part=ordered_add(part,sq);
+        invalid|=!bf16_word(x[i])||!finite_word(sq);
+    }
+    float inv=short_inverse(part,z,128,invalid);
+    #pragma unroll
+    for(unsigned i=0;i<4;++i){
+        unsigned j=i*32+lane, at=base+j;
+        float n=normalize_word(x[i],inv,gamma,j,3,invalid);
+        if(info[1]) n=bf16_round(n);
+        float g=gate[at];
+        unsigned bits=__float_as_uint(g);
+        float a=bf16_word(g)?table[bits>>16]:(bits==0x7f800000u?g:__uint_as_float(0x7fc00000u));
+        float y=bf16_round(ordered_mul(n,a));
+        invalid|=!bf16_word(g)||!finite_word(y);
+        store_rms<true>(output,packed,at,y,pack_invalid);
+    }
+    if(invalid||pack_invalid) atomicOr(status,(invalid?2u:0u)|(pack_invalid?1u:0u));
 }
 
 // Packed Q/gate/K/V -> source RMS + split-half rotary, one wave per head.

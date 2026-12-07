@@ -69,6 +69,7 @@ impl Cold {
         descriptor: &SourceOperator,
         maps: &[BTreeMap<StateSlot, &StateBinding>],
         buffers: &CohortBuffers,
+        packed: Option<&Handle>,
     ) -> Result<usize> {
         let SourceOperatorKind::GatedDelta { domain, geometry } = descriptor.kind() else {
             unreachable!("validated packed GDN")
@@ -141,6 +142,7 @@ impl Cold {
                     candidates: &candidates,
                 },
                 &out,
+                packed,
                 descriptor.parameters(),
                 geometry,
                 rows,

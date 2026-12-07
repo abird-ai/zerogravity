@@ -92,6 +92,54 @@ pub(in crate::resident_program::text_execution) fn compact_starts(
         .collect()
 }
 
+/// Immediate ordered packed edges. The widened result remains materialized;
+/// only the next projection may consume this flight's packed scratch prefix.
+pub(in crate::resident_program::text_execution) fn packed_starts(plan: &ForwardPlan) -> Vec<usize> {
+    if plan.numerical_profile()
+        != zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
+    {
+        return Vec::new();
+    }
+    plan.nodes()
+        .windows(2)
+        .enumerate()
+        .filter_map(|(index, nodes)| {
+            let [producer, consumer] = nodes else {
+                return None;
+            };
+            let PlanOperation::SourceOperatorTemplate { descriptor: p, .. } = &producer.operation
+            else {
+                return None;
+            };
+            let PlanOperation::SourceOperatorTemplate {
+                descriptor: c,
+                state: None,
+            } = &consumer.operation
+            else {
+                return None;
+            };
+            let width = match p.kind() {
+                SourceOperatorKind::Rms(g) | SourceOperatorKind::ResidualRms(g) => g.width,
+                SourceOperatorKind::GatedDelta { geometry, .. } => {
+                    geometry.value_heads * geometry.value_width
+                }
+                _ => return None,
+            };
+            if !matches!(c.kind(), SourceOperatorKind::Projection { .. })
+                || producer.outputs.is_empty()
+                || consumer.inputs.as_slice() != &producer.outputs[..1]
+                || consumer.outputs.len() != 1
+                || c.matrices().is_empty()
+                || c.matrices().iter().any(|m| m.columns != width)
+                || width % 2 != 0
+            {
+                return None;
+            }
+            Some(index)
+        })
+        .collect()
+}
+
 impl Cold {
     pub(super) fn compact_ffn_cohort(
         &self,
@@ -100,6 +148,7 @@ impl Cold {
         [gate, act, down]: [&SourceOperator; 3],
         rows: usize,
         buffers: &CohortBuffers,
+        pack_input: bool,
     ) -> Result<Option<usize>> {
         let Some(workspace) = &self.rocblas_workspace else {
             return Ok(None);
@@ -157,6 +206,7 @@ impl Cold {
             table,
             self.layout.silu_lookup,
             gate.invocation().phase() == InvocationPhase::Decode,
+            pack_input,
         )
     }
 }

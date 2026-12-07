@@ -5,6 +5,85 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: packed normalization and gated projection edges
+
+Direct/residual RMS produces the original widened activation and the
+compact BF16 input in the already-admitted packed scratch prefix.
+Fuse GDN output RMS, separately rounded gamma, source SiLU table and
+gate multiplication into the same pair of output stores. Share native
+ordered row arithmetic; retain original nonfinite and pack-invalid
+flags. Cold sealed-plan adjacency metadata and a one-use traversal
+marker permit only the immediately following projection to reuse the
+pack. Both ordinary and compact FFN sibling paths consume it. Original
+widened values, residuals, weight matrices, source identities and
+private state ownership stay intact. Select for cached cohorts only;
+prefill and singleton remain on the original traversal. GDN without
+the admitted lookup table keeps its original epilogue. No new backing.
+
+Matched ABBA, original 2B/0.8B, context1024, 24 GiB, 47+1/16,
+one warm and five timed waves per load/cell. All 680 timed requests
+match exact IDs/text/usage/finish, all eight servers retire.
+Pooled tokens/s and median-wave p95 TTFT/delivered ITL (ms):
+
+| Model / workload | Tokens/s | TTFT | Delivered ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 59.774→59.151 (−1.04%) | 131.105→131.389 | — |
+| 2B C8 47+16 | 212.868→213.120 (+0.12%) | 130.071→129.311 | 31.981→31.764 |
+| 2B C1 47+16 | 37.679→37.911 (+0.62%) | 46.578→46.318 | 25.507→25.427 |
+| 0.8B C8 47+1 | 73.052→70.399 (−3.63%) | 105.996→113.932 | — |
+| 0.8B C8 47+16 | 282.561→283.839 (+0.45%) | 100.897→101.174 | 23.988→23.803 |
+| 0.8B C1 47+16 | 54.534→54.358 (−0.32%) | 30.209→29.972 | 17.698→17.832 |
+
+Prefill and C1 do not select the packed edges; retain observed
+regressions rather than assume unchanged traversal means equal wall
+time. Sustained C8 commit ITL 2B31.663→31.316 ms,
+0.8B23.647→23.359 ms. These are modest delivered changes.
+
+Independent reverse-order 0.8B C8 +1 comparison, ten timed waves
+per load, 320 exact requests: 75.760→75.589 tok/s, TTFT
+102.314→101.841 ms. Combined all 60 waves, 74.835→73.776
+tok/s (−1.42%), median-wave p95 TTFT102.572→102.386 ms.
+All 1000 timed requests exact and twelve servers retire. Retain
+the observed first-token tradeoff. Select given exact state,
+unchanged prefill route and the achieved dispatch reduction with
+nonregressing sustained rates; do not claim a large throughput win.
+
+Separate original 2B finite SDK traces, C8 47+3: both P8 frames
+remain1174 executions; all four steady D8 frames465→380 (−85,
+−18.28%). Separate projection pack73→6 (49 RMS edges and18 GDN);
+18 RMS +18 gate launches become18 gated RMS launches. Weight calls
+remain121, zero stock decode weights. P8 busy
+113.654/86.891→88.735/87.700 ms, span176.258/130.189→130.807/129.418
+ms. Prior first control P8 was anomalously slow; no matched timing
+claim. D8 busy27.194/27.632/27.053/26.803→27.177/26.801/27.092/27.052
+ms; span32.513/32.197/31.380/31.107→32.128/31.110/31.327/31.067 ms.
+Prior vLLM optimized physical counts1334 first-token wave (two portions)
+and389 steady D8: native1174/380 now below both. This completes the
+execution-count milestone, not throughput or latency parity. No fresh
+vLLM run. Native D8 count is61.54% below original988.
+
+Existing physical RMS differential verifies exact packed/widened words,
+source residual and sticky status. Existing cached GDN head differential
+also compares fused gated RMS packed output against staged gate, both
+gamma cast variants. Both models' singleton, aligned/ragged C2/4/8,
+47 and7+40 prefill, withheld, state/full-vocabulary/packet digests match
+prior accepted witnesses. Normal/tight10769 MiB finite SDK passes
+72 tokens, nine width-eight fused batches, replay/pipeline and joined
+retirement. Temporary test borrow error and equivalent Clippy slice
+emptiness correction resolved. Temporary state witness removed.
+All 13 isolated workspace phases pass on the final candidate.
+GPU returns to259776512 B, idle, empty KFD. No extra persistent
+qualification harness or fixture.
+
+Next: actual throughput/latency parity is the priority. Attribute
+native projection bandwidth (~22.7 ms of27 ms busy on D8), C1 head
+and medium projection tiles, remaining actor submission gaps and
+large prefill FP32 chunk products. The six residual attention packs
+are available for an exact gate/multiply region when useful, but
+avoid count-only work. Preserve the original numerical contracts;
+recheck both models and the 0.8B first-token guard. CUDA27B and desktop
+remain separate.
+
 ## 7 Dec — X2 ROCm: shared rotary and private member attention
 
 The qualified V2 native ordered row primitive consumes the original

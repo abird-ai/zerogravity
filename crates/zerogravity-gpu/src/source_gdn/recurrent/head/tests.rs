@@ -180,6 +180,43 @@ fn cached_head_gate_matches_tiled_recurrence() {
         for h in &statuses {
             assert_eq!(read(h.clone()), [0x40]);
         }
+        for bf16_gamma in [true, false] {
+            let expected = client.empty(rows * W * 4);
+            let actual = client.empty(rows * W * 4);
+            let packed = client.empty(rows * W * 2);
+            let status = client.create_from_slice(u32::as_bytes(&[0x40]));
+            unsafe {
+                gated_rows::launch_unchecked(
+                    &client,
+                    CubeCount::Static((rows * W / 32) as u32, 1, 1),
+                    CubeDim::new_1d(32),
+                    arg(&norm, rows * W),
+                    arg(&gate, rows * W),
+                    arg(&expected, rows * W),
+                    arg(&status, 1),
+                    arg(&table, 65536),
+                    bf16_gamma,
+                    true,
+                );
+                crate::hip::ordered_rows::OrderedRows::gated_rms_packed(
+                    &client,
+                    rows * H,
+                    bf16_gamma,
+                    [&core, &gate, &gamma, &table, &zero],
+                    [&actual, &packed],
+                    &status,
+                )
+                .unwrap();
+            }
+            let words = read(expected);
+            assert_eq!(read(actual), words);
+            let expected: Vec<_> = words.iter().map(|&w| (w >> 16) as u16).collect();
+            assert_eq!(
+                u16::from_bytes(&client.read_one(packed).unwrap()),
+                &expected
+            );
+            assert_eq!(read(status), [0x40]);
+        }
         let mut samples = [Vec::new(), Vec::new()];
         for rep in 0..9 {
             for arm in if rep % 2 == 0 {

@@ -400,7 +400,10 @@ impl Cold {
         let mut dispatches = 0usize;
         let mut fused_dispatches = 0usize;
         let mut pending = nodes.iter().enumerate();
+        // A single-use adjacent edge, never persistent scratch/cache state.
+        let mut packed_at = None;
         while let Some((index, node)) = pending.next() {
+            let pack_input = packed_at.take() != Some(index);
             let descriptors = cohort_descriptors(&node_lists, index)?;
             let first = descriptors[0];
             if self.layout.native_row_regions()
@@ -433,6 +436,23 @@ impl Cold {
                     continue;
                 }
             }
+            let packed_output = if decode
+                && self.rocblas_workspace.is_some()
+                && self
+                    .layout
+                    .packed_projection_starts
+                    .binary_search(&index)
+                    .is_ok()
+                && nodes.get(index + 1).is_some()
+                && (!matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
+                    || self.layout.silu_lookup)
+            {
+                let elements = first.output_elements()?[0] * width;
+                flight.require_accesses([(&buffers.packed, DeviceAccess::Write)])?;
+                Some(view(&buffers.packed, 0, bytes(elements)? / 2)?)
+            } else {
+                None
+            };
             if matches!(first.kind(), SourceOperatorKind::Projection { .. }) {
                 if self.layout.compact_ffn_starts.binary_search(&index).is_ok()
                     && let Some(region) = nodes.get(index..index + 3)
@@ -445,6 +465,7 @@ impl Cold {
                         [first, act, down],
                         width * rows,
                         buffers,
+                        pack_input,
                     )? {
                         dispatches += actual;
                         fused_dispatches += first.matrices().len() + down.matrices().len();
@@ -464,6 +485,7 @@ impl Cold {
                         index + 1,
                         width,
                         buffers,
+                        pack_input,
                     )?
                 {
                     dispatches += actual.0;
@@ -472,7 +494,7 @@ impl Cold {
                     continue;
                 }
                 let (actual, fused) = self
-                    .projection_cohort(flight, node, first, width, buffers)
+                    .projection_cohort(flight, node, first, width, buffers, pack_input)
                     .await?;
                 dispatches = dispatches
                     .checked_add(actual)
@@ -493,7 +515,17 @@ impl Cold {
             if matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
                 && (buffers.gdn.is_some() || (decode && self.layout.native_row_regions()))
             {
-                let count = self.gdn_cohort_node(flight, node, first, &maps, buffers)?;
+                let count = self.gdn_cohort_node(
+                    flight,
+                    node,
+                    first,
+                    &maps,
+                    buffers,
+                    packed_output.as_ref(),
+                )?;
+                if packed_output.is_some() {
+                    packed_at = Some(index + 1);
+                }
                 dispatches = dispatches
                     .checked_add(count)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
@@ -564,6 +596,37 @@ impl Cold {
                         )
                     })
                     .collect::<Result<Vec<_>>>()?;
+                if let Some(packed) = packed_output.as_ref() {
+                    let (g, input) = match first.kind() {
+                        SourceOperatorKind::Rms(g) => {
+                            (g, crate::source_rms::RmsInput::Direct(&inputs[0]))
+                        }
+                        SourceOperatorKind::ResidualRms(g) => (
+                            g,
+                            crate::source_rms::RmsInput::Residual {
+                                input: &inputs[0],
+                                prior: &inputs[1],
+                                residual: &outputs[1],
+                            },
+                        ),
+                        _ => return Err(Error::State("packed RMS producer".into())),
+                    };
+                    dispatches += crate::source_rms::region::launch_native_packed(
+                        self.service.client(),
+                        &self.s(layout::RMS.start, width * rows)?,
+                        input,
+                        Some(&self.parameter(&first.parameters()[0])?),
+                        &outputs[0],
+                        packed,
+                        &self.status_view()?,
+                        &self.zero_view()?,
+                        g.width,
+                        width * rows,
+                        crate::source_rms::Gamma::OnePlusRaw,
+                    )?;
+                    packed_at = Some(index + 1);
+                    continue;
+                }
                 dispatches = dispatches
                     .checked_add(
                         self.node_views(
@@ -842,6 +905,7 @@ impl Cold {
         second_index: usize,
         width: usize,
         buffers: &CohortBuffers,
+        pack_input: bool,
     ) -> Result<Option<(usize, usize)>> {
         if self.rocblas_workspace.is_none()
             || !matches!(
@@ -914,7 +978,7 @@ impl Cold {
                 zero: &self.zero,
             };
             count += self
-                .native_siblings(flight, d, bindings, rows, strides[i], i == 0)?
+                .native_siblings(flight, d, bindings, rows, strides[i], i == 0 && pack_input)?
                 .ok_or_else(|| {
                     Error::State("adjacent native projection lost its bound pack".into())
                 })?;
@@ -932,6 +996,7 @@ impl Cold {
         descriptor: &SourceOperator,
         width: usize,
         buffers: &CohortBuffers,
+        pack_input: bool,
     ) -> Result<(usize, usize)> {
         let SourceOperatorKind::Projection { selected_row } = descriptor.kind() else {
             unreachable!("validated projection")
@@ -1018,7 +1083,7 @@ impl Cold {
             zero: &self.zero,
         };
         if let Some(group) =
-            self.native_siblings(flight, descriptor, bindings, active, combined, true)?
+            self.native_siblings(flight, descriptor, bindings, active, combined, pack_input)?
         {
             return Ok((dispatches + group, descriptor.matrices().len()));
         }
@@ -1064,6 +1129,7 @@ impl Cold {
                             count,
                             descriptor.invocation().phase() == InvocationPhase::Decode
                                 || selected_row.is_some(),
+                            pack_input,
                         )
                         .await?,
                     )

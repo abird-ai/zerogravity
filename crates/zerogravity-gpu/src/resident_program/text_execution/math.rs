@@ -298,6 +298,7 @@ impl Cold {
                 },
             },
             output,
+            None,
             parameters,
             geometry,
             rows,
@@ -318,6 +319,7 @@ impl Cold {
         ba: &Handle,
         state: GdnState<'_>,
         output: &Handle,
+        packed_output: Option<&Handle>,
         parameters: &[SourceParameter],
         geometry: SourceGdnGeometry,
         rows_per_lane: usize,
@@ -536,11 +538,28 @@ impl Cold {
                 )?;
             }
         }
-        let normalized = scratch(layout::NORMAL, n)?;
         let bf16_gamma = parameters[2].kind
             == zerogravity_core::encoding::StoredTensorEncoding::Scalar(
                 zerogravity_core::encoding::ScalarDType::Bf16,
             );
+        if let Some(packed) = packed_output {
+            if !native_cached || !self.layout.silu_lookup {
+                return Err(Error::State("gated packed RMS selection".into()));
+            }
+            let table = self.silu_table()?;
+            unsafe {
+                crate::hip::ordered_rows::OrderedRows::gated_rms_packed(
+                    client,
+                    rows * vh,
+                    bf16_gamma,
+                    [&core, gate, &gamma, &table, &self.zero_view()?],
+                    [output, packed],
+                    &status,
+                )?;
+            }
+            return Ok(count + 1);
+        }
+        let normalized = scratch(layout::NORMAL, n)?;
         count += self.rms(
             &core,
             &gamma,
