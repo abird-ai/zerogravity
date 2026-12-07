@@ -720,11 +720,22 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   normal/tight SDK and retirement pass. 2B C8 +1 TTFT139→126 ms
   in one matched pair; sustained232.65 tok/s, timing variation retained.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-ordered-paired-fp32-prefill-products).
-- [ ] Complete remaining candidate gate phases: portable-release, tooling.
-- [ ] Close remaining singleton and first-token gap: stock BF16
-  prefill projection and actor submission overhead. Recheck 0.8B
-  first-token guard and repeat matched optimized comparison after
-  substantive improvements. Row merge independent; CUDA27B/desktop separate.
+- [x] Complete portable-release and tooling on4ea53319; all13 gates.
+- [x] Expand existing vectorized BF16 and cyclic sibling projection
+  selection for narrow and short prefill, exact stock selection
+  transition at192 rows for512×2048. Original-weight screen and
+  exhaustive2112 invocations, both models' exact state/packet/logits,
+  680 exact matched requests, normal/tight SDK, all13 gates pass.
+  Physical2B P8 1138→1066, D8 unchanged380; sustained2B C8
+  233.755 tok/s, 0.8B C1/C8 +8.31%/+5.68%; first-token rates
+  slightly positive. Cooperative tile screen slower on most large
+  shapes, not selected; experimental body retained run-local.
+  [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections).
+- [ ] Close remaining first-token/singleton gap: actor submission
+  overhead, repeated per-command metadata uploads and solve
+  synchronizations; large stock BF16 prefill products remain open.
+  Refresh matched optimized vLLM after substantive improvement.
+  Row merge independent; CUDA27B/desktop separate.
 
 
 

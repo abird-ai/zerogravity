@@ -67,6 +67,20 @@ pub(super) fn kernels(
         out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<true,64,2,1,{crate::hip::wmma::STREAM_WEIGHTS}>));
         out.push(Box::new(crate::hip::wmma::Bf16VectorPair::<false,64,2,1,{crate::hip::wmma::STREAM_WEIGHTS}>));
     }
+    if operands.values().any(|p| p.uses_cached_prefill_k64()) {
+        out.push(Box::new(
+            crate::hip::wmma::Bf16Wmma::<true, false, true, 64, 2, 1, 0>,
+        ));
+        out.push(Box::new(
+            crate::hip::wmma::Bf16Wmma::<false, true, true, 64, 2, 1, 0>,
+        ));
+        out.push(Box::new(
+            crate::hip::wmma::Bf16VectorPair::<true, 64, 2, 1, 0>,
+        ));
+        out.push(Box::new(
+            crate::hip::wmma::Bf16VectorPair::<false, 64, 2, 1, 0>,
+        ));
+    }
     if operands.values().any(|p| p.uses_k128_full_k()) {
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<true, false, true>));
         out.push(Box::new(crate::hip::wmma::Bf16Wmma::<false, true, true>));

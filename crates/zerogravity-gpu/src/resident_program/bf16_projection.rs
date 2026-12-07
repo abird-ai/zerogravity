@@ -398,20 +398,41 @@ impl PreparedBf16Projection {
         self.full_k == FullKProjection::StaggeredPair
     }
 
+    /// Cached activation reuse wins for short multirow wide products and
+    /// the unstaggered half of the narrow K/V selection.
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_cached_prefill_k64(&self) -> bool {
+        self.uses_staggered_pair()
+            || (self.uses_streaming_k64()
+                && (self.matrix.rows(), self.matrix.columns()) == (6144, 2048))
+    }
+
     #[cfg(feature = "hip-source")]
     fn full_k_geometry(
         &self,
         input_rows: usize,
         decode: bool,
     ) -> Option<crate::hip::wmma::PackedGeometry> {
-        (matches!(
-            self.full_k,
-            FullKProjection::StreamingK64
-                | FullKProjection::VectorizedK128
-                | FullKProjection::StreamingK128
-        ) && decode
-            && (1..=8).contains(&input_rows))
-        .then(|| crate::hip::wmma::PackedGeometry {
+        let small_decode = decode && (1..=8).contains(&input_rows);
+        let selected = match self.full_k {
+            FullKProjection::Disabled => false,
+            FullKProjection::StreamingK128 => small_decode,
+            FullKProjection::VectorizedK128 => {
+                small_decode
+                    || match (self.matrix.rows(), self.matrix.columns()) {
+                        (16, 1024 | 2048) => (1..=512).contains(&input_rows),
+                        (512, 1024) => (1..=384).contains(&input_rows),
+                        _ => false,
+                    }
+            }
+            FullKProjection::StreamingK64 => {
+                small_decode || (self.uses_cached_prefill_k64() && (1..=64).contains(&input_rows))
+            }
+            // Original stock Euclidean selection switches to SU0 at 192.
+            // The cyclic range is handled only by the original sibling pair.
+            FullKProjection::StaggeredPair => (192..=384).contains(&input_rows),
+        };
+        selected.then(|| crate::hip::wmma::PackedGeometry {
             requests: input_rows,
             rows: self.matrix.rows(),
             columns: self.matrix.columns(),
@@ -458,6 +479,12 @@ impl PreparedBf16Projection {
                     client, geometry, handles, output,
                 )
             }
+        } else if geometry[0].requests > 8 {
+            unsafe {
+                crate::hip::wmma::enqueue_vector_pair::<64, 2, 1, 0>(
+                    client, geometry, handles, output,
+                )
+            }
         } else {
             unsafe {
                 crate::hip::wmma::enqueue_vector_pair::<
@@ -486,6 +513,8 @@ impl PreparedBf16Projection {
                 )
             } else if self.uses_k128_full_k() {
                 geometry.enqueue_widened::<true, 128, 4, 1, 0>(client, handles, stride, offset)
+            } else if geometry.requests > 8 {
+                geometry.enqueue_widened::<true, 64, 2, 1, 0>(client, handles, stride, offset)
             } else {
                 geometry.enqueue_widened::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
                     client, handles, stride, offset,
@@ -512,6 +541,8 @@ impl PreparedBf16Projection {
                     )
                 } else if self.uses_k128_full_k() {
                     geometry.enqueue::<true, 128, 4, 1, 0>(client, weights, input, output, status)
+                } else if geometry.requests > 8 {
+                    geometry.enqueue::<true, 64, 2, 1, 0>(client, weights, input, output, status)
                 } else {
                     geometry.enqueue::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
                         client, weights, input, output, status,
@@ -739,8 +770,7 @@ impl PreparedBf16Projection {
                 }
                 // Same logical M/K and pitch; group only adjacent independent
                 // projections whose stock traversal was qualified at cold load.
-                if decode
-                    && (1..=8).contains(&input_rows)
+                if (1..=191).contains(&input_rows)
                     && member.uses_staggered_pair()
                     && rows <= (stride - offset) / 2
                     && members.peek().is_some_and(|peer| {

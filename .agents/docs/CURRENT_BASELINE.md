@@ -5,6 +5,97 @@ It replaces older benchmark/evidence chronology as engineering authority. Git
 history preserves prior experiments; do not carry old benchmark artifacts or
 historical comparison numbers into new implementation decisions.
 
+## 7 Dec — X2 ROCm: narrow and short-prefill BF16 projections
+
+Reuse the existing full-K vectorized and cyclic sibling kernels,
+with original authenticated BF16 weights, physical pitch, independent
+accumulators, rounded outputs and original scratch. Same cold provider
+closure and native FP mode. Select M16/K1024 or2048 for N1..512,
+M512/K1024 for N1..384; existing K128/four-wave cached load.
+For M512/K2048 the actual stock selection is cyclic at N1..191,
+linear at192..512. Use the original cyclic sibling pair through191
+and cached K64/two-wave linear at192..384. M6144/K2048 short
+prefill through64 uses cached K64/two-wave (existing streaming
+policy for N<=8). Larger/unsupported shapes and unqualified
+providers stay stock. No extra model backing or arithmetic change.
+
+Cooperative LDS tile screen:12 variants,5 original shapes,N47/376,
+exact output, but slower than stock on most large products. Keep
+experimental shared body in run-local scratch, no new production
+adapter. Reuse existing vector kernels instead. Narrow screen:15
+authenticated matrices,11 row sizes,9 alternatives plus stock,
+1650 measured configurations. Representative three-matrix median
+device times (microseconds), in mathematical weight shape:
+
+| Shape / activation rows | Stock | Selected |
+|---|---:|---:|
+| 16×2048 / 376 | 41.732 | 9.733 |
+| 16×1024 / 376 | 25.146 | 6.760 |
+| 512×1024 / 47 | 26.186 | 6.853 |
+| 6144×2048 / 47 | 132.863 | 58.385 |
+
+Exhaustive original stock selection trace and exact differential:
+2112 invocations,151461888 packed reference words; representative
+original matrix for each of five geometries. MI16x16x16, DepthU32,
+GSU1/SS1; M16/K2048 changes SU0→SU32 at384 but logical M tile0
+keeps start0; M512/K2048 changes SU32→SU0 at192. Linear output
+differs below192 for M512/K2048, cyclic above191. Select each
+original arithmetic order, no approximation. K1024 narrow and
+short M6144/K2048 ranges exact. Cyclic pair differential reuses
+the original pair body; full model witness verifies actual distinct
+weights. No new persistent screen runner.
+
+Matched ABBA, original2B/0.8B, context1024,24 GiB, one warm and
+five timed waves per cell/load. All680 timed requests exact IDs,
+text, usage and finish; all eight servers retire. Pooled tok/s
+and median-wave p95 TTFT/ITL (ms):
+
+| Model / workload | Rate | TTFT | ITL |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 60.997→61.122 | 126.204→125.858 | — |
+| 2B C8 47+16 | 232.824→233.755 | 126.144→125.161 | 28.761→28.477 |
+| 2B C1 47+16 | 42.581→42.545 | 43.923→44.190 | 22.514→22.259 |
+| 0.8B C8 47+1 | 75.372→75.967 | 101.461→100.090 | — |
+| 0.8B C8 47+16 | 284.851→301.031 | 99.216→99.521 | 23.795→22.274 |
+| 0.8B C1 47+16 | 54.552→59.086 | 30.146→28.930 | 17.719→16.442 |
+
+2B near-flat serving,0.8B sustained +5.68%/+8.31% C8/C1.
+First-token rates slightly positive on both; no isolated
+claim for the small differences. All timing windows retained.
+2B C8 rate99.16% of prior separately refreshed vLLM235.737;
+not a new cross-engine comparison.
+
+Actual original2B finite SDK traces, both P8 frames1138→1066
+executions (−72). Stock BF16186→138;24 independent widened pair
+launches replace48 stock projections and48 widen-columns launches.
+Stock BF16 time36.143/36.248→34.026/34.231 ms; new pairs
+0.929/0.931 ms. P8 busy82.476/81.821→81.047/81.289 ms;
+span139.935/140.742→125.488/125.027 ms. Separate traces, not
+matched timing; do not attribute the entire span difference to
+the selector. All four steady D8 frames remain380, busy
+23.907/24.026/23.968/24.049→23.979/24.036/24.067/24.026 ms.
+No fresh vLLM or 0.8B kernel trace. Both original models'
+complete state/full-vocabulary/packet digests match prior
+singleton/aligned/ragged C2/4/8, split and withheld continuations.
+Normal/tight10769 MiB SDK each pass72 tokens, nine full-width
+fused batches, replay/pipeline and clean retirement.
+
+Prior4ea53319 remaining portable-release/tooling phases passed
+before this change, completing its13-phase gate.
+All13 workspace phases passed on the candidate. Original state
+witness removed. GPU idle259776512 B, empty KFD. Select the
+existing vectorized/cyclic kernels for the expanded ranges;
+do not select the slower cooperative tiles. Initial temporary
+comment-update script stopped after editing the three Rust files;
+completed comment update and formatting before build.
+
+Next: trace actor submission gaps, including repeated per-command
+metadata transfers and ROCm solve synchronizations; exact stock
+large BF16 prefill remains the major compute cost. Reuse existing
+queue/flight/completion primitives, avoid count-only work. Refresh
+matched optimized vLLM comparator after a substantive improvement.
+Row merge, CUDA27B and desktop independent.
+
 ## 7 Dec — X2 ROCm: ordered paired FP32 prefill products
 
 Retain the original padded GDN chunk matrices, private solve/epilogue
@@ -72,8 +163,8 @@ witnesses. Normal/tight10769 MiB SDK each pass72 tokens, nine
 full-width fused batches, replay/pipeline and clean retirement.
 Initial cold-plan borrow conflict corrected before integrated release.
 Prior75827004 source/GPU phases separately passed before this change.
-Corrected candidate workspace gate 11/13 phases passed. Bounded
-run stopped; remaining portable-release, tooling.
+Corrected candidate workspace gate initially11/13; remaining
+portable-release and tooling subsequently passed on4ea53319.
 GPU idle259776512 B, empty KFD. No temporary screen/witness committed.
 
 Next: stock prefill BF16 projection and host submission costs
