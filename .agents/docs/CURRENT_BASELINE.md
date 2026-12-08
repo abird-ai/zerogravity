@@ -50,8 +50,9 @@ per Micro/Short/Everyday/Standard; Long uses preceding warmup.
 Three successive measured Micro and Short requests, one each
 Everyday/Standard/Long per fresh process. All36 measured requests
 exact token IDs/text/usage/finish, zero request errors/admission
-refusals, actual health prefill_rows and prepared max_rows64/128.
-Four exit0/physical retirements. No fresh vLLM run; compare only
+refusals, actual prepared max_rows64/128. The original health
+prefill_rows field remained64 in both arms; this was a reporting
+defect, corrected and revalidated below. Four exit0/physical retirements. No fresh vLLM run; compare only
 native control to integrated native.
 
 | Profile (actual input) | R64 p95 TTFT s (A1/A2) | R128 p95 TTFT s (B1/B2) | Median TTFT s R64→R128 | Median tok/s R64→R128 | Dispatches per sample R64→R128 |
@@ -141,6 +142,36 @@ cpu-product/serving/native-protocol/native-ui/acquisition/
 portable-release/tooling. Physical qualification above is separate.
 Run-local full-gate.log on L5. All diagnostic work retired; no
 experimental selector in selected source.
+
+### 9 Dec recovery and actual health capacity
+
+Recovered signed f76bc980, clean and synchronized L5/X2. Retained
+integrated.patch matches the committed runtime diff exactly. All13
+workspace phase completions reread; independently recomputed all36
+ABBA exact identities and medians from original JSON, verified all64
+terminal rows, all34 additional fallback/scope smoke requests,
+tight A/B inventory/dispatch equality, three selected state digests
+against the R64 reference and the three 0.8B differing digests.
+The old summarizer failed its final health-field assertion because
+the public source_models.prefill_rows was a constant64 while the
+prepared max_rows and actual serving chunk selection were128.
+Do not rewrite original raw records. Corrected this one diagnostic
+field to use model.source.plan.max_chunk_rows(); no runtime/math/
+selection/resource change. L5 source and serving phases pass.
+Fresh release-built X2 ordinary 2B serving, 24GiB/context18432
+and9970MiB/context512 fallback, both report actual health prefill_rows
+equal to prepared max_rows128/64. Twelve measured Micro/Short
+requests exactly match their respective prior ABBA/fallback
+controls in IDs/text/usage/finish and dispatches (11349/68724
+and15495/97545); identical preparation inventories, zero refusals,
+both exit0 and retire to259,776,512B VRAM/busy0/no KFD.
+No new throughput claim; no fresh full13 gate after reporting-only
+fix. Reuse f76bc980 full13 and physical numerical qualification.
+Run-local tmp/zg-prefill-handoff/{health.out,health-*-initial.json,
+health-*-c1.json} on X2, gate.log on L5; recovered summary at
+tmp/zg-prefill-integrate/abba-summary.json. Retained historical
+summarizer explicitly records stale public fields, not corrected
+historical data. All jobs finished.
 
 ## X2-07 — Ordered larger prefill region and packed-GDN qualification screen
 

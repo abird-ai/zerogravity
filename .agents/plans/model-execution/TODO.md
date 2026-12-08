@@ -1145,8 +1145,14 @@ weights, trust or device-configuration changes implied.
   Micro unchanged; +26,890,240B device workspace, host/root unchanged.
   Actual9970MiB tight fallback64 matches original inventory/output
   and dispatches; C8 and0.8B remain64, all34 additional requests
-  complete. All13 final workspace phases pass. 27B context4096
-  host-refused, context2304 fits unchanged
+  complete. All13 final workspace phases pass at f76bc980.
+  Recovery: public prefill_rows was stale64 while actual prepared
+  capacity and scheduler used128. Report actual plan capacity;
+  source/serving gates pass, fresh12 Micro/Short requests exact
+  against previous selected/fallback outputs and dispatches;
+  health rows128/64 equal prepared rows, identical inventories,
+  both retire. No math/selection change or new full13 run.
+  27B context4096 host-refused, context2304 fits unchanged
   policy; exact R128 projection64 real122/1016/2042 prefill
   .859→.864/7.004→7.003/16.188→16.021s (essentially tied).
   Separate0.8B R128 whole diagnostic actual10 HTTP requests,

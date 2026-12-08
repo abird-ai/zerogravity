@@ -812,7 +812,7 @@ impl Executor for SourceText {
                 "revision": metadata.revision,
                 "hidden_width": metadata.hidden_width,
                 "context": model.max_context(),
-                "prefill_rows": 64,
+                "prefill_rows": model.source.plan.max_chunk_rows(),
                 "numerical_contract": format!("{:?}", model.source.plan.source_seal().numerical_contract()),
                 "preparation": preparation,
             });
