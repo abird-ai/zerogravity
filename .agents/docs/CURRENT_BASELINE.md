@@ -9,6 +9,99 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — shared bounded parallel extent verification
+
+Control d21c720a. Large authenticated extent reads already own a bounded
+staging Vec under the original source transfer admission. Share its
+immutable bytes across up to four scoped CPU workers, including the
+caller, with independent original SHA256 digest checks. For at least
+4MiB and two extents, limit width by available CPU parallelism, extent
+count, and 2MiB per worker; admit the additional 1MiB stack per spawned
+worker before launch, reduce width on typed Resource refusal, and
+retain serial verification for small/tight reads. Join all workers
+before releasing their stack lease or exposing verified bytes. Original
+held descriptor, exact positional IO/extent hashes, staged bytes and
+their physical owner unchanged. No persistent pool, new dependency,
+cache, GPU copy, changed upload ownership or numerical policy.
+
+Original27B BF16, X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB.
+Instrument the same otherwise identical release executable for both
+arms, with a temporary process-local serial-control switch removed
+from production source. ABBA fresh process per arm; ordinary filesystem
+cache state (not cold SSD cache). One warm and five timed waves at
+C1/C8 47+3 per load.
+
+| Arm / load | Ready s | Verified open s | Resident upload s |
+|---|---:|---:|---:|
+| Serial 0 | 102.002 | 21.997 | 57.777 |
+| Parallel 1 | 96.264 | 21.983 | 51.835 |
+| Parallel 2 | 95.506 | 21.828 | 51.987 |
+| Serial 3 | 100.515 | 21.673 | 56.881 |
+| Serial median | 101.258 | 21.835 | 57.329 |
+| Parallel median | 95.885 | 21.906 | 51.911 |
+
+Both order-pairs improve. Full readiness -5.373s/-5.31%; resident upload
+-5.418s/-9.45%. Identical 498 matrices, 54,286,417,920 physical uploaded
+bytes, 6,864 upload windows; actual resident-stage file reads total
+60,866,682,656 verified bytes, 58,061 extents, 6,763 read groups in
+each arm. This includes rounded extent boundaries; logical source
+and physical padded resident bytes are different quantities.
+
+| Median stage sum per load | Serial s | Parallel s |
+|---|---:|---:|
+| Positional IO within authenticated reads | 15.034 | 15.313 |
+| SHA256 verification incl worker management | 26.141 | 16.021 |
+| Other authenticated window overhead | 1.211 | 5.284 |
+| Total authenticated window preparation | 42.386 | 36.618 |
+| Finite BF16 validation | 5.509 | 5.659 |
+| Staging / padding | 4.002 | 4.525 |
+| Upload submission | 4.949 | 4.654 |
+| Completion barrier | 0.293 | 0.297 |
+
+Nested elapsed host timers; do not add IO/hash totals to the already
+inclusive window preparation time. SHA256 verification improves
+38.71%, but other read/preparation overhead grows; the measured net
+read and cold improvement is smaller. The other cold preparation
+outside verified open and resident upload is ~22s in both arms.
+Do not combine different control sessions into a cumulative matched
+speedup.
+
+| Workload | Pooled tok/s serial→parallel | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.35704→3.37473 | 376.652→376.297 | 256.146→255.688 |
+| C8 47+3 | 11.24093→10.18031 | 1536.158→1537.129 | 302.755→303.756 |
+
+All180 timed requests (216 incl warm) exact token IDs/text/usage/finish.
+Four clean retirements. Two slow 3.25s C8 parallel waves (one in each
+arm) are included; median TTFT/ITL essentially unchanged. No causal
+steady-state gain asserted. Existing model/worker math unchanged.
+
+Independent follow-up BA guard (one warm +20 timed C8 waves per
+load,320 exact timed requests,336 incl warm): serial11.22440 vs
+parallel11.23627 tok/s, median TTFT1539.983→1537.587ms,
+ITL304.156→304.345ms. The earlier pooled regression does not
+reproduce; both processes exit0 and retire. Readiness101.508→96.747s,
+upload57.119→52.547s, verified SHA26.218→16.156s. Keep both campaigns
+separate; select for the cold gain, not a steady-state improvement.
+
+All13 workspace phases pass on the exact production diff. Added
+large source-only read regression: exact staged bytes under serial
+tight and admitted parallel paths, changed middle extent refuses,
+all temporary/retained credits return to zero. Original physical27B
+full state/logit witnesses4/4 (112 domains,134.25s), original2B10/10
+(38.11s),0.8B10/10 (28.51s) match prior accepted binary, normal24GiB
+and tight10,769MiB SDK replay plus native/tokenizer retirement pass.
+Reuse d21c720a upload-owner healthy/unknown coverage; no new
+post-submission ownership changes or new direct-path fault injection.
+All owned processes retire; X2 idle259,776,512 bytes, busy0, no KFD.
+Run-local X2 tmp/zg-extent-hash-next/{bench.log,guard.log,state-run.log,
+normal.log,tight.log}; L5 target/extent-hash-next-gate.log.
+Next measure remaining rounded extent reads, window preparation and
+other cold preparation (~22s); consider bounded reuse of verified
+boundary bytes or better load ordering before introducing any worker
+pool. Keep source proof, bounded admission and exact lifetimes;
+27B prefill/TTFT and singleton bandwidth remain independent.
+
 ## 8 Dec — X2 ROCm: wider authenticated resident upload
 
 Control 3ead6187, recovery handoff d9ba231b. Select wider 8MiB windows

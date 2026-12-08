@@ -176,6 +176,45 @@ fn mutation_short_io_and_physical_budget_fail_closed() {
     assert_eq!(large.arbiter.snapshot(&key).unwrap().reserved, 0);
 }
 #[test]
+fn large_verified_read_and_tight_fallback_keep_exact_bytes_and_admission() {
+    let fx = Fixture::new();
+    let chunk = 1024 * 1024;
+    let raw = (0..8)
+        .flat_map(|n| std::iter::repeat_n(n as u8, chunk))
+        .collect::<Vec<_>>();
+    let path = fx.write(&raw);
+    let index = manifest(&raw, chunk);
+    let source =
+        ExtentSource::from_open_file(File::open(&path).unwrap(), &index, &sha(&index)).unwrap();
+    let indices = [0, 1, 2, 3, 4, 5, 6, 7];
+    let charge = staging_charge(raw.len(), indices.len());
+    for budget in [charge, charge + 3 * chunk as u64] {
+        let (admit, key) = admission(budget);
+        let staged = source.read_verified(&indices, &admit).unwrap();
+        for i in indices {
+            assert_eq!(
+                staged.bytes_for(i).unwrap(),
+                &raw[i * chunk..(i + 1) * chunk]
+            );
+        }
+        assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, charge);
+        drop(staged);
+        assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, 0);
+    }
+    let mut changed = raw;
+    changed[5 * chunk + 7] ^= 1;
+    fs::write(path, changed).unwrap();
+    for budget in [charge, charge + 3 * chunk as u64] {
+        let (admit, key) = admission(budget);
+        assert!(matches!(
+            source.read_verified(&indices, &admit),
+            Err(Error::Malformed(_))
+        ));
+        assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, 0);
+    }
+}
+
+#[test]
 fn pathname_replacement_keeps_opened_descriptor_identity() {
     let fx = Fixture::new();
     let raw = vec![88u8; 8192];

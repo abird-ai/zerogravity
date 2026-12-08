@@ -812,14 +812,24 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Ordinary physical matrix healthy/first/last unknown pass; corrected
   stale structured resource refusal assertion (control failed identically).
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-wider-authenticated-resident-upload).
-- [ ] Next separate residual authenticated window reads (~44.5s) into
-  actual positional IO and SHA256; screen bounded parallel extent
-  authentication or fewer redundant boundary reads with unchanged
-  source proof, host admission and physical lifetime. Measure other
-  cold preparation (~23s), finite validation/packing and upload
-  submission if worthwhile. 27B prefill/TTFT and singleton bandwidth
-  remain separate targets. Row merge independent; CUDA27B/desktop
-  separate.
+- [x] Shared bounded parallel extent verification: same staged bytes,
+  independent SHA256, up to four scoped workers including caller,
+  separately admitted stacks and serial tight/small fallback.
+  Original27B ABBA readiness101.258→95.885s, upload57.329→51.911s,
+  SHA26.141→16.021s; IO15.034→15.313s. All180 exact timed requests,
+  four clean retirements. Initial pooled C8 regression included
+  two slow waves; separate BA320-request guard11.224→11.236 tok/s,
+  no repeated regression. Exact27B4/4,2B10/10,0.8B10/10, both SDK
+  profiles, large-read integrity/admission test and all13 workspace
+  phases pass; unchanged GPU upload-owner evidence reused.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-extent-verification).
+- [ ] Reduce rounded/overlapping authenticated reads and other
+  window-preparation overhead (36.618s total:15.313 IO,16.021 SHA,
+  5.284 other). Measure remaining ~22s cold preparation separately;
+  prefer simple reuse of verified boundary bytes or load ordering
+  before adding a persistent worker pool. Preserve proof/credit/
+  lifetime; 27B prefill/TTFT and singleton bandwidth separate.
+  Row merge independent; CUDA27B/desktop separate.
 
 
 

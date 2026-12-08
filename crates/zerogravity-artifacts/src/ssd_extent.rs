@@ -490,7 +490,17 @@ impl ExtentSource {
             reader.read_exact(&mut bytes[range])?;
             start = end;
         }
-        for (index, range) in &ranges {
+        self.verify_staged(&bytes, &ranges, admission)?;
+        Ok(StagedExtents {
+            bytes,
+            offsets: ranges,
+            charged_bytes,
+            _lease: lease,
+        })
+    }
+
+    fn verify_ranges(&self, bytes: &[u8], ranges: &[(usize, Range<usize>)]) -> Result<()> {
+        for (index, range) in ranges {
             let observed = format!("{:x}", Sha256::digest(&bytes[range.clone()]));
             if observed != self.chunks[*index].sha256 {
                 return Err(Error::Malformed(
@@ -498,12 +508,67 @@ impl ExtentSource {
                 ));
             }
         }
-        Ok(StagedExtents {
-            bytes,
-            offsets: ranges,
-            charged_bytes,
-            _lease: lease,
-        })
+        Ok(())
+    }
+
+    /// Independent extent digests can share the already-admitted immutable bytes.
+    /// Small reads and tight host budgets retain the serial path.
+    fn verify_staged(
+        &self,
+        bytes: &[u8],
+        ranges: &[(usize, Range<usize>)],
+        admission: &TransferAdmission,
+    ) -> Result<()> {
+        const MIN_WORK_BYTES: usize = 2 * 1024 * 1024;
+        const STACK_BYTES: usize = 1024 * 1024;
+        if bytes.len() < 2 * MIN_WORK_BYTES || ranges.len() < 2 {
+            return self.verify_ranges(bytes, ranges);
+        }
+        let mut width = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4)
+            .min(ranges.len())
+            .min(bytes.len() / MIN_WORK_BYTES);
+        let stack = loop {
+            if width <= 1 {
+                return self.verify_ranges(bytes, ranges);
+            }
+            match admission.arbiter.admit(
+                &admission.resource,
+                admission.owner.clone(),
+                &[AllocationRequest {
+                    kind: AllocationClass::Scratch,
+                    bytes: ((width - 1) * STACK_BYTES) as u64,
+                }],
+            ) {
+                Err(Error::Resource(_)) => width -= 1,
+                result => break result?,
+            }
+        };
+        let result = std::thread::scope(|scope| -> Result<()> {
+            let boundary = |worker| ranges.len() * worker / width;
+            let mut tasks = Vec::with_capacity(width - 1);
+            for worker in 1..width {
+                let group = &ranges[boundary(worker)..boundary(worker + 1)];
+                tasks.push(
+                    std::thread::Builder::new()
+                        .stack_size(STACK_BYTES)
+                        .spawn_scoped(scope, move || self.verify_ranges(bytes, group))?,
+                );
+            }
+            let mut result = self.verify_ranges(bytes, &ranges[..boundary(1)]);
+            for task in tasks {
+                let checked = task.join().unwrap_or_else(|_| {
+                    Err(Error::State(
+                        "source extent verification worker panicked".into(),
+                    ))
+                });
+                result = result.and(checked);
+            }
+            result
+        });
+        drop(stack);
+        result
     }
 }
 

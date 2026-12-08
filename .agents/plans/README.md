@@ -15,8 +15,11 @@ all13 production workspace phases. Earlier selected source authentication
 60.547→22.744s. Fresh matched 2B C1/C8 native/vLLM43.079/48.879
 and231.492/234.209 tok/s; 27B3.326/3.799 and11.164/13.316.
 [Measured baseline](../docs/CURRENT_BASELINE.md).
-**Next:** separate remaining authenticated read/hash and other cold
-preparation costs; follow the live [model-execution checklist](model-execution/TODO.md).
+Parallel extent verification selected: SHA26.141→16.021s,
+upload57.329→51.911s, readiness101.258→95.885s; exact state/SDK
+and all13 phases pass. Separate C8 guard11.224→11.236 tok/s.
+**Next:** reduce rounded authenticated reads and measure other cold
+preparation; follow the live [model-execution checklist](model-execution/TODO.md).
 The handoff and copyable prompt above preserve historical recovery, not
 an instruction to reapply the accepted patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
