@@ -1,7 +1,6 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Current measured and physically qualified candidate: resident staging reuse
-(this signed checkpoint; final workspace gate incomplete, X2-05 remains open).
+Accepted implementation: 25817315 (completed resident staging reuse; all13 phases, X2-05 remains open).
 Prior accepted finite scan/dense upload: a6cbc26f.
 Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
@@ -99,8 +98,10 @@ references, cpu-product and serving (8/13). At the requested turn
 boundary explicitly cancelled during native-protocol, no test failure
 reported. Resume native-protocol, native-ui, acquisition,
 portable-release and tooling on unchanged source before full acceptance.
-No unsupervised jobs. This is a measured/physical checkpoint,
-not a claim of all13 workspace phases.
+Resumed all five remaining phases on unchanged signed25817315:
+native-protocol, native-ui, acquisition, portable-release, tooling
+all passed (gate-resume.log, exit0). All13 workspace phases now
+complete; physical results unchanged. No unsupervised jobs.
 L5/X2 run-local tmp/zg-upload-reuse-next; gate.log and
 source-tests-final.log on L5; abba.out, state-{08,2b,27b,27b-control}.log,
 normal.log and tight.log on X2. No diagnostic overlays in production.

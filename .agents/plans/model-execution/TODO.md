@@ -974,10 +974,9 @@ weights, trust or device-configuration changes implied.
     state/logit witnesses and10 same-binary27B control exact, normal/tight
     SDK replay and joined retirement. No new unknown injection.
     [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--recycle-completed-resident-source-staging).
-  - [ ] Complete remaining final workspace phases for the physically
-    qualified staging candidate: native-protocol (interrupted at turn
-    boundary), native-ui, acquisition, portable-release, tooling.
-    Reuse eight completed exact-source phases, no reported failure.
+  - [x] 25817315: complete remaining final workspace phases on the
+    unchanged signed staging implementation: native-protocol, native-ui,
+    acquisition, portable-release and tooling pass; all13 complete.
   - [ ] Pitched pack-buffer allocation reuse and useful cross-matrix
     staging reuse; retain actual capacity/charge until physical retirement.
     Review small cache tail reads (101 additional staged groups in selected
