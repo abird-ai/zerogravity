@@ -64,7 +64,13 @@ eligibility, retired staging and bounded host overlap, 16/24/32/64/128MiB
 actual screen, selected24MiB+adjacent authenticated boundary reuse.
 See [current baseline](../docs/CURRENT_BASELINE.md).
 **Next:** X2-06 wider native cohorts, then prefill, compact graphs,
-independent streaming and context/output capacity on actual fit. Defer only hardware-dependent cells and
+independent streaming and context/output capacity on actual fit.
+New rapid performance feedback uses Micro32+8 and Short128+128 at
+C1 and the actual cohort under investigation. Historical47+3 is an
+exact regression witness only. Everyday/Standard/Long are opt-in for
+prefill/context and milestone measurements. Initial 2B C1 Micro/Short
+throughput is ~76%/~75% of optimized vLLM; the 16K TTFT gap (~9.8x)
+remains open. See [workload usage](../../tools/serve-workloads/README.md). Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.

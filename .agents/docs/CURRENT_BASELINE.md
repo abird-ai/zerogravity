@@ -17,6 +17,17 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+**Current rapid benchmark policy:** Micro32+8 and Short128+128
+are the default new serving performance workloads, at C1 and the
+actual cohort being investigated. Preserve fixed prepared prompts
+and matching control/provider configuration. Everyday1024+128,
+Standard2048+256 and Long16384+256 are explicit milestone or
+prefill/context screens, not routine iteration requirements.
+Historical47+3 remains available for exact regression and dispatch
+attribution, not a general parity claim. The initial2B C1 Micro/Short
+smoke is ~76%/~75% of vLLM throughput; 16K TTFT remains ~9.8x vLLM.
+No new physical benchmark is implied by this policy change.
+
 ## 8 Dec — initial realistic serving profiles
 
 Benchmark-only tooling; inference source remains db3106d6. The old 47+3

@@ -1,7 +1,9 @@
 # Realistic serving workload profiles
 
 The old 47-input/3-output integer-continuation prompt remains a historical
-exact-dispatch and correctness witness. New performance campaigns use:
+exact-dispatch and correctness witness, not a current performance gate.
+**Micro and Short are the default rapid performance profiles.** All five remain
+available; Everyday, Standard and Long require explicit selection:
 
 | Profile | Input tokens (rendered target) | Output cap |
 |---|---:|---:|
@@ -31,7 +33,10 @@ download is introduced.
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
   --output /tmp/zg-workloads-c1 --requests 3
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
-  --output /tmp/zg-workloads-c8 --requests 8 --profiles micro short everyday standard
+  --output /tmp/zg-workloads-c8 --requests 8
+# Explicit extended checkpoint (not part of rapid feedback):
+python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
+  --output /tmp/zg-workloads-extended --requests 3 --profiles everyday standard long
 ```
 
 Each profile writes standard `workload.v1` JSON and a distinct unmeasured
@@ -60,8 +65,8 @@ python tools/serve-compare.py \
   --zg-model source --vllm-model source \
   --zg-endpoint http://127.0.0.1:8000 --vllm-endpoint http://127.0.0.1:8001 \
   --request-kind completions --comparison-mode realistic --closed-loop-workload \
-  --workload /tmp/zg-workloads-c1/everyday.json \
-  --warmup-prompt-file /tmp/zg-workloads-c1/everyday.warmup.txt \
+  --workload /tmp/zg-workloads-c1/short.json \
+  --warmup-prompt-file /tmp/zg-workloads-c1/short.warmup.txt \
   --concurrency 1 --max-tokens 128 --repetitions 1 \
   --zg-source-sha256 VERIFIED_SOURCE_SHA --vllm-source-sha256 VERIFIED_SOURCE_SHA \
   --zg-tokenizer-sha256 VERIFIED_TOKENIZER_SHA --vllm-tokenizer-sha256 VERIFIED_TOKENIZER_SHA
@@ -111,19 +116,34 @@ the same schema with only explicit context cells. Example (replace
   "context_cells": [
     {"name": "micro-c1", "workload": "/tmp/zg-workloads-c1/micro.json",
       "warmup_prompt": "/tmp/zg-workloads-c1/micro.warmup.txt", "concurrency": 1},
-    {"name": "everyday-c8", "workload": "/tmp/zg-workloads-c8/everyday.json",
-      "warmup_prompt": "/tmp/zg-workloads-c8/everyday.warmup.txt", "concurrency": 8},
-    {"name": "long-c1", "workload": "/tmp/zg-workloads-c1/long.json",
-      "warmup_prompt": "/tmp/zg-workloads-c1/long.warmup.txt", "concurrency": 1}
+    {"name": "short-c1", "workload": "/tmp/zg-workloads-c1/short.json",
+      "warmup_prompt": "/tmp/zg-workloads-c1/short.warmup.txt", "concurrency": 1},
+    {"name": "micro-c8", "workload": "/tmp/zg-workloads-c8/micro.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/micro.warmup.txt", "concurrency": 8},
+    {"name": "short-c8", "workload": "/tmp/zg-workloads-c8/short.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/short.warmup.txt", "concurrency": 8}
   ]
 }
 ```
 
 Run with `python tools/serve-matrix.py --matrix /path/to/matrix.json --output /path/to/results.json`.
 The explicit form does not expand to a compulsory 12-cell concurrency
-campaign. Typical initial cells: micro/short/everyday/standard C1 and C8,
-long C1 only, on each fitting model. Use three measured requests per C1
-sample, eight per C8; start with one per C1 in a smoke run. Wider cohorts or
-long-context batched cells are explicit, separate investigations. Do not
-run GPU/long workloads during routine checks. Existing lightweight local
-harness self-tests cover comparison policy and matrix selection.
+campaign. Rapid feedback defaults to Micro32+8 and Short128+128 at C1
+and the active cohort being optimized (C8 for current resident decode;
+C16/C32/C64 during X2-06 when actual fit permits). Use three measured requests
+per C1 sample and one full population at the selected cohort; smaller smoke
+samples are useful but not a general performance claim. Freeze the prepared
+workload and provider settings once per comparison, rather than regenerating
+different excerpts for each implementation. Compare the current candidate
+against a matched native control; refresh the pinned optimized vLLM baseline
+at meaningful checkpoints under identical workload and fit. Keep TTFT,
+reported output throughput, actual output lengths and post-first-text
+generation latency separate. Natural EOS remains allowed; the 128-token
+output cap is not a guarantee of 128 produced tokens.
+
+Everyday, Standard and Long are explicit prefill/context or milestone
+measurements, not required after every optimization. The original2B C1
+smoke measured Micro/Short throughput at only 76.0%/75.0% of vLLM and
+Long TTFT at 9.8x vLLM; the historical47+3 results do not establish general
+serving parity. Do not run physical performance workloads during routine
+source-free checks. Existing exact correctness witnesses remain separate.

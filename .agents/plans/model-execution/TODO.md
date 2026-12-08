@@ -1033,7 +1033,19 @@ weights, trust or device-configuration changes implied.
   broaden current host policy or treat this X2 unified-memory screen
   as general PCIe-device economics.
 
-**Realistic serving benchmark profiles — explicit performance checkpoints**
+**Serving benchmark policy — rapid Micro/Short; extended opt-in**
+
+- [x] Default rapid performance feedback uses Micro32+8 and Short128+128,
+  not historical47+3. Both at C1 and the actual active cohort under
+  investigation; use the same prepared workload/greedy policy/fit
+  across control and candidate. Compare TTFT, actual output counts,
+  reported output tok/s and post-first-text generation latency.
+  Refresh optimized vLLM comparisons at meaningful checkpoints.
+  Native2B C1 initial Micro/Short achieved75.98%/75.03% of vLLM
+  reported throughput; do not claim general parity from older tiny
+  prompts. Natural EOS and relaxed reported-work comparison retained.
+  Everyday/Standard/Long remain opt-in for prefill/context/milestones;
+  X2-07 long-context gap is open. No GPU benchmark in routine checks.
 
 - [x] Optional matched workload tooling: Micro32+8, Short128+128,
   Everyday1024+128, Standard2048+256, Long16384+256 (input targets
@@ -1053,9 +1065,10 @@ weights, trust or device-configuration changes implied.
   divergence flagged, ratio withheld; raw metrics retained. Optional
   closed-loop varied JSON workloads avoid artificial C1 queue delay.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--initial-realistic-serving-profiles).
-- [ ] Extend useful C8/other-model cells at meaningful performance
-  checkpoints (not routine checks). Keep X2-06 next implementation
-  priority; X2-07 addresses the observed long-context TTFT gap.
+- [ ] Establish matched Micro/Short on the actual new cohorts and
+  fitting original models as part of X2-06; extend longer profiles
+  when relevant to prefill/context work or meaningful milestones.
+  X2-06 next; X2-07 addresses the observed long-context TTFT gap.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 
