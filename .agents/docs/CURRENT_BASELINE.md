@@ -1,6 +1,7 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Accepted implementation: a2a0a027 (X2-04 provider workspace).
+Accepted implementation: a6cbc26f (X2-05 finite scan and dense upload eligibility; X2-05 remains open).
+Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
 and [complete history/open-work inventory](ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
 map the original design, all recorded prior experiments and next X2-05 unit.
@@ -10,6 +11,77 @@ Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — packed finite BF16 validation and dense direct resident upload
+
+Control33b37619; selected a6cbc26f. X2 gfx1151/ROCm7.2.4, original
+cached Qwen BF16; ordinary filesystem cache, not forced cold SSD.
+One portable little-endian BF16 validator checks four words at once
+without cross-lane borrow, allocation, alignment assumption or unsafe.
+All 65,536 encodings exercised in every packed lane and the tail;
+odd lengths refuse. Shared resident finite check (including CUDA
+qualification's existing source path); no arithmetic or source
+authentication change. Native dense resident upload no longer requires
+padding; retain the original scoped direct actor and its allocation
+identity, exact window binding, barriers and quarantine. Non-scoped
+dense fallback and pitched actor requirement preserved. Existing
+24/8/1MiB fit,32 auth workers and parallel HIPRTC unchanged.
+
+Two matched ABBA sets, fresh CLI release processes, context1024,
+active/cohort8, 47+3 tokens, one warm and one measured wave each
+C1/C8. Initial control-only 27B revalidation49.875s (not included
+in ABBA). No instrumentation in matched executables.
+
+| Workload / total device budget | Control A1 s | Candidate B1 s | Candidate B2 s | Control A2 s | Median control→candidate s |
+|---|---:|---:|---:|---:|---:|
+|27B /75GiB|46.864|41.871|41.610|46.107|46.485→41.740|
+|2B /10,769MiB|13.291|9.024|9.276|13.038|13.164→9.150|
+
+27B readiness -4.745s/-10.21%; tight2B -4.014s/-30.49%.
+Both order-pairs improve. All144 warm/measured requests across the
+eight matched loads and all18 initial-control requests exact IDs,
+output, usage and length finish. Every process exited0 and returned
+GPU to259,776,512B VRAM, busy0/no KFD. Limited serving samples:
+no material steady-state improvement asserted. Do not combine these
+with prior45.986s historical matched control.
+
+Separate actual state/SDK observer (temporary overlay, NOT the matched
+CLI timings): 27B selected499,712,000B padding,24MiB,2,668 windows,
+53,786,705,920 logical bytes and54,286,417,920 physical bytes.
+Resident upload26.533s; inclusive authenticated read18.632s, finite
+scan1.637s, packing/admission2.807s, submit3.223s, barrier0.116s.
+Total staged charge observed56,626,491,152B includes rounded/cache
+and metadata charges; it is not an exact SSD IO count. Earlier
+finite scan ~5.6s is a historical profile, not a fresh matched phase
+comparison. Tight SDK2B directly observed padding0,24MiB selection,
+dense1,017,118,720B matrix in41 windows,227 total upload windows,
+3,762,552,832 logical=physical bytes; resident upload0.915s with
+0.556s read,0.106s finite,0.000231s staging,0.238s submission,
+0.004610s barrier. Normal SDK retained104,996,864B padding.
+
+Qualification: source/GPU selected gates and three encoding tests
+pass; all ten state/logit witnesses for each original0.8B/2B/27B
+cross-binary exact against accepted witness. Normal24GiB and tight
+10,769MiB SDK pipeline/replay exact, selected owner1, final tokens3,
+native/tokenizer retired, context4GiB and host10,820,471,254B
+restored, no fence. Existing ownership/coverage primitives unchanged;
+no new unknown-completion fault injection. All temporary diagnostic
+overlays removed. L5/X2 run-local tmp/zg-transfer-economics-next;
+source-gpu-gate.log,encoding.log on L5; abba.out,tight-abba.out,
+state-{08,2b,27b}.log,normal.log,tight.log on X2.
+
+X2-05 remains active. Next attack the inclusive authenticated read
+and allocation cost. Recycle unique completed source staging only
+after the original physical barrier; same sealed owner/admission and
+exact retained capacity, no second durable cache. Reuse a repeated
+boundary extent only as the original verified bytes under the existing
+held-descriptor stamp/identity contract, never as a digest-only grant.
+Fallback to full authenticated read on incompatible geometry/identity
+or unavailable reusable storage. Keep charges until storage drops,
+including cancellation/unknown completion. Measure allocation/zeroing,
+actual repeated IO/SHA and separately admitted prefetch/copy overlap.
+No assumption that more in-flight submissions are overlap; no window
+sweep until a meaningful mechanism change or missing matched cell.
 
 ## 8 Dec — actual rocBLAS scratch requirements and planned geometry capacity
 

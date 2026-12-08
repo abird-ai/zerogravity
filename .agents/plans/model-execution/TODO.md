@@ -955,12 +955,26 @@ weights, trust or device-configuration changes implied.
   Larger widths/regions remain X2-06/07; current32MiB smaller scratch
   is a possible untested whole-model candidate, not a rejected one.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
-- [ ] X2-05 — Revisit shared resident transfer economics: dense/no-pad
-  eligibility, boundary extent reuse, allocation/packing, host prefetch
-  and copy overlap. Retest16/32/64/128MiB only after material changes
-  or a useful missing matched cell;24MiB+packing remains selected.
-  Consider8MiB+packing as a missing ablation, not a requirement to
-  repeat the complete sweep. No global cap increase without actual fit.
+- [ ] X2-05 — Revisit shared resident transfer economics.
+  - [x] a6cbc26f: packed portable finite BF16 validation and dense/no-pad
+    scoped direct eligibility. Matched27B46.485→41.740s (-10.21%);
+    tight2B13.164→9.150s (-30.49%), actual zero-padding24MiB direct.
+    All144 matched warm/measured requests exact,30 state/logit witnesses
+    cross-binary exact, normal/tight SDK replay and physical retirement;
+    affected source/GPU and encoding checks pass. 24/8/1MiB unchanged.
+    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--packed-finite-bf16-validation-and-dense-direct-resident-upload).
+  - [ ] Allocation/staging reuse and authenticated repeated boundary
+    extent reuse; 27B observed18.632s inclusive authenticated read,
+    2.807s pack/admission,3.223s submit,0.116s barrier. Recycle uniquely
+    retired storage under original source and admission; retain exact
+    authenticated bytes with original stamp/extent identity, not digest
+    permission. Measure actual IO/SHA and allocation/zeroing separately.
+  - [ ] Bounded independently admitted host prefetch and actual copy
+    overlap; preserve physical completion/quarantine and exact coverage.
+    Retest16/32/64/128MiB only after material changes or a useful missing
+    matched cell;24MiB+packing remains selected. Consider8MiB+packing
+    as a missing ablation, not a requirement to repeat the full sweep.
+    No global cap increase without actual fit.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 
