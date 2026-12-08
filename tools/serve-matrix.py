@@ -9,7 +9,9 @@ Strict matrix input:
 
 Workloads and optional --provider-lifecycle paths remain external inputs.
 Canonical and ragged workloads each run C1/C4/C8/C16/C32/C64. Context cells
-are appended in listed order. Every cell is a separate serialized invocation.
+are appended in listed order. The context-only envelope omits both canonical
+and ragged workloads; its explicitly listed cells may supply warmup_prompt
+files. Every cell is a separate serialized invocation.
 """
 from __future__ import annotations
 
@@ -45,8 +47,10 @@ def label(value: object) -> bool:
 
 
 def matrix_cells(value: object, base: Path) -> tuple[list[str], list[dict]]:
-    required = {"schema", "compare_argv", "canonical_workload", "ragged_workload", "context_cells"}
-    if not isinstance(value, dict) or set(value) != required or value.get("schema") != MATRIX_SCHEMA:
+    required = {"schema", "compare_argv", "context_cells"}
+    full = required | {"canonical_workload", "ragged_workload"}
+    if (not isinstance(value, dict) or set(value) not in (required, full)
+            or value.get("schema") != MATRIX_SCHEMA):
         raise ValueError("invalid strict comparison-matrix.v1 envelope")
     argv = value["compare_argv"]
     if (not isinstance(argv, list) or not argv or len(argv) > 256
@@ -68,18 +72,30 @@ def matrix_cells(value: object, base: Path) -> tuple[list[str], list[dict]]:
         return (candidate if candidate.is_absolute() else base / candidate).resolve()
 
     cells = []
-    for kind in ("canonical", "ragged"):
-        workload = path(value[kind + "_workload"])
-        cells.extend(dict(name=f"{kind}-c{concurrency}", kind=kind,
-                          workload=str(workload), concurrency=concurrency)
-                     for concurrency in CONCURRENCIES)
+    if set(value) == full:
+        for kind in ("canonical", "ragged"):
+            workload = path(value[kind + "_workload"])
+            cells.extend(dict(name=f"{kind}-c{concurrency}", kind=kind,
+                              workload=str(workload), concurrency=concurrency)
+                         for concurrency in CONCURRENCIES)
     for item in contexts:
-        if (not isinstance(item, dict) or set(item) != {"name", "workload", "concurrency"}
+        if (not isinstance(item, dict) or set(item) - {"name", "workload", "concurrency", "warmup_prompt"}
+                or not {"name", "workload", "concurrency"} <= set(item)
                 or not label(item.get("name")) or type(item.get("concurrency")) is not int
                 or not 1 <= item["concurrency"] <= 64):
             raise ValueError("invalid strict bounded context cell")
-        cells.append(dict(name=item["name"], kind="context", workload=str(path(item["workload"])),
-                          concurrency=item["concurrency"]))
+        cell = dict(name=item["name"], kind="context", workload=str(path(item["workload"])),
+                    concurrency=item["concurrency"])
+        if "warmup_prompt" in item:
+            if any(v == "--warmup-prompt-file" or v.startswith("--warmup-prompt-file=") for v in argv):
+                raise ValueError("choose a common or cell-specific warmup prompt")
+            warmup = path(item["warmup_prompt"])
+            if not warmup.is_file() or not 1 <= warmup.stat().st_size <= BENCH["MAX_PROMPT_BYTES"]:
+                raise ValueError("invalid bounded warmup prompt file")
+            cell["warmup_prompt"] = str(warmup)
+        cells.append(cell)
+    if not cells:
+        raise ValueError("matrix requires at least one cell")
     names, work = set(), set()
     for cell in cells:
         identity = (cell["workload"], cell["concurrency"])
@@ -139,7 +155,7 @@ def validate_outputs(output: Path, cells: list[dict], matrix_path: Path | None,
                      overwrite: bool) -> list[Path]:
     targets = [output, *(cell_result_path(output, cell) for cell in cells)]
     resolved_targets = [path.resolve() for path in targets]
-    inputs = {Path(cell["workload"]).resolve() for cell in cells}
+    inputs = {Path(cell[key]).resolve() for cell in cells for key in ("workload", "warmup_prompt") if key in cell}
     if matrix_path is not None:
         inputs.add(matrix_path.resolve())
     if len(set(resolved_targets)) != len(resolved_targets):
@@ -174,6 +190,8 @@ def invoke_compare(cell: dict, compare_argv: list[str], cwd: Path,
                    result_path: Path, overwrite: bool) -> dict:
     command = [sys.executable, "-B", str(HERE / "serve-compare.py"), *compare_argv,
                "--workload", cell["workload"], "--concurrency", str(cell["concurrency"])]
+    if "warmup_prompt" in cell:
+        command.extend(["--warmup-prompt-file", cell["warmup_prompt"]])
     try:
         with tempfile.TemporaryDirectory(prefix="serve-matrix-") as temporary:
             stdout, stderr = Path(temporary) / "stdout.json", Path(temporary) / "stderr.log"
@@ -221,7 +239,7 @@ def run_matrix(value: object, output: Path, base: Path, invoke=None, *,
             if summary.get("completed_all_requests") is not True:
                 raise CellFailure("comparison returned a partial or mismatched cell")
             compact = {key:report[key] for key in ["schema", "benchmark_input_sha256", "model_routes",
-                       "request_kind", "run_order", "order_balance_complete"] if key in report}
+                       "request_kind", "comparison_mode", "run_order", "order_balance_complete"] if key in report}
             compact["summaries"] = summaries
             compact["run_count"] = len(report.get("runs", [])) if isinstance(report.get("runs", []), list) else None
             row.update(status="completed", comparison=compact)
@@ -255,6 +273,12 @@ def self_test() -> None:
         matrix_path = root/"matrix.json"
         matrix_path.write_text(json.dumps(spec))
 
+        (root/"warm.txt").write_text("Distinct warmup")
+        explicit = {"schema":MATRIX_SCHEMA, "compare_argv":["--zg-model","z","--vllm-model","v"],
+                    "context_cells":[{"name":"short-c1","workload":"context.json","concurrency":1,
+                                      "warmup_prompt":"warm.txt"}]}
+        _, cells = matrix_cells(explicit, root)
+        assert len(cells) == 1 and cells[0]["warmup_prompt"] == str(root/"warm.txt")
         retained = {"schema":"zerogravity.serving.vllm-comparison.v2",
                     "summaries":[{"concurrency":1,"completed_all_requests":False}],
                     "runs":[{"failure_details":{"phase":"measurement"}}],

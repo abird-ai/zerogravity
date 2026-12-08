@@ -1033,6 +1033,24 @@ weights, trust or device-configuration changes implied.
   broaden current host policy or treat this X2 unified-memory screen
   as general PCIe-device economics.
 
+**Realistic serving benchmark profiles — explicit performance checkpoints**
+
+- [x] Optional matched workload tooling: Micro32+8, Short128+128,
+  Everyday1024+128, Standard2048+256, Long16384+256 (input targets
+  include original framing; output natural EOS/cap). Preserve47+3
+  historical correctness/dispatch evidence. Frozen natural-text corpus,
+  original local tokenizer, distinct warmup, same rendered completion
+  bytes/greedy policy, cache policy recorded. Exact mode unchanged;
+  realistic reported-work summary flags large output-length divergences
+  without requiring identical generated text. Explicit optional matrix
+  cells, no compulsory concurrency campaign or routine GPU workload.
+  [Usage](../../../tools/serve-workloads/README.md).
+- [ ] Initial matched realistic serving baseline on fitting original
+  models; start with 2B C1, then useful C8/other model cells at later
+  performance checkpoints. Long actual context/output fit checked;
+  distinguish refusals, incomplete runs, output-length divergence
+  and performance. Keep X2-06 next implementation priority.
+
 **X2 next — larger implementation, or fit/semantic preflight**
 
 - [ ] X2-06 — True active/cohort16→32→64, starting 0.8B/2B, then

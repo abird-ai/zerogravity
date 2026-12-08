@@ -62,6 +62,76 @@ def preflight(url: str, model: str, key: str | None) -> None:
         raise ValueError(f"{url}: required route {model!r} is not registered")
 
 
+def realistic_summary(group: list[dict], matched_source: bool, matched_tokenizer: bool) -> dict:
+    """Compare actual work, without requiring the same generated text."""
+    per = {label: [r for r in group if r["provider"] == label]
+           for label in ("zerogravity", "vllm")}
+    def inputs(sample):
+        return {r["request_id"]: (r["prompt_sha256"], r["max_tokens"],
+                    r["usage_reported_input_tokens"]) for r in sample["requests"]}
+    baseline = inputs(group[0])
+    complete = all(s["completed_requests"] == s["offered_requests"]
+                   and s["completions_without_usage"] == 0
+                   and all(r["usage_reported_input_tokens"] is not None
+                           and r["usage_reported_completion_tokens"] is not None
+                           and r["usage_reported_completion_tokens"] > 0
+                           and r["service_ttft_seconds"] is not None
+                           and r["usage_reported_total_tokens"] is not None
+                           for r in s["requests"]) for s in group)
+    same_inputs = complete and all(inputs(s) == baseline for s in group)
+    lengths = {}
+    for s in group:
+        for r in s["requests"]:
+            if r["completed"] and r["usage_reported_completion_tokens"] is not None:
+                lengths.setdefault(r["request_id"], []).append(r["usage_reported_completion_tokens"])
+    # Flag materially different amounts of generated work, including
+    # within-provider variation. Small outputs get a two-token tolerance.
+    divergent = sorted(k for k, ns in lengths.items()
+                       if max(ns) - min(ns) > max(2, .2 * max(ns)))
+    comparable = bool(same_inputs and matched_source and matched_tokenizer and not divergent)
+    def median_known(ns):
+        return statistics.median(ns) if ns and all(n is not None for n in ns) else None
+    def provider(samples):
+        rows = [r for s in samples for r in s["requests"] if r["completed"]]
+        counts = [r["usage_reported_completion_tokens"] for r in rows
+                  if r["usage_reported_completion_tokens"] is not None]
+        input_counts = [r["usage_reported_input_tokens"] for r in rows
+                        if r["usage_reported_input_tokens"] is not None]
+        post_first = [
+            max(0., r["service_elapsed_seconds"] - r["service_ttft_seconds"])
+            / (r["usage_reported_completion_tokens"] - 1)
+            for r in rows if r["service_ttft_seconds"] is not None
+            and (r["usage_reported_completion_tokens"] or 0) > 1
+        ]
+        return {
+            "output_tokens_per_second_median": median_known([s["reported_tokens_per_offered_second"] for s in samples]),
+            "ttft_p50_seconds_median": median_known([s["ttft_p50_seconds"] for s in samples]),
+            "ttft_p95_seconds_median": median_known([s["ttft_p95_seconds"] for s in samples]),
+            "latency_p50_seconds_median": median_known([s["latency_p50_seconds"] for s in samples]),
+            "latency_p95_seconds_median": median_known([s["latency_p95_seconds"] for s in samples]),
+            "post_first_text_seconds_per_additional_reported_token_median": median_known(post_first),
+            "input_tokens_min": min(input_counts, default=None),
+            "input_tokens_max": max(input_counts, default=None),
+            "output_tokens_min": min(counts, default=None),
+            "output_tokens_max": max(counts, default=None),
+            "output_tokens_mean": statistics.mean(counts) if counts else None,
+            "length_limited_requests": sum(s["length_limited_requests"] for s in samples),
+            "cached_input_tokens_reported": median_known([s["usage_reported_cached_input_tokens"] for s in samples]),
+        }
+    results = {label: provider(samples) for label, samples in per.items()}
+    a, b = (results[label]["output_tokens_per_second_median"] for label in ("zerogravity", "vllm"))
+    return {
+        "all_requests_and_usage_complete": complete,
+        "matched_actual_input_tokens": same_inputs,
+        "output_length_comparable": complete and not divergent,
+        "divergent_output_length_request_ids": divergent,
+        "comparable_reported_workload": comparable,
+        "metrics_by_provider": results,
+        "zerogravity_over_vllm_output_throughput_ratio": round(a / b, 5) if comparable and a is not None and b else None,
+        "semantics": "Reported work only; natural EOS, text/IDs may differ. Post-first-text timing includes delivery/terminal overhead, not provider token ITL. Source attestation remains caller-supplied.",
+    }
+
+
 def comparison(
     zg: str, vllm: str, zg_model: str, vllm_model: str, prompt: str,
     requests: int, concurrencies: list[int], max_tokens: int,
@@ -77,6 +147,7 @@ def comparison(
     return_token_ids: bool = False, request_kind: str = "chat",
     provider_lifecycle: dict | None = None,
     lifecycle_output_dir: str | None = None,
+    comparison_mode: str = "exact", warmup_prompt: str | None = None,
 ) -> dict:
     request_kind_valid(request_kind, return_token_ids)
     if zg.rstrip("/") == vllm.rstrip("/"):
@@ -90,6 +161,17 @@ def comparison(
         if len(checked) != requests:
             raise ValueError("workload count differs from comparison requests")
         workload = [{k: v for k, v in row.items() if k != "input_index"} for row in checked]
+
+    if comparison_mode not in {"exact", "realistic"}:
+        raise ValueError("comparison mode must be exact or realistic")
+    if warmup_prompt is not None and (not warmup_prompt or len(warmup_prompt.encode()) > MAX_PROMPT_BYTES):
+        raise ValueError("bounded nonempty warmup prompt required")
+    if comparison_mode == "realistic":
+        if workload is None:
+            raise ValueError("realistic mode requires a shared prepared workload")
+        if warmup_prompt is None or warmup_prompt in {r["prompt"] for r in workload}:
+            raise ValueError("realistic mode requires a distinct warmup prompt")
+    warm_prompt = warmup_prompt if warmup_prompt is not None else (workload[0]["prompt"] if workload else prompt)
 
     endpoints = {
         "zerogravity": (zg, zg_model, zg_key),
@@ -109,7 +191,7 @@ def comparison(
     if lifecycle is None:
         for url, model, key in endpoints.values():
             preflight(url, model, key)
-            warm = stream_one(url, model, workload[0]["prompt"] if workload else prompt,
+            warm = stream_one(url, model, warm_prompt,
                               workload[0]["max_tokens"] if workload else max_tokens, timeout, key,
                               request_id="serve-compare-warmup", return_token_ids=return_token_ids,
                               request_kind=request_kind)
@@ -153,7 +235,7 @@ def comparison(
                 else:
                     with lifecycle.sample(label, lambda: preflight(url, model, key)) as owned:
                         if lifecycle.spec["policy"] == "warmed_process":
-                            warm = stream_one(url, model, workload[0]["prompt"] if workload else prompt,
+                            warm = stream_one(url, model, warm_prompt,
                                 workload[0]["max_tokens"] if workload else max_tokens, timeout, key,
                                 request_id="serve-compare-warmup", return_token_ids=return_token_ids,
                                 request_kind=request_kind)
@@ -246,9 +328,13 @@ def comparison(
             "qualified_source_correct_slo_goodput_ratio": None,
             "vllm_equivalent": "NOT_ESTABLISHED",
         })
+        if comparison_mode == "realistic":
+            summaries[-1]["realistic"] = realistic_summary(group, matched_source, matched_tokenizer)
     report = {
         "schema": "zerogravity.serving.vllm-comparison.v2",
         "request_kind": request_kind,
+        "comparison_mode": comparison_mode,
+        "warmup_prompt_sha256": hashlib.sha256(warm_prompt.encode()).hexdigest(),
         "benchmark_input_sha256": hashlib.sha256(
             json.dumps(workload, sort_keys=True, separators=(",", ":")).encode()
             if workload is not None else prompt.encode()).hexdigest(),
@@ -313,7 +399,7 @@ def self_test() -> None:
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             docs = [
-                {"choices": [{"index": 0, "delta": {"content": "yes" if prompt == "Hi." else prompt}, "finish_reason": None}]},
+                {"choices": [{"index": 0, "delta": {"content": ("different" if self.server.provider_label == "vllm" else "answer") if prompt == "realistic" else "yes" if prompt == "Hi." else prompt}, "finish_reason": None}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]},
                 {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6}},
             ]
@@ -367,6 +453,17 @@ def self_test() -> None:
                       dict(request_id="right", prompt="Right", arrival_seconds=0)])
         assert varied["summaries"][0]["exact_output_text_sha256_matched"]
         assert len(set(varied["runs"][0]["output_sha256_by_request"])) == 2
+        real = comparison(a,b,"fixture","fixture","unused",1,[1],8,None,None,
+            ("a"*64,"a"*64),("b"*64,"b"*64),1,10,
+            workload=[dict(request_id="real", prompt="realistic", arrival_seconds=0)],
+            comparison_mode="realistic", warmup_prompt="separate warmup")
+        summary = real["summaries"][0]
+        assert not summary["exact_output_text_sha256_matched"]
+        assert summary["zerogravity_over_vllm_reported_throughput_ratio"] is None
+        assert summary["realistic"]["comparable_reported_workload"]
+        assert summary["realistic"]["zerogravity_over_vllm_output_throughput_ratio"] is not None
+        # The report keeps actual lengths and does not call different text exact.
+        assert summary["realistic"]["metrics_by_provider"]["zerogravity"]["output_tokens_mean"] == 1
         observed = comparison(a,b,"fixture","fixture","Hi.",1,[1],1,None,None,
             ("a"*64,"a"*64),("b"*64,"b"*64),1,10,return_token_ids=True)
         assert observed["summaries"][0]["response_bound_output_token_ids_matched"] is True
@@ -430,6 +527,8 @@ def main() -> None:
     parser.add_argument("--repetitions",type=int,default=1)
     parser.add_argument("--timeout",type=float,default=180.)
     parser.add_argument("--workload", help="shared strict JSON open-loop request workload")
+    parser.add_argument("--comparison-mode", choices=("exact", "realistic"), default="exact")
+    parser.add_argument("--warmup-prompt-file", help="distinct pre-rendered warmup text (required in realistic mode)")
     parser.add_argument("--ttft-slo", type=float)
     parser.add_argument("--chunk-slo", type=float, help="SSE chunk proxy, not token ITL")
     parser.add_argument("--itl-slo", type=float, help="requires complete bound provider token events")
@@ -480,6 +579,8 @@ def main() -> None:
             return_token_ids=args.return_token_ids, request_kind=args.request_kind,
             provider_lifecycle=strict_json(args.provider_lifecycle) if args.provider_lifecycle else None,
             lifecycle_output_dir=args.lifecycle_output_dir,
+            comparison_mode=args.comparison_mode,
+            warmup_prompt=Path(args.warmup_prompt_file).read_text() if args.warmup_prompt_file else None,
         )
     except (OSError,ValueError,KeyError) as err:
         parser.exit(2,f"Cannot compare endpoints: {err}\n")
