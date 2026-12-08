@@ -113,6 +113,11 @@ impl StagedSlice {
     pub fn charged_bytes(&self) -> usize {
         self.stage.charged_bytes()
     }
+    /// Keep the allocation and its charge, but no authenticated extent identity.
+    pub(crate) fn forget_extents(mut self) -> Self {
+        self.stage.offsets.clear();
+        self
+    }
     /// Contiguous, already authenticated chunks underlying this window.
     pub(crate) fn verified_span(&self) -> (u64, &[u8]) {
         (
@@ -379,7 +384,23 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
     ) -> Result<StagedSlice> {
-        self.read_window_bounded::<MAX_READ_CHUNKS>(offset, bytes, MAX_READ, admission, None)
+        self.read_window_reusing(offset, bytes, admission, None)
+    }
+
+    pub(crate) fn read_window_reusing(
+        &self,
+        offset: u64,
+        bytes: usize,
+        admission: &TransferAdmission,
+        previous: Option<StagedSlice>,
+    ) -> Result<StagedSlice> {
+        self.read_window_bounded::<MAX_READ_CHUNKS>(
+            offset,
+            bytes,
+            MAX_READ,
+            admission,
+            previous.map(|p| p.stage),
+        )
     }
 
     /// Bulk contiguous transfer, using the same authenticated extents and

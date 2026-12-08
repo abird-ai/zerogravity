@@ -687,7 +687,9 @@ impl Admission {
             };
             pending.push((
                 operand.clone(),
-                operand.upload_placed(init, cancelled, placement).await?,
+                operand
+                    .upload_placed(init, cancelled, placement, None)
+                    .await?,
             ));
         }
         let page = source_page::ResidentSourcePage::allocate_observed(

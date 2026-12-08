@@ -13,9 +13,9 @@ pub(in crate::resident_leases) mod upload;
 use layout::Geometry;
 #[cfg(feature = "hip-source")]
 pub(crate) use layout::UploadWindow;
-#[cfg(any(feature = "hip-source", feature = "gemma-bf16-qualification"))]
-pub(crate) use upload::MatrixUpload;
 pub(crate) use upload::PendingResidentMatrix;
+#[cfg(any(feature = "hip-source", feature = "gemma-bf16-qualification"))]
+pub(crate) use upload::{MatrixUpload, UploadScratch};
 
 fn require_upload(service: &Arc<ResidentService>, geometry: Geometry) -> Result<()> {
     service.ensure_usable()?;

@@ -5,7 +5,7 @@ pub(crate) mod compact_ffn;
 #[cfg(feature = "hip-source")]
 pub(crate) mod projection_pair;
 use crate::resident_leases::resident_matrix::{
-    Bf16MatrixSource, MatrixUpload, PendingResidentMatrix, ResidentMatrix,
+    Bf16MatrixSource, MatrixUpload, PendingResidentMatrix, ResidentMatrix, UploadScratch,
 };
 use crate::resident_leases::{
     ResidentInitialization, ResidentLease, ResidentService, ResidentSubmission as Flight,
@@ -245,7 +245,7 @@ impl PreparedBf16Projection {
         init: &mut ResidentInitialization<'_>,
         flag: Option<&AtomicBool>,
     ) -> Result<Option<PendingResidentMatrix>> {
-        self.upload_placed(init, flag, MatrixUpload::default())
+        self.upload_placed(init, flag, MatrixUpload::default(), None)
             .await
     }
     #[cfg(feature = "hip-source")]
@@ -265,6 +265,7 @@ impl PreparedBf16Projection {
         init: &mut ResidentInitialization<'_>,
         flag: Option<&AtomicBool>,
         placement: MatrixUpload,
+        scratch: Option<&mut UploadScratch>,
     ) -> Result<Option<PendingResidentMatrix>> {
         match self.storage {
             Bf16ProjectionStorage::Streamed => {
@@ -282,6 +283,7 @@ impl PreparedBf16Projection {
                         self.matrix.clone(),
                         flag,
                         placement,
+                        scratch,
                     )
                     .await?;
                 let range = self.matrix.byte_range()?;

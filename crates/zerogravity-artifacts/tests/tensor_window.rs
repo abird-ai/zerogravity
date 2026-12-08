@@ -289,6 +289,30 @@ fn retired_bulk_windows_reuse_charged_storage_and_reauthenticate_changed_source(
     drop(next);
     assert_eq!(reserved(&host), META);
 
+    // Move the allocation across distinct original shards. Their extent
+    // ordinals alone grant no reuse of authenticated bytes.
+    let other = source.matrix("bf16", MatrixAxes::OutputInput).unwrap();
+    let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
+    let next = source
+        .read_transfer_rows_reusing(&other, 0..2, None, Some(first))
+        .unwrap();
+    assert_eq!(
+        next.as_slice(),
+        source.read_rows(&other, 0..2).unwrap().as_slice()
+    );
+    assert_eq!(next.charged_staging_bytes(), charge);
+    drop(next);
+    let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
+    let mut changed = fixture.second.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    fs::write(fixture.path.join(B), changed).unwrap();
+    assert!(matches!(
+        source.read_transfer_rows_reusing(&other, 0..2, None, Some(first)),
+        Err(Error::Malformed(_))
+    ));
+    drop(other);
+    assert_eq!(reserved(&host), META);
+
     // A changed boundary must be authenticated again, not merely recognized.
     let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
     let mut changed = fixture.first.clone();

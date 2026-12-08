@@ -977,10 +977,21 @@ weights, trust or device-configuration changes implied.
   - [x] 25817315: complete remaining final workspace phases on the
     unchanged signed staging implementation: native-protocol, native-ui,
     acquisition, portable-release and tooling pass; all13 complete.
-  - [ ] Pitched pack-buffer allocation reuse and useful cross-matrix
-    staging reuse; retain actual capacity/charge until physical retirement.
-    Review small cache tail reads (101 additional staged groups in selected
-    27B trace, net IO still reduced). Measure remaining IO/packing costs.
+  - [x] Load-scoped source and pitched packing reuse + restored small
+    cache eligibility measured on original27B ABBA/BAAB. Pooled
+    42.099→42.478s (+0.90%), order-sensitive; not selected.
+    All144 requests exact; 2,421 actual source allocation reuses,
+    2,279 retained1MiB boundaries, 2,461/2,464 pack allocations
+    recycled; cache restored101 read groups. All30 state witnesses
+    exact, normal/tight SDK pass. Keep reusable optional UploadScratch
+    and same-issuer source allocation API, ordinary model None uses
+    accepted per-matrix transport. Combined8 phases and final affected
+    source/gpu/sdk/cache/tooling pass; final default27B smoke41.863s
+    exact, explicit Some2B10 witnesses/tight SDK exact. Full baseline
+    13 phases retained; no complete new all13 gate on dormant interface.
+    Individual source-only/pack-only/cache-only effects not independently
+    timed; revisit with new consumer.
+    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--load-scoped-source-and-pitched-packing-reuse-not-selected).
   - [ ] Bounded independently admitted host prefetch and actual copy
     overlap; preserve physical completion/quarantine and exact coverage.
     Retest16/32/64/128MiB only after material changes or a useful missing

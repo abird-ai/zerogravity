@@ -447,10 +447,19 @@ impl VerifiedTensorSource {
             .stats())
     }
     fn read_window(&self, shard: usize, offset: u64, bytes: usize) -> Result<cache::Storage> {
+        self.read_window_reusing(shard, offset, bytes, None)
+    }
+    fn read_window_reusing(
+        &self,
+        shard: usize,
+        offset: u64,
+        bytes: usize,
+        previous: Option<StagedSlice>,
+    ) -> Result<cache::Storage> {
         let source = &self.0.shards[shard].source;
         if bytes == 0 || bytes > self.0.cached_window_max_bytes {
             return source
-                .read_window(offset, bytes, &self.0.admission)
+                .read_window_reusing(offset, bytes, &self.0.admission, previous)
                 .map(cache::Storage::Staged);
         }
         let key = cache::Key(shard, offset, bytes);
@@ -476,7 +485,7 @@ impl VerifiedTensorSource {
             }
             cached
         } else {
-            let staged = source.read_window(offset, bytes, &self.0.admission)?;
+            let staged = source.read_window_reusing(offset, bytes, &self.0.admission, previous)?;
             if unchanged && source.cache_stamp_unchanged()? {
                 let (start, verified) = staged.verified_span();
                 let mut windows = self
@@ -958,9 +967,9 @@ impl VerifiedTensorSource {
         self.read_transfer_rows_reusing(matrix, rows, cancelled, None)
     }
 
-    /// Consume an already retired window for the adjacent original rows.
-    /// Incompatible storage falls back to an ordinary authenticated bulk read.
-    /// The original admission remains charged for any reused allocation.
+    /// Reuse a retired allocation under this exact source issuer; only adjacent
+    /// bytes of the same held shard retain their original extent authority.
+    /// Incompatible storage falls back to an authenticated bulk read.
     pub fn read_transfer_rows_reusing(
         &self,
         matrix: &VerifiedMatrix,
@@ -969,6 +978,18 @@ impl VerifiedTensorSource {
         previous: Option<TensorWindow>,
     ) -> Result<TensorWindow> {
         self.read_rows_inner(matrix, rows, cancelled, true, previous)
+    }
+
+    /// Ordinary cached row reads with the same retired-allocation mechanism.
+    /// Preserve the ordinary read/extent caps and cache eligibility.
+    pub fn read_rows_reusing(
+        &self,
+        matrix: &VerifiedMatrix,
+        rows: Range<usize>,
+        cancelled: Option<&AtomicBool>,
+        previous: Option<TensorWindow>,
+    ) -> Result<TensorWindow> {
+        self.read_rows_inner(matrix, rows, cancelled, false, previous)
     }
 
     fn read_rows_inner(
@@ -993,24 +1014,29 @@ impl VerifiedTensorSource {
         let bytes = (rows.end - rows.start)
             .checked_mul(matrix.row_bytes)
             .ok_or_else(|| Error::Limit("original tensor window length overflow".into()))?;
-        let staged = if transfer {
-            let previous = previous.and_then(|p| {
-                if p.matrix.same_binding(matrix) && p.rows.end == rows.start {
-                    match p.staged {
-                        cache::Storage::Staged(stage) => Some(stage),
-                        cache::Storage::Cached(..) => None,
-                    }
+        let previous = previous.and_then(|p| {
+            if !Arc::ptr_eq(&p.matrix.owner, &self.0) {
+                return None;
+            }
+            let adjacent = p.matrix.location.shard == location.shard
+                && p.source_offset().checked_add(p.as_slice().len() as u64) == Some(start);
+            match p.staged {
+                cache::Storage::Staged(stage) => Some(if adjacent {
+                    stage
                 } else {
-                    None
-                }
-            });
+                    stage.forget_extents()
+                }),
+                cache::Storage::Cached(..) => None,
+            }
+        });
+        let staged = if transfer {
             cache::Storage::Staged(
                 self.0.shards[location.shard]
                     .source
                     .read_transfer_window_reusing(start, bytes, &self.0.admission, previous)?,
             )
         } else {
-            self.read_window(location.shard, start, bytes)?
+            self.read_window_reusing(location.shard, start, bytes, previous)?
         };
         // Blocking IO has retired before cancellation may release its staging.
         source_not_cancelled(cancelled)?;

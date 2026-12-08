@@ -1,6 +1,8 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Accepted implementation: 25817315 (completed resident staging reuse; all13 phases, X2-05 remains open).
+Accepted resident transfer selection: 25817315 (all13 phases).
+Current source also retains the optional load-scoped scratch mechanism
+without selecting it; X2-05 remains open.
 Prior accepted finite scan/dense upload: a6cbc26f.
 Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
@@ -12,6 +14,114 @@ Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — load-scoped source and pitched packing reuse (not selected)
+
+Control25817315, all13 prior workspace phases completed on unchanged
+source (a0d5483f records resumed five). Candidate uses an optional
+load-scoped UploadScratch. Consume the original uniquely retired
+TensorWindow and PackedBuffer after the physical barrier; separate
+packed allocation charge from per-copy bounce. Retain exact capacity
+under the original source issuer; cross-matrix/shard reuse retains
+allocation only, unless actual bytes are adjacent on the same held
+shard with unchanged stamp. Fully reread/hash all other extents;
+source corruption/foreign owner/ordinary bounds remain fail-closed.
+Restore existing small-window cache eligibility with reusable staging
+on cache miss. No second in-flight owner, new cache, global policy or
+new dependency. Optional scratch cannot force smaller transfer tier:
+drop it and re-evaluate fit. Dense route retains conservative charge.
+
+Original27B context1024/cohort8/75GiB, X2 gfx1151/ROCm7.2.4,
+same24/8/1MiB,32 auth workers, parallel HIPRTC. Two fresh-process
+ABBA/BAAB sets using the same release binaries, ordinary filesystem
+cache, one warm and one measured C1/C8 47+3 wave per load.
+
+| Order | Control A1/A2 s | Candidate B1/B2 s | Control→candidate median s |
+|---|---:|---:|---:|
+| ABBA |43.608/41.341|42.103/42.109|42.474→42.106|
+| BAAB |41.346/42.851|42.847/42.849|42.099→42.848|
+| Pooled | | |42.099→42.478|
+
+All144 warm/measured requests exact IDs, text, usage and finish,
+eight exit0/physical retirements. Short serving samples unchanged.
+Order-sensitive result, pooled +0.379s/+0.90% slower; not a
+worthwhile selected gain. No model-level claim against any of the
+individual mechanisms in isolation. Keep the clean optional primitive;
+ordinary text cold load passes None, retains accepted per-matrix source
+reuse, original small-tail bulk fallback and original direct packed
+Bytes + combined copy/bounce reservation. Shared pack_rows preserves
+single-pass zero padding and checks capacity before filling.
+No public switch, default change or unqualified fallback.
+
+Separate instrumented candidate context512/cohort8 profile:
+498 matrices,2,668 windows,53,786,705,920 logical/
+54,286,417,920 physical bytes. Actual source staged groups2,567
+(previous selected trace2,668); reused2,421 source allocations,
+2,279 retained1MiB boundary extents (2,389,704,704B),
+actual reads54,077,153,056B. All 101 additional read groups in
+the prior selected trace removed by restored ordinary cache eligibility.
+Actual packed windows2,464; recycled2,461 (three new allocations),
+max retained packed capacity25,154,816B; not aggregate peak RSS.
+Previous source/pack present at497/495 of498 matrix starts; presence
+does not prove a successful reuse. Prior selected trace had1,809
+source allocation/boundary reuses and54,675,889,952B reads.
+Current read volume is598,736,896B smaller than that historical trace,
+not a newly matched phase comparison.
+
+| Observed candidate phase | seconds |
+|---|---:|
+| Inclusive authenticated read |19.193|
+| Positional IO (nested) |14.758|
+| Extent verification (nested) |3.726|
+| Allocation/reuse/metadata (nested) |0.572|
+| Finite validation |1.657|
+| Packing/admission |2.500|
+| Submission |3.306|
+| Barrier |0.116|
+| Whole resident upload |26.864|
+
+Historical selected profile26.026s upload,18.276s inclusive read,
+2.670s packing/admission. Do not attribute the separate trace
+difference to a particular change without a fresh matched phase
+comparison. Actual allocation savings not enough to justify combined
+selector; pack-only/source-only/cache-only benefit unmeasured.
+
+Combined candidate qualification: all40 source tests including
+cross-shard exact reuse, original-shard corruption and zero final
+charges pass. All10 state/logit witnesses per0.8B/2B/27B exact,
+normal/tight SDK replay and physical retirement pass. Combined
+workspace gate passed source/gpu/cpu/sdk/cache/references/cpu-product/
+serving; cancelled during native-protocol once combined selector
+not selected, no failure. Final retained-source affected source,
+gpu, sdk, cache and tooling phases pass; prior accepted production
+path has all13 gates. Final uninstrumented default CLI 27B
+smoke41.863s, C1/C8 exact and clean retirement (single load,
+not a matched improvement). Actual final explicit Some scratch
+interface (temporary witness only) passes all10 original2B
+state/logit digests, tight zero-padding SDK and joined retirement.
+All owned GPU runs ended at259,776,512B VRAM, busy0/no KFD.
+The full13 gate was not repeated on the dormant final interface;
+reuse completed baseline/combined coverage plus affected final
+checks. No production selection of the combined mechanism.
+No new unknown-completion fault injection; original coverage and
+quarantine preserved. Run-local tmp/zg-pack-reuse-next:
+abba.out,baab.out,state-{08,2b,27b}.log,normal.log,tight.log;
+L5 gate.log and retained-gate.log; X2 retained-default-0-retained-cli.log,
+retained-state-2b.log,retained-tight.log. Temporary witnesses removed.
+
+Next X2-05: independently admitted host read/pack prefetch, actual
+copy/consumer overlap. The existing source actor submit_blocking and
+hipMemcpyHtoDAsync host interval account for ~3.2s while the
+completion barrier is only ~0.11s. Do not equate the latter with
+copy time or infer DMA bandwidth. One load-scoped joined host worker,
+bounded second scratch with actual source/host charge and stack,
+original actor/stream/coverage/quarantine; prefetch only preparation
+of a distinct next window while issued storage remains immutable.
+Alternating buffers lose immediate adjacent-boundary reuse unless
+actual verified boundary bytes also remain charged. Compare
+end-to-end and overlapping intervals, not queue count.
+Retained cross-matrix scratch is available for that new consumer;
+no repeated identical combined experiment.
 
 ## 8 Dec — recycle completed resident source staging
 

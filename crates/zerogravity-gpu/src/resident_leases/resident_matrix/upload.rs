@@ -26,16 +26,98 @@ pub(super) struct Snapshot {
 }
 use zerogravity_artifacts::source_weights::{TensorWindow, WindowWorkspace};
 
+/// Optional load-scoped scratch owner for direct bulk uploads.
+/// Only completed, uniquely owned windows enter this slot; in-flight
+/// allocations remain in UploadOwner. Ordinary loading uses local staging.
+#[derive(Default)]
+pub(crate) struct UploadScratch {
+    source: Option<TensorWindow>,
+    packed: Option<PackedBuffer>,
+}
+
+struct PackedBuffer {
+    bytes: Vec<u8>,
+    _charge: WindowWorkspace,
+}
+impl PackedBuffer {
+    fn prepare(
+        source: &VerifiedTensorSource,
+        previous: Option<Self>,
+        geometry: Geometry,
+        raw: &[u8],
+        physical: usize,
+    ) -> Result<Self> {
+        let mut packed = match previous {
+            Some(p) if p.bytes.capacity() >= physical && p._charge.source().same_issuer(source) => {
+                p
+            }
+            old => {
+                drop(old);
+                let charge = reserve_staging(source, true, physical, physical)?;
+                let mut bytes = Vec::new();
+                bytes
+                    .try_reserve_exact(physical)
+                    .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
+                if bytes.capacity() != physical {
+                    return Err(Error::Limit("BF16 upload packing capacity".into()));
+                }
+                Self {
+                    bytes,
+                    _charge: charge,
+                }
+            }
+        };
+        pack_rows(&mut packed.bytes, geometry, raw, physical)?;
+        Ok(packed)
+    }
+}
+
+fn pack_rows(packed: &mut Vec<u8>, geometry: Geometry, raw: &[u8], physical: usize) -> Result<()> {
+    if !raw.len().is_multiple_of(geometry.row_bytes())
+        || (raw.len() / geometry.row_bytes()).checked_mul(geometry.stride()) != Some(physical)
+        || packed.capacity() < physical
+    {
+        return Err(Error::State("BF16 packed upload extent differs".into()));
+    }
+    packed.clear();
+    for row in raw.chunks_exact(geometry.row_bytes()) {
+        packed.extend_from_slice(row);
+        packed.resize(packed.len() + geometry.stride() - row.len(), 0);
+    }
+    Ok(())
+}
+
+fn reserve_staging(
+    source: &VerifiedTensorSource,
+    direct: bool,
+    physical: usize,
+    charge: usize,
+) -> Result<WindowWorkspace> {
+    if direct && physical > 8 * layout::WINDOW {
+        source.reserve_transfer_workspace(charge)
+    } else {
+        source.reserve_workspace(charge)
+    }
+}
+
+enum Payload {
+    Source,
+    Packed(PackedBuffer),
+    Owned(Bytes),
+}
 struct PendingWindow {
     window: TensorWindow,
-    bytes: Option<Bytes>,
+    payload: Payload,
+    // Runtime bounce, or the original ordinary copy/bounce envelope.
     _staging: WindowWorkspace,
 }
 impl AsRef<[u8]> for PendingWindow {
     fn as_ref(&self) -> &[u8] {
-        self.bytes
-            .as_ref()
-            .map_or_else(|| self.window.as_slice(), |bytes| &bytes[..])
+        match &self.payload {
+            Payload::Source => self.window.as_slice(),
+            Payload::Packed(packed) => &packed.bytes,
+            Payload::Owned(bytes) => &bytes[..],
+        }
     }
 }
 
@@ -81,10 +163,11 @@ impl MatrixUpload {
                 .map_err(|e| Error::State(format!("BF16 native weight upload: {e}")))?;
             return Ok(view);
         }
-        let copied = window
-            .bytes
-            .as_ref()
-            .ok_or_else(|| Error::State("BF16 ordinary upload needs owned bytes".into()))?;
+        let Payload::Owned(copied) = &window.payload else {
+            return Err(Error::State(
+                "BF16 ordinary upload needs owned bytes".into(),
+            ));
+        };
         lease.service().client().write(&view, copied.clone());
         Ok(view)
     }
@@ -173,7 +256,7 @@ impl ResidentInitialization<'_> {
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
     ) -> Result<PendingResidentMatrix> {
-        self.upload_bf16_matrix_placed(source, matrix, cancelled, MatrixUpload::default())
+        self.upload_bf16_matrix_placed(source, matrix, cancelled, MatrixUpload::default(), None)
             .await
     }
     pub(crate) async fn upload_bf16_matrix_placed(
@@ -182,6 +265,7 @@ impl ResidentInitialization<'_> {
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
         placement: MatrixUpload,
+        scratch: Option<&mut UploadScratch>,
     ) -> Result<PendingResidentMatrix> {
         match self
             .upload_bf16_matrix_inner(
@@ -189,6 +273,7 @@ impl ResidentInitialization<'_> {
                 matrix,
                 cancelled,
                 placement,
+                scratch,
                 #[cfg(feature = "qualification")]
                 Cut::Never,
             )
@@ -207,8 +292,15 @@ impl ResidentInitialization<'_> {
         cancelled: Option<&AtomicBool>,
         cut: Cut,
     ) -> Result<Attempt> {
-        self.upload_bf16_matrix_inner(source, matrix, cancelled, MatrixUpload::default(), cut)
-            .await
+        self.upload_bf16_matrix_inner(
+            source,
+            matrix,
+            cancelled,
+            MatrixUpload::default(),
+            None,
+            cut,
+        )
+        .await
     }
     async fn upload_bf16_matrix_inner(
         &mut self,
@@ -216,10 +308,14 @@ impl ResidentInitialization<'_> {
         matrix: VerifiedMatrix,
         cancelled: Option<&AtomicBool>,
         placement: MatrixUpload,
+        scratch: Option<&mut UploadScratch>,
         #[cfg(feature = "qualification")] cut: Cut,
     ) -> Result<Attempt> {
         not_cancelled(cancelled)?;
         self.service.ensure_usable()?;
+        let shared_scratch = scratch.is_some();
+        let mut local = UploadScratch::default();
+        let scratch = scratch.unwrap_or(&mut local);
         let matrix = Bf16MatrixSource::new(source, matrix)?;
         let finite = placement.finite_stride_bytes.is_some();
         let matrix = match placement.finite_stride_bytes {
@@ -228,13 +324,21 @@ impl ResidentInitialization<'_> {
         };
         #[cfg(feature = "hip-source")]
         let (matrix, reuse_staging) = if placement.is_direct() {
-            let window = placement.window.fit(
-                matrix.source().staging_chunk_bytes(),
-                matrix
-                    .source()
-                    .workspace_limit_bytes()?
-                    .saturating_sub(matrix.source().workspace_reserved_bytes()?),
-            );
+            let fit = || -> Result<UploadWindow> {
+                Ok(placement.window.fit(
+                    matrix.source().staging_chunk_bytes(),
+                    matrix
+                        .source()
+                        .workspace_limit_bytes()?
+                        .saturating_sub(matrix.source().workspace_reserved_bytes()?),
+                ))
+            };
+            let mut window = fit()?;
+            if shared_scratch && window != placement.window {
+                // Retained optional scratch must not force a smaller tier.
+                *scratch = UploadScratch::default();
+                window = fit()?;
+            }
             (
                 matrix.with_upload_window(window),
                 window.bytes() > UploadWindow::WIDE.bytes(),
@@ -242,8 +346,16 @@ impl ResidentInitialization<'_> {
         } else {
             (matrix, false)
         };
+        #[cfg(not(feature = "hip-source"))]
+        let reuse_staging = false;
         let direct_packing = placement.is_direct();
         let geometry = matrix.geometry();
+        if !reuse_staging {
+            *scratch = UploadScratch::default();
+        } else if geometry.stride() == geometry.row_bytes() {
+            // Dense route retains its original conservative copy/bounce price.
+            scratch.packed = None;
+        }
         require_upload(self.service, geometry)?;
         if matrix.source().source_identity() != self.service.source_identity()
             || self.service.client().is_capturing()
@@ -266,8 +378,6 @@ impl ResidentInitialization<'_> {
         });
         self.retain_completion_owner(owner.clone())?;
         self.matrix_source_uploads.push(owner.clone());
-        #[cfg(feature = "hip-source")]
-        let mut retired_window = None;
         loop {
             not_cancelled(cancelled)?;
             let region = owner
@@ -279,77 +389,84 @@ impl ResidentInitialization<'_> {
             let Some(region) = region else {
                 break;
             };
-            #[cfg(feature = "hip-source")]
             let window = if reuse_staging {
-                owner
-                    .matrix
-                    .read_region_reusing(region, cancelled, retired_window.take())?
+                owner.matrix.read_region_reusing(
+                    region,
+                    cancelled,
+                    scratch.source.take(),
+                    shared_scratch,
+                )?
             } else {
                 owner.matrix.read_region(region, cancelled)?
             };
-            #[cfg(not(feature = "hip-source"))]
-            let window = owner.matrix.read_region(region, cancelled)?;
             owner.matrix.require_window(&window, region)?;
             if finite && !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice()) {
                 return Err(Error::State("nonfinite BF16 native GEMM source".into()));
             }
-            // TensorWindow already owns its exact source staging. This separate
-            // ticket prices Bytes plus the runtime pinned/fallback bounce.
             let physical_bytes = (region.end - region.first) * geometry.stride();
             let source = owner.matrix.source();
-            let staging = if placement.is_direct() && physical_bytes > 8 * layout::WINDOW {
-                source.reserve_transfer_workspace(2 * physical_bytes)?
+            // Separate the reusable packed allocation from the per-copy bounce.
+            // Dense and ordinary routes retain their original conservative charge.
+            let (payload, staging) = if shared_scratch
+                && direct_packing
+                && physical_bytes != region.bytes
+            {
+                let packed = PackedBuffer::prepare(
+                    source,
+                    scratch.packed.take(),
+                    geometry,
+                    window.as_slice(),
+                    physical_bytes,
+                )?;
+                let bounce = reserve_staging(source, true, physical_bytes, physical_bytes)?;
+                (Payload::Packed(packed), bounce)
             } else {
-                source.reserve_workspace(2 * physical_bytes)?
-            };
-            let bytes = if placement.is_direct() && physical_bytes == region.bytes {
-                // The original authenticated window is already the retained host owner.
-                None
-            } else {
-                let copy = if physical_bytes == region.bytes {
-                    window.as_slice().to_vec()
-                } else if direct_packing {
-                    // Initialize each payload row once, plus its complete padding.
-                    let mut packed = Vec::new();
-                    packed
-                        .try_reserve_exact(physical_bytes)
-                        .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
-                    if packed.capacity() != physical_bytes {
-                        return Err(Error::Limit("BF16 upload packing capacity".into()));
-                    }
-                    for row in window.as_slice().chunks_exact(geometry.row_bytes()) {
-                        packed.extend_from_slice(row);
-                        packed.resize(packed.len() + geometry.stride() - row.len(), 0);
-                    }
-                    packed
+                let staging =
+                    reserve_staging(source, direct_packing, physical_bytes, 2 * physical_bytes)?;
+                if direct_packing && physical_bytes == region.bytes {
+                    (Payload::Source, staging)
                 } else {
-                    let mut packed = vec![0; physical_bytes];
-                    for (row, src) in packed
-                        .chunks_exact_mut(geometry.stride())
-                        .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
-                    {
-                        row[..src.len()].copy_from_slice(src);
+                    // Preserve the accepted single-pass packing and combined
+                    // copy/bounce reservation when no shared scratch is supplied.
+                    let copy = if physical_bytes == region.bytes {
+                        window.as_slice().to_vec()
+                    } else if direct_packing {
+                        let mut packed = Vec::new();
+                        packed
+                            .try_reserve_exact(physical_bytes)
+                            .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
+                        if packed.capacity() != physical_bytes {
+                            return Err(Error::Limit("BF16 upload packing capacity".into()));
+                        }
+                        pack_rows(&mut packed, geometry, window.as_slice(), physical_bytes)?;
+                        packed
+                    } else {
+                        let mut packed = vec![0; physical_bytes];
+                        for (row, src) in packed
+                            .chunks_exact_mut(geometry.stride())
+                            .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
+                        {
+                            row[..src.len()].copy_from_slice(src);
+                        }
+                        packed
+                    };
+                    if copy.len() != physical_bytes || copy.capacity() != physical_bytes {
+                        return Err(Error::Limit("BF16 upload copy capacity".into()));
                     }
-                    packed
-                };
-                if copy.len() != physical_bytes || copy.capacity() != physical_bytes {
-                    return Err(Error::Limit("BF16 upload copy capacity".into()));
+                    let bytes = if direct_packing {
+                        Bytes::from_elems(copy)
+                    } else {
+                        Bytes::from_bytes_vec(copy).shared()
+                    };
+                    if bytes.capacity() > physical_bytes {
+                        return Err(Error::Limit("BF16 upload byte capacity".into()));
+                    }
+                    (Payload::Owned(bytes), staging)
                 }
-                // The original direct actor consumes bytes, not typed elements.
-                // No stricter runtime alignment or additional shared owner.
-                let bytes = if direct_packing {
-                    Bytes::from_elems(copy)
-                } else {
-                    Bytes::from_bytes_vec(copy).shared()
-                };
-                if bytes.capacity() > physical_bytes {
-                    return Err(Error::Limit("BF16 upload byte capacity".into()));
-                }
-                Some(bytes)
             };
             let window = Arc::new(PendingWindow {
                 window,
-                bytes,
+                payload,
                 _staging: staging,
             });
             {
@@ -390,18 +507,18 @@ impl ResidentInitialization<'_> {
                 progress.checkpoints += 1;
                 progress.pending.take()
             };
-            #[cfg(feature = "hip-source")]
             if reuse_staging {
-                // Only recover storage after exact completion AND unique
-                // ownership. A still-retained actor reference cannot be reused.
-                retired_window = retired
-                    .and_then(|window| Arc::try_unwrap(window).ok())
-                    .map(|window| window.window);
+                // Actual barrier + unique ownership before recycling either
+                // allocation. The bounce reservation retires with this copy.
+                if let Some(retired) = retired.and_then(|window| Arc::try_unwrap(window).ok()) {
+                    scratch.source = Some(retired.window);
+                    if let Payload::Packed(packed) = retired.payload {
+                        scratch.packed = Some(packed);
+                    }
+                }
             } else {
                 drop(retired);
             }
-            #[cfg(not(feature = "hip-source"))]
-            drop(retired);
         }
         owner.require_complete()?;
         self.pending_writes.insert(owner.lease.id());
