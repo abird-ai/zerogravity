@@ -1,6 +1,126 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## X2-06 — Wide ragged rotary correctness and large-model fit
+
+Control c3adb0ef. The initial wide serving screen was not an independent
+numerical qualification. The existing aligned-vs-ragged same-width oracle
+found an actual error beyond member8: native decode trig carried only eight
+explicit positions, so member9 at frontier48 used member0's position.
+0.8B C16/C32 greedy ID198 retained but max bits1102184448 vs1102249984;
+2B C16/C32 first logit411f0000 vs411e0000. No claim that previous wide
+serving output quality or exact state was established. Current fix:
+for >8 ragged members pass actual runtime positions in one scalar sequence,
+cold prepare each admitted width, preserve the existing source trig
+arithmetic and <=8 specialization. No new GPU buffer, memory transfer,
+per-member dispatch, or device authority. Existing completion guards retain
+the original admitted position/member coverage.
+
+The original C64 test additionally held a complete previous readback scope
+per lane while requesting the next scope, exhausting the 16GiB process
+host domain (32MiB request,30,182,468/28,565,996 available). An attempted
+20GiB test-only allowance was refused by the fixed original native host
+domain contract before model readiness; not a correctness or physical GPU
+capacity failure. The oracle now releases already-observed full readbacks
+and retains only cloned committed feedback packets, like production.
+All state/logit comparisons unchanged. Reordered-session rejection now
+also exercises widths >=4. Test geometry derived from authenticated
+original plan (KV width, conv channels, value heads and layer coverage)
+rather than hardcoded small-model sizes. Optional existing worker/budget
+environment supports physical replay without a separate fixture.
+
+Final physical full-logit/compact-packet aligned-vs-ragged replay, original
+0.8B/2B, prefixes31/47, two decode steps, same exact physical width
+in both controls, original independent state domains, packet-origin
+refusal, withheld/reordered completion. 24GiB configured device envelope,
+16GiB original process host. All six pass and retire.
+
+| Model | Width | Model required bytes (excludes 4GiB context) | State reserve bytes | Host upper bytes |
+|---|---:|---:|---:|---:|
+|0.8B|16|5,097,106,752|1,129,709,568|14,019,537,732|
+|0.8B|32|6,324,522,112|2,192,965,632|14,559,062,864|
+|0.8B|64|8,779,090,688|4,319,477,760|15,637,326,684|
+|2B|16|7,416,364,352|1,129,709,568|14,020,139,844|
+|2B|32|8,643,779,712|2,192,965,632|14,559,664,976|
+|2B|64|11,098,348,288|4,319,477,760|15,637,928,796|
+
+Every lane checked at three frontiers against same-width aligned controls;
+224 lane histories across model/width configurations, full and compact
+readouts, independent domain digests, exact greedy max bits. This is an
+exact ragged-decode qualification, not an independent numerical reference
+for every wide packed-prefill geometry. Release build and affected source,
+GPU, SDK and serving gates passed, including previously unformatted
+flattened projection constant (format-only correction). Full13 sweep not
+repeated. Original source/native root/host admission preserved. No change
+to automatic width selection. Revisit that choice after matched
+Micro/Short economics, not solely because explicit wider modes fit.
+
+27B has distinct original tokenizer artifacts: prepare its own fixed
+Micro/Short workloads (8 measured prompts: Micro32 each, Short121..133).
+Original default 16GiB host domain, 85GiB configured device envelope,
+context512, single worker; default physical device headroom remains.
+Initial runner supplied redundant legacy --host-mib and was rejected at
+configuration, before GPU fit; corrected without changing host policy.
+
+Actual original27B cold inventory, including all configured roots and
+the actual prepared workspace, not derived from small-model fit:
+
+| Width | Model bytes | Model + 4GiB context GiB | Root reserve bytes | Host upper bytes |
+|---:|---:|---:|---:|---:|
+|16|64,797,482,304|64.3474|7,682,916,352|15,396,488,004|
+|32|72,554,120,320|71.5713|14,913,896,448|15,938,634,576|
+|64|86,617,406,208|84.6687|29,375,856,640|17,022,927,696|
+
+Original source weights53,786,705,920B, one root225,968,128B, root
+counts34/66/130. C64 has355,681,536B of configured model upper-bound
+headroom and156,941,488B of host upper-bound headroom. These are
+admission inventory differences, not actual free-memory readings.
+All three actual loads reached readiness (40.866/40.851/37.358s);
+no enlarged process host domain and no change to default physical
+device headroom. No automatic selection from mere population fit.
+
+Actual 27B serving screen, corrected rotary implementation eb59613d.
+All 230 measured requests across 12 C1/full-population cells completed,
+exact input token counts and no request errors. Six singleton warmups.
+Each model/width loaded once; natural EOS with capped generated tokens.
+Rates are aggregate wall-clock output tokens/s, TTFT and latency are
+p95 seconds. These are single-population screens, not repeated matched
+medians or a numerical comparison of different cohort geometries.
+
+| Max width | Profile | Offered | Output tokens | tok/s | p95 TTFT | p95 latency | Actual max-width commits | Dispatches | Refusals |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|16|Micro|1|8|3.7332|0.3546|2.1405|0|10425|0|
+|16|Micro|16|128|28.6222|1.8534|4.4683|8|14074|0|
+|16|Short|1|74|3.7398|0.7950|19.7864|0|86544|0|
+|16|Short|16|1316|25.3122|9.7399|51.9832|64|197675|0|
+|32|Micro|1|8|3.7219|0.3566|2.1483|0|10425|0|
+|32|Micro|32|256|36.3137|3.8985|7.0463|8|14522|0|
+|32|Short|1|74|3.7375|0.8048|19.7984|0|86544|0|
+|32|Short|32|2640|40.9534|16.6399|64.4527|64|203646|0|
+|64|Micro|1|8|2.9968|0.4195|2.6683|0|14337|0|
+|64|Micro|64|512|35.5655|8.7342|14.3859|8|81898|0|
+|64|Short|1|74|2.9588|1.1239|25.0095|0|127067|0|
+|64|Short|64|5246|45.6644|32.9802|114.8596|61|430260|1|
+
+C16/C32 no admission refusals. C64 Short one admission refusal, handled
+by fallback; all64 requests complete and actual C64 commits observed.
+All three processes exit0 and retire. C32 improves Short throughput
+over C16; C64 further improves aggregate Short throughput but roughly
+doubles p95 TTFT, raises dispatches, and lowers singleton rates.
+Investigate actual workspace/path economics, not an assumed cause.
+No recommendation to change auto width from this single screen.
+Remaining X2-06: corrected repeated matched Micro/Short native/vLLM
+(C1 and real wide cohorts), 27B independent state replay and separate
+wide packed-prefill numerical coverage. Prepared compare32.py retained
+under tmp/zg-wide-qualification; not executed this turn. Prior pre-fix
+small-model serving numbers are historical evidence of physical widths
+only, not current qualified throughput selectors. X2-06 remains open.
+
+
 ## X2-06 — Explicit wider HIP V2 execution, preliminary serving screen
+
+Historical pre-fix screen: subsequent independent replay isolated the
+wide ragged rotary defect described above. Do not use these timings or
+outputs as qualified current selectors.
 
 2026-12-08, X2, same canonical cached 0.8B and 2B snapshots, original
 Micro32+8/Short128+128 prepared corpus (natural EOS), 24GiB device budget,

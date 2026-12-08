@@ -1078,16 +1078,21 @@ weights, trust or device-configuration changes implied.
   Qualify each actual width; don't gate larger screens on smaller
   width *speed superiority*. Record non-fitting model/context/width
   cells separately, not as a rejected batching mechanism.
-  2026-12-08 checkpoint: explicit V2 HIP C16/C32/C64 now passes
-  Micro/Short HTTP serving for both 0.8B and 2B at 24GiB/context512.
-  Active population, logical wave credits, flattened projection and QK
-  rows, convolution member ABI, prepared native kernels, workspace,
-  completion counters and wire parser widened together. Automatic width
-  stays <=8 pending independent wide-state replay. Remaining: physical
-  exact ragged/aligned state replay (existing test extended), repeated
-  matched Micro/Short control/vLLM, 27B inventory/fit and actual widths.
-  See CURRENT_BASELINE wide cohort screen. No C64 speed superiority
-  requirement; single-population observations show C32 favorable Short.
+  2026-12-08/09 checkpoint: explicit V2 HIP C16/C32/C64 on original
+  0.8B/2B/27B. Fixed the eight-position rotary ABI for wide ragged
+  decode (eb59613d); all six small-model width cases independently
+  replay bit-exact full/compact state and logits, original16GiB host
+  domain and24GiB device envelope. 27B actual fit at85GiB/context512:
+  C16/C32/C64 require64.35/71.57/84.67GiB model+context; all230
+  measured Micro/Short requests complete with genuine physical widths
+  and one C64 Short fallback refusal. Short aggregate25.31/40.95/45.66
+  tok/s, p95 TTFT9.74/16.64/32.98s. Single screens, not matched medians.
+  No automatic width change (<=8). Remaining: corrected repeated
+  matched Micro/Short native/vLLM, 27B independent state replay,
+  independent wide packed-prefill coverage, actual C64 path/dispatch
+  economics. Prior pre-fix small-model rates not qualified selectors.
+  See CURRENT_BASELINE for inventory and exact scope. No C64 speed
+  superiority requirement; compare throughput and latency.
   X2-04: actual order64 direct/factor scratch for27B C16=48/24,
   C32=96/48,C64=192/96MiB. Use new actual provider query and caller
   admitted workspace/table capacity, price complete geometry/fit.
