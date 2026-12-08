@@ -9,6 +9,97 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — X2 ROCm: reuse weight fragments across activation tiles
+
+Control ca291428. Extend the original vectorized BF16 projection
+body with a static two-activation-tile policy: independent accumulators,
+same ordered K16 updates, packed/widened and independent pair outputs,
+no new storage/weight backing. Default one-tile path is unchanged in
+selection and arithmetic. Reusable primitive retained without a
+production consumer; broad candidate selector rejected.
+
+Original-weight screen, N47/94/188/376, original physical pitches:
+80 geometry/width cells across 2B, 0.8B and27B, 1360 alternatives,
+728 exact. Linear/cyclic comparisons preserve actual stock order.
+One common cached K128/4-wave/two-row-tile variant shortlisted for
+seven smaller-model shapes, not the slower large27B wide prefill.
+Small27B 48/1024×5120 and short cyclic large-K alternatives remain
+potential future candidates, not selected. Catalogue inspection:
+SU0/GSU1/SS1/DepthU32 at the shortlisted ranges. Production-body
+boundary screen59 cases,16,908,288 exact BF16 words, poisoned padding
+and sticky status unchanged.
+
+| M×K / N | Stock µs | Two-tile candidate µs |
+|---|---:|---:|
+| 2048×2048 /47 | 41.772 | 24.293 |
+| 2048×2048 /376 | 126.277 | 111.011 |
+| 2048×6144 /47 | 115.077 | 72.638 |
+| 2048×6144 /376 | 398.416 | 354.844 |
+| 1024×2048 /47 | 41.319 | 15.133 |
+| 1024×3584 /47 | 77.545 | 24.919 |
+
+Some boundary points lose; exact isolated arithmetic is not a
+serving qualification. Broad temporary selector on 2B/0.8B,
+original BF16, context1024/24GiB, 47+1/16, one warm and five timed
+waves/cell/load, ABBA per model. All720 timed requests exact,
+eight clean server retirements. All offered windows retained.
+
+| Workload | Pooled tok/s control→candidate | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C1 47+1 | 24.492→25.130 | 40.017→38.885 | — |
+| 2B C1 47+16 | 41.531→43.269 | 40.277→38.898 | 23.043→22.383 |
+| 2B C8 47+1 | 73.113→77.587 | 98.942→98.104 | — |
+| 2B C8 47+16 | 242.523→224.153 | 98.005→99.135 | 29.362→30.307 |
+| 0.8B C1 47+1 | 40.704→45.141 | 23.859→21.305 | — |
+| 0.8B C1 47+16 | 61.036→61.773 | 23.862→21.710 | 16.920→16.222 |
+| 0.8B C8 47+1 | 94.121→108.115 | 71.226→71.986 | — |
+| 0.8B C8 47+16 | 311.519→279.693 | 70.843→72.014 | 22.969→37.398 |
+
+Median wave-p95 TTFT/ITL. Short-prefill singleton benefit, but pooled
+C8 sustained -7.57%/-10.22% and no consistent C8 TTFT gain. Median
+C8 wave rates242.999→238.970 (2B),317.159→290.244 (0.8B).
+Slow candidate waves806/598 ms; cause not established. Do not select
+the broad policy, even with favorable isolated GEMM results.
+All four selector/consumer wiring edits removed; generic two-tile
+mechanism retained. No performance claim for the dormant variant.
+All13 workspace gates passed on the broad candidate. After removing
+selection wiring, focused source/GPU gates passed (other 11 phases
+not rerun); release X2 2B/0.8B replay matches all ten prior
+state/logit digests per model; normal and tight10769MiB SDK
+retirement pass. GPU259776512 B, idle, no KFD owner. Full27B state
+qualification remains the ca291428 evidence; no new dormant27B
+physical replay.
+Run-local screen, boundary, matched logs and rejected patch:
+tmp/zg-large-prefill. Next test a narrow short-prefill policy
+only where actual serving gain is reproduced, or target remaining
+27B prefill and cold-preparation costs.
+
+## 8 Dec — X2 ROCm: refreshed optimized 27B comparison
+
+Selected ca291428 native → optimized vLLM 0.33.0+rocm72 → native.
+Same verified original 27B BF16 source/tokenizer, context1024, eight
+slots, native 75 GiB / vLLM 0.78125 memory target, 47 input tokens,
+greedy raw completion, no prefix reuse. Cached pinned vLLM compilation
+and graphs enabled. One warm and five timed waves/cell/load.
+255/255 timed requests exact IDs/text/usage/length finish; all three
+servers exit0, GPU returns to259776512 B, idle, no KFD owner.
+
+| Workload | Native pooled tok/s | vLLM pooled tok/s | Native TTFT ms | vLLM TTFT ms |
+|---|---:|---:|---:|---:|
+| C8 47+1 | 5.034 | 6.469 | 1554.718 | 1233.819 |
+| C1 47+3 | 3.326 | 3.799 | 380.974 | 298.817 |
+| C8 47+3 | 11.164 | 13.316 | 1545.685 | 1245.834 |
+
+C1/C8 87.56%/83.84% of optimized vLLM on this workload. Median
+wave-p95 native delivered ITL C1/C8 260.309/305.150 ms, vLLM
+245.112/922.485 ms. The vLLM C8 SSE delivery metric is irregular,
+not a physical decode latency/commit comparison. Native commit
+ITL260.306/304.479 ms. Native first-token gap ~82/300 ms.
+Cold native preparation ~3min/load; vLLM cached load substantially
+shorter, separate from timed serving. All offered windows retained.
+Run-local X2 tmp/zg-large-prefill/compare27.log. No universal parity
+or independent cross-provider state equivalence inferred.
+
 ## 8 Dec — X2 ROCm: cyclic full-K 27B decode
 
 Control 4f94596f; original verified 27B BF16 snapshot

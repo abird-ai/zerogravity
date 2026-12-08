@@ -33,6 +33,12 @@ pub(crate) const STREAM_WEIGHTS: usize = 2;
 /// The inspected large-K BBS TN route has all 32 stagger offsets available.
 pub(crate) const CYCLIC_K: usize = 4;
 pub(crate) const STREAM_CYCLIC: usize = STREAM_WEIGHTS | CYCLIC_K;
+/// Reuse one weight fragment across two independent activation tiles.
+pub(crate) const REUSE_WEIGHTS: usize = 8;
+
+const fn activation_tile_rows(policy: usize) -> usize {
+    if policy & REUSE_WEIGHTS != 0 { 32 } else { 16 }
+}
 
 fn vector_source<const K: usize, const W: usize, const T: usize, const POLICY: usize>() -> String {
     if K == 128 && W == 4 && T == 1 && POLICY == 0 {
@@ -219,7 +225,7 @@ pub(crate) unsafe fn enqueue_vector_pair<
     let gx = split
         .checked_add(b.rows.div_ceil(16 * W * T))
         .ok_or_else(|| Error::Limit("vector pair grid".into()))?;
-    let gy = a.requests.div_ceil(16);
+    let gy = a.requests.div_ceil(activation_tile_rows(POLICY));
     let ro = BufferIOAttr::ReadOnly;
     let wo = BufferIOAttr::WriteOnly;
     let args = KernelArguments::new()
@@ -503,7 +509,11 @@ impl PackedGeometry {
             [
                 self.rows
                     .div_ceil(16 * if VECTOR { WAVES * TILES } else { 4 }),
-                self.requests.div_ceil(16),
+                self.requests.div_ceil(if VECTOR {
+                    activation_tile_rows(POLICY)
+                } else {
+                    16
+                }),
             ],
         )
     }
@@ -668,7 +678,11 @@ impl PackedGeometry {
             [
                 self.rows
                     .div_ceil(16 * if VECTOR { WAVES * TILES } else { 4 }),
-                self.requests.div_ceil(16),
+                self.requests.div_ceil(if VECTOR {
+                    activation_tile_rows(POLICY)
+                } else {
+                    16
+                }),
             ],
         )
     }
@@ -686,7 +700,8 @@ impl PackedGeometry {
             && (!matches!(K, 32 | 64 | 128)
                 || !matches!(WAVES, 1 | 2 | 4)
                 || !matches!(TILES, 1 | 2)
-                || POLICY > 7
+                || POLICY > 15
+                || (POLICY & REUSE_WEIGHTS != 0 && TILES != 1)
                 || !self.columns.is_multiple_of(K)
                 || (POLICY & CYCLIC_K != 0 && (K != 128 || TILES != 1 || self.columns < 4096)))
         {

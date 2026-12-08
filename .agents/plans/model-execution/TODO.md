@@ -783,12 +783,21 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   four cross-binary full-state/logit witnesses exact, all13 gates,
   2B/0.8B serving smoke36 exact including warm, clean GPU retirement.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-cyclic-full-k-27b-decode).
-- [ ] Refresh matched optimized 27B vLLM comparator; preserve source and
-  75GiB admission. Target actual weight-read bandwidth/latency for 2B
-  and large stock BF16 prefill, not more small launches or isolated
-  wins without integrated improvement. Warm metadata/solve synchronization
-  not established as major timed P8 bottlenecks. Row merge independent;
-  CUDA27B/desktop separate.
+- [x] Refresh optimized 27B comparator on ca291428: 255 exact timed
+  requests, native/vLLM/native, three clean retirements. C1 3.326/3.799,
+  C8 11.164/13.316 tok/s; TTFT381/299 and1546/1246 ms, same75GiB.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-optimized-27b-comparison).
+- [x] Screen weight reuse across independent activation tiles:
+  80 cells/1360 alternatives/728 exact; production-body59 boundary
+  cases exact. Broad two-tile prefill ABBA720 exact timed requests;
+  C1 TTFT 40.017→38.885/23.859→21.305 ms (2B/0.8B), but pooled C8
+  sustained −7.57%/−10.22%. Reject all production wiring, retain
+  reusable compile-time primitive without consumers.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-reuse-weight-fragments-across-activation-tiles).
+- [ ] Target remaining 27B prefill and cold-preparation cost; consider
+  narrower short-prefill reuse only with real matched improvement.
+  Target actual weight-read bandwidth/latency, not more small launches.
+  Row merge independent; CUDA27B/desktop separate.
 
 
 

@@ -27,9 +27,12 @@ __device__ __forceinline__ void vectorized_projection(
     unsigned stride, unsigned offset) {
     const unsigned lane = threadIdx.x & 31;
     const unsigned wave = threadIdx.x / 32;
-    const unsigned i = blockIdx.y * 16 + (lane & 15);
+    // Independent activation tiles share each weight fragment. The existing
+    // single-row-tile decode specialization has no additional live registers.
+    constexpr unsigned row_tiles = (ZG_WMMA_POLICY & 8) ? 2 : 1;
+    const unsigned i = blockIdx.y * 16 * row_tiles + (lane & 15);
     const unsigned first = (block * ZG_WMMA_WAVES * ZG_WMMA_OUTPUT_TILES + wave) * 16 + (lane & 15);
-    f32x8 acc[ZG_WMMA_OUTPUT_TILES] = {};
+    f32x8 acc[row_tiles][ZG_WMMA_OUTPUT_TILES] = {};
     // Stock BBS TN: DepthU32, SU32, SUS256, SUM0, MT128.
     // One output tile per wave, with an independent original M coordinate.
     unsigned start = 0;
@@ -43,7 +46,7 @@ __device__ __forceinline__ void vectorized_projection(
             at += start;
             if (at >= k) at -= k;
         }
-        Bf16Block w[ZG_WMMA_OUTPUT_TILES], x;
+        Bf16Block w[ZG_WMMA_OUTPUT_TILES];
         #pragma unroll
         for (unsigned t = 0; t < ZG_WMMA_OUTPUT_TILES; ++t) {
             const unsigned j=first+t*16*ZG_WMMA_WAVES;
@@ -55,34 +58,41 @@ __device__ __forceinline__ void vectorized_projection(
                 else w[t].block=*src;
             }
         }
-        if constexpr (ZG_WMMA_POLICY & 1) {
-            // Inactive rows are never stored. Replicate a valid activation
-            // instead of issuing divergent loads, without reading padding.
-            x.block = *reinterpret_cast<const bf16xblock*>(input + min(i,m-1)*k + at);
-        } else {
-            x.block = {};
-            if (i < m) x.block = *reinterpret_cast<const bf16xblock*>(input + i*k + at);
-        }
         #pragma unroll
-        for (unsigned k16 = 0; k16 < ZG_WMMA_K_BLOCK / 16; ++k16) {
+        for (unsigned r = 0; r < row_tiles; ++r) {
+            const unsigned row = i + r*16;
+            Bf16Block x;
+            if constexpr (ZG_WMMA_POLICY & 1) {
+                // Replicate a valid activation for inactive lanes; never read padding.
+                x.block = *reinterpret_cast<const bf16xblock*>(input + min(row,m-1)*k + at);
+            } else {
+                x.block = {};
+                if (row < m) x.block = *reinterpret_cast<const bf16xblock*>(input + row*k + at);
+            }
             #pragma unroll
-            for(unsigned t=0;t<ZG_WMMA_OUTPUT_TILES;++t)
-                acc[t] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(x.tiles[k16], w[t].tiles[k16], acc[t]);
+            for (unsigned k16 = 0; k16 < ZG_WMMA_K_BLOCK / 16; ++k16) {
+                #pragma unroll
+                for(unsigned t=0;t<ZG_WMMA_OUTPUT_TILES;++t)
+                    acc[r][t] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(x.tiles[k16], w[t].tiles[k16], acc[r][t]);
+            }
         }
     }
     unsigned invalid = 0;
     #pragma unroll
-    for(unsigned tile=0;tile<ZG_WMMA_OUTPUT_TILES;++tile){
-        const unsigned j=first+tile*16*ZG_WMMA_WAVES;
+    for (unsigned r = 0; r < row_tiles; ++r) {
         #pragma unroll
-        for (unsigned t = 0; t < 8; ++t) {
-            const unsigned row = blockIdx.y * 16 + 2*t + lane/16;
-            if (row < m && j < n) {
-                unsigned bits = rounded(acc[tile][t], invalid);
-                if (Packed)
-                    static_cast<unsigned short*>(output)[row*n + j] = static_cast<unsigned short>(bits >> 16);
-                else
-                    static_cast<float*>(output)[row * stride + offset + j] = __uint_as_float(bits);
+        for(unsigned tile=0;tile<ZG_WMMA_OUTPUT_TILES;++tile){
+            const unsigned j=first+tile*16*ZG_WMMA_WAVES;
+            #pragma unroll
+            for (unsigned t = 0; t < 8; ++t) {
+                const unsigned row = blockIdx.y * 16 * row_tiles + r*16 + 2*t + lane/16;
+                if (row < m && j < n) {
+                    unsigned bits = rounded(acc[r][tile][t], invalid);
+                    if (Packed)
+                        static_cast<unsigned short*>(output)[row*n + j] = static_cast<unsigned short>(bits >> 16);
+                    else
+                        static_cast<float*>(output)[row * stride + offset + j] = __uint_as_float(bits);
+                }
             }
         }
     }
