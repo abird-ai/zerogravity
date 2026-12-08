@@ -44,11 +44,33 @@ impl<const M: usize, const C: usize, const R: bool> CubeKernel for CachedGdn<M, 
         }
     }
     fn source(&self) -> Option<PrecompiledSource> {
+        let mut source = format!(
+            "#define ZG_MEMBERS {M}\n#define ZG_COLUMNS {C}\n#define ZG_REGISTERS {}\n",
+            usize::from(R)
+        );
+        if M > 8 {
+            use std::fmt::Write;
+            source.push_str("#define ZG_EXTRA_PRIORS ");
+            for member in 8..M {
+                write!(source, "const float* prior{member}, ").unwrap();
+            }
+            source.push_str("\n#define ZG_EXTRA_CANDIDATES ");
+            for member in 8..M {
+                write!(source, "float* next{member}, ").unwrap();
+            }
+            source.push_str("\n#define ZG_EXTRA_SELECT ");
+            for member in 8..M {
+                write!(
+                    source,
+                    "case {member}: prior = prior{member}; next = next{member}; break; "
+                )
+                .unwrap();
+            }
+            source.push('\n');
+        }
+        source.push_str(SOURCE);
         Some(PrecompiledSource {
-            source: format!(
-                "#define ZG_MEMBERS {M}\n#define ZG_COLUMNS {C}\n#define ZG_REGISTERS {}\n{SOURCE}",
-                usize::from(R)
-            ),
+            source,
             entrypoint_name: "zg_gdn_cached".into(),
             lang: "hip",
         })
@@ -71,7 +93,7 @@ impl<const M: usize, const C: usize, const R: bool> CachedGdn<M, C, R> {
         candidates: &[Handle],
         [decay, key, activated, beta, query, core, status]: [&Handle; 7],
     ) -> Result<()> {
-        if !matches!(M, 1 | 2 | 4 | 8)
+        if (M != 1 && !zerogravity_core::provider::is_cohort_width(M))
             || !matches!(C, 16 | 32 | 64)
             || priors.len() != M
             || candidates.len() != M
@@ -144,7 +166,7 @@ impl<const M: usize, const C: usize, const R: bool> CachedGdn<M, C, R> {
 type Selected<const M: usize> = CachedGdn<M, 32, false>;
 
 pub(crate) fn kernels(max_members: usize) -> impl Iterator<Item = Box<dyn CubeKernel>> {
-    [1, 2, 4, 8]
+    zerogravity_core::provider::COHORT_WIDTHS
         .into_iter()
         .filter(move |&m| m <= max_members)
         .map(|m| -> Box<dyn CubeKernel> {
@@ -153,6 +175,9 @@ pub(crate) fn kernels(max_members: usize) -> impl Iterator<Item = Box<dyn CubeKe
                 2 => Selected::<2>::kernel(),
                 4 => Selected::<4>::kernel(),
                 8 => Selected::<8>::kernel(),
+                16 => Selected::<16>::kernel(),
+                32 => Selected::<32>::kernel(),
+                64 => Selected::<64>::kernel(),
                 _ => unreachable!(),
             }
         })
@@ -174,6 +199,9 @@ pub(crate) unsafe fn enqueue_cached(
             2 => Selected::<2>::enqueue(client, heads, prefix, priors, candidates, operands),
             4 => Selected::<4>::enqueue(client, heads, prefix, priors, candidates, operands),
             8 => Selected::<8>::enqueue(client, heads, prefix, priors, candidates, operands),
+            16 => Selected::<16>::enqueue(client, heads, prefix, priors, candidates, operands),
+            32 => Selected::<32>::enqueue(client, heads, prefix, priors, candidates, operands),
+            64 => Selected::<64>::enqueue(client, heads, prefix, priors, candidates, operands),
             _ => Err(Error::State("native cached GDN cohort width".into())),
         }
     }

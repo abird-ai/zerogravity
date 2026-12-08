@@ -848,7 +848,7 @@ struct ResidentCohortRoots {
 }
 impl ResidentCohortRoots {
     fn new(source: SourceIdentity, bindings: &[RootBinding]) -> Result<Self> {
-        if !source.is_bound() || !matches!(bindings.len(), 2 | 4 | 8) {
+        if !source.is_bound() || !zerogravity_core::provider::is_cohort_width(bindings.len()) {
             return Err(Error::Limit(
                 "resident completion cohort source/size".into(),
             ));

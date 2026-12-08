@@ -14,8 +14,11 @@ void zg_gdn_cached(
 #if ZG_MEMBERS >= 4
     const float* prior2, const float* prior3,
 #endif
-#if ZG_MEMBERS == 8
+#if ZG_MEMBERS >= 8
     const float* prior4, const float* prior5, const float* prior6, const float* prior7,
+#endif
+#if ZG_MEMBERS > 8
+    ZG_EXTRA_PRIORS
 #endif
     const float* decay, const float* key, const float* activated,
     const float* beta, const float* query, float* next0,
@@ -25,8 +28,11 @@ void zg_gdn_cached(
 #if ZG_MEMBERS >= 4
     float* next2, float* next3,
 #endif
-#if ZG_MEMBERS == 8
+#if ZG_MEMBERS >= 8
     float* next4, float* next5, float* next6, float* next7,
+#endif
+#if ZG_MEMBERS > 8
+    ZG_EXTRA_CANDIDATES
 #endif
     float* core, unsigned* status, const unsigned long long* info) {
     const unsigned member = blockIdx.y;
@@ -41,11 +47,14 @@ void zg_gdn_cached(
         case 2: prior = prior2; next = next2; break;
         case 3: prior = prior3; next = next3; break;
 #endif
-#if ZG_MEMBERS == 8
+#if ZG_MEMBERS >= 8
         case 4: prior = prior4; next = next4; break;
         case 5: prior = prior5; next = next5; break;
         case 6: prior = prior6; next = next6; break;
         case 7: prior = prior7; next = next7; break;
+#endif
+#if ZG_MEMBERS > 8
+        ZG_EXTRA_SELECT
 #endif
     }
 #endif

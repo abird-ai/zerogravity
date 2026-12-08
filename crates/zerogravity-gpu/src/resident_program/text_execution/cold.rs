@@ -80,6 +80,7 @@ pub(crate) struct Admission {
     guarded_triangular: bool,
     greedy_width: Option<usize>,
     factored_capacity: usize,
+    rocblas_workspace_bytes: usize,
     silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     weight_upload_window: crate::resident_leases::resident_matrix::UploadWindow,
@@ -129,7 +130,7 @@ impl Admission {
         binding_limits: crate::hip::native::SourceBindingLimits,
     ) -> Result<Self> {
         if !(1..=64).contains(&max_sessions)
-            || !matches!(cohort_width, 0 | 2 | 4 | 8)
+            || (cohort_width != 0 && !zerogravity_core::provider::is_cohort_width(cohort_width))
             || cohort_width > max_sessions
             || source.source_identity() != plan.source()
         {
@@ -140,11 +141,24 @@ impl Admission {
         let metadata = source.reserve_workspace(8 * 1024 * 1024)?;
         let mut layout = layout::Layout::derive(plan)?;
         let native_gemm = layout.plan.numerical_profile().uses_hip_native_dense();
-        let requirements = if native_gemm {
-            crate::hip::dense::Dense::REQUIREMENTS
+        // Order-64 TRSM query on the qualified rocBLAS route uses 64 KiB
+        // per head/member matrix; retain the original provider floor. The
+        // provider still preflights each actual factored geometry at prepare.
+        let rocblas_workspace_bytes = if native_gemm {
+            let batches = layout
+                .gdn_geometries()
+                .map(|g| g.value_heads * cohort_width.max(1))
+                .max()
+                .unwrap_or(0);
+            crate::hip::dense::Dense::REQUIREMENTS.workspace_bytes.max(
+                batches
+                    .checked_mul(64 * 1024)
+                    .ok_or_else(|| Error::Limit("rocBLAS cohort workspace extent".into()))?,
+            )
         } else {
-            ProviderRequirements::original_queue(0, 0)
+            0
         };
+        let requirements = ProviderRequirements::original_queue(rocblas_workspace_bytes, 0);
         // HIP uses widened F32 activation storage; the same logical region
         // contract must agree with its original SSA storage admission.
         let model = ModelProgram::from_recorded(source.clone(), layout.plan.clone())?;
@@ -248,7 +262,7 @@ impl Admission {
             layout
                 .gdn_geometries()
                 .flat_map(|geometry| {
-                    [1, 2, 4, 8]
+                    zerogravity_core::provider::COHORT_WIDTHS
                         .into_iter()
                         .filter(move |&width| width <= packed_width)
                         .map(move |width| geometry.value_heads * width)
@@ -519,6 +533,7 @@ impl Admission {
             guarded_triangular: native_policy.prefers_guarded_triangular(),
             greedy_width,
             factored_capacity,
+            rocblas_workspace_bytes,
             silu_table,
             stock_bbs,
             weight_upload_window,
@@ -610,7 +625,10 @@ impl Admission {
         let mut methods = BTreeMap::new();
         if let Some(packed) = self.layout.packed_gdn {
             for geometry in self.layout.gdn_geometries() {
-                for width in [2, 4, 8].into_iter().filter(|w| *w <= packed.max_width) {
+                for &width in zerogravity_core::provider::cohort_widths(packed.max_width)
+                    .iter()
+                    .filter(|&&w| w > 1)
+                {
                     let batches = geometry.value_heads * width;
                     if let std::collections::btree_map::Entry::Vacant(entry) =
                         methods.entry(batches)
@@ -662,7 +680,7 @@ impl Admission {
             native.prepare_rocblas(
                 &service,
                 self.stock_bbs.take(),
-                crate::hip::dense::Dense::REQUIREMENTS.workspace_bytes,
+                self.rocblas_workspace_bytes,
                 self.factored_capacity,
             )?;
             self.chunk_solve(&service, &native)?
@@ -770,12 +788,7 @@ impl Admission {
         let status = init.allocate_empty(layout::ALIGNMENT, BufferRole::Scratch)?;
         let zero = init.upload_zeroed(layout::ALIGNMENT, BufferRole::ImmutableWeights)?;
         let rocblas_workspace = native_gemm
-            .then(|| {
-                init.allocate_empty(
-                    crate::hip::dense::Dense::REQUIREMENTS.workspace_bytes,
-                    BufferRole::Scratch,
-                )
-            })
+            .then(|| init.allocate_empty(self.rocblas_workspace_bytes, BufferRole::Scratch))
             .transpose()?;
         let greedy = self
             .greedy_width

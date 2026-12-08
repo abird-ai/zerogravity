@@ -315,7 +315,8 @@ impl TokenMetrics {
                         .producer_root
                         .is_some_and(|root| root.session_id == 0 || root.root == 0)
                     || gpu.fused_cohort.is_some_and(|cohort| {
-                        cohort.publication_sequence == 0 || !matches!(cohort.width, 2 | 4 | 8)
+                        cohort.publication_sequence == 0
+                            || !zerogravity_core::provider::is_cohort_width(cohort.width)
                     })
             })
         {

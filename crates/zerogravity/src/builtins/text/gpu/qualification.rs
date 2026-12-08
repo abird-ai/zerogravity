@@ -868,7 +868,7 @@ fn finish_observed(
 }
 
 fn band_counts(stats: &WorkStats) -> [u64; 3] {
-    stats.snapshot().cohorts_by_width
+    stats.snapshot().cohorts_by_width[..3].try_into().unwrap()
 }
 
 fn require_bands(stats: &WorkStats, before: [u64; 3], expected: &[usize]) {

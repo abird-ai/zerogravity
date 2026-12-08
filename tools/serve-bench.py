@@ -200,7 +200,7 @@ def wire_token_observation(groups: list[dict], extension: object, aggregate: obj
                 if cohort is not None:
                     if (not isinstance(cohort, dict) or type(cohort.get("publication_sequence")) is not int
                             or not 1 <= cohort["publication_sequence"] <= 0xFFFFFFFFFFFFFFFF
-                            or type(cohort.get("width")) is not int or cohort["width"] not in {2,4,8}
+                            or type(cohort.get("width")) is not int or cohort["width"] not in {2,4,8,16,32,64}
                             or (last_cohort is not None and cohort["publication_sequence"] <= last_cohort)):
                         raise ValueError("invalid/repeated native cohort publication observation")
                     last_cohort = cohort["publication_sequence"]
@@ -928,6 +928,11 @@ def self_test() -> None:
             fused_cohort=dict(publication_sequence=2+index,width=2))
     gpu_observed = wire_token_observation(groups,gpu_metadata,None,"run:request","chatcmpl-zg-1",2,2)
     assert gpu_observed["provider_token_records"][1]["gpu"]["producer_frontier"] == 8
+    for width in (16,32,64):
+        wide = copy.deepcopy(gpu_metadata)
+        for token in wide["tokens"]:
+            token["gpu"]["fused_cohort"]["width"] = width
+        assert wire_token_observation(groups,wide,None,"run:request","chatcmpl-zg-1",2,2)["provider_token_records"][1]["gpu"]["fused_cohort"]["width"] == width
     for field,value in [("producer_frontier",7),("producer_frontier",True),("fused_cohort",dict(publication_sequence=2,width=2)),("fused_cohort",dict(publication_sequence=3,width=True)),("fused_cohort",dict(publication_sequence=3,width=3))]:
         bad = copy.deepcopy(gpu_metadata);bad["tokens"][1]["gpu"][field]=value
         try:

@@ -11,7 +11,7 @@ use zerogravity_core::accelerator::SourceIdentity;
 use zerogravity_core::session_root::RootBinding;
 use zerogravity_core::{Error, Result};
 
-const MAX_ROWS: usize = 8;
+const MAX_ROWS: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
 const MAX_ELEMENTS: usize = 1_048_576;
 
 /// Immutable logical rows in one proposed native GPU operator batch.

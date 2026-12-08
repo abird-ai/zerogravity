@@ -25,7 +25,7 @@ pub struct WorkStats {
     pub(crate) fused_state_only_batches: AtomicU64,
     pub(crate) fused_state_only_rows: AtomicU64,
     pub(crate) fused_greedy_batches: AtomicU64,
-    pub(crate) cohorts_by_width: [AtomicU64; 3],
+    pub(crate) cohorts_by_width: [AtomicU64; 6],
     pub(crate) cohort_admission_refusals: AtomicU64,
     pub(crate) fused_rows: AtomicU64,
     pub(crate) fused_projections: AtomicU64,
@@ -67,7 +67,7 @@ pub struct Counters {
     pub fused_state_only_batches: u64,
     pub fused_state_only_rows: u64,
     pub fused_greedy_batches: u64,
-    pub cohorts_by_width: [u64; 3],
+    pub cohorts_by_width: [u64; 6],
     pub cohort_admission_refusals: u64,
     pub fused_rows: u64,
     pub fused_projections: u64,
@@ -149,8 +149,9 @@ impl WorkStats {
             } else {
                 self.fused_greedy_batches.fetch_add(1, Ordering::Relaxed);
             }
-            if let Some(i) = [2, 4, 8].iter().position(|&n| n == c.cohort_width) {
-                self.cohorts_by_width[i].fetch_add(1, Ordering::Relaxed);
+            if zerogravity_core::provider::is_cohort_width(c.cohort_width) {
+                self.cohorts_by_width[c.cohort_width.ilog2() as usize - 1]
+                    .fetch_add(1, Ordering::Relaxed);
             }
         }
     }

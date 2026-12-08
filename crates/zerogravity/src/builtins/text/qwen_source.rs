@@ -43,7 +43,7 @@ impl QwenServingProfile {
             return Err(ServiceError::new(
                 400,
                 "invalid_source_profile",
-                "source GPU requires active=1..8, context=512..32768, output=1..512 and a positive pending bound",
+                "source GPU requires active=1..64, context=512..32768, output=1..512 and a positive pending bound",
             ));
         }
         // Keep every shared worker refusal before source IO or device creation.
@@ -61,7 +61,10 @@ impl QwenServingProfile {
     /// preparation. Shared with CUDA's capacity-aware plan selection.
     pub(crate) fn cohort_candidates(self) -> &'static [usize] {
         match self.active {
-            8.. => &[8, 4, 2, 0],
+            64.. => &[64, 32, 16, 8, 4, 2, 0],
+            32..=63 => &[32, 16, 8, 4, 2, 0],
+            16..=31 => &[16, 8, 4, 2, 0],
+            8..=15 => &[8, 4, 2, 0],
             4..=7 => &[4, 2, 0],
             2..=3 => &[2, 0],
             _ => &[0],
@@ -73,18 +76,21 @@ impl QwenServingProfile {
     /// The actual backend must still validate and admit the resulting plan.
     pub fn with_cohort(mut self, requested: Option<usize>) -> Result<Self, ServiceError> {
         self.validate_base()?;
-        let width = requested.unwrap_or_else(|| self.cohort_candidates()[0]);
+        // Wider modes are explicit until independent wide-state qualification.
+        let width = requested.unwrap_or_else(|| self.cohort_candidates()[0].min(8));
         self.validate_cohort_width(width)?;
         self.cohort_width = width;
         Ok(self)
     }
 
     pub(crate) fn validate_cohort_width(self, cohort_width: usize) -> Result<(), ServiceError> {
-        if !matches!(cohort_width, 0 | 2 | 4 | 8) || cohort_width > self.active {
+        if (cohort_width != 0 && !zerogravity_core::provider::is_cohort_width(cohort_width))
+            || cohort_width > self.active
+        {
             return Err(ServiceError::new(
                 400,
                 "invalid_source_profile",
-                "source GPU requires cohort_width=0|2|4|8 with active>=cohort_width",
+                "source GPU requires cohort_width=0 or power of two 2..64 with active>=cohort_width",
             ));
         }
         Ok(())
@@ -238,7 +244,7 @@ mod tests {
         }
         for bad in [
             QwenServingProfile { active: 0, ..good },
-            QwenServingProfile { active: 9, ..good },
+            QwenServingProfile { active: 65, ..good },
             QwenServingProfile {
                 context: 511,
                 ..good

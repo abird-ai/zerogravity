@@ -55,7 +55,7 @@ impl Operation {
     // Same width-dependent bindings at cold preparation and launch. Scalar
     // arguments and ordinary CubeCL metadata do not add KV/activation planes.
     pub(crate) fn fits(self, members: usize, max_bindings: u32) -> bool {
-        matches!(members, 2 | 4 | 8)
+        zerogravity_core::provider::is_cohort_width(members)
             && max_bindings as usize
                 >= match self {
                     Self::Append => 4 * members + 3,

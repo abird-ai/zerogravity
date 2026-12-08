@@ -1078,6 +1078,16 @@ weights, trust or device-configuration changes implied.
   Qualify each actual width; don't gate larger screens on smaller
   width *speed superiority*. Record non-fitting model/context/width
   cells separately, not as a rejected batching mechanism.
+  2026-12-08 checkpoint: explicit V2 HIP C16/C32/C64 now passes
+  Micro/Short HTTP serving for both 0.8B and 2B at 24GiB/context512.
+  Active population, logical wave credits, flattened projection and QK
+  rows, convolution member ABI, prepared native kernels, workspace,
+  completion counters and wire parser widened together. Automatic width
+  stays <=8 pending independent wide-state replay. Remaining: physical
+  exact ragged/aligned state replay (existing test extended), repeated
+  matched Micro/Short control/vLLM, 27B inventory/fit and actual widths.
+  See CURRENT_BASELINE wide cohort screen. No C64 speed superiority
+  requirement; single-population observations show C32 favorable Short.
   X2-04: actual order64 direct/factor scratch for27B C16=48/24,
   C32=96/48,C64=192/96MiB. Use new actual provider query and caller
   admitted workspace/table capacity, price complete geometry/fit.

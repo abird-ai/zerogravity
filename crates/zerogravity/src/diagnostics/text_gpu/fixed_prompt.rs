@@ -225,7 +225,7 @@ mod eight_session_profile_tests {
     #[test]
     fn shared_pending_queue_is_not_compiled_at_sixteen() {
         let _host = HOST_TEST_LOCK.lock().unwrap();
-        assert_eq!(MAX_ACTIVE_PER_WORKER, 8);
+        assert_eq!(MAX_ACTIVE_PER_WORKER, 64);
         let queue = PendingQueue::new(ServingHost::new(256).unwrap(), None).unwrap();
         let _worker = queue.worker().unwrap();
         for n in 0..17 {

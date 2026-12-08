@@ -191,7 +191,7 @@ impl<A: Executor> Active<A> {
                 1
             },
             // Finite scheduler credit, never a physical workspace quote.
-            scratch_bytes: 32 * 1024 * 1024,
+            scratch_bytes: waves::ROW_SCRATCH_CREDIT,
         }
     }
     fn observe_output(&mut self, before: usize, committed: Instant) {

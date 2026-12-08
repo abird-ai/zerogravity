@@ -22,6 +22,11 @@ pub struct Ready {
     pub tokens: usize,
     pub scratch_bytes: usize,
 }
+/// Finite scheduling credit per original row, not physical workspace bytes.
+pub const ROW_SCRATCH_CREDIT: usize = 32 * 1024 * 1024;
+pub const MAX_WAVE_SCRATCH_CREDIT: usize =
+    ROW_SCRATCH_CREDIT * zerogravity_core::provider::MAX_COHORT_MEMBERS;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wave {
     pub indices: Vec<usize>,
@@ -201,18 +206,14 @@ pub(crate) fn fair_round(
 /// Contiguous, unpadded cohort widths; width 1 carries an unmatched survivor.
 /// Ceiling 1 is the final prelaunch capacity fallback.
 pub fn partition_cohorts(count: usize, ceiling: usize) -> Result<Vec<usize>, ServiceError> {
-    if !matches!(ceiling, 1 | 2 | 4 | 8) {
+    if ceiling != 1 && !zerogravity_core::provider::is_cohort_width(ceiling) {
         return Err(ServiceError::new(
             400,
             "invalid_cohort_widths",
-            "cohort width ceiling must be 1, 2, 4, or 8",
+            "cohort width ceiling must be a power of two through 64",
         ));
     }
-    let widths = [8, 4, 2, 1]
-        .into_iter()
-        .filter(|&n| n <= ceiling)
-        .collect::<Vec<_>>();
-    partition_supported_cohorts(count, &widths)
+    partition_supported_cohorts(count, zerogravity_core::provider::cohort_widths(ceiling))
 }
 
 /// Use only the actual prepared provider's finite widths. Support for
@@ -225,9 +226,11 @@ pub fn partition_supported_cohorts(
 ) -> Result<Vec<usize>, ServiceError> {
     if count > 64
         || widths.is_empty()
-        || widths.len() > 4
+        || widths.len() > zerogravity_core::provider::COHORT_WIDTHS.len()
         || widths.last() != Some(&1)
-        || widths.iter().any(|n| !matches!(n, 1 | 2 | 4 | 8))
+        || widths
+            .iter()
+            .any(|&n| n != 1 && !zerogravity_core::provider::is_cohort_width(n))
         || widths.windows(2).any(|p| p[0] <= p[1])
     {
         return Err(ServiceError::new(
@@ -348,7 +351,7 @@ pub(crate) fn form_with_frontiers(
         || bounds.max_members > 64
         || bounds.max_tokens == 0
         || bounds.max_scratch == 0
-        || bounds.max_scratch > 512 * 1024 * 1024
+        || bounds.max_scratch > MAX_WAVE_SCRATCH_CREDIT
     {
         return Err(ServiceError::new(
             400,
@@ -533,7 +536,7 @@ mod tests {
     }
     #[test]
     fn cohort_partition_covers_every_row_in_order_without_padding() {
-        for ceiling in [1, 2, 4, 8] {
+        for ceiling in zerogravity_core::provider::COHORT_WIDTHS {
             for count in 0..=64 {
                 let cohorts = partition_cohorts(count, ceiling).unwrap();
                 assert_eq!(cohorts.iter().sum::<usize>(), count);
@@ -541,10 +544,10 @@ mod tests {
                 let mut frontier = 0;
                 let mut rows = Vec::new();
                 for width in cohorts {
-                    assert!(matches!(width, 1 | 2 | 4 | 8));
+                    assert!(width == 1 || zerogravity_core::provider::is_cohort_width(width));
                     assert!(width <= ceiling);
                     assert!(frontier + width <= count);
-                    for larger in [2, 4, 8] {
+                    for larger in zerogravity_core::provider::COHORT_WIDTHS {
                         assert!(larger <= width || larger > ceiling || larger > count - frontier);
                     }
                     rows.extend(frontier..frontier + width);
@@ -552,6 +555,30 @@ mod tests {
                 }
                 assert_eq!(rows, (0..count).collect::<Vec<_>>());
             }
+        }
+    }
+
+    #[test]
+    fn wide_decode_wave_uses_actual_member_credit() {
+        let mut rows = vec![r(0, Phase::Decode, 47, 1); 64];
+        for row in &mut rows {
+            row.scratch_bytes = ROW_SCRATCH_CREDIT;
+        }
+        for width in [16, 32, 64] {
+            let waves = form_with_frontiers(
+                &rows[..width],
+                Limits {
+                    max_members: width,
+                    max_tokens: width * 64,
+                    max_scratch: width * ROW_SCRATCH_CREDIT,
+                },
+                true,
+                false,
+                64,
+            )
+            .unwrap();
+            assert_eq!(waves.len(), 1);
+            assert_eq!(waves[0].indices.len(), width);
         }
     }
 

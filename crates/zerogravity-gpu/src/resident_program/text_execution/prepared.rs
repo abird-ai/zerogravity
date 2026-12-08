@@ -250,9 +250,9 @@ pub(super) fn kernels(
         out.extend(crate::hip::gdn::kernels(greedy_width.unwrap_or(1)));
     }
     if l.packed_gdn.is_some() {
-        for members in [2, 4, 8]
-            .into_iter()
-            .filter(|&m| m <= greedy_width.unwrap_or(0))
+        for &members in zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(0))
+            .iter()
+            .filter(|&&m| m > 1)
         {
             add!(
                 crate::source_gdn::chunk::gather_prior::GatherPrior,
@@ -282,9 +282,10 @@ pub(super) fn kernels(
                 if d.row_selection()
                     == zerogravity_core::accelerator::program::SourceRowSelection::LastActive
                 {
-                    for members in [2usize, 4, 8]
-                        .into_iter()
-                        .filter(|&m| m <= greedy_width.unwrap_or(8))
+                    for &members in
+                        zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(8))
+                            .iter()
+                            .filter(|&&m| m > 1)
                     {
                         add!(
                             crate::program_kernels::copy_strided_words::CopyStridedWords,
@@ -370,7 +371,11 @@ pub(super) fn kernels(
                         g.z_channels,
                         l.silu_lookup
                     );
-                    for members in [2usize, 4, 8] {
+                    for &members in
+                        zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(8))
+                            .iter()
+                            .filter(|&&m| m > 1)
+                    {
                         let roots = || (1..members).map(|_| b()).collect();
                         add!(
                             super::kernels::convolution_rows_members::ConvolutionRowsMembers,
@@ -694,7 +699,9 @@ pub(super) fn kernels(
                         n,
                         n
                     );
-                    for rows in [1usize, 2, 4, 8] {
+                    for &rows in
+                        zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(8))
+                    {
                         add!(
                             crate::source_rotary::kernels::apply::Apply,
                             32,
@@ -793,7 +800,10 @@ pub(super) fn kernels(
                         tensor.columns,
                         pitch
                     );
-                    for members in [2usize, 4, 8].into_iter().filter(|&m| m <= width) {
+                    for &members in zerogravity_core::provider::cohort_widths(width)
+                        .iter()
+                        .filter(|&&m| m > 1)
+                    {
                         add!(super::super::bf16_projection::gather_committed_rows::GatherCommittedRows,
                             32,b(),b(),(0..members).map(|_|b()).collect(),b(),b(),tensor.rows,tensor.columns,pitch);
                     }

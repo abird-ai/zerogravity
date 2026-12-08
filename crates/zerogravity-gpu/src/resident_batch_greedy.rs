@@ -19,7 +19,7 @@ pub(crate) struct GreedySubmission {
 /// Two original per-row reduction workspaces plus dense terminal records.
 /// External independent 12-byte output packets remain separately admitted.
 pub(crate) fn workspace_bytes(vocabulary: usize, rows: usize) -> Result<[usize; 3]> {
-    if !matches!(rows, 1 | 2 | 4 | 8) {
+    if rows != 1 && !zerogravity_core::provider::is_cohort_width(rows) {
         return Err(Error::Unsupported(
             "native greedy rows must be 1/2/4/8".into(),
         ));
@@ -38,7 +38,7 @@ pub(crate) fn workspace_bytes(vocabulary: usize, rows: usize) -> Result<[usize; 
 /// source-exact greedy reduction from a row of three-word records.
 #[allow(dead_code)]
 pub(crate) fn continuation_workspace_bytes(source_count: usize, rows: usize) -> Result<[usize; 3]> {
-    if !matches!(rows, 2 | 4 | 8)
+    if !zerogravity_core::provider::is_cohort_width(rows)
         || source_count == 0
         || source_count > program_kernels::MAX_WORD_OPS
     {
@@ -503,7 +503,7 @@ pub(crate) fn widened_bf16_kernels(
             )))
         };
     }
-    for rows in [1usize, 2, 4, 8].into_iter().filter(|&r| r <= max_rows) {
+    for &rows in zerogravity_core::provider::cohort_widths(max_rows) {
         let sizes = workspace_bytes(vocabulary, rows)?;
         let strides = [sizes[0] / 4 / rows, sizes[1] / 4 / rows];
         let mut count = program_kernels::argmax_partial_count(vocabulary, TILE)?;

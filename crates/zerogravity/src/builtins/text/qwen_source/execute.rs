@@ -354,7 +354,7 @@ impl Executor for SourceText {
                 .all(|row| work.state_only == row.prefill_has_successor()),
             Phase::Decode => !work.state_only,
         };
-        if !matches!(work.cohort_width, 2 | 4 | 8)
+        if !zerogravity_core::provider::is_cohort_width(work.cohort_width)
             || rows.len() != work.cohort_width
             || !phase_matches
             || !output_matches

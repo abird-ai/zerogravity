@@ -397,7 +397,7 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
         std::env::var("ZG_QWEN_HIP_COHORT_WIDTH").map_or(8, |s| s.parse::<usize>().unwrap());
     let max_sessions = std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE")
         .map_or(max_width, |s| s.parse::<usize>().unwrap());
-    assert!(matches!(max_width, 2 | 4 | 8) && max_width <= max_sessions);
+    assert!(zerogravity_core::provider::is_cohort_width(max_width) && max_width <= max_sessions);
     let arbiter = ResourceArbiter::process_shared();
     let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
     arbiter
@@ -453,9 +453,21 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
     .unwrap();
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
-            check_singleton(&model, plan, &prompts[0]).await;
-            for width in [2, 4, 8].into_iter().filter(|&width| width <= max_width) {
-                check_width(&model, plan, &prompts[..width]).await;
+            if max_width <= 8 {
+                check_singleton(&model, plan, &prompts[0]).await;
+                for width in [2, 4, 8].into_iter().filter(|&width| width <= max_width) {
+                    check_width(&model, plan, &prompts[..width]).await;
+                }
+            } else {
+                // Same real model, tokens and numerical oracle. Independent
+                // roots remain distinct even when some prompts repeat.
+                let rows = prompts
+                    .iter()
+                    .cycle()
+                    .take(max_width)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                check_width(&model, plan, &rows).await;
             }
         })
     }));

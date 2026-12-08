@@ -5,7 +5,9 @@ use cubecl_server::kernel::CubeKernel;
 
 fn widths(client: &Client, limit: usize, op: members::Operation) -> impl Iterator<Item = usize> {
     let limits = members::Limits::new(client, limit);
-    [2, 4, 8].into_iter().filter(move |&m| limits.admits(op, m))
+    zerogravity_core::provider::COHORT_WIDTHS
+        .into_iter()
+        .filter(move |&m| limits.admits(op, m))
 }
 
 pub(crate) fn append_kernels(

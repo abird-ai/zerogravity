@@ -40,7 +40,7 @@ pub(crate) fn render(snapshot: &SchedulerSnapshot, resources: Resources) -> Valu
                     "gpu_fused_state_only_batches":m.fused_state_only_batches,
                     "gpu_fused_state_only_rows":m.fused_state_only_rows,
                     "gpu_fused_greedy_batches":m.fused_greedy_batches,
-                    "gpu_fused_batches_by_rows":{"2":m.cohorts_by_width[0],"4":m.cohorts_by_width[1],"8":m.cohorts_by_width[2]},
+                    "gpu_fused_batches_by_rows":{"2":m.cohorts_by_width[0],"4":m.cohorts_by_width[1],"8":m.cohorts_by_width[2],"16":m.cohorts_by_width[3],"32":m.cohorts_by_width[4],"64":m.cohorts_by_width[5]},
                     "cohort_admission_refusals":m.cohort_admission_refusals,
                     "discarded_ready_cohorts":m.discarded_cohorts,
                     "accepted_output_tokens":m.output_tokens,

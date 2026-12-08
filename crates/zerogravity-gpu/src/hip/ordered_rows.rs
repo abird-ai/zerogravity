@@ -123,9 +123,10 @@ impl OrderedRows {
             || !(1..=48).contains(&heads)
             || !heads.is_multiple_of(keys)
             || batches == 0
-            || batches > 8 * 48
+            || batches > zerogravity_core::provider::MAX_COHORT_MEMBERS * 48
             || !batches.is_multiple_of(heads)
-            || !(1..=8).contains(&(batches / heads))
+            || (batches / heads != 1
+                && !zerogravity_core::provider::is_cohort_width(batches / heads))
         {
             return Err(Error::State("native QKV geometry".into()));
         }
@@ -171,7 +172,7 @@ impl OrderedRows {
         status: &Handle,
     ) -> Result<()> {
         let [qh, kh] = heads;
-        if !(1..=512).contains(&rows)
+        if !(1..=zerogravity_core::provider::MAX_COHORT_MEMBERS * 64).contains(&rows)
             || !(1..=24).contains(&qh)
             || !(1..=4).contains(&kh)
             || !qh.is_multiple_of(kh)

@@ -51,8 +51,8 @@ impl ResidentTextModel {
         compact: bool,
         device_tokens: Option<&[&ResidentToken]>,
     ) -> Result<ResidentTextCohortPreparation> {
-        if !matches!(self.admission.cohort_width, 2 | 4 | 8)
-            || !matches!(rows.len(), 2 | 4 | 8)
+        if !zerogravity_core::provider::is_cohort_width(self.admission.cohort_width)
+            || !zerogravity_core::provider::is_cohort_width(rows.len())
             || rows.len() > self.admission.cohort_width
             || !self.contract.uses_torch_mixed_operators()
         {
@@ -139,7 +139,10 @@ impl ResidentModel {
         let width = sessions.len();
         let emit_logits = !matches!(readout, Readout::None);
         let compact = matches!(readout, Readout::Greedy);
-        if !matches!(width, 2 | 4 | 8) || requests.len() != width || scopes.len() != width {
+        if !zerogravity_core::provider::is_cohort_width(width)
+            || requests.len() != width
+            || scopes.len() != width
+        {
             return Err(Error::Unsupported(
                 "HIP text-execution cohort requires two, four or eight rows".into(),
             ));

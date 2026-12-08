@@ -46,7 +46,10 @@ impl PackedGdn {
         max_width: usize,
         headroom: usize,
     ) -> Result<Option<Self>> {
-        for width in [8, 4, 2].into_iter().filter(|w| *w <= max_width) {
+        for &width in zerogravity_core::provider::cohort_widths(max_width)
+            .iter()
+            .filter(|&&w| w > 1)
+        {
             let arena_bytes = word_bytes(super::math::cohort_gdn_words(rows, width, largest)?)?;
             if arena_bytes <= headroom {
                 return Ok(Some(Self {

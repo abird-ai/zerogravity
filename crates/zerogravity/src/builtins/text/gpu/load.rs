@@ -63,7 +63,7 @@ pub fn validate_profile(
     device_mib: usize,
 ) -> Result<(), ServiceError> {
     if workers != 1
-        || !(1..=MAX_ACTIVE_PER_WORKER).contains(&active)
+        || !(1..=8).contains(&active)
         || max_context != GPU_CAPACITY
         || !(1..=GPU_CAPACITY).contains(&max_output)
         || !(256..=65536).contains(&provider_mib)

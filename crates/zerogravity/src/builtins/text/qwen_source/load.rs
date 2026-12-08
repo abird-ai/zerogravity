@@ -43,6 +43,14 @@ impl SourceBackend {
             ));
         }
         #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
+        if matches!(self, Self::Cuda { .. }) && profile.active > 8 {
+            return Err(ServiceError::new(
+                400,
+                "invalid_source_profile",
+                "CUDA source active capacity remains bounded at 8",
+            ));
+        }
+        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
         if let Self::Cuda { smart_config, .. } = self
             && smart_config.mode != crate::smart_config::SmartConfigMode::Exclusive
         {
@@ -80,11 +88,11 @@ fn validate_cuda_cohort_width(
     width: usize,
 ) -> Result<(), ServiceError> {
     profile.validate_cohort_width(width)?;
-    if width == 2 {
+    if !matches!(width, 0 | 4 | 8) {
         return Err(ServiceError::new(
             400,
             "invalid_source_profile",
-            "standalone CUDA source cohort width 2 is not qualified; use 0, 4 or 8",
+            "standalone CUDA source cohort requires width 0, 4 or 8",
         ));
     }
     Ok(())
@@ -314,7 +322,7 @@ fn resolve_cuda_smart_config(
             .cohort_candidates()
             .iter()
             .copied()
-            .filter(|&width| width != 2)
+            .filter(|&width| matches!(width, 0 | 4 | 8))
             .collect::<Vec<_>>()
     };
     let native_values = if mode == SmartConfigMode::Enabled {
@@ -625,7 +633,8 @@ pub(crate) fn load_router(
                 WorkPolicy::Waves(WavePolicy {
                     max_members: profile.cohort_width,
                     max_tokens: profile.cohort_width * 64,
-                    max_scratch: 256 * 1024 * 1024,
+                    max_scratch: profile.cohort_width
+                        * zerogravity_engine::router::waves::ROW_SCRATCH_CREDIT,
                     fairness: Fairness {
                         round_tokens: profile.cohort_width * 64 + profile.active,
                         prefill_age_rounds: 2,
@@ -635,12 +644,7 @@ pub(crate) fn load_router(
                     unequal_decode,
                     cohort_width: profile.cohort_width,
                     cohorts: Cohorts::Fused {
-                        widths: match profile.cohort_width {
-                            8 => &[8, 4, 2, 1],
-                            4 => &[4, 2, 1],
-                            2 => &[2, 1],
-                            _ => unreachable!("validated source cohort width"),
-                        },
+                        widths: zerogravity_core::provider::cohort_widths(profile.cohort_width),
                         split_prefix: true,
                         retry: RetryOrder::Regroup,
                     },

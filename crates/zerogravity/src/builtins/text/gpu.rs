@@ -17,7 +17,7 @@ use std::{
 };
 use zerogravity_engine::model_instance::{PreparedModel, TextTokenizer, execution::*};
 use zerogravity_engine::router::{
-    GpuTokenObservation, MAX_ACTIVE_PER_WORKER, Router, ServiceError,
+    GpuTokenObservation, Router, ServiceError,
     pending::ServingHost,
     worker::{Active, SchedulerSnapshot},
 };

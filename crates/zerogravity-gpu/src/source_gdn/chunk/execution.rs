@@ -28,7 +28,7 @@ impl Geometry {
     /// Active rows never cross a sequence boundary. Only the outer batch of
     /// independent head matrices grows; the dense M/N/K and padded order do not.
     pub(crate) fn cohort(rows: usize, heads: usize, lanes: usize) -> Result<Self> {
-        if !matches!(lanes, 2 | 4 | 8) {
+        if !zerogravity_core::provider::is_cohort_width(lanes) {
             return Err(Error::Unsupported("source chunk GDN cohort width".into()));
         }
         Ok(Self {

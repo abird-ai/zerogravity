@@ -33,7 +33,7 @@ use zerogravity_core::resource_arbiter::GlobalResourceLease;
 pub const EVENTS_PER_REQUEST: usize = 16;
 pub const MAX_TOKEN_OBSERVATIONS: usize = 512;
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
-pub const MAX_ACTIVE_PER_WORKER: usize = 8;
+pub const MAX_ACTIVE_PER_WORKER: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
 /// Transport bounds only; each prepared source still limits its own context.
 pub const MAX_CONTEXT_TOKENS: usize = 32768;
 pub const MAX_OUTPUT_TOKENS: usize = MAX_TOKEN_OBSERVATIONS;
@@ -884,7 +884,7 @@ impl Router {
                 || policy.max_members > config.active
                 || policy.max_tokens == 0
                 || policy.max_tokens > max_wave_tokens
-                || !(1..=512 * 1024 * 1024).contains(&policy.max_scratch)
+                || !(1..=waves::MAX_WAVE_SCRATCH_CREDIT).contains(&policy.max_scratch)
                 || policy.fairness.round_tokens < min_fair_round_tokens
                 || policy.fairness.round_tokens > max_fair_round_tokens
                 || !(1..=1024).contains(&policy.fairness.prefill_age_rounds)

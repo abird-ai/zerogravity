@@ -25,6 +25,23 @@ pub use state::{BoundRegionState, ResidentStatePolicy, StateStorage};
 use std::{future::Future, sync::Arc};
 pub use text::{ExecutionDescription, ObservationSupport, PreparedTextProgram, TextCallSupport};
 
+/// Shared finite population bound; each backend selects its actual prepared widths.
+pub const MAX_COHORT_MEMBERS: usize = 64;
+pub const COHORT_WIDTHS: [usize; 7] = [64, 32, 16, 8, 4, 2, 1];
+
+pub const fn is_cohort_width(width: usize) -> bool {
+    width >= 2 && width <= MAX_COHORT_MEMBERS && width.is_power_of_two()
+}
+
+/// Descending unpadded widths, including the singleton fallback.
+pub fn cohort_widths(ceiling: usize) -> &'static [usize] {
+    let first = COHORT_WIDTHS
+        .iter()
+        .position(|&width| width <= ceiling)
+        .unwrap_or(COHORT_WIDTHS.len());
+    &COHORT_WIDTHS[first..]
+}
+
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

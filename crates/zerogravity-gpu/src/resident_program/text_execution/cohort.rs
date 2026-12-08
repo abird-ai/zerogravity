@@ -109,7 +109,7 @@ impl Cold {
         requests: &'a [ForwardPlan],
         emit_logits: bool,
     ) -> Result<Vec<&'a zerogravity_core::accelerator::program::TextInvocation>> {
-        if !matches!(requests.len(), 2 | 4 | 8) {
+        if !zerogravity_core::provider::is_cohort_width(requests.len()) {
             return Err(Error::Unsupported("text cohort width".into()));
         }
         let calls = requests
@@ -799,7 +799,9 @@ impl Cold {
         let status = self.status_view()?;
         let client = self.service.client();
         unsafe {
-            if !decode {
+            // The specialized eight-root ABI is preserved for small decode.
+            // Wider decode is the same one-row temporal tile over private roots.
+            if !decode || width > 8 {
                 super::kernels::convolution_rows_members::launch_unchecked(
                     client,
                     CubeCount::Static(

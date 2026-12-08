@@ -367,7 +367,7 @@ impl Cold {
     ) -> Result<usize> {
         if let GdnState::Cached { priors, candidates } = &state
             && (rows_per_lane != 1
-                || !matches!(lanes, 1 | 2 | 4 | 8)
+                || (lanes != 1 && !zerogravity_core::provider::is_cohort_width(lanes))
                 || (lanes != 1 && !self.layout.native_row_regions())
                 || priors.len() != lanes
                 || candidates.len() != lanes)

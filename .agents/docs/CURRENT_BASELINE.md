@@ -1,5 +1,44 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## X2-06 — Explicit wider HIP V2 execution, preliminary serving screen
+
+2026-12-08, X2, same canonical cached 0.8B and 2B snapshots, original
+Micro32+8/Short128+128 prepared corpus (natural EOS), 24GiB device budget,
+context512, one worker, active=offered=explicit cohort ceiling. All
+12 full-population cells and their 12 C1 cells completed with exact
+input counts, zero admission refusals and clean device retirement.
+Actual widths observed via completion health counters and validated
+token-ID wire metadata; no inference from active count alone.
+
+| Model | Ceiling | Micro tok/s | Short tok/s | Micro exact-width commits | Short exact-width commits |
+|---|---:|---:|---:|---:|---:|
+| 0.8B | 16 | 399.21 | 266.08 | 8 | 38 |
+| 0.8B | 32 | 460.53 | 442.51 | 8 | 38 |
+| 0.8B | 64 | 300.83 | 364.93 | 4 | 50 |
+| 2B | 16 | 303.31 | 236.73 | 8 | 41 |
+| 2B | 32 | 234.20 | 324.69 | 4 | 41 |
+| 2B | 64 | 273.99 | 319.82 | 8 | 40 |
+
+Earlier same-active split-at-eight screen Micro/Short: 0.8B C16
+303.78/254.24, C32 310.06/281.76, C64 240.15/278.67; 2B C16
+196.94/201.35, C32 184.57/225.89, C64 201.79/211.72. Earlier C8
+control 0.8B 189.95/177.58, 2B 233.59/148.36. These are single
+populations in separate screen runs, not interleaved matched medians.
+Natural EOS output counts differ; not numerical equivalence proof.
+C64 Short p95 TTFT 2.588s/3.535s (0.8B/2B).
+Earlier failed cells were software bounds, not physical fit failures:
+256MiB logical wave credit, 8-root decode convolution specialization,
+512 flattened projection/QK rows, old wire width validation.
+All corrected in explicit modes; final release screen logs on X2
+tmp/zg-wide-cohort/next.out and per-cell JSON. Source/engine/GPU/serving/
+SDK gates passed during staged implementation; latest flattened-row
+extension release-built and physically served, benchmark self-test
+passed. Full gate and independent exact wide-state replay pending.
+Keep automatic selection <=8, CUDA/non-V2 qualified widths unchanged.
+Explicit wider modes available for further qualification. Next:
+independent ragged/aligned replay, repeated matched native/vLLM
+Micro/Short, 27B actual memory inventory and fit. X2-06 remains open.
+
 Selected resident transfer: 24MiB bounded host preparation overlap plus
 authenticated adjacent-boundary reuse at this checkpoint. X2-05 core
 revisit complete; next X2-06 wider native cohorts. Prior fully qualified
