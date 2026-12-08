@@ -28,6 +28,11 @@ use std::{
 // at N1..64. These retain the same MI/DepthU/GSU/SS arithmetic;
 // the caller selects only profitable ranges, and cyclic siblings
 // retain independent accumulations.
+// Large original geometries N1..8: M48/1024,K5120,lda=K+64
+// select SU0. M5120/K6144 or17408 and M6144/10240/12288/17408,
+// K5120,lda=K+64; M248320,K5120,lda=K select SU32/SUM0/SUS256.
+// MT128x128, DepthU32, GSU1/SS1 and 32 stagger offsets; cyclic
+// start=(logical M tile &31)*128 with non-power-of-two K wrap.
 const INSPECTED: [u8; 32] = [
     0xec, 0x6b, 0xcb, 0x62, 0x6e, 0x97, 0x59, 0x25, 0x47, 0xbd, 0xf7, 0x50, 0x95, 0x26, 0x4c, 0x10,
     0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,

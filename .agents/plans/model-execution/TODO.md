@@ -770,10 +770,22 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Sustained C1 pooled +0.75%/+1.38% (0.8B/2B), lower delivered ITL;
   0.8B C8 guard mixed, combined −1.67%, no causal C8 gain asserted.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-shared-packed-singleton-decode).
-- [ ] Refresh matched optimized vLLM after shared singleton lowering.
-  Target actual weight-read bandwidth/latency for 2B, not more small
-  launches. Extend qualified projection strategy to the 27B route
-  where applicable. Large stock BF16 prefill remains open; avoid isolated
+- [x] Refresh optimized vLLM after shared singleton lowering:
+  4f94596f native/vLLM/native, 255 exact requests, three clean retirements.
+  2B C1 43.079/48.879, C8 231.492/234.209 tok/s; C8 TTFT/ITL
+  97.798/29.256 versus101.823/30.139 ms.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-comparator-after-singleton-lowering).
+- [x] Extend qualified full-K projection to original 27B decode:
+  80 stock cells/560 alternatives/224 exact; reusable vectorized cyclic
+  traversal preserves original BBS TN reduction, no extra backing/padding.
+  Matched native pair90 exact timed requests, C1/C8 pooled
+  3.0986→3.3306/10.6325→11.1698 tok/s (+7.49%/+5.05%);
+  four cross-binary full-state/logit witnesses exact, all13 gates,
+  2B/0.8B serving smoke36 exact including warm, clean GPU retirement.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-cyclic-full-k-27b-decode).
+- [ ] Refresh matched optimized 27B vLLM comparator; preserve source and
+  75GiB admission. Target actual weight-read bandwidth/latency for 2B
+  and large stock BF16 prefill, not more small launches or isolated
   wins without integrated improvement. Warm metadata/solve synchronization
   not established as major timed P8 bottlenecks. Row merge independent;
   CUDA27B/desktop separate.

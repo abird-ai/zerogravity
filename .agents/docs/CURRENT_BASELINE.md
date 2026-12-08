@@ -9,6 +9,85 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — X2 ROCm: cyclic full-K 27B decode
+
+Control 4f94596f; original verified 27B BF16 snapshot
+98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e.
+Run-local screen: nine original weight geometries, ten placements
+(two vocabulary pitches), N1–8, 80 cells / 560 alternatives, 224 exact.
+80 stock trace records: BBS TN MT128x128x32 MI16x16x16, GSU1/SS1.
+Small 48/1024×5120 select original linear cached K128/4-wave.
+Large selected shapes use SU32/SUM0/SUS256 cyclic order, starting
+at (original output macro-tile &31)*128 with non-power-of-two K wrap.
+Reuse vectorized packed/widened and independent paired projections;
+only under verified stock closure, existing gfx1151 resident admission,
+exact qualified pitch and N1–8 decode. No split-K, extra weight backing,
+padding, scratch, prefill selector, or global arithmetic override.
+
+| M×K | Physical K pitch | Stock median µs | Exact candidate median µs |
+|---|---:|---:|---:|
+| 48×5120 | 5184 | 97.885 | 16.300 |
+| 1024×5120 | 5184 | 108.624 | 28.773 |
+| 5120×6144 | 6208 | 308.626 | 264.353 |
+| 5120×17408 | 17472 | 849.678 | 787.261 |
+| 6144×5120 | 5184 | 400.430 | 259.173 |
+| 10240×5120 | 5184 | 504.640 | 451.842 |
+| 12288×5120 | 5184 | 658.766 | 557.046 |
+| 17408×5120 | 5184 | 904.599 | 807.446 |
+| 248320×5120 | 5120 | 12360.538 | 11927.363 |
+
+Medians across widths1–8, all selected screen outputs exact with
+poisoned padding/status checks. Linear order not exact on cyclic
+large shapes. Padded vocabulary screen not selected.
+
+Matched native control/candidate, context1024, 75GiB, cohort8,
+prompt47+3, one warm and five timed waves per cell/load. All90
+timed requests exact IDs/text/usage/finish; both servers retire.
+
+| Workload | Pooled control tok/s | Pooled candidate tok/s | TTFT control/candidate ms | ITL control/candidate ms |
+|---|---:|---:|---:|---:|
+| C1 | 3.0986 | 3.3306 | 379.804/380.747 | 292.767/258.941 |
+| C8 | 10.6325 | 11.1698 | 1558.735/1544.190 | 343.821/305.039 |
+
+Pooled +7.49%/+5.05%; median wave-p95 latency. Candidate median-wave
+rates 3.338/11.172 tok/s. One pair only, not ABBA: 27B cold load
+~3min, prevent third launch before deadline by temporarily withholding
+run-local executable path after candidate ready, restore after both
+clean retirements. Runner consequently exits1 at third prelaunch.
+Both 27B state qualification runs pass at context512/75GiB:
+four cross-binary state/logit digests exact, singleton full and packet
+with withheld work, width8 ragged prefixes31/47 and two decode steps,
+aligned and split prefill. All112 state domains, fresh/recycled root
+and inactive-tail checks retained. Temporary test adaptation removed
+before execution; all13 L5 workspace quality gates pass.
+Candidate small-model serving smoke: 2B/0.8B C1/C8 47+16,
+one warm and one timed wave each,36 exact requests including warm,
+both clean retirements; no small-model performance claim from smoke.
+GPU returns to259776512 B, idle/empty KFD.
+Chart uses 27B median-wave and latest 2B matched pooled rates.
+No new matched 27B vLLM claim. Evidence X2
+tmp/zg-bandwidth-next/{screen.log,stock-trace,bench27.log,qualification27.log}.
+
+## 8 Dec — X2 ROCm: refreshed comparator after singleton lowering
+
+Selected 4f94596f native → optimized vLLM 0.33.0+rocm72 → native.
+Original verified Qwen3.5-2B BF16, context1024, eight slots, 24 GiB
+native budget / 0.25 vLLM memory target, prompt47, greedy, no prefix
+reuse. One warm and five timed waves per cell/load. All255 requests
+exact IDs/text/usage/finish; three clean server retirements.
+
+| Workload | Native tok/s | vLLM tok/s | Native TTFT/ITL ms | vLLM TTFT/ITL ms |
+|---|---:|---:|---:|---:|
+| C8 47+1 | 80.345 | 74.929 | 97.066/— | 101.816/— |
+| C1 47+16 | 43.079 | 48.879 | 40.461/22.642 | 38.748/20.733 |
+| C8 47+16 | 231.492 | 234.209 | 97.798/29.256 | 101.823/30.139 |
+
+Pooled rates, median wave-p95 latency; all offered windows retained,
+including native slow wave805 ms. C1/C8 88.13%/98.84% of the measured
+vLLM throughput. C8 delivered TTFT/ITL lower on this workload only.
+No new vLLM kernel trace, no universal parity assertion. GPU returns
+to259776512 B, idle/empty KFD. X2 tmp/zg-bandwidth-next/compare.log.
+
 ## 8 Dec — X2 ROCm: shared packed singleton decode
 
 Control 3a587d9b (68161faa implementation). Reuse the existing compact

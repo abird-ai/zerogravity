@@ -417,6 +417,10 @@ impl Admission {
             }
             (512, 2048, 128) => FullKProjection::StaggeredPair,
             (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::StreamingK64,
+            (48 | 1024, 5120, 128) => FullKProjection::VectorizedK128,
+            (5120, 6144 | 17408, 128)
+            | (6144 | 10240 | 12288 | 17408, 5120, 128)
+            | (248320, 5120, 0) => FullKProjection::StreamingCyclicK128,
             _ => FullKProjection::Disabled,
         };
         let weight_padding_bytes = if pad {

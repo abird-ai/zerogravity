@@ -29,13 +29,17 @@ const GATE_UP_SOURCE: &str = concat!(include_str!("wmma.hip"), include_str!("wmm
 /// Bypass ordinary weight caching for independent one-use projection operands.
 /// Activation loads retain their original cache policy.
 pub(crate) const STREAM_WEIGHTS: usize = 2;
+/// Original cyclic stock K traversal, not a split or reordered reduction.
+/// The inspected large-K BBS TN route has all 32 stagger offsets available.
+pub(crate) const CYCLIC_K: usize = 4;
+pub(crate) const STREAM_CYCLIC: usize = STREAM_WEIGHTS | CYCLIC_K;
 
-fn vector_source<const K: usize, const W: usize, const T: usize, const LOAD: usize>() -> String {
-    if K == 128 && W == 4 && T == 1 && LOAD == 0 {
+fn vector_source<const K: usize, const W: usize, const T: usize, const POLICY: usize>() -> String {
+    if K == 128 && W == 4 && T == 1 && POLICY == 0 {
         VECTOR_SOURCE.into()
     } else {
         format!(
-            "#define ZG_WMMA_K_BLOCK {K}\n#define ZG_WMMA_WAVES {W}\n#define ZG_WMMA_OUTPUT_TILES {T}\n#define ZG_WMMA_LOAD_POLICY {LOAD}\n{VECTOR_SOURCE}"
+            "#define ZG_WMMA_K_BLOCK {K}\n#define ZG_WMMA_WAVES {W}\n#define ZG_WMMA_OUTPUT_TILES {T}\n#define ZG_WMMA_POLICY {POLICY}\n{VECTOR_SOURCE}"
         )
     }
 }
@@ -48,7 +52,7 @@ pub(crate) struct Bf16Wmma<
     const K: usize = 128,
     const WAVES: usize = 4,
     const TILES: usize = 1,
-    const LOAD: usize = 0,
+    const POLICY: usize = 0,
 >;
 impl<
     const PACKED: bool,
@@ -57,8 +61,8 @@ impl<
     const K: usize,
     const WAVES: usize,
     const TILES: usize,
-    const LOAD: usize,
-> Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, LOAD>
+    const POLICY: usize,
+> Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, POLICY>
 {
     const THREADS: u32 = if VECTOR {
         (32 * WAVES) as u32
@@ -75,8 +79,8 @@ impl<
     const K: usize,
     const WAVES: usize,
     const TILES: usize,
-    const LOAD: usize,
-> KernelMetadata for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, LOAD>
+    const POLICY: usize,
+> KernelMetadata for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, POLICY>
 {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
@@ -94,8 +98,8 @@ impl<
     const K: usize,
     const WAVES: usize,
     const TILES: usize,
-    const LOAD: usize,
-> CubeKernel for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, LOAD>
+    const POLICY: usize,
+> CubeKernel for Bf16Wmma<PACKED, TILED, VECTOR, K, WAVES, TILES, POLICY>
 {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
@@ -112,7 +116,7 @@ impl<
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
             source: if VECTOR {
-                vector_source::<K, WAVES, TILES, LOAD>()
+                vector_source::<K, WAVES, TILES, POLICY>()
             } else {
                 SOURCE.into()
             },
@@ -139,10 +143,10 @@ pub(crate) struct Bf16VectorPair<
     const K: usize,
     const WAVES: usize,
     const TILES: usize = 1,
-    const LOAD: usize = 0,
+    const POLICY: usize = 0,
 >;
-impl<const P: bool, const K: usize, const W: usize, const T: usize, const LOAD: usize>
-    KernelMetadata for Bf16VectorPair<P, K, W, T, LOAD>
+impl<const P: bool, const K: usize, const W: usize, const T: usize, const POLICY: usize>
+    KernelMetadata for Bf16VectorPair<P, K, W, T, POLICY>
 {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>()
@@ -153,8 +157,8 @@ impl<const P: bool, const K: usize, const W: usize, const T: usize, const LOAD: 
         ElemType::UInt(UIntKind::U32)
     }
 }
-impl<const P: bool, const K: usize, const W: usize, const T: usize, const LOAD: usize> CubeKernel
-    for Bf16VectorPair<P, K, W, T, LOAD>
+impl<const P: bool, const K: usize, const W: usize, const T: usize, const POLICY: usize> CubeKernel
+    for Bf16VectorPair<P, K, W, T, POLICY>
 {
     fn define(&self) -> KernelDefinition {
         let settings = KernelSettings::new(
@@ -170,7 +174,7 @@ impl<const P: bool, const K: usize, const W: usize, const T: usize, const LOAD: 
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: vector_source::<K, W, T, LOAD>(),
+            source: vector_source::<K, W, T, POLICY>(),
             entrypoint_name: if P {
                 "zg_bf16_wmma_vector_pair_packed"
             } else {
@@ -197,15 +201,15 @@ pub(crate) unsafe fn enqueue_vector_pair<
     const K: usize,
     const W: usize,
     const T: usize,
-    const LOAD: usize,
+    const POLICY: usize,
 >(
     client: &Client,
     [a, b]: [PackedGeometry; 2],
     [first, second, input, status]: [&Handle; 4],
     output: PairOutput<'_>,
 ) -> Result<()> {
-    a.check_vector::<true, K, W, T, LOAD>()?;
-    b.check_vector::<true, K, W, T, LOAD>()?;
+    a.check_vector::<true, K, W, T, POLICY>()?;
+    b.check_vector::<true, K, W, T, POLICY>()?;
     let [wa, xa, ya] = a.extents()?;
     let [wb, xb, yb] = b.extents()?;
     if a.requests != b.requests || a.columns != b.columns || xa != xb {
@@ -236,7 +240,7 @@ pub(crate) unsafe fn enqueue_vector_pair<
                 bindings.into_iter().chain([(out0, ya, 4), (out1, yb, 4)]),
             )?;
             (
-                Box::new(Bf16VectorPair::<true, K, W, T, LOAD>),
+                Box::new(Bf16VectorPair::<true, K, W, T, POLICY>),
                 args.with_buffer_io(out0.clone().binding(), wo)
                     .with_buffer_io(out1.clone().binding(), wo),
                 0,
@@ -267,7 +271,7 @@ pub(crate) unsafe fn enqueue_vector_pair<
                 bindings.into_iter().chain([(output, y, 4)]),
             )?;
             (
-                Box::new(Bf16VectorPair::<false, K, W, T, LOAD>),
+                Box::new(Bf16VectorPair::<false, K, W, T, POLICY>),
                 args.with_buffer_io(output.clone().binding(), wo),
                 stride,
                 offset,
@@ -481,7 +485,7 @@ impl PackedGeometry {
         const K: usize,
         const WAVES: usize,
         const TILES: usize,
-        const LOAD: usize,
+        const POLICY: usize,
     >(
         self,
         client: &Client,
@@ -490,8 +494,8 @@ impl PackedGeometry {
         output: &Handle,
         status: &Handle,
     ) -> Result<()> {
-        self.check_vector::<VECTOR, K, WAVES, TILES, LOAD>()?;
-        enqueue::<true, false, VECTOR, K, WAVES, TILES, LOAD>(
+        self.check_vector::<VECTOR, K, WAVES, TILES, POLICY>()?;
+        enqueue::<true, false, VECTOR, K, WAVES, TILES, POLICY>(
             client,
             [weights, input, output, status],
             self.extents()?,
@@ -630,7 +634,7 @@ impl PackedGeometry {
         const K: usize,
         const WAVES: usize,
         const TILES: usize,
-        const LOAD: usize,
+        const POLICY: usize,
     >(
         self,
         client: &Client,
@@ -638,7 +642,7 @@ impl PackedGeometry {
         stride: usize,
         offset: usize,
     ) -> Result<()> {
-        self.check_vector::<VECTOR, K, WAVES, TILES, LOAD>()?;
+        self.check_vector::<VECTOR, K, WAVES, TILES, POLICY>()?;
         let [w, x, _] = self.extents()?;
         if offset.checked_add(self.rows).is_none_or(|end| end > stride) {
             return Err(Error::State("WMMA output column range".into()));
@@ -649,7 +653,7 @@ impl PackedGeometry {
             .filter(|&n| n <= u32::MAX as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| Error::Limit("WMMA widened output extent".into()))?;
-        enqueue::<false, true, VECTOR, K, WAVES, TILES, LOAD>(
+        enqueue::<false, true, VECTOR, K, WAVES, TILES, POLICY>(
             client,
             [weights, input, output, status],
             [w, x, y],
@@ -674,7 +678,7 @@ impl PackedGeometry {
         const K: usize,
         const WAVES: usize,
         const TILES: usize,
-        const LOAD: usize,
+        const POLICY: usize,
     >(
         self,
     ) -> Result<()> {
@@ -682,8 +686,9 @@ impl PackedGeometry {
             && (!matches!(K, 32 | 64 | 128)
                 || !matches!(WAVES, 1 | 2 | 4)
                 || !matches!(TILES, 1 | 2)
-                || LOAD > 3
-                || !self.columns.is_multiple_of(K))
+                || POLICY > 7
+                || !self.columns.is_multiple_of(K)
+                || (POLICY & CYCLIC_K != 0 && (K != 128 || TILES != 1 || self.columns < 4096)))
         {
             return Err(Error::Limit("vectorized WMMA tile geometry".into()));
         }
@@ -700,7 +705,7 @@ fn enqueue<
     const K: usize,
     const WAVES: usize,
     const TILES: usize,
-    const LOAD: usize,
+    const POLICY: usize,
 >(
     client: &Client,
     [weights, input, output, status]: [&Handle; 4],
@@ -719,7 +724,7 @@ fn enqueue<
         ],
     )?;
     client.launch(
-        Box::new(Bf16Wmma::<PACKED, TILED, VECTOR, K, WAVES, TILES, LOAD>),
+        Box::new(Bf16Wmma::<PACKED, TILED, VECTOR, K, WAVES, TILES, POLICY>),
         CubeCount::Static(gx as u32, gy as u32, 1),
         KernelArguments::new()
             .with_buffer_io(weights.clone().binding(), BufferIOAttr::ReadOnly)

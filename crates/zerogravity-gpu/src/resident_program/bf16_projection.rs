@@ -33,6 +33,8 @@ pub(crate) enum FullKProjection {
     #[cfg(feature = "hip-source")]
     StreamingK128,
     #[cfg(feature = "hip-source")]
+    StreamingCyclicK128,
+    #[cfg(feature = "hip-source")]
     StaggeredPair,
 }
 
@@ -384,6 +386,11 @@ impl PreparedBf16Projection {
     }
 
     #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_streaming_cyclic_k128(&self) -> bool {
+        self.full_k == FullKProjection::StreamingCyclicK128
+    }
+
+    #[cfg(feature = "hip-source")]
     pub(crate) fn uses_streaming_k64(&self) -> bool {
         self.full_k == FullKProjection::StreamingK64
     }
@@ -416,7 +423,7 @@ impl PreparedBf16Projection {
         let small_decode = decode && (1..=8).contains(&input_rows);
         let selected = match self.full_k {
             FullKProjection::Disabled => false,
-            FullKProjection::StreamingK128 => small_decode,
+            FullKProjection::StreamingK128 | FullKProjection::StreamingCyclicK128 => small_decode,
             FullKProjection::VectorizedK128 => {
                 small_decode
                     || match (self.matrix.rows(), self.matrix.columns()) {
@@ -464,7 +471,16 @@ impl PreparedBf16Projection {
         handles: [&Handle; 4],
         output: crate::hip::wmma::PairOutput<'_>,
     ) -> Result<()> {
-        if self.uses_streaming_k128() {
+        if self.uses_streaming_cyclic_k128() {
+            unsafe {
+                crate::hip::wmma::enqueue_vector_pair::<
+                    128,
+                    4,
+                    1,
+                    { crate::hip::wmma::STREAM_CYCLIC },
+                >(client, geometry, handles, output)
+            }
+        } else if self.uses_streaming_k128() {
             unsafe {
                 crate::hip::wmma::enqueue_vector_pair::<
                     128,
@@ -507,7 +523,11 @@ impl PreparedBf16Projection {
         offset: usize,
     ) -> Result<()> {
         unsafe {
-            if self.uses_streaming_k128() {
+            if self.uses_streaming_cyclic_k128() {
+                geometry.enqueue_widened::<true, 128, 4, 1, { crate::hip::wmma::STREAM_CYCLIC }>(
+                    client, handles, stride, offset,
+                )
+            } else if self.uses_streaming_k128() {
                 geometry.enqueue_widened::<true, 128, 4, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
                     client, handles, stride, offset,
                 )
@@ -535,7 +555,11 @@ impl PreparedBf16Projection {
     ) -> Result<()> {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
             unsafe {
-                if self.uses_streaming_k128() {
+                if self.uses_streaming_cyclic_k128() {
+                    geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::STREAM_CYCLIC }>(
+                        client, weights, input, output, status,
+                    )
+                } else if self.uses_streaming_k128() {
                     geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
                         client, weights, input, output, status,
                     )

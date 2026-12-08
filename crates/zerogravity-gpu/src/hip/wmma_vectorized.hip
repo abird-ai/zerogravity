@@ -1,4 +1,4 @@
-// Coalesce consecutive K16 operand loads, preserving their order.
+// Coalesce K16 operand loads in the qualified original reduction order.
 // No split-K, extra weight layout, or shared storage.
 #ifndef ZG_WMMA_K_BLOCK
 #define ZG_WMMA_K_BLOCK 128
@@ -9,8 +9,8 @@
 #ifndef ZG_WMMA_OUTPUT_TILES
 #define ZG_WMMA_OUTPUT_TILES 1
 #endif
-#ifndef ZG_WMMA_LOAD_POLICY
-#define ZG_WMMA_LOAD_POLICY 0
+#ifndef ZG_WMMA_POLICY
+#define ZG_WMMA_POLICY 0
 #endif
 typedef short bf16xblock __attribute__((ext_vector_type(ZG_WMMA_K_BLOCK), aligned(32)));
 union Bf16Block {
@@ -30,26 +30,38 @@ __device__ __forceinline__ void vectorized_projection(
     const unsigned i = blockIdx.y * 16 + (lane & 15);
     const unsigned first = (block * ZG_WMMA_WAVES * ZG_WMMA_OUTPUT_TILES + wave) * 16 + (lane & 15);
     f32x8 acc[ZG_WMMA_OUTPUT_TILES] = {};
+    // Stock BBS TN: DepthU32, SU32, SUS256, SUM0, MT128.
+    // One output tile per wave, with an independent original M coordinate.
+    unsigned start = 0;
+    if constexpr (ZG_WMMA_POLICY & 4) {
+        static_assert(ZG_WMMA_OUTPUT_TILES == 1 && ZG_WMMA_K_BLOCK == 128);
+        start = ((first / 128) & 31u) * 128;
+    }
     for (unsigned base = 0; base < k; base += ZG_WMMA_K_BLOCK) {
+        unsigned at = base;
+        if constexpr (ZG_WMMA_POLICY & 4) {
+            at += start;
+            if (at >= k) at -= k;
+        }
         Bf16Block w[ZG_WMMA_OUTPUT_TILES], x;
         #pragma unroll
         for (unsigned t = 0; t < ZG_WMMA_OUTPUT_TILES; ++t) {
             const unsigned j=first+t*16*ZG_WMMA_WAVES;
             w[t].block={};
             if (j < n) {
-                const auto* src=reinterpret_cast<const bf16xblock*>(weights+j*pitch+base);
-                if constexpr (ZG_WMMA_LOAD_POLICY & 2)
+                const auto* src=reinterpret_cast<const bf16xblock*>(weights+j*pitch+at);
+                if constexpr (ZG_WMMA_POLICY & 2)
                     w[t].block=__builtin_nontemporal_load(src);
                 else w[t].block=*src;
             }
         }
-        if constexpr (ZG_WMMA_LOAD_POLICY & 1) {
+        if constexpr (ZG_WMMA_POLICY & 1) {
             // Inactive rows are never stored. Replicate a valid activation
             // instead of issuing divergent loads, without reading padding.
-            x.block = *reinterpret_cast<const bf16xblock*>(input + min(i,m-1)*k + base);
+            x.block = *reinterpret_cast<const bf16xblock*>(input + min(i,m-1)*k + at);
         } else {
             x.block = {};
-            if (i < m) x.block = *reinterpret_cast<const bf16xblock*>(input + i*k + base);
+            if (i < m) x.block = *reinterpret_cast<const bf16xblock*>(input + i*k + at);
         }
         #pragma unroll
         for (unsigned k16 = 0; k16 < ZG_WMMA_K_BLOCK / 16; ++k16) {
