@@ -1,6 +1,6 @@
 //! Exact original row coverage, credited only after the original buffer barrier.
 use super::*;
-use layout::{CONTROL, Coverage};
+use layout::{CONTROL, Coverage, Region};
 #[cfg(feature = "qualification")]
 use std::sync::Weak;
 
@@ -31,9 +31,38 @@ use zerogravity_artifacts::source_weights::{TensorWindow, WindowWorkspace};
 /// allocations remain in UploadOwner. Ordinary loading uses local staging.
 #[derive(Default)]
 pub(crate) struct UploadScratch {
+    retired: RetiredBuffers,
+    #[cfg(feature = "hip-source")]
+    prefetch: Option<prefetch::HostPrefetch>,
+}
+
+#[derive(Default)]
+struct RetiredBuffers {
     source: Option<TensorWindow>,
     packed: Option<PackedBuffer>,
 }
+
+impl UploadScratch {
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn prefetch(source: &VerifiedTensorSource) -> Result<Option<Self>> {
+        Ok(prefetch::HostPrefetch::start(source)?.map(|prefetch| Self {
+            retired: RetiredBuffers::default(),
+            prefetch: Some(prefetch),
+        }))
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn finish(mut self) -> Result<()> {
+        if let Some(worker) = self.prefetch.take() {
+            worker.finish()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "hip-source")]
+#[path = "upload/prefetch.rs"]
+mod prefetch;
 
 struct PackedBuffer {
     bytes: Vec<u8>,
@@ -118,6 +147,105 @@ impl AsRef<[u8]> for PendingWindow {
             Payload::Packed(packed) => &packed.bytes,
             Payload::Owned(bytes) => &bytes[..],
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Preparation {
+    finite: bool,
+    direct_packing: bool,
+    reuse_staging: bool,
+    shared_scratch: bool,
+}
+impl Preparation {
+    fn prepare(
+        self,
+        matrix: &Bf16MatrixSource,
+        region: Region,
+        cancelled: Option<&AtomicBool>,
+        mut retired: RetiredBuffers,
+    ) -> Result<PendingWindow> {
+        let Self {
+            finite,
+            direct_packing,
+            reuse_staging,
+            shared_scratch,
+        } = self;
+        let geometry = matrix.geometry();
+        not_cancelled(cancelled)?;
+        let window = if reuse_staging {
+            matrix.read_region_reusing(region, cancelled, retired.source.take(), shared_scratch)?
+        } else {
+            matrix.read_region(region, cancelled)?
+        };
+        matrix.require_window(&window, region)?;
+        if finite && !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice()) {
+            return Err(Error::State("nonfinite BF16 native GEMM source".into()));
+        }
+        let physical_bytes = (region.end - region.first) * geometry.stride();
+        let source = matrix.source();
+        // Separate the reusable packed allocation from the per-copy bounce.
+        // Dense and ordinary routes retain their original conservative charge.
+        let (payload, staging) =
+            if shared_scratch && direct_packing && physical_bytes != region.bytes {
+                let packed = PackedBuffer::prepare(
+                    source,
+                    retired.packed.take(),
+                    geometry,
+                    window.as_slice(),
+                    physical_bytes,
+                )?;
+                let bounce = reserve_staging(source, true, physical_bytes, physical_bytes)?;
+                (Payload::Packed(packed), bounce)
+            } else {
+                let staging =
+                    reserve_staging(source, direct_packing, physical_bytes, 2 * physical_bytes)?;
+                if direct_packing && physical_bytes == region.bytes {
+                    (Payload::Source, staging)
+                } else {
+                    // Preserve the accepted single-pass packing and combined
+                    // copy/bounce reservation when no shared scratch is supplied.
+                    let copy = if physical_bytes == region.bytes {
+                        window.as_slice().to_vec()
+                    } else if direct_packing {
+                        let mut packed = Vec::new();
+                        packed
+                            .try_reserve_exact(physical_bytes)
+                            .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
+                        if packed.capacity() != physical_bytes {
+                            return Err(Error::Limit("BF16 upload packing capacity".into()));
+                        }
+                        pack_rows(&mut packed, geometry, window.as_slice(), physical_bytes)?;
+                        packed
+                    } else {
+                        let mut packed = vec![0; physical_bytes];
+                        for (row, src) in packed
+                            .chunks_exact_mut(geometry.stride())
+                            .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
+                        {
+                            row[..src.len()].copy_from_slice(src);
+                        }
+                        packed
+                    };
+                    if copy.len() != physical_bytes || copy.capacity() != physical_bytes {
+                        return Err(Error::Limit("BF16 upload copy capacity".into()));
+                    }
+                    let bytes = if direct_packing {
+                        Bytes::from_elems(copy)
+                    } else {
+                        Bytes::from_bytes_vec(copy).shared()
+                    };
+                    if bytes.capacity() > physical_bytes {
+                        return Err(Error::Limit("BF16 upload byte capacity".into()));
+                    }
+                    (Payload::Owned(bytes), staging)
+                }
+            };
+        Ok(PendingWindow {
+            window,
+            payload,
+            _staging: staging,
+        })
     }
 }
 
@@ -336,7 +464,11 @@ impl ResidentInitialization<'_> {
             let mut window = fit()?;
             if shared_scratch && window != placement.window {
                 // Retained optional scratch must not force a smaller tier.
-                *scratch = UploadScratch::default();
+                scratch.retired = RetiredBuffers::default();
+                // Even the optional stack must not force a smaller tier.
+                if let Some(worker) = scratch.prefetch.as_mut() {
+                    worker.close()?;
+                }
                 window = fit()?;
             }
             (
@@ -351,11 +483,35 @@ impl ResidentInitialization<'_> {
         let direct_packing = placement.is_direct();
         let geometry = matrix.geometry();
         if !reuse_staging {
-            *scratch = UploadScratch::default();
+            scratch.retired = RetiredBuffers::default();
         } else if geometry.stride() == geometry.row_bytes() {
-            // Dense route retains its original conservative copy/bounce price.
-            scratch.packed = None;
+            scratch.retired.packed = None;
         }
+        // Actual charges still govern all allocations. A conservative
+        // double-window check avoids spending the ordinary load's headroom.
+        #[cfg(feature = "hip-source")]
+        let mut pipeline = reuse_staging
+            && geometry.windows() > 1
+            && scratch.prefetch.as_ref().is_some_and(|w| w.available())
+            && matrix
+                .source()
+                .workspace_limit_bytes()?
+                .saturating_sub(matrix.source().workspace_reserved_bytes()?)
+                >= 2 * placement.window.host_bytes() as u64;
+        #[cfg(feature = "hip-source")]
+        let shared_scratch = shared_scratch && (scratch.prefetch.is_none() || pipeline);
+        #[cfg(feature = "hip-source")]
+        if !shared_scratch && scratch.prefetch.is_some() {
+            scratch.retired = RetiredBuffers::default();
+        }
+        let preparation = Preparation {
+            finite,
+            direct_packing,
+            reuse_staging,
+            shared_scratch,
+        };
+        #[cfg(feature = "hip-source")]
+        let mut preparation = preparation;
         require_upload(self.service, geometry)?;
         if matrix.source().source_identity() != self.service.source_identity()
             || self.service.client().is_capturing()
@@ -378,6 +534,8 @@ impl ResidentInitialization<'_> {
         });
         self.retain_completion_owner(owner.clone())?;
         self.matrix_source_uploads.push(owner.clone());
+        #[cfg(feature = "hip-source")]
+        let mut prepared = None;
         loop {
             not_cancelled(cancelled)?;
             let region = owner
@@ -389,86 +547,61 @@ impl ResidentInitialization<'_> {
             let Some(region) = region else {
                 break;
             };
-            let window = if reuse_staging {
-                owner.matrix.read_region_reusing(
-                    region,
-                    cancelled,
-                    scratch.source.take(),
-                    shared_scratch,
-                )?
-            } else {
-                owner.matrix.read_region(region, cancelled)?
-            };
-            owner.matrix.require_window(&window, region)?;
-            if finite && !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice()) {
-                return Err(Error::State("nonfinite BF16 native GEMM source".into()));
-            }
-            let physical_bytes = (region.end - region.first) * geometry.stride();
-            let source = owner.matrix.source();
-            // Separate the reusable packed allocation from the per-copy bounce.
-            // Dense and ordinary routes retain their original conservative charge.
-            let (payload, staging) = if shared_scratch
-                && direct_packing
-                && physical_bytes != region.bytes
-            {
-                let packed = PackedBuffer::prepare(
-                    source,
-                    scratch.packed.take(),
-                    geometry,
-                    window.as_slice(),
-                    physical_bytes,
-                )?;
-                let bounce = reserve_staging(source, true, physical_bytes, physical_bytes)?;
-                (Payload::Packed(packed), bounce)
-            } else {
-                let staging =
-                    reserve_staging(source, direct_packing, physical_bytes, 2 * physical_bytes)?;
-                if direct_packing && physical_bytes == region.bytes {
-                    (Payload::Source, staging)
-                } else {
-                    // Preserve the accepted single-pass packing and combined
-                    // copy/bounce reservation when no shared scratch is supplied.
-                    let copy = if physical_bytes == region.bytes {
-                        window.as_slice().to_vec()
-                    } else if direct_packing {
-                        let mut packed = Vec::new();
-                        packed
-                            .try_reserve_exact(physical_bytes)
-                            .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
-                        if packed.capacity() != physical_bytes {
-                            return Err(Error::Limit("BF16 upload packing capacity".into()));
+            #[cfg(feature = "hip-source")]
+            let window = match prepared.take() {
+                Some(window) => window,
+                None => {
+                    match preparation.prepare(
+                        &owner.matrix,
+                        region,
+                        cancelled,
+                        std::mem::take(&mut scratch.retired),
+                    ) {
+                        Err(Error::Resource(_)) if pipeline => {
+                            pipeline = false;
+                            preparation.shared_scratch = false;
+                            if let Some(worker) = scratch.prefetch.as_mut() {
+                                worker.close()?;
+                            }
+                            preparation.prepare(
+                                &owner.matrix,
+                                region,
+                                cancelled,
+                                RetiredBuffers::default(),
+                            )?
                         }
-                        pack_rows(&mut packed, geometry, window.as_slice(), physical_bytes)?;
-                        packed
-                    } else {
-                        let mut packed = vec![0; physical_bytes];
-                        for (row, src) in packed
-                            .chunks_exact_mut(geometry.stride())
-                            .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
-                        {
-                            row[..src.len()].copy_from_slice(src);
-                        }
-                        packed
-                    };
-                    if copy.len() != physical_bytes || copy.capacity() != physical_bytes {
-                        return Err(Error::Limit("BF16 upload copy capacity".into()));
+                        result => result?,
                     }
-                    let bytes = if direct_packing {
-                        Bytes::from_elems(copy)
-                    } else {
-                        Bytes::from_bytes_vec(copy).shared()
-                    };
-                    if bytes.capacity() > physical_bytes {
-                        return Err(Error::Limit("BF16 upload byte capacity".into()));
-                    }
-                    (Payload::Owned(bytes), staging)
                 }
             };
-            let window = Arc::new(PendingWindow {
-                window,
-                payload,
-                _staging: staging,
-            });
+            #[cfg(not(feature = "hip-source"))]
+            let window = preparation.prepare(
+                &owner.matrix,
+                region,
+                cancelled,
+                std::mem::take(&mut scratch.retired),
+            )?;
+            owner.matrix.require_window(&window.window, region)?;
+            // The worker has no GPU authority. It prepares one distinct next
+            // window before this copy, while the current owner stays immutable.
+            #[cfg(feature = "hip-source")]
+            let next = geometry.region(region.end)?;
+            #[cfg(feature = "hip-source")]
+            let flight = if pipeline {
+                match (scratch.prefetch.as_mut(), next) {
+                    (Some(worker), Some(next)) => Some(worker.submit(
+                        owner.matrix.clone(),
+                        next,
+                        preparation,
+                        std::mem::take(&mut scratch.retired),
+                    )?),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            let physical_bytes = (region.end - region.first) * geometry.stride();
+            let window = Arc::new(window);
             {
                 let mut progress = owner
                     .progress
@@ -511,17 +644,81 @@ impl ResidentInitialization<'_> {
                 // Actual barrier + unique ownership before recycling either
                 // allocation. The bounce reservation retires with this copy.
                 if let Some(retired) = retired.and_then(|window| Arc::try_unwrap(window).ok()) {
-                    scratch.source = Some(retired.window);
+                    scratch.retired.source = Some(retired.window);
                     if let Payload::Packed(packed) = retired.payload {
-                        scratch.packed = Some(packed);
+                        scratch.retired.packed = Some(packed);
                     }
                 }
             } else {
                 drop(retired);
+            }
+            #[cfg(feature = "hip-source")]
+            let next_prepared = flight.map(prefetch::Flight::wait);
+            #[cfg(feature = "hip-source")]
+            if let Some(next_prepared) = next_prepared {
+                match next_prepared {
+                    Ok(window) => prepared = Some(window),
+                    // Concurrent host pressure is not a source failure. The
+                    // current copy is retired; retry the next region serially.
+                    Err(Error::Resource(_)) => {
+                        pipeline = false;
+                        preparation.shared_scratch = false;
+                        scratch.retired = RetiredBuffers::default();
+                        if let Some(worker) = scratch.prefetch.as_mut() {
+                            worker.close()?;
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
             }
         }
         owner.require_complete()?;
         self.pending_writes.insert(owner.lease.id());
         Ok(Attempt::Complete(PendingResidentMatrix { owner }))
     }
+}
+
+#[cfg(all(test, feature = "hip-source", feature = "qualification"))]
+pub(super) fn check_prefetch_host_retirement(matrix: &Bf16MatrixSource) -> Result<()> {
+    let source = matrix.source();
+    let baseline = source.workspace_reserved_bytes()?;
+    let preparation = Preparation {
+        finite: false,
+        direct_packing: true,
+        reuse_staging: false,
+        shared_scratch: false,
+    };
+    let mut worker = prefetch::HostPrefetch::start(source)?
+        .ok_or_else(|| Error::State("fixture prefetch not admitted".into()))?;
+    assert_eq!(
+        source.workspace_reserved_bytes()?,
+        baseline + layout::WINDOW as u64
+    );
+    let first = matrix.geometry().region(0)?.unwrap();
+    let prepared = worker
+        .submit(
+            matrix.clone(),
+            first,
+            preparation,
+            RetiredBuffers::default(),
+        )?
+        .wait()?;
+    matrix.require_window(&prepared.window, first)?;
+    assert_eq!(prepared.as_ref(), prepared.window.as_slice());
+    drop(prepared);
+
+    // Drop a real outstanding host flight; no result may escape into an
+    // actor, and its stack/staging must be retired before Drop returns.
+    let next = matrix.geometry().region(first.end)?.unwrap();
+    drop(worker.submit(matrix.clone(), next, preparation, RetiredBuffers::default())?);
+    assert!(!worker.available());
+    assert_eq!(source.workspace_reserved_bytes()?, baseline);
+    worker.finish()?;
+
+    let free = source.workspace_limit_bytes()?.saturating_sub(baseline);
+    let pressure = source.reserve_workspace((free - layout::WINDOW as u64 + 1) as usize)?;
+    assert!(prefetch::HostPrefetch::start(source)?.is_none());
+    drop(pressure);
+    assert_eq!(source.workspace_reserved_bytes()?, baseline);
+    Ok(())
 }

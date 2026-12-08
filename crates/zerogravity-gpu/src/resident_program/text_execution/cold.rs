@@ -83,6 +83,7 @@ pub(crate) struct Admission {
     silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     weight_upload_window: crate::resident_leases::resident_matrix::UploadWindow,
+    prefetch_weights: bool,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,
     pub(super) operands: BTreeMap<String, Arc<PreparedBf16Projection>>,
@@ -479,6 +480,13 @@ impl Admission {
             UploadWindow::default()
         };
         let host_upper_bytes = layout::sum([host_upper_bytes, weight_upload_window.host_bytes()])?;
+        let prefetch_bytes = weight_upload_window.prefetch_host_bytes();
+        let prefetch_weights = prefetch_bytes != 0
+            && host_limit.saturating_sub(host_upper_bytes as u64) >= prefetch_bytes as u64;
+        let host_upper_bytes = layout::sum([
+            host_upper_bytes,
+            if prefetch_weights { prefetch_bytes } else { 0 },
+        ])?;
         let model_device_upper_bytes = layout::sum([
             cold_device_bytes,
             weight_padding_bytes,
@@ -514,6 +522,7 @@ impl Admission {
             silu_table,
             stock_bbs,
             weight_upload_window,
+            prefetch_weights,
             source,
             layout,
             operands,
@@ -669,6 +678,11 @@ impl Admission {
         }
         let packed_solves = self.packed_solves(&service, &native)?;
         let mut pending = Vec::new();
+        let mut upload_scratch = if self.prefetch_weights {
+            crate::resident_leases::resident_matrix::UploadScratch::prefetch(&self.source)?
+        } else {
+            None
+        };
         for operand in self.operands.values() {
             operand.require_capability(&service)?;
             // One direct writer per complete matrix on the original prepared
@@ -688,9 +702,12 @@ impl Admission {
             pending.push((
                 operand.clone(),
                 operand
-                    .upload_placed(init, cancelled, placement, None)
+                    .upload_placed(init, cancelled, placement, upload_scratch.as_mut())
                     .await?,
             ));
+        }
+        if let Some(scratch) = upload_scratch.take() {
+            scratch.finish()?;
         }
         let page = source_page::ResidentSourcePage::allocate_observed(
             self.source.clone(),

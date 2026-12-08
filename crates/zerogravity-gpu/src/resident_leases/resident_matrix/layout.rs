@@ -42,6 +42,16 @@ impl UploadWindow {
                 }
         }
     }
+    /// Additional cold host envelope for the independent next window and
+    /// one joined host worker. Actual staging, packing and hash stacks are
+    /// still individually admitted before allocation.
+    pub(crate) fn prefetch_host_bytes(self) -> usize {
+        if self.0 > Self::WIDE.0 {
+            self.host_bytes() + WINDOW
+        } else {
+            0
+        }
+    }
     pub(crate) fn fit(self, chunk_bytes: usize, available: u64) -> Self {
         for window in [self, Self::WIDE] {
             if window.0 <= self.0

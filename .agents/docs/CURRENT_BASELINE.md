@@ -1,8 +1,9 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Accepted resident transfer selection: 25817315 (all13 phases).
-Current source also retains the optional load-scoped scratch mechanism
-without selecting it; X2-05 remains open.
+Selected resident transfer: bounded host preparation overlap at this
+checkpoint (X2-05 remains open). Prior fully qualified resident staging:
+25817315 (all13 phases); load-scoped scratch100cb08e is retained and used
+only with the newly selected pipeline or an explicit internal caller.
 Prior accepted finite scan/dense upload: a6cbc26f.
 Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
@@ -14,6 +15,115 @@ Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — bounded resident host preparation overlap
+
+Control100cb08e, selected default conditional on actual host admission.
+One joined load-scoped host-only worker, one outstanding next-window
+flight, two independently charged staging/packing owners. Synchronous
+first window, then prepare the next distinct region before submitting
+the current copy on the unchanged scoped HIP actor. Checkpoint only
+after the original exact-view physical barrier. Reuse the uniquely
+retired owner, never a live copy's storage; the original pending
+UploadOwner/quarantine retains current transfer authority. The worker
+performs the same authenticated source reads, finite scan and exact
+packing; main rechecks the sealed original row binding. No new native
+stream, device event, durable cache, dependency or public switch.
+One bounded channel in each direction; flight Drop closes/joins and
+drains unsent results. Actual worker stack reservation before spawn;
+close releases only after join. Refusal to admit/start a worker uses
+serial loading; actual concurrent Resource refusal retires the current
+copy, disables and joins the worker, then retries the next row region
+serially. No masking of source/numerical/copy errors. Optional scratch
+cannot force smaller transfer tier. Non-pipeline paths preserve the
+accepted packing and per-matrix fallback.
+
+24/8/1MiB remains selected. Additional cold host envelope for
+24MiB prefetch is101,728,256B (97.016MiB), second window plus
+1MiB worker stack; no global cap expansion. Actual staged allocations,
+packing, bounce and auth stacks retain their individual reservations.
+Direct bulk windows >8MiB and multi-window matrices only, with actual
+double-window host headroom. 27B observed host upper15,125,414,712B,
+actual worker selected. Alternating retired owners do not automatically
+reuse the immediately preceding authenticated extent; no claimed
+cross-flight boundary-byte saving in this trace.
+
+Fresh original27B BF16 CLI, X2 gfx1151/ROCm7.2.4, context1024,
+active/cohort8,75GiB budget,24MiB,32 auth workers, parallel HIPRTC.
+Ordinary filesystem cache, one warm and one measured C1/C8 47+3
+wave per process. Initial ABBA and final BAAB (fallback hardening
+and focused host lifetime test between builds, no intended change
+to the admitted fast path). Keep the sets distinct.
+
+| Order / source | Control A1/A2 s | Candidate B1/B2 s | Control→candidate median s |
+|---|---:|---:|---:|
+| Initial ABBA |41.602/41.109|38.847/38.853|41.356→38.850|
+| Final BAAB |40.605/41.361|40.857/39.107|40.983→39.982|
+
+Initial -2.506s/-6.06%; final -1.001s/-2.44%. Three of four adjacent
+order-pairs favor candidate; final first pair +0.253s, second
+-2.255s. All144 warm/measured requests exact IDs, text, usage and
+length finish, eight clean retirements. Limited short serving
+samples show no material steady-state change; no pooled performance
+claim across differently built candidates. Initial failed rebuild
+was Rust E0499 in pressure fallback, corrected by consuming the
+flight before reborrowing the worker; not a GPU/performance result.
+
+Separate final instrumented state profile, context512/cohort8:
+498 matrices,2,668 windows,54,286,417,920 physical bytes. Actual
+2,170 next-window preparations; all2,170 intersect their preceding
+copy-through-barrier interval, 2,073 intersect actual HIP copy API.
+Per-flight monotonic timestamps from preparation, original actor
+hipMemcpyHtoDAsync invocation and exact completion. All intervals
+paired against the actual bytes and submission; no GPU clock/DMA
+or kernel-consumer overlap inferred. X2 unified memory.
+
+| Observed 27B interval | Seconds |
+|---|---:|
+| Resident upload (inclusive) |24.169|
+| All copy-through-barrier intervals |3.846|
+| All actor submit intervals |3.593|
+| All actual HIP copy API calls |2.920|
+| Copy-through-barrier with prefetch |3.620|
+| Preparation intersecting those intervals |3.561|
+| HIP copy API with prefetch |2.771|
+| Preparation intersecting HIP copy API |2.755|
+| Next-window preparation |19.077|
+| Preparation tail after completion |15.516|
+
+Copy API overlap is not extra additive to the copy-through-barrier
+overlap. These are separate instrumented timings, not a new matched
+comparison to historical26.026s resident upload. 2B actual227/227
+flights overlap copy interval,201 intersect API,0.186/0.147s overlap;
+0.8B182/182 and164,0.090/0.058s. No trace-derived DMA bandwidth.
+
+Qualification: initial affected source/gpu/sdk/cache/tooling passed;
+final focused host test using original matrix fixture passed actual
+prepared result, dropped-flight join/release and typed stack-pressure
+refusal, then final source/gpu gates passed. Physical state/SDK
+replay passed all10 original state/logit witnesses per0.8B/2B/27B,
+normal24GiB and tight10,769MiB SDK replay, pipeline2/owner1/final3
+tokens, joined native/tokenizer retirement, context4GiB and host
+10,820,471,254B restored, no fence. Tight2B observed padding0,
+40 actual prefetched windows (40/40 copy intervals,39 HIP calls),
+0.062s/0.049s overlap, upload0.894s. Normal2B227 actual flights,
+227/227 copy overlap,205 HIP calls, upload1.259s. All physical
+processes retired to259,776,512B VRAM, busy0/no KFD. Prior full13
+gate retained; no new full13 sweep or new GPU unknown-completion injection.
+Run-local tmp/zg-prefetch-next: L5 gate.log/final-gate.log;
+X2 abba.out/baab-final.out/state-{08,2b,27b}.log,normal.log,tight.log,
+overlap.out, overlap.py. Witness observer only, not release inputs.
+
+Next X2-05: this materially changed mechanism warrants controlled
+pipeline window-size screen, retaining original24/8/1MiB baseline.
+Consider16/32/64/128MiB only with full double-window host pricing,
+actual fit, exact coverage and joined lifetime; report policy
+unavailability distinctly. Adjacent authenticated boundary reuse
+across concurrent immutable owners may recover read/hash overhead;
+only retain actual charged bytes of same original held descriptor,
+not hash-only permission. Measure actual read volume if exploring.
+No inference of independent DMA from current host overlap. Keep
+X2-06 wider cohorts next after useful resident-transfer work.
 
 ## 8 Dec — load-scoped source and pitched packing reuse (not selected)
 

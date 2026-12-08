@@ -159,6 +159,16 @@ fn original_fixture_covers_all_bf16_patterns_and_valid_held_rename() {
     );
 }
 
+#[cfg(feature = "hip-source")]
+#[test]
+fn admitted_host_prefetch_joins_and_releases_on_dropped_flight() {
+    let fixture = Fixture::new(685, 1536, ResourceArbiter::new()).unwrap();
+    let source = fixture.source().unwrap();
+    let matrix = source.matrix("matrix", MatrixAxes::OutputInput).unwrap();
+    let matrix = Bf16MatrixSource::new(source, matrix).unwrap();
+    upload::check_prefetch_host_retirement(&matrix).unwrap();
+}
+
 #[test]
 fn original_corrupt_next_window_refuses_without_reminting_source() {
     let f = Fixture::new(685, 1536, ResourceArbiter::new()).unwrap();

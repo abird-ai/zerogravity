@@ -992,12 +992,25 @@ weights, trust or device-configuration changes implied.
     Individual source-only/pack-only/cache-only effects not independently
     timed; revisit with new consumer.
     [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--load-scoped-source-and-pitched-packing-reuse-not-selected).
-  - [ ] Bounded independently admitted host prefetch and actual copy
-    overlap; preserve physical completion/quarantine and exact coverage.
-    Retest16/32/64/128MiB only after material changes or a useful missing
-    matched cell;24MiB+packing remains selected. Consider8MiB+packing
-    as a missing ablation, not a requirement to repeat the full sweep.
-    No global cap increase without actual fit.
+  - [x] Bounded independently admitted host prefetch selected:
+    initial27B ABBA41.356→38.850s; final fallback-hardened BAAB
+    40.983→39.982s (-2.44%), three of four order pairs favor candidate.
+    Actual27B2,170/2,170 overlapping copy intervals (3.561s),
+    2,073 HIP API intersections (2.755s); no independent DMA claim.
+    One joined worker, two independently admitted buffers, additional
+    97.016MiB cold envelope at24MiB, exact coverage/finite/authentication
+    and physical barrier/quarantine unchanged. Actual pressure refusal
+    joins then retries serially, focused dropped-flight/stack test passes.
+    All144 requests and30 state witnesses exact; normal/tight SDK pass,
+    tight zero-padding40 actual flights, clean retirement. Initial affected
+    source/gpu/sdk/cache/tooling and final source/gpu pass, not new full13.
+    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--bounded-resident-host-preparation-overlap).
+  - [ ] Controlled pipeline window-size screen after this material
+    mechanism change:16/32/64/128MiB where actual double-buffer fit
+    permits;24/8/1 remains selected. Consider8MiB+packing missing
+    ablation if useful. Examine charged authenticated boundary reuse
+    between adjacent independently owned windows; measure actual IO/SHA.
+    No cap increase without actual fit; separate policy refusals.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 

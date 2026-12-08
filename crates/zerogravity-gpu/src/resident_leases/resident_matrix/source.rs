@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use zerogravity_artifacts::source_weights::{TensorWindow, VerifiedMatrix, VerifiedTensorSource};
 use zerogravity_core::{Error, Result};
 
+#[derive(Clone)]
 pub(crate) struct Bf16MatrixSource {
     source: VerifiedTensorSource,
     matrix: VerifiedMatrix,
