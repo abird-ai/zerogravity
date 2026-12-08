@@ -423,6 +423,38 @@ impl HipNativeAdmission for Admission {
                 .map_err(server)?,
         ))
     }
+    fn reserve_catalogue_reuse(
+        &self,
+        bytes: usize,
+    ) -> std::result::Result<Option<NativeRetention>, ServerError> {
+        self.require_usable()?;
+        // Resident source preflight already prices a 32MiB initialization
+        // workspace acquired AFTER native preparation. Reuse at most half
+        // of that non-overlapping allowance; no larger opaque compiler cap.
+        #[cfg(feature = "hip-source")]
+        if self.context.reusable_compiler.is_some() && bytes <= 16 * 1024 * 1024 {
+            // Leave the original full module-host allowance available.
+            let available = self
+                .source
+                .workspace_limit_bytes()
+                .and_then(|limit| {
+                    self.source
+                        .workspace_reserved_bytes()
+                        .map(|reserved| limit.saturating_sub(reserved))
+                })
+                .map_err(server)?;
+            if available < (2 * MAX_CODE + bytes) as u64 {
+                return Ok(None);
+            }
+            return match self.source.reserve_workspace(bytes) {
+                Ok(owner) => Ok(Some(Arc::new(owner))),
+                Err(Error::Resource(_)) => Ok(None),
+                Err(error) => Err(server(error)),
+            };
+        }
+        let _ = bytes;
+        Ok(None)
+    }
     fn reserve_scoped_metadata(
         &self,
         bytes: usize,

@@ -57,6 +57,14 @@ pub trait HipNativeAdmission: Send + Sync + 'static {
     /// Unknown compiler/load/completion/unload retains and fences original proof.
     fn fence_unknown(&self);
     fn reserve_preparation(&self, kernels: usize) -> Result<NativeRetention, ServerError>;
+    /// Optional temporary source/code-object storage within one catalogue.
+    /// No opaque compiler or loaded-module authority. Refusal keeps serial compilation.
+    fn reserve_catalogue_reuse(
+        &self,
+        _bytes: usize,
+    ) -> Result<Option<NativeRetention>, ServerError> {
+        Ok(None)
+    }
     /// Source-owned host lease before the scoped key tables are allocated.
     fn reserve_scoped_metadata(&self, _bytes: usize) -> Result<NativeRetention, ServerError> {
         Err(failure(

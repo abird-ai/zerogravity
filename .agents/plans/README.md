@@ -21,9 +21,12 @@ and all13 phases pass. Separate C8 guard11.224→11.236 tok/s.
 Larger16/24MiB upload tiers rejected; keep8/1MiB. Native catalogue
 compilation accounts for20.3s of22.1s other cold prep (106 modules,
 18.68s HIPRTC,13 repeated source hashes/3.15s repeat work).
-**Next:** bounded exact-source native code-object reuse; then measured
-compiler concurrency under original ownership/admission. Follow the
-live [model-execution checklist](model-execution/TODO.md).
+Exact-source bounded catalogue reuse selected:106 modules,RTC106→93,
+catalogue20.229→17.191s, readiness96.505→92.857s; all13 phases and
+physical state/SDK replay exact.
+**Next:** investigate the remaining15.586s unique HIPRTC compilation
+with bounded concurrency under original ownership/admission. Follow
+the live [model-execution checklist](model-execution/TODO.md).
 The handoff and copyable prompt above preserve historical recovery, not
 an instruction to reapply the accepted patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),

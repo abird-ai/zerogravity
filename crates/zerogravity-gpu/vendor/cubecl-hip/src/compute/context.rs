@@ -38,6 +38,9 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::sync::Arc;
 
+mod catalogue;
+use catalogue::CatalogueCodeReuse;
+
 #[derive(Debug)]
 pub(crate) struct HipContext {
     /// The modules loaded on the device, in front of
@@ -206,6 +209,42 @@ impl HipContext {
         cube_kernel: Box<dyn CubeKernel>,
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
+        self.compile_kernel_inner(kernel_id, cube_kernel, logger, None)
+    }
+
+    /// Reuse exists only during one original actor's preparation, with the
+    /// same target/runtime/options. Every routed kernel still loads separately.
+    pub(crate) fn compile_catalogue(
+        &mut self,
+        kernels: impl ExactSizeIterator<Item = (Box<dyn CubeKernel>, KernelId)>,
+        admission: &dyn crate::prepared_native::HipNativeAdmission,
+        logger: Arc<ServerLogger>,
+    ) -> Result<(), LaunchError> {
+        let mut reuse = if self.compilation_cache.is_none()
+            && matches!(HipBackend::default(), HipBackend::Cpp)
+        {
+            CatalogueCodeReuse::new(kernels.len(), admission).map_err(|error| {
+                CompilationError::Generic {
+                    reason: error.to_string(),
+                    backtrace: BackTrace::capture(),
+                }
+            })?
+        } else {
+            None
+        };
+        for (kernel, id) in kernels {
+            self.compile_kernel_inner(&id, kernel, logger.clone(), reuse.as_mut())?;
+        }
+        Ok(())
+    }
+
+    fn compile_kernel_inner(
+        &mut self,
+        kernel_id: &KernelId,
+        cube_kernel: Box<dyn CubeKernel>,
+        logger: Arc<ServerLogger>,
+        reuse: Option<&mut CatalogueCodeReuse>,
+    ) -> Result<(), LaunchError> {
         if self.native.active()
             && self.native.prepared(kernel_id).is_none_or(|p| {
                 p.sealed || p.failed || p.retired || p.admission.require_usable().is_err()
@@ -244,7 +283,7 @@ impl HipContext {
         self.validate_shared(&jitc_kernel.repr)?;
         recording.source(&jitc_kernel.source);
 
-        self.load_jit_kernel(kernel_id, key, jitc_kernel, logger, recording)
+        self.load_jit_kernel(kernel_id, key, jitc_kernel, logger, recording, reuse)
     }
 
     /// Loads what the compiler produced, by the route that backend's output takes, and closes
@@ -256,10 +295,11 @@ impl HipContext {
         jitc_kernel: CompiledKernel<HipCompiler>,
         logger: Arc<ServerLogger>,
         recording: CompilationRecording,
+        reuse: Option<&mut CatalogueCodeReuse>,
     ) -> Result<(), LaunchError> {
         match &jitc_kernel.repr {
             Some(HipRepresentation::Cpp(_)) => {
-                self.load_transpiled(kernel_id, key, jitc_kernel, logger, recording)
+                self.load_transpiled(kernel_id, key, jitc_kernel, logger, recording, reuse)
             }
             #[cfg(feature = "llvm")]
             Some(HipRepresentation::Llvm(_)) => {
@@ -271,7 +311,7 @@ impl HipContext {
             // the LLVM backend produces linked code objects and has no route
             // for text.
             None => match HipBackend::default() {
-                HipBackend::Cpp => self.load_transpiled(kernel_id, key, jitc_kernel, logger, recording),
+                HipBackend::Cpp => self.load_transpiled(kernel_id, key, jitc_kernel, logger, recording, reuse),
                 #[cfg(feature = "llvm")]
                 HipBackend::Llvm => Err(CompilationError::Generic {
                     reason: "the LLVM backend cannot load a precompiled kernel: it has no text to compile from"
@@ -349,6 +389,7 @@ impl HipContext {
         mut jitc_kernel: CompiledKernel<HipCompiler>,
         logger: Arc<ServerLogger>,
         recording: CompilationRecording,
+        reuse: Option<&mut CatalogueCodeReuse>,
     ) -> Result<(), LaunchError> {
         if logger.compilation_source_activated() {
             jitc_kernel.debug_info = Some(DebugInformation::new("cpp", kernel_id.clone()));
@@ -383,12 +424,6 @@ impl HipContext {
             None
         };
 
-        let compiler_owner = self
-            .native
-            .prepared(kernel_id)
-            .map(|p| (p._preparation.clone(), p.admission.clone()));
-        let code = compile_to_binary(&jitc_kernel.source, compiler_owner)?;
-
         let io = jitc_kernel.io.take();
         // A precompiled kernel has no representation to read the size from:
         // it declares its shared memory statically, so the launch reserves none.
@@ -397,6 +432,24 @@ impl HipContext {
             .as_ref()
             .map(|repr| repr.shared_memory_size())
             .unwrap_or(0);
+        if let Some(code) = reuse.as_ref().and_then(|r| r.get(&jitc_kernel.source)) {
+            self.load_compiled_binary(
+                code,
+                kernel_id.clone(),
+                jitc_kernel.entrypoint_name,
+                jitc_kernel.cube_dim,
+                shared_mem_bytes,
+                io.map(Arc::from),
+            )?;
+            recording.loaded();
+            return Ok(());
+        }
+
+        let compiler_owner = self
+            .native
+            .prepared(kernel_id)
+            .map(|p| (p._preparation.clone(), p.admission.clone()));
+        let code = compile_to_binary(&jitc_kernel.source, compiler_owner)?;
         let entrypoint_name = jitc_kernel.entrypoint_name.clone();
 
         self.load_compiled_binary(
@@ -407,6 +460,14 @@ impl HipContext {
             shared_mem_bytes,
             io.clone().map(Arc::from),
         )?;
+
+        // Store only after the driver accepted this exact code. No module or
+        // launch metadata is shared. The transient owner dies before sealing.
+        if let Some(reuse) = reuse {
+            reuse.insert(jitc_kernel.source, code);
+            recording.compiled(false);
+            return Ok(());
+        }
 
         // Cached after the load, so a binary the driver rejects is not handed back on the
         // next run, and the bytes move rather than being copied.

@@ -116,7 +116,7 @@ impl HipServer {
             PreparedModules {
                 key,
                 kernels: HashMap::with_capacity(kernels.len()),
-                admission,
+                admission: admission.clone(),
                 inventory: HipNativeInventory::default(),
                 sealed: false,
                 failed: false,
@@ -129,15 +129,14 @@ impl HipServer {
             &originals,
             &routed,
         );
-        for (kernel, id) in kernels.into_iter().zip(routed) {
-            if let Err(error) = self
-                .ctx
-                .compile_kernel(&id, kernel, self.streams.logger.clone())
-            {
-                // No sibling may enqueue after uncertain compiler/load ownership.
-                self.ctx.native.fence_all();
-                return Err(ServerError::Launch(error));
-            }
+        if let Err(error) = self.ctx.compile_catalogue(
+            kernels.into_iter().zip(routed),
+            admission.as_ref(),
+            self.streams.logger.clone(),
+        ) {
+            // No sibling may enqueue after uncertain compiler/load ownership.
+            self.ctx.native.fence_all();
+            return Err(ServerError::Launch(error));
         }
         let prepared = self
             .ctx

@@ -9,6 +9,86 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — bounded exact-source HIP catalogue code reuse
+
+Control7dfae457 (production835000ce). One synchronous original
+prepared native actor catalogue; C++ path with existing durable
+compilation store disabled. Optional 16MiB source-owner workspace,
+within the already priced non-overlapping 32MiB initialization
+allowance; leave the full existing module-host allowance available
+and fall back on optional resource refusal. Non-resident/legacy/
+persistent-cache/LLVM routes unchanged. Complete generated source
+string equality (no hash authorization), fixed actor target and
+process-selected runtime/options. Retain moved source and code
+capacities plus fixed entry table only, bounded by the lease.
+Store only after successful RTC destruction and module acceptance;
+each routed kernel uses its own current IO/launch/shared metadata,
+original separate ELF inventory/admission/load/retirement. Drop
+transient catalogue bytes/lease before sealing; original opaque
+compiler owner, unknown-failure fencing and module retention unchanged.
+No extra compiler instance, dependency or persistent executable cache.
+
+Original27B BF16 on X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB.
+Same instrumented executable with a temporary serial-control switch;
+fresh processes ABBA, ordinary filesystem cache state, no cold SSD
+claim. One warm and five timed C1/C8 47+3 waves per load.
+
+| Arm / load | Ready s | Catalogue s | HIPRTC s |
+|---|---:|---:|---:|
+| Control0 | 96.748 | 20.204 | 18.595 |
+| Reuse1 | 92.481 | 17.160 | 15.569 |
+| Reuse2 | 93.233 | 17.222 | 15.603 |
+| Control3 | 96.262 | 20.254 | 18.629 |
+| Control median | 96.505 | 20.229 | 18.612 |
+| Reuse median | 92.857 | 17.191 | 15.586 |
+
+Both pairs improve. Catalogue -3.038s/-15.02%, RTC -3.026s/-16.26%,
+ready -3.648s/-3.78%. Both arms load106 separate modules; exact-source
+hits13, RTC106→93 (-12.26%). Confirm prior13 repeated source hashes
+by actual equality, not hash-only reuse. Original verified open
+22.254→22.153s and resident upload52.288→52.027s; identical498
+matrices,54,286,417,920 physical bytes,6,864 windows. Do not combine
+separate control campaigns into cumulative matched speedup.
+
+| Workload | Pooled tok/s control→reuse | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.37536→3.37762 | 376.279→376.103 | 255.963→255.521 |
+| C8 47+3 | 11.24567→11.24926 | 1535.050→1533.704 | 304.149→303.700 |
+
+All180 timed requests (216 incl warm) exact token IDs/text/usage/
+length finish, four clean retirements. No steady-state performance
+claim. The model-free exact-source/retention bound unit test passed:
+Cargo excludes the vendored crate as a workspace test target, so
+compile the original test module in a run-local rustc test harness
+linked to the current real CubeCL dependency; no workspace or
+dependency change. No new physical host-pressure or unknown RTC
+failure injection; existing load and fence mechanism unchanged.
+
+All13 workspace phases passed on unchanged production diff.
+Original physical27B state/logit witnesses4/4 (112 domains,133.02s),
+2B10/10 (33.23s),0.8B10/10 (25.66s) exactly match prior accepted
+state logs, including singleton/ragged/aligned/split/withheld.
+Original2B normal24GiB and tight10,769MiB public SDK exact replay,
+two pipeline stages, three final tokens, selected owner1, native and
+tokenizer retirement, no fence. Final retained host/context
+10,820,471,254/4,294,967,296 bytes match prior SDK baseline;
+temporary reuse ownership does not extend the live model lifetime.
+All owned processes retired, X2 idle259,776,512 bytes, busy0, no KFD.
+Run-local X2 tmp/zg-catalogue-reuse-next/{bench.log,state-run.log,
+normal.log,tight.log}; L5 target/catalogue-reuse-next-gate.log
+and target/catalogue-reuse-focused.log. No timing switch committed.
+
+Next investigate the remaining15.586s of unique HIPRTC work. Do not
+multiply opaque compiler allowances or assume thread safety, current
+device/target on workers, or safe shared compiler memory. Screen
+bounded independent compile workers with explicit target, SDK/runtime
+identity and actual host admission; keep module loads and per-kernel
+metadata on the original actor, join before sealing/fencing. If the
+existing8GiB opaque compiler envelope cannot safely price concurrency,
+retain the serial selected path and investigate a different reduction
+or separately qualify a bounded compiler memory policy. Remaining
+resident read/staging and prior27B TTFT/bandwidth are separate targets.
+
 ## 8 Dec — resident window sizing rejected; cold catalogue attribution
 
 Control 835000ce. Keep the selected8MiB/1MiB admitted native HIP
