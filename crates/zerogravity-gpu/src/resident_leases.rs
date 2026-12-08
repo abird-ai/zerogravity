@@ -214,6 +214,8 @@ pub(crate) struct ResidentService {
     #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
     cuda_root_zeros:
         std::sync::OnceLock<BTreeMap<usize, crate::cuda::word_transport::RuntimeWordTransport>>,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    hip_root_clear: std::sync::OnceLock<std::sync::Weak<crate::hip::native::PreparedSourceNative>>,
     uploaded_value_bytes: AtomicU64,
     cap: usize,
     retained_forever: AtomicBool,
@@ -402,6 +404,16 @@ impl ResidentService {
             .set(zeros)
             .map_err(|_| Error::State("CUDA root zero transport already prepared".into()))
     }
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn install_hip_root_clear(
+        &self,
+        native: std::sync::Weak<crate::hip::native::PreparedSourceNative>,
+    ) -> Result<()> {
+        self.hip_root_clear
+            .set(native)
+            .map_err(|_| Error::State("HIP root clear already prepared".into()))
+    }
+
     pub(crate) fn physical_owner(&self) -> &Arc<ResidentPhysical> {
         &self.physical
     }
@@ -1761,6 +1773,35 @@ impl ResidentInitialization<'_> {
         self.upload_zeroed(bytes, BufferRole::RecurrentState)
     }
 
+    pub(crate) fn zero_root_planes(&mut self, leases: &[ResidentLease]) -> Result<()> {
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if let Some(native) = self.service.hip_root_clear.get() {
+            let native = native
+                .upgrade()
+                .ok_or_else(|| Error::State("HIP root clear owner retired".into()))?;
+            // All writes are claimed before the actor can touch any plane.
+            let mut writes = BTreeSet::new();
+            let mut planes = Vec::with_capacity(leases.len());
+            for lease in leases {
+                if lease.role() != BufferRole::RecurrentState || !writes.insert(lease.id()) {
+                    return Err(Error::State(
+                        "resident root clear plane role/identity".into(),
+                    ));
+                }
+                self.claim_initializing_write(lease)?;
+                planes.push((lease.handle(), lease.bytes()));
+            }
+            self.retain_completion_owner(native.clone())?;
+            native.clear_root_planes(self.service, planes)?;
+            self.pending_writes.extend(writes);
+            return Ok(());
+        }
+        for lease in leases {
+            self.zero_root_plane(lease)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn zero_root_plane(&mut self, lease: &ResidentLease) -> Result<()> {
         if lease.role() != BufferRole::RecurrentState {
             return Err(Error::State("resident root plane role differs".into()));
@@ -1835,6 +1876,13 @@ impl ResidentInitialization<'_> {
         lease: &ResidentLease,
         enqueue: impl FnOnce(&ResidentService) -> Result<()>,
     ) -> Result<()> {
+        self.claim_initializing_write(lease)?;
+        enqueue(self.service)?;
+        self.pending_writes.insert(lease.id());
+        Ok(())
+    }
+
+    fn claim_initializing_write(&mut self, lease: &ResidentLease) -> Result<()> {
         self.service.ensure_usable()?;
         self.service.check_lease(lease)?;
         if lease.is_initialized() || self.pending_writes.contains(&lease.id()) {
@@ -1861,9 +1909,6 @@ impl ResidentInitialization<'_> {
             self.events.push(event);
             self.leases.push(lease.clone());
         }
-        // The exact event and destination owner precede either physical write.
-        enqueue(self.service)?;
-        self.pending_writes.insert(lease.id());
         Ok(())
     }
     pub fn upload_bytes(&mut self, bytes: &[u8], role: BufferRole) -> Result<ResidentLease> {

@@ -624,6 +624,13 @@ impl Admission {
         } else {
             NativeSolve::Direct
         };
+        if native_gemm
+            && self.native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
+            && self.layout.plan.numerical_profile()
+                == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
+        {
+            native.prepare_root_clear(&service)?;
+        }
         let packed_solves = self.packed_solves(&service, &native)?;
         let mut pending = Vec::new();
         for operand in self.operands.values() {

@@ -135,6 +135,14 @@ async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan,
     let mut digest = Sha256::new();
     for compact in [false, true] {
         let mut session = model.session().await.unwrap();
+        // A new (possibly recycled) private root is published only after its clear.
+        assert_eq!(session.binding().frontier(), 0);
+        let initial = session.snapshot().unwrap().read_domains().await.unwrap();
+        assert_eq!(initial.len(), 42);
+        for (slot, words) in initial.iter() {
+            assert!(words.iter().all(|word| word.to_bits() == 0), "{slot:?}");
+        }
+        drop(initial);
         let call = plan
             .bind_invocation(InvocationPhase::Prefill, 0, Arc::from(prompt), true)
             .unwrap();

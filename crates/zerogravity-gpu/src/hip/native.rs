@@ -952,6 +952,36 @@ impl PreparedSourceNative {
         self.prepared.source_page_actor(authority)
     }
     #[cfg(feature = "hip-source")]
+    pub(crate) fn prepare_root_clear(
+        self: &Arc<Self>,
+        service: &Arc<ResidentService>,
+    ) -> Result<()> {
+        self.require_rocblas_service(service)?;
+        self.require_live(service.client(), service.source_identity())?;
+        if self.prepared.scoped_logical_stream().is_none() {
+            return Err(Error::State(
+                "HIP root clear requires original scoped stream".into(),
+            ));
+        }
+        service.install_hip_root_clear(Arc::downgrade(self))
+    }
+
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn clear_root_planes(
+        &self,
+        service: &Arc<ResidentService>,
+        planes: Vec<(cubecl::server::Handle, usize)>,
+    ) -> Result<()> {
+        self.require_rocblas_service(service)?;
+        // Every physical plane is already retained by the original initialization.
+        unsafe {
+            self.prepared
+                .zero_private_root_planes(service.client(), planes)
+        }
+        .map_err(native)
+    }
+
+    #[cfg(feature = "hip-source")]
     pub(crate) fn prepare_rocblas(
         &self,
         service: &Arc<ResidentService>,

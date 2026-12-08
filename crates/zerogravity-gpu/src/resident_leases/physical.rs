@@ -401,6 +401,8 @@ impl ResidentPhysical {
             admission,
             #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
             cuda_root_zeros: std::sync::OnceLock::new(),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            hip_root_clear: std::sync::OnceLock::new(),
             uploaded_value_bytes: AtomicU64::new(0),
             cap,
             retained_forever: AtomicBool::new(false),

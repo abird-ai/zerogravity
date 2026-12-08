@@ -672,9 +672,7 @@ where
     slot.begin_submission()?;
     let mut init = model.service.begin_initialization(0)?;
     retain(&mut init)?;
-    for lease in &vector_leases {
-        init.zero_root_plane(lease)?;
-    }
+    init.zero_root_planes(&vector_leases)?;
     drop(init.complete_sync().await?);
     slot.finish()?;
     check_cancel(cancelled)?;
@@ -741,9 +739,7 @@ where
         slot.begin_submission()?;
         let mut init = model.service.begin_initialization(0)?;
         retain(&mut init)?;
-        for lease in &leases {
-            init.zero_root_plane(lease)?;
-        }
+        init.zero_root_planes(&leases)?;
         drop(init.complete_sync().await?);
         slot.finish()?;
     }

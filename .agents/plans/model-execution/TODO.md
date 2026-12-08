@@ -731,11 +731,25 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   slightly positive. Cooperative tile screen slower on most large
   shapes, not selected; experimental body retained run-local.
   [Baseline](../../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections).
-- [ ] Close remaining first-token/singleton gap: actor submission
-  overhead, repeated per-command metadata uploads and solve
-  synchronizations; large stock BF16 prefill products remain open.
-  Refresh matched optimized vLLM after substantive improvement.
-  Row merge independent; CUDA27B/desktop separate.
+- [x] Batch checked private-root clears on the original scoped actor,
+  claiming all initializing Writes and retaining the original completion
+  owner before submission. No scheduler delay or admission relaxation.
+  Both models' exact state witnesses, zero/tail state, withheld work,
+  normal/tight SDK and 720 exact matched requests pass. First-token
+  TTFT 2B C8 126.0→99.3 ms, 0.8B C8 101.4→71.3 ms;
+  singleton 44.5→40.4/27.5→24.2 ms. Median sustained C1/C8 gains,
+  but pooled 2B C8/0.8B C1 regress with slow waves retained.
+  Physical P8/D8 model counts unchanged1066/380; 384 fresh-root H2D
+  copies replaced by device fills per timed C8 wave.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-batched-private-root-device-clear).
+- [ ] Complete workspace remainder for root clear: native-protocol
+  (700 s job deadline), native-ui, acquisition, portable-release, tooling.
+  Eight earlier phases passed; no reported test failure.
+- [ ] Refresh matched optimized vLLM on the root-clear implementation;
+  recheck pooled sustained 2B C8/0.8B C1 timing guard. Large stock BF16
+  prefill products and remaining singleton decode cost remain open.
+  Warm metadata cache/solve synchronization not established as major
+  timed P8 bottlenecks. Row merge independent; CUDA27B/desktop separate.
 
 
 

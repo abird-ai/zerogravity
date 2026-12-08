@@ -311,6 +311,26 @@ impl PreparedHipNative {
             server.zero_private_root_plane(key, stream, handle, bytes)
         })
     }
+    /// Clear independent whole planes in one original actor submission.
+    ///
+    /// # Safety
+    /// Every plane has the same exclusive initializing Write and retention
+    /// contract as `zero_private_root_plane`. On any error the original
+    /// initialization must retain/fence the entire submitted set.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn zero_private_root_planes(
+        &self,
+        client: &Client,
+        planes: Vec<(cubecl_core::server::Handle, usize)>,
+    ) -> Result<(), ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            for (handle, bytes) in planes {
+                server.zero_private_root_plane(key, stream, handle, bytes)?;
+            }
+            Ok(())
+        })
+    }
+
     /// Attach rocBLAS to the original prepared set. The caller's persistent
     /// context admission must already cover library caches/opaque memory.
     ///

@@ -1,12 +1,87 @@
-# Current performance baseline — selected results through 7 Dec 2026
+# Current performance baseline — selected results through 8 Dec 2026
 
-Active selected implementation at the 8 Dec recovery: 06516294.
+Recovered control implementation: 06516294. The 8 Dec root initialization
+entry below supersedes its preparation path.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) and [exact history/open-work inventory](ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
 map the original design, all recorded prior experiments and next unit.
 Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — X2 ROCm: batched private-root device clear
+
+Read-only trace attribution on the recovered 2B route: timed P8
+kernel busy ~81 ms within ~84.5 ms first-to-last model execution;
+138 stock BF16 products ~34 ms. The ~41 ms preceding interval
+includes 384 physical root H2D copies (~9.7 ms summed DMA) and
+request/actor work. Warm metadata was already cached; no repeated
+metadata upload or stream-synchronize bottleneck established inside
+those P8 frames. Prior unselected individual-clear/cohort result is
+not a reason to introduce a scheduler wait.
+
+Select batched whole-plane zeroing for native gfx1151 HIP V2: claim
+all distinct original recurrent-state Writes, retain the same native
+owner, submit once per root to the original scoped actor, reuse
+checked hipMemsetAsync for each exact allocation. The existing
+initialization barrier publishes only on completion; uncertainty
+retains/fences the full set. Other routes retain original zeroing.
+No new scratch, weight backing, rounding or admission relaxation;
+conservative staging reservation unchanged.
+
+Matched original BF16, 24 GiB, context1024, eight slots, fixed
+47-token prompt; same 7.2.4 native runtime and 2.44 ELF loader in
+both arms. ABBA for each model, one warm and five timed waves/cell
+per load; 720 exact timed requests (IDs, text digest, usage, finish),
+all eight servers retired. Rates are pooled across all timed waves,
+TTFT/ITL are medians of per-wave p95:
+
+| Model / workload | Pooled tok/s control→clear | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 61.320→78.477 | 126.006→99.345 | — |
+| 2B C8 47+16 | 230.583→223.666 | 125.630→97.990 | 29.438→29.597 |
+| 2B C1 47+1 | 21.953→24.273 | 44.483→40.357 | — |
+| 2B C1 47+16 | 36.564→38.370 | 45.399→40.227 | 22.859→23.553 |
+| 0.8B C8 47+1 | 74.878→102.218 | 101.394→71.318 | — |
+| 0.8B C8 47+16 | 275.674→309.968 | 99.543→70.922 | 22.684→22.690 |
+| 0.8B C1 47+1 | 35.344→39.606 | 27.471→24.223 | — |
+| 0.8B C1 47+16 | 58.860→53.244 | 28.706→23.901 | 16.659→17.050 |
+
+Median sustained wave tok/s 2B C1/C8 41.916→42.612/
+230.860→243.033; 0.8B 59.123→59.740/298.169→319.503.
+Retain all slow waves: 2B candidate C8 872 ms outlier vs ~522–530
+ms ordinary; 0.8B candidate C1 440/395/295 ms vs ~267 ms ordinary,
+also slow controls in other cells. Cause not independently established.
+Select for consistent first-token benefit, with pooled sustained
+2B C8 (−3.0%) and 0.8B C1 (−9.5%) timing guard open. No fresh
+matched vLLM comparison in this unit; prior comparator is separate.
+Initial 7.2.4 launch refused before execution (loader mismatch);
+default-shell 7.2.3 2B ABBA exact but slow fallback, excluded.
+Corrected both ELF loaders and explicit original 7.2.4 closure.
+
+Both models' ten singleton/aligned/split/ragged state/full-vocabulary/
+packet digests exactly match the prior witnesses; withheld work and
+fresh/recycled positive-zero roots including inactive KV tails pass.
+Initial standalone 2B test passed but runner expected run-local
+diagnostic lines; reused earlier L5-authored witness for both models,
+then removed it. Normal/tight 10769 MiB 2B SDK replay, pipeline and
+retirement pass. Physical trace replaces 1344 H2D copies with 1344
+additional fills across the finite run; first timed P8 preceding
+window 384 fills (~1.8 ms busy), zero H2D. Both timed P8 model
+frames 1066, four D8 frames 380; fill dispatches are preparation,
+not fewer model executions. GPU returned to 259776512 B, idle,
+empty KFD. Source and measured evidence retained; no new witness
+fixture or comparator dependency.
+
+Workspace: eight phases passed (source, GPU, CPU, SDK, cache,
+references, CPU-product, serving). 700 s job deadline in native-protocol;
+no reported test failure. Resume native-protocol, native-ui, acquisition,
+portable-release and tooling before declaring all thirteen complete.
+
+Next: refresh native/optimized-vLLM/native on this implementation,
+recheck pooled sustained timing guard. Target remaining large stock
+BF16 prefill compute and singleton decode cost; preserve exact
+private state, ownership and original weights. CUDA27B/desktop separate.
 
 ## 7 Dec — X2 ROCm: narrow and short-prefill BF16 projections
 
