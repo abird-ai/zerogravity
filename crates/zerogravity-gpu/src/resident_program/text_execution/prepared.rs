@@ -648,6 +648,22 @@ pub(super) fn kernels(
                         (),
                         32usize
                     );
+                    for &members in
+                        zerogravity_core::provider::cohort_widths(greedy_width.unwrap_or(8))
+                            .iter()
+                            .filter(|&&m| m > 8)
+                    {
+                        add!(
+                            crate::source_rotary::kernels::decode_trig_members::DecodeTrigMembers,
+                            32,
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            (0..members).map(|_| ()).collect(),
+                            32usize
+                        );
+                    }
                     continue;
                 }
                 add!(

@@ -1221,7 +1221,8 @@ fn row_destination(
 }
 // One bounded cohort can flatten independent 64-row invocations.
 // The weight tile, arithmetic tree and exact output view are unchanged.
-pub(crate) const MAX_PROJECTION_INPUT_ROWS: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS * 64;
+pub(crate) const MAX_PROJECTION_INPUT_ROWS: usize =
+    zerogravity_core::provider::MAX_COHORT_MEMBERS * 64;
 fn row_extents(input_rows: usize, columns: usize, outputs: usize) -> Result<(usize, usize)> {
     if !(1..=MAX_PROJECTION_INPUT_ROWS).contains(&input_rows) || columns == 0 || outputs == 0 {
         return Err(Error::Limit("BF16 projection source row geometry".into()));

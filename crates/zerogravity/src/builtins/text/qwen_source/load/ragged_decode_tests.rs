@@ -21,16 +21,21 @@ type Read = ResidentTextReadback<InferenceReadback>;
 type Domains = BTreeMap<StateSlot, [u8; 32]>;
 
 // Keep only per-domain digests, not C8 × steps complete host state copies.
-async fn domains(session: &ResidentTextSession, frontier: usize) -> Domains {
+async fn domains(
+    session: &ResidentTextSession,
+    frontier: usize,
+    plan: &QwenForwardPlan,
+) -> Domains {
     assert_eq!(session.binding().frontier(), frontier as u64);
     let state = session.snapshot().unwrap().read_domains().await.unwrap();
     let mut hashes = Domains::new();
+    let geometry = plan.model_profile();
     let mut counts = [0; 3];
     for (slot, words) in state.iter() {
         let (kind, len) = match slot {
-            StateSlot::Kv(_) => (0, 2 * 512 * frontier), // active K and V
-            StateSlot::Conv(_) => (1, 24_576),
-            StateSlot::Recurrent(_) => (2, 262_144),
+            StateSlot::Kv(_) => (0, 2 * geometry.kv_width() * frontier),
+            StateSlot::Conv(_) => (1, 4 * geometry.conv_channels()),
+            StateSlot::Recurrent(_) => (2, geometry.recurrent_width() * 128),
         };
         counts[kind] += 1;
         assert_eq!(words.len(), len, "{slot:?} at {frontier}");
@@ -48,7 +53,8 @@ async fn domains(session: &ResidentTextSession, frontier: usize) -> Domains {
         };
         assert!(hashes.insert(*slot, Sha256::digest(bytes).into()).is_none());
     }
-    assert_eq!(counts, [6, 18, 18]); // original 0.8B source
+    let full = geometry.layer_count() / 4;
+    assert_eq!(counts, [full, full * 3, full * 3]);
     hashes
 }
 
@@ -138,7 +144,7 @@ async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan,
         // A new (possibly recycled) private root is published only after its clear.
         assert_eq!(session.binding().frontier(), 0);
         let initial = session.snapshot().unwrap().read_domains().await.unwrap();
-        assert_eq!(initial.len(), 42);
+        assert_eq!(initial.len(), plan.model_profile().state_domains());
         for (slot, words) in initial.iter() {
             assert!(words.iter().all(|word| word.to_bits() == 0), "{slot:?}");
         }
@@ -149,7 +155,7 @@ async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan,
         let mut read = prefill(&mut session, &call, compact).await;
         for step in 0..=DECODE_STEPS {
             let frontier = prompt.len() + step;
-            let state = domains(&session, frontier).await;
+            let state = domains(&session, frontier, plan).await;
             let greedy = selected(&read, compact);
             if compact {
                 assert_eq!(greedy, reference[step].greedy);
@@ -212,7 +218,10 @@ async fn check_singleton(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan,
                 if withheld {
                     drop(pending);
                     assert_eq!(session.binding(), before);
-                    assert_eq!(domains(&session, frontier).await, reference[step].domains);
+                    assert_eq!(
+                        domains(&session, frontier, plan).await,
+                        reference[step].domains
+                    );
                 } else {
                     let ResidentTextPublication::Committed(next) = session.commit(pending).unwrap()
                     else {
@@ -284,7 +293,7 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                 if length(row) != true_length(row) {
                     continue;
                 } // aligned filler peer
-                let state = domains(session, frontier).await;
+                let state = domains(session, frontier, plan).await;
                 if aligned.is_some() {
                     assert_eq!(reference[row].len(), step);
                     reference[row].push(Reference {
@@ -318,12 +327,19 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                 break;
             }
             let before = roots(&sessions);
-            let packets = compact.then(|| {
+            // Like serving, retain only the committed feedback packet after
+            // observing the complete readback; the next flight gets its own
+            // independently admitted reader scope.
+            let feedback = compact.then(|| {
                 reads
                     .iter()
-                    .map(|r| r.device_token.as_ref().unwrap())
+                    .map(|r| r.device_token.as_ref().unwrap().clone())
                     .collect::<Vec<_>>()
             });
+            reads.clear();
+            let packets = feedback
+                .as_ref()
+                .map(|tokens| tokens.iter().collect::<Vec<_>>());
             if let Some(packets) = packets.as_deref().filter(|_| step == 0) {
                 let last = width - 1;
                 let mut foreign = packets.to_vec();
@@ -350,7 +366,7 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                     .await
                     .unwrap();
                 assert_eq!(roots(&sessions), before);
-                if width == 4 {
+                if width >= 4 {
                     let mut wrong = sessions.iter_mut().collect::<Vec<_>>();
                     wrong.swap(last - 1, last); // valid leading sessions must not publish
                     assert!(private.commit(&mut wrong).is_err());
@@ -360,7 +376,7 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
                 assert_eq!(roots(&sessions), before);
                 for (row, s) in sessions.iter().enumerate() {
                     assert_eq!(
-                        domains(s, length(row)).await,
+                        domains(s, length(row), plan).await,
                         reference[row][step].domains,
                         "C{width} row {row} withheld"
                     );
@@ -391,8 +407,11 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
 }
 
 #[test]
-#[ignore = "approved original 0.8B source, native HIP V2, isolated process"]
+#[ignore = "approved original source, native HIP V2, isolated process"]
 fn native_hip_ragged_decode_matches_aligned_peers() {
+    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
+        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
+    }
     let max_width =
         std::env::var("ZG_QWEN_HIP_COHORT_WIDTH").map_or(8, |s| s.parse::<usize>().unwrap());
     let max_sessions = std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE")
@@ -438,6 +457,10 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
             .len(),
         8
     );
+    let budget = std::env::var("ZG_QWEN_HIP_TOTAL_DEVICE_BYTES").map_or_else(
+        |_| crate::gpu::HipSourceBudget::default(),
+        |s| crate::gpu::HipSourceBudget::new(s.parse().unwrap()).unwrap(),
+    );
     let model = block_on(
         ResidentModel::load_hip_forward_source_with_budget_and_cohort(
             Device::Hip(Default::default()),
@@ -446,11 +469,15 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
             plan.plan().clone(),
             max_sessions,
             max_width,
-            crate::gpu::HipSourceBudget::default(),
+            budget,
             None,
         ),
     )
     .unwrap();
+    eprintln!(
+        "HIP_WIDE_ADMISSION {}",
+        serde_json::to_string(model.admission()).unwrap()
+    );
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
             if max_width <= 8 {

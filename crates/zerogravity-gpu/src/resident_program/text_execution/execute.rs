@@ -738,7 +738,22 @@ impl Cold {
                     let zero = self.zero_view()?;
                     use crate::source_rotary::kernels as rotary;
                     unsafe {
-                        if ragged_decode.is_some() {
+                        if ragged_decode.is_some() && spans.len() > 8 {
+                            rotary::decode_trig_members::launch_unchecked(
+                                client,
+                                grid(trig_rows * 32),
+                                dim(),
+                                arg(&freq, 32),
+                                arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                arg(&trig, trig_rows * 64),
+                                arg(&status, 1),
+                                spans
+                                    .iter()
+                                    .map(|span| span.tokens().base() as u32)
+                                    .collect(),
+                                32,
+                            );
+                        } else if ragged_decode.is_some() {
                             let position =
                                 |i: usize| spans.get(i).unwrap_or(&spans[0]).tokens().base() as u32;
                             rotary::decode_trig::launch_unchecked(

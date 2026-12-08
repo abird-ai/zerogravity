@@ -247,6 +247,39 @@ pub(crate) fn decode_trig(
     }
 }
 
+/// Wider independent decode positions use one scalar sequence in the launch
+/// packet. Its compile-time length is the admitted physical member count,
+/// while every position is ordinary runtime data.
+#[cfg(feature = "hip-source")]
+#[cube(launch_unchecked)]
+pub(crate) fn decode_trig_members(
+    frequencies: &[f32],
+    table: &[u32],
+    trig: &mut [f32],
+    status: &[Atomic<u32>],
+    positions: &Sequence<u32>,
+    #[comptime] half: usize,
+) {
+    let i = ABSOLUTE_POS;
+    if i < trig.len() / 2usize {
+        let row = i / half;
+        let mut position = 0u32;
+        #[unroll]
+        for member in 0..positions.len() {
+            if row == member {
+                position = positions[member];
+            }
+        }
+        crate::source_trig::cpu::store_sincos(
+            angle(frequencies[i % half], position),
+            table,
+            trig,
+            status,
+            i,
+        );
+    }
+}
+
 /// Preserve the separate BF16 products and sum of the source rotary profile.
 #[cube]
 pub(crate) fn rotate_component(a: f32, b: f32, cos: f32, sin: f32) -> f32 {
