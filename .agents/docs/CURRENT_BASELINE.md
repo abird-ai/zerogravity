@@ -9,6 +9,66 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — shared bounded parallel shard authentication
+
+Control d47ada12. Independent original held-file scans now use up
+to four scoped CPU workers, one caller plus at most three workers.
+Original whole-file SHA256, every extent SHA256, file stamps,
+chunk limits, cancellation and exact parser/index closure unchanged.
+Reserve the whole batch's actual scan buffers and bounded worker
+stacks in the original host domain before spawning; reduce width on
+resource refusal down to the original serial charge. Join every
+worker before releasing staging or exposing the complete source.
+No new dependency, persistent cache, extra trust or GPU owner.
+Retain input shard order and authenticate parsed header bytes
+against the verified extents, with original metadata admission.
+
+X2, verified original27B BF16 (18 original shards), 75GiB device
+envelope, context1024/cohort8, native ROCm7.2.4. Instrument both
+otherwise matched release builds at the source-open and resident
+upload boundaries (temporary timers removed from source).
+Control/candidate/candidate/control, fresh model process per arm,
+ordinary filesystem cache state; do not claim cold SSD caches.
+One warm and five timed 47+3 waves at C1 and C8 per load.
+
+| Arm / load | Ready s | Verified open s | Resident upload s |
+|---|---:|---:|---:|
+| Control 0 | 173.188 | 60.426 | 89.468 |
+| Candidate 1 | 143.107 | 22.781 | 97.368 |
+| Candidate 2 | 142.138 | 22.707 | 96.282 |
+| Control 3 | 180.626 | 60.668 | 96.959 |
+| Control median | 176.907 | 60.547 | 93.214 |
+| Candidate median | 142.622 | 22.744 | 96.825 |
+
+2.66x faster verified open (−62.44%); −34.284s/−19.38%
+end-to-end readiness. Both order-pairs improve. Upload unchanged
+in code; measured variation retained, not counted as gain.
+All180 timed requests match exact IDs/text/usage/length finish,
+four clean server retirements.
+
+| Workload | Pooled tok/s control→candidate | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.33109→3.33111 | 380.149→379.166 | 259.380→259.004 |
+| C8 47+3 | 11.17940→11.14065 | 1542.620→1545.305 | 305.197→305.092 |
+
+No steady-state inference performance gain asserted. Cold source
+preparation only; no selector, arithmetic, roots or scheduler change.
+All13 workspace gates pass on final source, including original
+source mutation, cancellation and tight-admission regressions.
+Uninstrumented original27B physical replay at context512/75GiB
+matches all four prior cross-binary state/logit digests, all112
+domains, full/packet, withheld work and aligned/split prefill.
+Temporary witness removed; no new fixture. GPU retires to259776512 B,
+idle and no KFD owner.
+Run-local X2 tmp/zg-cold-load-next/{bench.log,comparator-*-*.log,
+qualification27.log}; temporary timing patch not committed.
+
+Next: attribute remaining ~97s resident upload among source-window
+IO/rehashing, finite BF16 validation, row padding and upload barriers.
+Consider wider admitted resident-only windows and avoiding redundant
+copies/verified reads without changing exact coverage or the original
+completion ownership. Separately continue 27B prefill compute gap.
+
 ## 8 Dec — X2 ROCm: reuse weight fragments across activation tiles
 
 Control ca291428. Extend the original vectorized BF16 projection

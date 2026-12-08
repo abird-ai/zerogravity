@@ -126,14 +126,93 @@ impl ExtentSource {
         Ok(count as usize)
     }
 
-    /// Internal source factory: all chunk hashes come from the same bounded
-    /// scan whose whole-file digest matches the independently pinned original.
-    pub(crate) fn scan_verified(
+    /// Authenticate independent held shards in bounded, admitted batches.
+    /// No issuer is published until the complete original set has verified.
+    pub(crate) fn scan_verified_shards(
+        shards: Vec<(File, u64, String)>,
+        chunk_bytes: usize,
+        admission: &TransferAdmission,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Vec<Self>> {
+        const MAX_WORKERS: usize = 4;
+        const SCAN_STACK_BYTES: usize = 1024 * 1024;
+        let workers = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(MAX_WORKERS);
+        let mut pending = shards.into_iter();
+        let mut verified = Vec::with_capacity(pending.len());
+        while pending.len() != 0 {
+            source_not_cancelled(cancelled)?;
+            let mut width = workers.min(pending.len());
+            // One original HOST reservation before any buffers or worker stacks.
+            // Tight admission preserves the sequential path and its exact charge.
+            let staging = loop {
+                let bytes = pending.as_slice()[..width]
+                    .iter()
+                    .map(|(_, bytes, _)| (*bytes).min(chunk_bytes as u64))
+                    .sum::<u64>();
+                let requests = [
+                    AllocationRequest {
+                        kind: AllocationClass::TransferStaging,
+                        bytes,
+                    },
+                    AllocationRequest {
+                        kind: AllocationClass::Scratch,
+                        bytes: ((width - 1) * SCAN_STACK_BYTES) as u64,
+                    },
+                ];
+                match admission.arbiter.admit(
+                    &admission.resource,
+                    admission.owner.clone(),
+                    &requests[..if width == 1 { 1 } else { 2 }],
+                ) {
+                    Err(Error::Resource(_)) if width > 1 => width -= 1,
+                    result => break result?,
+                }
+            };
+            let scan = |(file, bytes, sha256): (File, u64, String)| {
+                Self::scan_verified(file, bytes, &sha256, chunk_bytes, cancelled)
+            };
+            if width == 1 {
+                verified.push(scan(pending.next().expect("one admitted shard"))?);
+            } else {
+                std::thread::scope(|scope| -> Result<()> {
+                    let mut tasks = Vec::with_capacity(width - 1);
+                    for shard in pending.by_ref().take(width - 1) {
+                        tasks.push(
+                            std::thread::Builder::new()
+                                .stack_size(SCAN_STACK_BYTES)
+                                .spawn_scoped(scope, move || scan(shard))?,
+                        );
+                    }
+                    let last = scan(pending.next().expect("admitted caller shard"));
+                    // Join all workers even if a sibling failed. Preserve input order.
+                    let results = tasks
+                        .into_iter()
+                        .map(|task| {
+                            task.join().unwrap_or_else(|_| {
+                                Err(Error::State("source scan worker panicked".into()))
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    for result in results.into_iter().chain([last]) {
+                        verified.push(result?);
+                    }
+                    Ok(())
+                })?;
+            }
+            drop(staging);
+        }
+        Ok(verified)
+    }
+
+    /// All chunk hashes come from the same bounded scan whose whole-file
+    /// digest matches the independently pinned original. Caller owns staging.
+    fn scan_verified(
         file: File,
         expected_bytes: u64,
         expected_sha256: &str,
         chunk_bytes: usize,
-        admission: &TransferAdmission,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Self> {
         let count = Self::scan_chunk_count(expected_bytes, chunk_bytes)?;
@@ -145,14 +224,6 @@ impl ExtentSource {
         }
         source_not_cancelled(cancelled)?;
         let buffer_bytes = (chunk_bytes as u64).min(expected_bytes) as usize;
-        let _staging = admission.arbiter.admit(
-            &admission.resource,
-            admission.owner.clone(),
-            &[AllocationRequest {
-                kind: AllocationClass::TransferStaging,
-                bytes: buffer_bytes as u64,
-            }],
-        )?;
         let mut buffer = vec![0u8; buffer_bytes];
         let mut chunks = Vec::with_capacity(count);
         let mut whole = Sha256::new();

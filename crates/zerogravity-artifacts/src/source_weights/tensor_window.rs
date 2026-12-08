@@ -303,19 +303,24 @@ impl VerifiedWindowPlan {
         let mut shards = Vec::with_capacity(self.shards.len());
         let mut payload = 0u64;
         let mut metadata_used = self.metadata_baseline;
+        let mut names = Vec::with_capacity(self.shards.len());
+        let mut inputs = Vec::with_capacity(self.shards.len());
         for expected in self.shards {
             let (basename, opened, bytes, sha256) = expected.into_parts();
             let (untrusted, file) = opened.into_open_parts();
             drop(untrusted);
-            let source = ExtentSource::scan_verified(
-                file,
-                bytes,
-                &sha256,
-                self.limits.scan_chunk_bytes,
-                &self.admission,
-                cancelled,
-            )?;
+            inputs.push((file, bytes, sha256.clone()));
+            names.push((basename, sha256));
+        }
+        let verified = ExtentSource::scan_verified_shards(
+            inputs,
+            self.limits.scan_chunk_bytes,
+            &self.admission,
+            cancelled,
+        )?;
+        for ((basename, sha256), source) in names.into_iter().zip(verified) {
             source_not_cancelled(cancelled)?;
+            let bytes = source.file_bytes();
             // Guard the common parser's allocation before it sees the header.
             let prefix = source.read_window(0, 8, &self.admission)?;
             let header_bytes =

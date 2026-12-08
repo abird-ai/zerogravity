@@ -794,10 +794,20 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   sustained −7.57%/−10.22%. Reject all production wiring, retain
   reusable compile-time primitive without consumers.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-reuse-weight-fragments-across-activation-tiles).
-- [ ] Target remaining 27B prefill and cold-preparation cost; consider
-  narrower short-prefill reuse only with real matched improvement.
-  Target actual weight-read bandwidth/latency, not more small launches.
-  Row merge independent; CUDA27B/desktop separate.
+- [x] Parallelize independent whole-shard authentication in shared
+  ExtentSource: at most four scoped workers, original SHA/stamp/chunk
+  checks and ordered header closure, atomic admitted scan/stack budget
+  with serial fallback. Original27B ABBA,180 exact timed requests/four
+  clean retirements: verified open60.547→22.744s, full readiness
+  176.907→142.622s. All13 workspace gates and four prior exact
+  27B state/logit witnesses (112 domains) pass. No steady-state gain asserted.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-shard-authentication).
+- [ ] Attribute remaining ~97s 27B resident upload cost and reduce
+  redundant source-window hashing, finite-validation, staging copies
+  and/or barrier overhead under original admission and exact completion.
+  27B prefill gap separate; consider narrower short-prefill reuse
+  only with real matched improvement. Row merge independent;
+  CUDA27B/desktop separate.
 
 
 
