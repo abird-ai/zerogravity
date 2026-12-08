@@ -148,6 +148,7 @@ def comparison(
     provider_lifecycle: dict | None = None,
     lifecycle_output_dir: str | None = None,
     comparison_mode: str = "exact", warmup_prompt: str | None = None,
+    closed_loop_workload: bool = False,
 ) -> dict:
     request_kind_valid(request_kind, return_token_ids)
     if zg.rstrip("/") == vllm.rstrip("/"):
@@ -161,6 +162,8 @@ def comparison(
         if len(checked) != requests:
             raise ValueError("workload count differs from comparison requests")
         workload = [{k: v for k, v in row.items() if k != "input_index"} for row in checked]
+        if closed_loop_workload and any(row["arrival_seconds"] != 0 for row in workload):
+            raise ValueError("closed-loop workload cannot contain scheduled nonzero arrivals")
 
     if comparison_mode not in {"exact", "realistic"}:
         raise ValueError("comparison mode must be exact or realistic")
@@ -226,6 +229,7 @@ def comparison(
                         token_trace_path=token_trace_paths[provider_index], max_pending=max_pending,
                         launch_deadline_seconds=launch_deadline_seconds,
                         return_token_ids=return_token_ids, request_kind=request_kind,
+                        closed_loop_workload=closed_loop_workload,
                     )
                     measured.update(provider=label,repetition=rep,order_position=position,
                         paired_order="BAAB" if rep % 2 else "ABBA")
@@ -453,10 +457,13 @@ def self_test() -> None:
                       dict(request_id="right", prompt="Right", arrival_seconds=0)])
         assert varied["summaries"][0]["exact_output_text_sha256_matched"]
         assert len(set(varied["runs"][0]["output_sha256_by_request"])) == 2
-        real = comparison(a,b,"fixture","fixture","unused",1,[1],8,None,None,
+        real = comparison(a,b,"fixture","fixture","unused",2,[1],8,None,None,
             ("a"*64,"a"*64),("b"*64,"b"*64),1,10,
-            workload=[dict(request_id="real", prompt="realistic", arrival_seconds=0)],
-            comparison_mode="realistic", warmup_prompt="separate warmup")
+            workload=[dict(request_id="real", prompt="realistic", arrival_seconds=0),
+                      dict(request_id="real2", prompt="another prompt", arrival_seconds=0)],
+            comparison_mode="realistic", warmup_prompt="separate warmup", closed_loop_workload=True)
+        assert all(sample["arrival_mode"] == "closed_loop_bounded_concurrency" for sample in real["runs"])
+        assert all(row["client_backlog_seconds"] == 0 for sample in real["runs"] for row in sample["requests"])
         summary = real["summaries"][0]
         assert not summary["exact_output_text_sha256_matched"]
         assert summary["zerogravity_over_vllm_reported_throughput_ratio"] is None
@@ -464,6 +471,13 @@ def self_test() -> None:
         assert summary["realistic"]["zerogravity_over_vllm_output_throughput_ratio"] is not None
         # The report keeps actual lengths and does not call different text exact.
         assert summary["realistic"]["metrics_by_provider"]["zerogravity"]["output_tokens_mean"] == 1
+        # Different lengths must remain observable without earning a ratio.
+        import copy
+        longer = copy.deepcopy(real["runs"])
+        longer[1]["requests"][0]["usage_reported_completion_tokens"] = 5
+        divergent = realistic_summary(longer, True, True)
+        assert divergent["divergent_output_length_request_ids"] == ["real"]
+        assert divergent["zerogravity_over_vllm_output_throughput_ratio"] is None
         observed = comparison(a,b,"fixture","fixture","Hi.",1,[1],1,None,None,
             ("a"*64,"a"*64),("b"*64,"b"*64),1,10,return_token_ids=True)
         assert observed["summaries"][0]["response_bound_output_token_ids_matched"] is True
@@ -528,6 +542,8 @@ def main() -> None:
     parser.add_argument("--timeout",type=float,default=180.)
     parser.add_argument("--workload", help="shared strict JSON open-loop request workload")
     parser.add_argument("--comparison-mode", choices=("exact", "realistic"), default="exact")
+    parser.add_argument("--closed-loop-workload", action="store_true",
+                        help="dispatch varied zero-arrival workload prompts in bounded closed loop")
     parser.add_argument("--warmup-prompt-file", help="distinct pre-rendered warmup text (required in realistic mode)")
     parser.add_argument("--ttft-slo", type=float)
     parser.add_argument("--chunk-slo", type=float, help="SSE chunk proxy, not token ITL")
@@ -581,6 +597,7 @@ def main() -> None:
             lifecycle_output_dir=args.lifecycle_output_dir,
             comparison_mode=args.comparison_mode,
             warmup_prompt=Path(args.warmup_prompt_file).read_text() if args.warmup_prompt_file else None,
+            closed_loop_workload=args.closed_loop_workload,
         )
     except (OSError,ValueError,KeyError) as err:
         parser.exit(2,f"Cannot compare endpoints: {err}\n")

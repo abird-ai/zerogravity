@@ -1045,11 +1045,17 @@ weights, trust or device-configuration changes implied.
   without requiring identical generated text. Explicit optional matrix
   cells, no compulsory concurrency campaign or routine GPU workload.
   [Usage](../../../tools/serve-workloads/README.md).
-- [ ] Initial matched realistic serving baseline on fitting original
-  models; start with 2B C1, then useful C8/other model cells at later
-  performance checkpoints. Long actual context/output fit checked;
-  distinguish refusals, incomplete runs, output-length divergence
-  and performance. Keep X2-06 next implementation priority.
+- [x] Initial original2B C1 native/vLLM/native realistic profile
+  smoke on X2, actual context18432, all15 measured and15 warmup
+  requests complete, matching input counts, clean retirement.
+  16,386 input/121 vs142 output: median TTFT52.702 vs5.380s;
+  1K0.898 vs0.167s,2K2.062 vs0.396s. Standard output-length
+  divergence flagged, ratio withheld; raw metrics retained. Optional
+  closed-loop varied JSON workloads avoid artificial C1 queue delay.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--initial-realistic-serving-profiles).
+- [ ] Extend useful C8/other-model cells at meaningful performance
+  checkpoints (not routine checks). Keep X2-06 next implementation
+  priority; X2-07 addresses the observed long-context TTFT gap.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 
@@ -1068,6 +1074,9 @@ weights, trust or device-configuration changes implied.
   share projections/attention around the existing64-token ordered
   GDN subchunks before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
+  Realistic2B C1 initial smoke shows 16K TTFT52.702 vs optimized
+  vLLM5.380s;1K0.898 vs0.167s,2K2.062 vs0.396s. Use the new
+  real-text profiles for meaningful long-prefill checkpoints.
   Revisit retained two-activation-tile/stock geometry screens only
   with narrower shape/regime selection or changed stage economics.
   X2-04: actual128 single-panel factor supported; >128 factor is

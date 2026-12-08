@@ -17,6 +17,74 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — initial realistic serving profiles
+
+Benchmark-only tooling; inference source remains db3106d6. The old 47+3
+prompt is a retained historical integer-continuation dispatch/correctness
+witness, not the canonical workload for new performance campaigns.
+New Micro32+8, Short128+128, Everyday1024+128, Standard2048+256,
+Long16384+256. Input targets include actual original chat framing;
+output caps allow natural EOS. Frozen real engineering review corpus
+and original tokenizer prepare eight distinct measured prompts plus
+a separate warmup per profile. Actual Qwen3.5 input ranges:
+32 exactly,121–133,1012–1035,2003–2076,16120–16405.
+All 45 rendered prompts within the declared tolerance. Source-free
+benchmark/comparator/lifecycle/matrix self-tests pass, including
+realistic distinct output text, materially different output length
+guard, optional context-only matrix and successive distinct closed-loop
+C1 prompts; original scheduled/exact behavior preserved.
+[Usage](../../tools/serve-workloads/README.md).
+
+Initial small physical smoke on X2 gfx1151, original Qwen3.5-2B BF16:
+native db3106d6, explicit ROCm7.2.4, pinned optimized vLLM0.33.0
+ROCm7.2 with compilation and graphs enabled, same independently
+verified original cached snapshot/tokenizer, context18432, active1,
+native24GiB configured budget/vLLM0.25 memory utilization, no prefix
+reuse (actual vLLM flag false, Qwen HIP no shared prefix cache),
+raw original non-thinking chat framing, temperature0/top_p1/n1.
+One distinct warmup and one measured request per profile per process,
+grouped profiles in native/vLLM/native order to avoid reloading for
+each cell. Not an ABBA/BAAB campaign, statistically dense sample,
+or full cross-model/concurrency benchmark. Native C1 uses Auto width0;
+initial explicit width1 launch rejected before readiness and corrected,
+not a measured performance loss. No host policy expansion,
+downloads, forced output, runtime instrumentation or new dependencies.
+
+| Profile | Actual input | Native/vLLM output tokens | Native/vLLM TTFT s | Native/vLLM E2E s | Native/vLLM output tok/s |
+|---|---:|---:|---:|---:|---:|
+| Micro |32|8/8|0.0464/0.0388|0.231/0.176|34.530/45.445|
+| Short |122|43/44|0.1076/0.0503|1.192/0.915|36.036/48.031|
+| Everyday |1016|49/50|0.8977/0.1673|2.257/1.256|21.707/39.786|
+| Standard |2042|127/101|2.0624/0.3960|5.954/2.929|21.328/34.478|
+| Long |16386|121/142|52.7018/5.3804|61.881/14.290|1.956/9.935|
+
+Two native sample medians, one vLLM sample, one measured distinct
+prompt per profile per process. All15 measured and15 warmups
+completed. Native repeat output counts identical on all five;
+Micro/Short/Everyday visible output text hashes match across
+providers; no universal quality/numerical equivalence claim.
+Natural stop vs cap and EOS accounting differences retained.
+Standard output-length difference exceeds max(2,20% of maximum),
+so the realistic summary deliberately withholds its comparison
+ratio while preserving raw timings. Long output lengths comparable
+by that relaxed rule, not exact. Long-context median native first
+text ~9.80x vLLM; actual input matches, no pure prefill-kernel
+attribution. Post-first-text per additional reported token
+native/vLLM ms:26.441/19.548,25.831/20.118,28.317/22.222,
+30.889/25.329,76.489/63.191. This includes terminal/delivery
+overhead, not true ITL. No request batching, memory peak, or
+statistical confidence claim. Provider readiness11.686/63.488/11.635s
+separate; changed vLLM context/graph preparation, not a cold-load
+comparison. All three exit0 with accepted lifecycle shutdown and
+physical retirement to259,776,512B VRAM, idle0/no KFD owners.
+Run-local X2 evidence: tmp/zg-realistic-bench/selected-workloads/
+manifest.json and prepared prompts, smoke.out, smoke-samples.json,
+smoke-summary.json, lifecycle/owned-compare-a9rzwzqh. Local runner
+grouped cells via existing bench/realistic_summary/LifecyclePlan.
+Routine tests remain source-free; full C8/other-model campaign
+and long-context fit deferred to relevant performance checkpoints.
+X2-06 remains next; the 16K TTFT gap materially motivates X2-07.
+
 ## 8 Dec — physical prefetch window-size screen and adjacent boundary reuse
 
 Control c1b2d87c, original27B BF16, X2 gfx1151/ROCm7.2.4,

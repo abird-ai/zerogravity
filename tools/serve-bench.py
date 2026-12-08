@@ -691,7 +691,8 @@ def bench(url: str, model: str, prompt: str, count: int, concurrency: int,
           token_trace_path: str | None = None, snapshot_url: str | None = None,
           run_id: str | None = None, max_pending: int | None = None,
           launch_deadline_seconds: float | None = None,
-          return_token_ids: bool = False, request_kind: str = "chat") -> dict:
+          return_token_ids: bool = False, request_kind: str = "chat",
+          closed_loop_workload: bool = False) -> dict:
     if not 1 <= count <= 1024 or not 1 <= concurrency <= min(64, count):
         raise ValueError("bounded requests/concurrency required (1..1024, 1..64)")
     if not 1 <= max_tokens <= 512 or not number(timeout, 1, 600):
@@ -712,7 +713,9 @@ def bench(url: str, model: str, prompt: str, count: int, concurrency: int,
         items = workload_records(workload, max_tokens)
         if len(items) != count:
             raise ValueError("workload count differs from offered count")
-        mode = "open_loop_scheduled_arrivals"
+        if closed_loop_workload and any(item["arrival_seconds"] != 0 for item in items):
+            raise ValueError("closed-loop workload cannot contain scheduled nonzero arrivals")
+        mode = "closed_loop_bounded_concurrency" if closed_loop_workload else "open_loop_scheduled_arrivals"
     else:
         prompt_bytes = len(prompt.encode()) if isinstance(prompt, str) else 0
         if (not prompt_bytes or prompt_bytes > MAX_PROMPT_BYTES
@@ -760,7 +763,7 @@ def bench(url: str, model: str, prompt: str, count: int, concurrency: int,
         return make_record(item, out, offered, submitted, dispatched, wire_id)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-        if workload is None:
+        if workload is None or closed_loop_workload:
             remaining, pending = iter(items), set()
             for _ in range(concurrency):
                 pending.add(pool.submit(execute, next(remaining), time.monotonic() - began, None))
@@ -1235,6 +1238,8 @@ def main() -> None:
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--api-key-env", default="ZEROGRAVITY_API_KEY")
     parser.add_argument("--workload", help="strict JSON requests: request_id,prompt,arrival_seconds,tenant,max_tokens")
+    parser.add_argument("--closed-loop-workload", action="store_true",
+                        help="dispatch distinct JSON prompts as bounded closed-loop requests; arrivals must be zero")
     parser.add_argument("--ttft-slo", type=float)
     parser.add_argument("--chunk-slo", type=float, help="SSE chunk proxy; never token ITL")
     parser.add_argument("--itl-slo", type=float, help="requires complete provider token trace")
@@ -1263,7 +1268,8 @@ def main() -> None:
             ttft_slo_seconds=args.ttft_slo, chunk_slo_seconds=args.chunk_slo, itl_slo_seconds=args.itl_slo,
             token_trace_path=args.token_events, snapshot_url=args.provider_snapshot_url, run_id=args.run_id,
             max_pending=args.max_pending, launch_deadline_seconds=args.launch_deadline,
-            return_token_ids=args.return_token_ids, request_kind=args.request_kind)
+            return_token_ids=args.return_token_ids, request_kind=args.request_kind,
+            closed_loop_workload=args.closed_loop_workload)
     except (OSError, ValueError, TypeError, KeyError) as exc:
         parser.exit(2, f"Cannot benchmark: {exc}\n")
     print(json.dumps(result, indent=2, sort_keys=True))

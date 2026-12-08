@@ -59,13 +59,19 @@ and the same greedy temperature 0/top_p 1/n 1 for both. Natural EOS is allowed.
 python tools/serve-compare.py \
   --zg-model source --vllm-model source \
   --zg-endpoint http://127.0.0.1:8000 --vllm-endpoint http://127.0.0.1:8001 \
-  --request-kind completions --comparison-mode realistic \
+  --request-kind completions --comparison-mode realistic --closed-loop-workload \
   --workload /tmp/zg-workloads-c1/everyday.json \
   --warmup-prompt-file /tmp/zg-workloads-c1/everyday.warmup.txt \
   --concurrency 1 --max-tokens 128 --repetitions 1 \
   --zg-source-sha256 VERIFIED_SOURCE_SHA --vllm-source-sha256 VERIFIED_SOURCE_SHA \
   --zg-tokenizer-sha256 VERIFIED_TOKENIZER_SHA --vllm-tokenizer-sha256 VERIFIED_TOKENIZER_SHA
 ```
+
+Use `--closed-loop-workload` to dispatch distinct prepared prompts successively
+at C1, or refill bounded concurrency at C8, instead of offering all prompts
+at time zero and including artificial client queueing in TTFT. Nonzero
+scheduled arrivals are rejected in closed-loop mode; the existing open-loop
+workload behavior is retained without that flag.
 
 Use the existing `--provider-lifecycle` launch specification for serialized
 owned foreground providers on one GPU; do not launch both on the same GPU
@@ -101,7 +107,7 @@ the same schema with only explicit context cells. Example (replace
   "schema": "zerogravity.serving.comparison-matrix.v1",
   "compare_argv": ["--zg-model", "source", "--vllm-model", "source",
     "--request-kind", "completions", "--comparison-mode", "realistic",
-    "--max-tokens", "256"],
+    "--closed-loop-workload", "--max-tokens", "256"],
   "context_cells": [
     {"name": "micro-c1", "workload": "/tmp/zg-workloads-c1/micro.json",
       "warmup_prompt": "/tmp/zg-workloads-c1/micro.warmup.txt", "concurrency": 1},
