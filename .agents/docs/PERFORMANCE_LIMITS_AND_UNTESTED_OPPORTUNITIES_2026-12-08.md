@@ -186,13 +186,49 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
   artificial benchmark limits to remove. No GPU reset, resource overcommit,
   reference repin, global cache trust or automatic clock changes.
 
-## 5. Execution order
+## 5. Host-prioritized revisit order — user decision, 8 Dec
 
-24MiB direct packing selected. Screen the cold worker caps and
-unique compile cost (small shared changes); prioritize max-width2 and wider
-real batching, long-prefill regions, and compact graph replay according to
-fresh profile and the user's vLLM target. Streamed storage and long-context/
-output work use current real residency inventory. Keep CUDA27B same-contract
-oracle and desktop lane separate. Use one current matched comparator and a
-focused physical correctness check for each substantive change; do not let
-unrelated build/harness failures turn an exploration into a performance loss.
+Authoritative live checkbox queue:
+[model-execution/TODO.md](../plans/model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+All eight opportunity families and still meaningful historical branches
+are mapped there. This section describes feasibility, not a second queue.
+
+Read-only inventory of pvl-x2 on 8 Dec, same clean source8f3242c4:
+Ryzen AI MAX+395,16 physical cores/32 online logical CPUs, Radeon8060S
+gfx1151, ROCm/rocBLAS7.2.4 present, GPU driver reports96GiB VRAM
+(103,079,215,104 bytes). CPU-visible MemTotal32,483,084KiB
+(~31.0GiB), MemAvailable15,132,104KiB (~14.4GiB) at observation,
+GTT16,631,336,960 bytes, ~1.2TiB available on repo filesystem.
+Do not add these UMA-related memory figures together as independent
+capacity. GPU idle259,776,512 bytes, busy0, no KFD owner; only AMD
+PCI display vendor observed. Original0.8B/2B/27B snapshot manifests
+present; no new source IO/authentication or acquisition in this audit.
+Prior physical qualification covers those model sizes in the recorded
+short context profiles. Actual live fit and current provider identity
+must be checked per new workload.
+
+| Audit family | X2-local first | Later capability-dependent scope |
+|---|---|---|
+| Authentication and compiler | X2-01/02: worker scaling, measured compiler peaks, admitted concurrency | Host-02: only worker counts that truly exceed available CPU/RAM |
+| Resident transfers | X2-05: dense, allocation, extent reuse, prefetch/overlap and larger windows after real changes | Host-03: discrete PCIe/device-specific transfer economics |
+| Cohort admission | X2-03/06: max-width2, then16/32/64 starting small and extending on actual fit | Host-02: exact model/width/context cells that do not physically fit |
+| Prefill | X2-07/12: larger regions, narrow and authentic retained kernels, long prompts | Host-01/02/03: CUDA-specific, too-large or architecture-specific cells |
+| Graphs/dispatch | X2-08/09: compact HIP graph, shared mixed-arrival/eager-delivery trace | Host-01: CUDA-specific eager/graph revalidation |
+| Provider scratch | X2-04: query64MiB allowance, larger actual needs/geometry count | Host-02/03: actual non-fit or provider-specific cases |
+| Streaming | X2-10: independently admitted buffers and constrained resident envelopes | Host-01/03: constrained CUDA and discrete/separate-device transfer |
+| Context/output | X2-11/13: source-valid context/output scaling and available trained MTP | Host-02/Inputs-01: actual capacity limits or absent source/reference |
+
+The immediate X2 screens precede deeper X2 implementation work. No
+requirement to buy hardware or postpone feasible work. Defer only an
+actual hardware-incompatible or non-fitting cell (or a missing input),
+preserve its measured/untested status and explicit resume condition.
+X2's GPU cannot establish physical CUDA behavior. Previously available
+RTX3060-class small-model execution is not proof of larger CUDA fit;
+use an authorized suitable existing test host after X2 work when
+available. New hosts should unlock only the recorded dependent scope.
+Conditional-01 keeps measured negatives tied to their original
+workloads; remeasure only for a concrete new hypothesis. Superseded
+failures stay historical rather than creating a backlog of redundant
+test reruns. Continue independent ready work if a particular cell
+blocks. No change to safety, source authorization or existing backend
+delivery order.

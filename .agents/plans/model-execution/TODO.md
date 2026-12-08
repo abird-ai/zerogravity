@@ -849,12 +849,6 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   2B10/10,0.8B10/10 and both SDK profiles pass; original unknown
   load/retirement mechanism unchanged (no new physical injection).
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--bounded-exact-source-hip-catalogue-code-reuse).
-- [ ] Investigate remaining15.586s unique HIPRTC compilation.
-  Screen bounded concurrency only with exact target/runtime/options,
-  thread safety and actual opaque compiler memory admission; keep
-  all loads on original actor, join before sealing/fencing. Do not
-  assume multiple compilers fit original8GiB opaque allowance.
-  Retain selected serial reuse if unsupported or not beneficial.
 - [x] Reopen larger windows at user direction: separate bulk source
   read/copy allowance from ordinary32MiB limits; admit actual original
   host bytes through128MiB logical (136MiB rounded,256MiB copy/bounce).
@@ -877,21 +871,137 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   loss/neutral/inconclusive, correctness/ownership failure and selection.
   Review four owning plans, relevant history/baseline and source guards.
   [Audit and opportunities](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md).
-- [ ] Next cold optimization: sweep admitted1/2/4/8/16 authentication
-  workers for independent shards and staged extent hashes; four-worker
-  ceiling is not saturation evidence. Then measure unique HIPRTC compiler
-  memory/concurrency within actual fit. Consider source/packing/upload
-  overlap and dense-only direct geometry if worthwhile.
-- [ ] Reopen serving eligibility: native max-width2, active2/3; separate
-  offered concurrency from actual physical cohort size, qualify widths
-  beyond8 (16/32/64 as fit). Investigate larger prefill regions over
-  exact existing64-token GDN subchunks and compact graph replay; measure
-  actual provider scratch needs rather than assume 64MiB workspace
-  exhaustion means slower. Trace split-wave commit/receipt before
-  revisiting eager delivery. Existing true measured negatives unchanged.
-  Use the audit for exact historical scope, including real independent
-  streaming buffers and context/output ceilings. 27B prefill/TTFT and
-  singleton bandwidth, row merge, CUDA27B oracle/desktop separate.
+### 8 Dec — host-prioritized performance revisit queue
+
+User order: pvl-x2 first, hardware-gated work deferred. All open
+opportunities in the [audit](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md)
+remain tracked here; historical superseded failures do not require reruns.
+Advance in the following order, skipping only a genuinely blocked cell
+rather than holding unrelated work. A first-stage fit refusal is not a
+performance result. Classify it, inspect the policy, and either fix the
+admitted design or record the exact resume condition. No new hardware,
+weights, trust or device-configuration changes implied.
+
+**X2 first — existing hardware and cached source; contained screens**
+
+- [ ] X2-01 — Sweep admitted authentication workers1/2/4/8/16 for
+  independent shards and staged extent SHA256, then32 only if justified.
+  Actual saturation, core/SMT and IO contention; no digest shortcuts.
+  Retain measured default and resource fallback. This is the immediate
+  next implementation unit (current4-worker cap is not saturation).
+- [ ] X2-02 — Remaining15.586s unique HIPRTC: measure actual compiler
+  host peaks and SDK concurrency/target behavior, then bounded2/4/8
+  workers as fit. Preserve original module loads, metadata, ordered
+  completion and failure fencing. 8GiB opaque allowance is policy;
+  don't assume additional workers fit or need an additional8GiB each.
+  If larger safe worker counts exceed actual CPU RAM, defer those
+  counts only; keep serial exact-source reuse.
+- [ ] X2-03 — Native max-width2 and active2/3; existing B2 subcohorts
+  under4/8 are not a proof of standalone cold catalogue/ABI/admission.
+  Qualify actual independent roots, greedy output, refill and exact
+  C1/C2/C3 comparison before widening the serving envelope.
+- [ ] X2-04 — Query real rocBLAS workspace and factored geometry needs
+  for current and wider workloads. Compare admitted64/128/256MiB or
+  larger if query/useful candidate warrants it; separate table-count
+  and panel-order restrictions. Preserve exact numerical traversal.
+- [ ] X2-05 — Revisit shared resident transfer economics: dense/no-pad
+  eligibility, boundary extent reuse, allocation/packing, host prefetch
+  and copy overlap. Retest16/32/64/128MiB only after material changes
+  or a useful missing matched cell;24MiB+packing remains selected.
+  Consider8MiB+packing as a missing ablation, not a requirement to
+  repeat the complete sweep. No global cap increase without actual fit.
+
+**X2 next — larger implementation, or fit/semantic preflight**
+
+- [ ] X2-06 — True active/cohort16→32→64, starting 0.8B/2B, then
+  27B with current exact weight/root/scratch inventory. Separate
+  offered, queued, active, physical members and step-token budgets.
+  Qualify each actual width; don't gate larger screens on smaller
+  width *speed superiority*. Record non-fitting model/context/width
+  cells separately, not as a rejected batching mechanism.
+- [ ] X2-07 — Larger prefill regions128/256 rows and long prompts:
+  share projections/attention around the existing64-token ordered
+  GDN subchunks before changing recurrence/reduction semantics.
+  Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
+  Revisit retained two-activation-tile/stock geometry screens only
+  with narrower shape/regime selection or changed stage economics.
+- [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
+  ownership primitives, actual capture/provider/stream legality,
+  stable controls and original graph completion/fencing. Compare
+  real host dispatch and graph children, not launch count alone.
+- [ ] X2-09 — Trace mixed-arrival scheduling, split-wave eligibility
+  and post-commit output waiting. Revisit shared eager delivery if
+  current HIP trace confirms the boundary; CUDA-specific old trial
+  remains incomplete (compiler exhaustion fixed after the trial).
+- [ ] X2-10 — Genuine independently admitted transfer buffers/pages
+  and copy/consumer streams; larger authenticated16/32/64MiB pages
+  for actual memory-constrained workloads, reuse retirement ring.
+  X2 can exercise a constrained *admitted* envelope on cached models.
+  Do not force streaming into a fully resident serving default or
+  revive the measured-losing one-page same-stream ring.
+- [ ] X2-11 — Context/output eligibility and liveness pricing:
+  current32K/512 caps are software policy. Host-only exact fit,
+  small-model64K/128K where source positional/state contracts allow,
+  then27B/large cohorts where they fit. Bounded retained observations
+  and backpressure for longer generation; avoid unreachable duplicate
+  root/phase reservations. Long-context numerical oracle distinct
+  from admitted execution. Defer only the specific non-fitting cells.
+- [ ] X2-12 — Retained authentic row merge, narrow prefill/attention/GDN
+  and other useful dormant primitives on changed shapes/layouts.
+  Review old neutral/inconclusive/negative results in audit §4.
+  Test only on a meaningful new hypothesis; fix real arithmetic
+  differences (including cyclic relocation) before selection.
+- [ ] X2-13 — Source-trained MTP and target-authoritative speculation
+  where already approved cached source provides the trained tensors;
+  verify target/rollback/grammar/state/quality before speed claims.
+  No new source acquisition or broad model-family detour. If required
+  inputs are absent, use the separate input-deferred row below.
+
+**Deferred — after X2-local work, resume when the named condition holds**
+
+- [ ] Host-01 — NVIDIA-specific eager-delivery reproduction, compact
+  CUDA graph replay, larger prefill/cohorts, streaming pages and
+  meaningful dormant CUDA primitive retries. Resume on an approved
+  compatible NVIDIA execution host with enough actual capacity for
+  the cell. Existing RTX3060-class small-model evidence remains valid;
+  use a suitable existing execution host when permitted, not a new
+  hardware purchase by default. Unequal-frontier CUDA prefill requires
+  fixing real per-lane state/position mismatch before timing.
+- [ ] Host-02 — Fully resident27B CUDA and larger-model/long-context/
+  high-cohort cells which fail *actual* X2 fit. Resume when an approved
+  host has enough allocatable device/host memory and compatible runtime
+  for weights, state, scratch and context including headroom. Derive
+  required capacity from the exact live plan, not a guessed VRAM SKU.
+  Do not defer fit-capable X2 cells or treat higher logical caps as
+  evidence of hardware insufficiency. Remaining high RTC/IO worker
+  counts blocked by real X2 RAM/core availability belong here too.
+- [ ] Host-03 — Cross-architecture AMD, NVIDIA and Vulkan performance
+  qualification not represented by X2 gfx1151; discrete transfer
+  bandwidth/overlap, different occupancy/driver behavior, multi-GPU
+  and separate-memory transport where relevant. Resume on a suitable
+  permitted physical target; X2 RADV can exercise its own Vulkan
+  scope later in the established backend order, not substitute for
+  another target. Desktop/other platform parity stays in owning plan.
+- [ ] Inputs-01 — Separately input/contract-blocked: independent27B CUDA
+  numerical oracle, missing populated-context/reference artifacts,
+  other model/MTP inputs or provider versions as applicable. Resume
+  when approved exact source/reference or a qualified successor is
+  available. A more capable host alone is not a fix; don't silently
+  substitute source, skip quality, or acquire new weights.
+- [ ] Conditional-01 — Historically completed measured losers/neutral
+  selectors (including one-page runahead, broad two-tile prefill,
+  alternate stock solution, occupancy-limited fusion and historical
+  CUDA variants) remain revisitable on materially new geometry,
+  consumer, provider or implementation. Audit §4 is the complete
+  preserved scope, not a mandate to rerun identical losing tests.
+  Already superseded infrastructure/refusal cases remain historical;
+  reopen only if the current path reproduces them.
+
+Use live fit and fresh observations at every execution boundary, not
+this dated inventory as authorization. Existing 27B TTFT/decode and
+Linux ROCm→CUDA→Vulkan roadmap remain; do not promote new capabilities
+from estimates or postpone real X2 work while a future host is absent.
+
 
 
 
