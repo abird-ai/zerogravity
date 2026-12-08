@@ -237,24 +237,17 @@ Native Rust inference, model acquisition, CLI, TUI, Web, OpenAI-compatible
 serving, Rust SDK and MCP are available on supported paths. The advanced
 live-programming API examples above remain previews.
 
-### Model support and benchmarks
+### Model support and early benchmarks
 
-| Model | CPU | ROCm | CUDA | Vulkan |
-| --- | --- | ---: | ---: | --- |
-| Qwen3.5-0.8B | GGUF | 53.2 / 310.0 | 99.1 / 323.6 | Preview |
-| Qwen3.5-2B | GGUF | 38.4 / 223.7 | 53.8 / 213.1 | Pending |
-| Qwen3.8-27B | Pending | 2.3 / 5.9¹ | Pending | Pending |
+![Model support and early output throughput at one and eight concurrent requests](docs/model-benchmarks.svg)
 
-GPU throughput in output tok/s (single request / eight concurrent requests),
-original BF16, 47 input + 16 output tokens (¹ 27B: 3 output tokens).
-ROCm: Radeon 8060S, 8 Dec (0.8B/2B, pooled) and 28 Nov (27B, median).
-CUDA: RTX 3060, earlier median-rate runs. Vulkan preview: bounded GGUF execution.
-CPU and Vulkan do not yet have comparable throughput measurements.
-[Benchmarks and vLLM comparisons](.agents/docs/CURRENT_BASELINE.md).
+Original BF16, 47 input + 16 output tokens (¹ 27B: 3 output tokens).
+ROCm 0.8B/2B: pooled rates, 8 Dec 2026; CUDA and 27B: earlier median rates.
+No comparable CPU/Vulkan rates yet. [Benchmark details and vLLM comparisons](.agents/docs/CURRENT_BASELINE.md).
 
-**Next models:** Gemma 4 (E2B native text/audio preview; dense/MoE pending),
-Qwen Flash/Next and family expansion, Llama, DeepSeek, Mistral, GLM,
-BERT/MiniLM embeddings, Whisper, Parakeet, TTS, image and video models.
+**Next models:** Gemma 4 dense/MoE, Qwen Flash/Next and family expansion,
+Llama, DeepSeek, Mistral, GLM, BERT/MiniLM embeddings, Whisper, Parakeet,
+TTS, image and video models.
 
 ### Roadmap
 
