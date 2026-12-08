@@ -233,24 +233,50 @@ can evolve at both layers, or use either with other compatible providers.
 
 ## Implementation status and roadmap
 
-**Available today:** native Rust text inference, CLI/TUI/Web controls, and
-supported OpenAI-compatible text serving. Model, source and accelerator support
-is qualified for specific paths and devices; optimized backend parity remains
-in progress.
+Native Rust inference, model acquisition, CLI, TUI, Web, OpenAI-compatible
+serving, Rust SDK and MCP are available on supported paths. The advanced
+live-programming API examples above remain previews.
 
-The Service/Client SDK, live programming and MCP examples above are previews.
-Broader model/media support, generalized composition, elastic paging and cache
-tiering, distributed execution and optional compiled providers remain in progress
-or planned.
+### Model support and benchmarks
 
-**Next:** complete the shared service/SDK foundations, then advance ROCm, CUDA,
-MCP and composition in parallel. Vulkan and optional compiled providers follow
-the same contracts.
+| Model | CPU | ROCm | CUDA | Vulkan |
+| --- | --- | ---: | ---: | --- |
+| Qwen3.5-0.8B | GGUF | 53.2 / 310.0 | 99.1 / 323.6 | Preview |
+| Qwen3.5-2B | GGUF | 38.4 / 223.7 | 53.8 / 213.1 | Pending |
+| Qwen3.8-27B | Pending | 2.3 / 5.9¹ | Pending | Pending |
 
-[Implementation phases](.agents/plans/programmable-service/IMPLEMENTATION_PHASES.md) ·
+GPU throughput in output tok/s (single request / eight concurrent requests),
+original BF16, 47 input + 16 output tokens (¹ 27B: 3 output tokens).
+ROCm: Radeon 8060S, 8 Dec (0.8B/2B, pooled) and 28 Nov (27B, median).
+CUDA: RTX 3060, earlier median-rate runs. Vulkan preview: bounded GGUF execution.
+CPU and Vulkan do not yet have comparable throughput measurements.
+[Benchmarks and vLLM comparisons](.agents/docs/CURRENT_BASELINE.md).
+
+**Next models:** Gemma 4 (E2B native text/audio preview; dense/MoE pending),
+Qwen Flash/Next and family expansion, Llama, DeepSeek, Mistral, GLM,
+BERT/MiniLM embeddings, Whisper, Parakeet, TTS, image and video models.
+
+### Roadmap
+
+| Phase | Status |
+| --- | --- |
+| Core architecture and execution foundations | Completed |
+| CLI, TUI, Web and inference API | Completed |
+| Programmable Service, Rust SDK and MCP foundations | Completed |
+| Cross-platform build foundations | Completed |
+| ROCm performance parity | In progress |
+| CUDA performance parity | In progress |
+| Vulkan execution and performance | In progress |
+| Model and multimodal expansion | In progress |
+| Advanced live programming and composition | Planned |
+| Elastic memory and distributed inference | Planned |
+| Optional compiled providers | Planned |
+
+Completed refers to the delivered foundational scope, not every future
+capability. Current priority: Linux ROCm, CUDA, then Vulkan.
+
 [Full plan](.agents/plans/FULL_IMPLEMENTATION_PLAN.md) ·
-[Current baseline](.agents/docs/CURRENT_BASELINE.md) ·
-[Current status](.agents/docs/CURRENT_HANDOFF.md)
+[Development](docs/DEVELOPMENT.md)
 
 ## Engineering
 
