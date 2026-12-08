@@ -1118,10 +1118,29 @@ weights, trust or device-configuration changes implied.
   No fixed vendor64MiB ceiling or8-entry table; do not infer a full
   C64 model fit from isolated exact operator results.
 - [ ] X2-07 — Larger prefill regions128/256 rows and long prompts:
-  first establish independent wide packed-prefill state/logit coverage
-  against existing same-width original arithmetic (carry from X2-06).
-  Then share projections/attention around the existing64-token ordered
-  GDN subchunks before changing recurrence/reduction semantics.
+  Existing packed-prefill serial/packed oracle now exact for2B
+  C32/C64 and27B C32, two32-row calls including nonzero prefix.
+  Larger singleton region diagnostic implemented:128/256 rows,
+  shared projection/conv/attention, ordered64-token GDN subchunks
+  with one private intermediate recurrent plane, original final
+  candidate/completion. Actual2B R128 whole-projection exact on
+  aligned320 history and real122/1016/2042 prompt state+logits;
+  five Micro/Short/Everyday/Standard/Long serving outputs exact,
+  TTFT0.106→0.068/0.892→0.566/2.023→1.376/57.286→45.776s
+  (single samples). R256 whole and27B R128/R256 whole change
+  numerical state; keeping64-row projection/sibling/compact-FFN
+  shapes restores aligned exactness and2B R256 real-prompt exactness.
+  R128 whole wins2B direct prefill vs R256 projection64.
+  Next clean source-owned explicit region capacity and actual native
+  fit/selection (no env knobs), qualify 2B R128 first; retain original
+  64 for unqualified model/tail/width geometries. 27B medium
+  context4096 host-refused, context2304 fits unchanged policy;
+  exact R128 projection64 on real122/1016/2042, prefill
+  0.859→0.864/7.004→7.003/16.188→16.021s (essentially tied).
+  Larger regions remain singleton diagnostic only, not selected
+  production. Preserve overlays for clean integration. See baseline.
+  Continue shared projections/attention and exact-order variants
+  before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
   X2-06 actual27B C64 Micro dispatch cut77.1% via smaller GDN
   lanes did not improve TTFT/throughput; larger prefill shapes did

@@ -1,5 +1,182 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## X2-07 — Ordered larger prefill region and packed-GDN qualification screen
+
+Control 1afef773 (accepted runtime eb59613d). Preserve original
+numerical contract, all-root admission, queue completion and private
+candidate publication. Physical test on X2 gfx1151/ROCm7.2.4;
+L5 source authoring only, exact temporary patches on X2 reversed
+after each test. No new weights, no new public configuration knobs,
+no change to CUDA or selected production source.
+
+Existing packed GDN prefill coverage carried from X2-06: same
+outer projection geometry, original independent prior/candidate
+roots and inputs, two 32-row calls at base0 and32, first state-only,
+second compact logits, following full decode and domain digests.
+Force the existing serial per-member fallback only in a temporary
+witness; compare to observed actual packed allocation, not merely
+an admitted width. All six isolated loads pass and retire.
+
+| Model | Outer width | Actual packed bytes | Serial dispatches at base0/32 | Packed dispatches at base0/32 |
+|---|---:|---:|---:|---:|
+|2B|32|310,970,368|12272/12361|1166/1255|
+|2B|64|621,940,736|24032/24201|1406/1575|
+|27B|32|932,911,104|32722/32891|3106/3275|
+
+Exact state/logit digests for serial/packed respectively:
+2B C32 33dfef7d119a0500b82e63a23a374170ea6dc14dd2d305026eb7222c02512c99;
+2B C64 79357c57a2de89442a68a13a3a046b933c938d6713da6735379a4fb84e824b90;
+27B C32 cd0f00b6a1b7cac67daa104220c4bf8b41d6ae7b906f126367fd45cd1e04c87c.
+This qualifies those existing packed shapes, not every width/row
+combination or the previously unselected smaller-lane tile.
+
+### Separate outer region from ordered recurrence
+
+Run-local candidate permits 128/256 original source plan rows only
+for HipRocBlasBf16MixedV2, singleton owner (active1/cohort0).
+Dynamic region capacity flows through authenticated plan template,
+materialization, row storage bounds and actual scratch pricing.
+Projection/conv/attention cover full region. GDN continues exact
+64-token ordered subchunks. One admitted intermediate recurrent
+plane ping-pongs with the final private candidate, final step lands
+in original candidate; immutable prior never overwritten. No
+intermediate publication, extra root or separate queue. Tail1
+inside a larger region uses cached GDN (other operators' exact
+tail reduction remains subject to qualification).
+Whole-projection region initially uses actual wider GEMM shape.
+Explicit temporary environment selector is run-local only; do not
+ship as a production setting. Generic 64-row plans remain unchanged.
+L5 CLI and combined diagnostic test compile checks pass.
+
+Initial same-binary 2B C1 HTTP screen: original BF16, original
+tokenizer, context18432,24GiB configured device,16GiB original host,
+Micro/Short/Everyday/Standard/Long fixed real corpus, temperature0,
+natural EOS and no prefix reuse, distinct warmups except Long
+uses preceding Standard warmup. One measured request per profile
+per region, fresh processes64/128/256, detailed token observations
+enabled for all. Not a repeated median or fresh vLLM comparison.
+Actual plan max_rows confirmed64/128/256, all15 measured requests
+complete with matching input counts, all three processes retire.
+
+| Profile (actual input) | Output count R64/R128/R256 | TTFT s R64/R128/R256 | tok/s R64/R128/R256 | Dispatches R64/R128/R256 |
+|---|---:|---:|---:|---:|
+|Micro (32)|8/8/8|0.044034/0.044626/0.043828|25.8511/28.6712/36.4595|3783/3783/3783|
+|Short (122)|43/43/43|0.106191/0.067707/0.068131|36.1392/37.1736/37.3264|19595/19173/19173|
+|Everyday (1016)|49/49/49|0.891683/0.565888/0.491607|21.7664/25.4228/26.5227|34293/30917/28509|
+|Standard (2042)|127/127/95|2.022884/1.375712/1.230925|21.5884/24.1419/23.0724|80615/73863/55815|
+|Long (16386)|121/121/121|57.286434/45.776078/42.886633|1.8495/2.2452/2.3627|278441/225157/187025|
+
+R128 all five exact token IDs/text/usage/finish compared to R64.
+R256 exact first three; Standard different output count and
+Long different IDs/text despite equal count. Do not treat R256
+Standard raw rates as matched work. R128 TTFT reductions
+Short36.2%,Everyday36.5%,Standard32.0%,Long20.1%.
+R256 lower TTFT but numerical gate pending; Micro same dispatch
+count and short sampling variance, no new decode improvement.
+All actual host upper16,596,362,004B. Required model bytes
+8,025,934,772 / 8,052,825,012 / 8,104,508,340 (plus4GiB context).
+No memory-policy expansion. Long16K remains far from historical
+vLLM5.380s baseline; not a matched current ratio.
+
+### Independent larger-region witness and exact projection geometry
+
+Same original320 token history; common64-token prefix, then
+four64 vs two128 vs one256; state-only before final full logits,
+final state domain digests and following full decode. Same
+cold region template and actual source, separate processes,
+context512,24GiB for2B,75GiB for27B. All first64 states exact.
+Whole-projection2B R128 exact; R256 differs36 of42 domains
+at320 (first differing Conv4). 27B R128 differs all112 domains
+(first differing Conv0); R256 also differs, despite same first64.
+No claim that a successful serving sample proves exact state.
+
+Then retain original64-row projection geometry inside each
+larger outer region, including native shared-input sibling
+projection and compact FFN. Use contiguous input/output subviews
+of original leases and original queue, same per-tile packing,
+shape, arithmetic and cold provider. Keep all other larger
+region operators shared. No new intermediate weights, copies,
+or publication. Exact-order tiling restores all three aligned
+witnesses that had differed:2B R256,27B R128 and27B R256.
+The 2B reference state/logit digest
+f65c6db8aab03656a7205464c4dc24ec0889e7e96dacd37deba16c182726f513;
+27B reference
+87218e10fd932bc596518e65b83ed89efbbdceb08195db975b42fd867dc02b45.
+All nine aligned region loads pass the individual oracle and
+retire; only cross-process digests establish equality.
+The original 128/256 broad whole-projection route is not
+automatically qualified. Actual tail shapes and performance of
+exact-order tile route still need qualification.
+
+Real-prompt direct model state witness, context4096, same prepared
+raw Short/Everyday/Standard prompt bytes retokenized by original
+model tokenizer, full terminal logits and active domain digests,
+then one subsequent full decode. Stopwatch covers prefill from
+first prepare to final commit; excludes state/logit hashing and
+next decode, not HTTP TTFT or repeated performance medians.
+R64/R128 whole and R256 projection64 all exact on 2B, including
+unaligned final region lengths.
+
+| Prompt | R64 prefill s | R128 whole prefill s | R256 projection64 prefill s |
+|---|---:|---:|---:|
+|Short122|0.117891|0.076218|0.107791|
+|Everyday1016|0.705186|0.406144|0.642907|
+|Standard2042|1.629322|1.051584|1.514004|
+
+Exact digests across all three arms:
+Short 1730bf94c1da76241a668752b4e133e18c55cb14f0adaa1acc2c52618dcffdc6;
+Everyday 5931a6cb9511ab9f1408fa7e2f3e61fc01b429cc47142094683819ccd6eeaa4e;
+Standard b2dd0f4f2076be4ece528459c1a5134f659b2e05006da3951d3355af1c10a08a.
+Whole R128 leads on actual2B (direct prefill -35.35/-42.41/-35.46%),
+even after the exact state qualification. R256 original-shape
+projection tile is exact on these prompts, but slower than R128.
+Not a blanket loss for other model geometries.
+27B context4096 both R64 and R128 refused before preparation
+by original complete host preflight: requested17,974,151,956B,
+available17,179,869,184B. Not a performance loss, numerical
+failure or observed physical OOM. Retest context2304, sized to
+actual prompt and one decode. No fixed original process-host
+domain expansion.
+
+
+27B context2304 retest fits unchanged host policy (host upper
+16,532,392,724B both; model required58,468,623,284B R64 and
+58,550,604,724B R128 projection64, plus4GiB context).
+Same real prompt and full state/logit/decode witness: all three
+digests exactly equal between arms.
+
+| Prompt | R64 prefill s | R128 projection64 prefill s |
+|---|---:|---:|
+|Short122|0.859214|0.864100|
+|Everyday1016|7.004247|7.002625|
+|Standard2042|16.188075|16.020669|
+
+Exact digests respectively:
+39e9cb25f21e1a58bc1d198f5a71942cc64b7e4c0522764390300181b6373c3a;
+3b4eeb1ba2cb86dacf2a5f30f4e8a1e632945b8a3a5e38598072e163d13091f2;
+026ae27a45ea3abce18c168a0fbdba7ce9d924cbaefaf8c207fbd0297fcaadc5.
+Essentially tied at sampled timings; no selected 27B speedup.
+Context4096 host refusal is not a loss for context2304. Both
+medium runs retire cleanly.
+
+Decision: advance 2B singleton R128 whole-projection as the
+leading integration candidate, not yet a production selection.
+Keep default64 and exact ordered recurrence. Need source-owned
+explicit capacity, actual fit/fallback and repeated same-config
+Micro/Short/medium/long gates on integrated source, including
+remaining tail and model/width coverage. 0.8B,27B and C8 are
+separate qualification cells. 27B requires fast exact-order
+projection shape work rather than silently relaxing numerics.
+No diagnostic environment knobs shipped. All temporary source
+overlays reverted; accepted runtime unchanged. L5 CLI and
+combined test compile checks passed; no new full workspace gate.
+Run-local artifacts on L5 and X2 under tmp/zg-prefill-regions:
+region.patch, project64.patch, packed-witness.patch,
+region-witness.patch, real-witness.patch, medium-witness.patch;
+X2 packed-witness.out, region.out, project64-witness.out,
+real-witness.out, medium-witness.out and per-arm logs. Retain for
+clean integration and causal follow-up; not selected source.
+
 ## X2-06 — Corrected matched 2B serving and packed GDN lane economics
 
 Control d8cbbb4c (runtime eb59613d), original verified Qwen3.5-2B
