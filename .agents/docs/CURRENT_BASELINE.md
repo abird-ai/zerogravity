@@ -73,15 +73,111 @@ not fewer model executions. GPU returned to 259776512 B, idle,
 empty KFD. Source and measured evidence retained; no new witness
 fixture or comparator dependency.
 
-Workspace: eight phases passed (source, GPU, CPU, SDK, cache,
-references, CPU-product, serving). 700 s job deadline in native-protocol;
-no reported test failure. Resume native-protocol, native-ui, acquisition,
-portable-release and tooling before declaring all thirteen complete.
+Workspace: eight phases initially passed before a 700 s job deadline
+in native-protocol; no reported failure. Resumed native-protocol,
+native-ui, acquisition, portable-release and tooling on the same
+implementation: all thirteen phases now complete.
 
-Next: refresh native/optimized-vLLM/native on this implementation,
-recheck pooled sustained timing guard. Target remaining large stock
-BF16 prefill compute and singleton decode cost; preserve exact
-private state, ownership and original weights. CUDA27B/desktop separate.
+## 8 Dec — X2 ROCm: refreshed optimized vLLM comparison
+
+Selected 68161faa native → vLLM 0.33.0+rocm72 → native on the
+original verified 2B BF16 checkpoint, context1024, eight slots, 24 GiB
+native limit / 0.25 device-memory target, 47-token prompt, greedy,
+no prefix reuse. One warm and five timed waves/cell/load. All255
+timed requests match IDs, text, usage and length finish. All three
+servers exit0, GPU returns to259776512 B/idle/empty KFD.
+
+| Workload | Native tok/s | vLLM tok/s | Native TTFT/ITL ms | vLLM TTFT/ITL ms |
+|---|---:|---:|---:|---:|
+| C8 47+1 | 77.610 | 78.105 | 100.725/— | 99.400/— |
+| C1 47+16 | 42.467 | 48.746 | 40.239/22.659 | 38.717/19.983 |
+| C8 47+16 | 231.114 | 233.078 | 97.332/29.089 | 103.312/30.956 |
+
+Pooled output rates, median wave-p95 latencies; includes every slow
+wave (one native C8 812 ms in the first bracket). C8 throughput
+99.16% of vLLM, C1 87.12%; not a general parity assertion. Candidate
+first-token/ITL C8 is slightly lower than vLLM. Native A/B timing
+guard is separate from this comparison.
+Run-local X2 tmp/zg-root-clear-next/compare-refresh.log.
+
+
+## 8 Dec — X2 ROCm: root-clear sustained timing recheck
+
+Separate native ABBA, original pre-clear and selected clear binaries,
+same qualified runtime, source/context1024/24 GiB, one warm and five
+timed waves/load. Target the two previously negative pooled cells.
+Retain all slow waves; do not combine with the fresh vLLM comparison.
+
+| Model / workload | Pooled tok/s control→clear | TTFT ms | ITL ms |
+|---|---:|---:|---:|
+| 2B C8 47+16 | 206.087→213.178 | 135.525→105.816 | 31.875→32.041 |
+| 0.8B C1 47+16 | 58.810→58.994 | 29.533→23.941 | 16.614→16.497 |
+
+2B +3.44% pooled sustained, TTFT −21.92%; both order-pairs favor
+clear (213.899→224.664 and198.826→202.808 tok/s), including
+slow control804 and candidate856 ms waves. 0.8B near-flat sustained
+(+0.31%), TTFT −18.93%; opposing pairs58.788→60.037 and
+58.832→57.986, including candidate309 ms wave. Neither previous
+pooled regression reproduced; retain the selected clear and all timing
+variation, no claim of guaranteed throughput gains.
+All180 timed requests exact; all eight servers exited0, GPU returned
+to259776512 B, idle/empty KFD. X2 tmp/zg-root-clear-guard/bench.log.
+
+
+## 8 Dec — X2 ROCm: large stock BF16 solution screen (not selected)
+
+Same verified 7.2.4 rocBLAS closure and gfx1151 original BF16
+weights, pitch K+64, poisoned padding, independent accumulators.
+Screen 20 geometry/row cells across original2B and0.8B, 45
+listed alternatives per cell: 900 configurations,316 exact.
+Restrict follow-up to 2B M2048/K2048 or6144, two unstaggered
+alternatives, N129/160/191/192/193/224/256/320/376/384/385/448/512:
+all52 invocations bit-exact. Initial diagnostic interpreter had
+incompatible glibc; no device execution until using the existing
+2.44 interpreter. Six-launch trace confirmed original and
+alternative BBS TN MT128x128x32, MI16x16x16, GSU1/SS1/SU0.
+The alternatives change load/workgroup mapping, not K16 order.
+
+| M×K / N | Stock µs | Alternative -1162084922 µs |
+|---|---:|---:|
+| 2048×2048 / 192 | 67.648 | 57.958 |
+| 2048×2048 / 256 | 72.008 | 58.258 |
+| 2048×2048 / 376 | 127.627 | 113.777 |
+| 2048×6144 / 192 | 194.905 | 168.895 |
+| 2048×6144 / 256 | 189.945 | 166.386 |
+| 2048×6144 / 376 | 365.561 | 314.742 |
+
+No gain at384. Temporary local opaque-ID selection in the existing
+qualified BF16 adapter only for these two geometries, N192..383,
+pitch K+64; no global override, new allocation or kernel. Matched
+2B ABBA against selected root-clear binary, same runtime, source,
+context1024/24 GiB, one warm and five timed waves per cell/load.
+All360 timed requests exact; all four servers retired.
+
+| Workload | Pooled tok/s control→candidate | TTFT ms | ITL ms |
+|---|---:|---:|---:|
+| C8 47+1 | 69.815→71.193 | 102.904→100.907 | — |
+| C8 47+16 | 221.836→206.491 | 100.769→99.316 | 31.774→31.547 |
+| C1 47+1 | 23.727→23.703 | 40.716→41.193 | — |
+| C1 47+16 | 39.086→40.150 | 40.897→41.311 | 26.063→24.630 |
+
+C8 sustained −6.92% pooled despite exact isolated operator gains
+and slightly improved first-token median. Both order-pairs lose
+sustained C8; retain slow waves (candidate859/929 ms, control804).
+Singleton does not select this geometry; its timing differences
+are not an improvement attributable to the selector. Do not select.
+Source/GPU phases passed on temporary candidate; stopped the
+remaining gate after rejection, no complete state or tight SDK
+witness claimed. Removed all three candidate source changes;
+selected implementation remains68161faa with all13 gates.
+Run-local screen/sweep/trace, serving log and tested patch retained
+under tmp/zg-stock-prefill (L5 authoring, X2 execution).
+GPU returned to259776512 B, idle/empty KFD.
+
+Next: profile the accepted singleton decode path against the fresh
+matched baseline; target actual bandwidth or latency, not kernel
+count in isolation. Large prefill still open, but avoid another
+opaque stock selector unless integrated throughput improves.
 
 ## 7 Dec — X2 ROCm: narrow and short-prefill BF16 projections
 

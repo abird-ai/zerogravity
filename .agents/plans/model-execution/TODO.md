@@ -742,14 +742,29 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   Physical P8/D8 model counts unchanged1066/380; 384 fresh-root H2D
   copies replaced by device fills per timed C8 wave.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-batched-private-root-device-clear).
-- [ ] Complete workspace remainder for root clear: native-protocol
-  (700 s job deadline), native-ui, acquisition, portable-release, tooling.
-  Eight earlier phases passed; no reported test failure.
-- [ ] Refresh matched optimized vLLM on the root-clear implementation;
-  recheck pooled sustained 2B C8/0.8B C1 timing guard. Large stock BF16
-  prefill products and remaining singleton decode cost remain open.
-  Warm metadata cache/solve synchronization not established as major
-  timed P8 bottlenecks. Row merge independent; CUDA27B/desktop separate.
+- [x] Complete the five remaining workspace phases for 68161faa:
+  native-protocol, native-ui, acquisition, portable-release, tooling.
+  All13 phases passed on the unchanged implementation.
+- [x] Fresh original2B native/optimized-vLLM/native comparison on
+  68161faa: C1 42.467/48.746, C8 231.114/233.078 tok/s, 255 exact
+  timed requests, all three servers retired. C8 TTFT97.332/103.312 ms.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-refreshed-optimized-vllm-comparison).
+- [x] Screen stock BF16 alternatives for large prefill: 900 configurations,
+  316 exact,52/52 exact follow-up. Local exact unstaggered selector
+  reduces isolated N376 time by10.9%/13.9% on square/down products;
+  360 exact timed2B ABBA requests, C8 sustained221.836→206.491
+  tok/s (−6.92%). Not selected; all three source edits removed.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-large-stock-bf16-solution-screen-not-selected).
+- [x] Repeat root-clear sustained timing guard: matched ABBA,180 exact
+  timed requests, eight clean retirements. 2B C8 206.087→213.178,
+  0.8B C1 58.810→58.994 tok/s; TTFT −21.9%/−18.9%. Neither prior
+  pooled regression reproduced; keep timing variation and selected clear.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-root-clear-sustained-timing-recheck).
+- [ ] Profile accepted singleton decode versus fresh optimized vLLM.
+  Target actual bandwidth or latency; large stock BF16 prefill remains
+  open, but do not select isolated wins without integrated improvement.
+  Warm metadata/solve synchronization not established as major timed
+  P8 bottlenecks. Row merge independent; CUDA27B/desktop separate.
 
 
 
