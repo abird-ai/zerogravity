@@ -141,13 +141,43 @@ pub(in crate::resident_program::text_execution) fn packed_starts(plan: &ForwardP
 }
 
 impl Cold {
-    pub(super) fn compact_ffn_cohort(
+    /// A borrowed packed prefix for the immediately following projection.
+    pub(in crate::resident_program::text_execution) fn packed_projection_output(
+        &self,
+        flight: &Flight<'_>,
+        nodes: &[PlanNode],
+        index: usize,
+        descriptor: &SourceOperator,
+        width: usize,
+        packed: &ResidentLease,
+    ) -> Result<Option<Handle>> {
+        if descriptor.invocation().phase() != InvocationPhase::Decode
+            || self.rocblas_workspace.is_none()
+            || self
+                .layout
+                .packed_projection_starts
+                .binary_search(&index)
+                .is_err()
+            || nodes.get(index + 1).is_none()
+            || (matches!(descriptor.kind(), SourceOperatorKind::GatedDelta { .. })
+                && !self.layout.silu_lookup)
+        {
+            return Ok(None);
+        }
+        let elements = descriptor.output_elements()?[0] * width;
+        flight.require_accesses([(packed, DeviceAccess::Write)])?;
+        Ok(Some(view(packed, 0, bytes(elements)? / 2)?))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::resident_program::text_execution) fn compact_ffn(
         &self,
         flight: &mut Flight<'_>,
         nodes: &[PlanNode],
         [gate, act, down]: [&SourceOperator; 3],
         rows: usize,
-        buffers: &CohortBuffers,
+        slots: &[ResidentLease],
+        [packed, accumulation, flags]: [&ResidentLease; 3],
         pack_input: bool,
     ) -> Result<Option<usize>> {
         let Some(workspace) = &self.rocblas_workspace else {
@@ -175,18 +205,18 @@ impl Cold {
         };
         let input = input_node.inputs[0];
         let output = output_node.outputs[0];
-        let input_lease = self.value_lease_in(&buffers.slots, input)?;
-        let output_lease = self.value_lease_in(&buffers.slots, output)?;
-        let input = buffers.value(self, input, g.columns * rows)?;
-        let output = buffers.value(self, output, d.rows * rows)?;
+        let input_lease = self.value_lease_in(slots, input)?;
+        let output_lease = self.value_lease_in(slots, output)?;
+        let input = view(input_lease, 0, bytes(g.columns * rows)?)?;
+        let output = view(output_lease, 0, bytes(d.rows * rows)?)?;
         let bindings = Bf16ProjectionBindings {
             input: &input,
             input_lease,
             output: &output,
             output_lease,
-            packed: &buffers.packed,
-            accumulation: &buffers.projection[1],
-            flags: &buffers.projection[2],
+            packed,
+            accumulation,
+            flags,
             status: &self.status,
             zero: &self.zero,
         };

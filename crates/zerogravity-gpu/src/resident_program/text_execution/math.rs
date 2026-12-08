@@ -79,6 +79,43 @@ impl Cold {
     pub(super) fn zero_view(&self) -> Result<Handle> {
         view(&self.zero, 0, 4)
     }
+    pub(super) fn packed_rms(
+        &self,
+        descriptor: &zerogravity_core::accelerator::program::SourceOperator,
+        inputs: &[Handle],
+        outputs: &[Handle],
+        packed: &Handle,
+        rows: usize,
+    ) -> Result<usize> {
+        use crate::source_rms::{Gamma, RmsInput, region};
+        use zerogravity_core::accelerator::program::SourceOperatorKind;
+        let (g, input) = match descriptor.kind() {
+            SourceOperatorKind::Rms(g) => (g, RmsInput::Direct(&inputs[0])),
+            SourceOperatorKind::ResidualRms(g) => (
+                g,
+                RmsInput::Residual {
+                    input: &inputs[0],
+                    prior: &inputs[1],
+                    residual: &outputs[1],
+                },
+            ),
+            _ => return Err(Error::State("packed RMS producer".into())),
+        };
+        region::launch_native_packed(
+            self.service.client(),
+            &self.s(layout::RMS.start, rows)?,
+            input,
+            Some(&self.parameter(&descriptor.parameters()[0])?),
+            &outputs[0],
+            packed,
+            &self.status_view()?,
+            &self.zero_view()?,
+            g.width,
+            rows,
+            Gamma::OnePlusRaw,
+        )
+    }
+
     pub(super) fn rms(
         &self,
         input: &Handle,
@@ -276,6 +313,7 @@ impl Cold {
         prior: &Handle,
         next: &Handle,
         output: &Handle,
+        packed_output: Option<&Handle>,
         parameters: &[SourceParameter],
         geometry: SourceGdnGeometry,
         rows: usize,
@@ -298,7 +336,7 @@ impl Cold {
                 },
             },
             output,
-            None,
+            packed_output,
             parameters,
             geometry,
             rows,

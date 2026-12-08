@@ -225,16 +225,85 @@ impl Cold {
         let mut dispatches = 0usize;
         // A submitted call is not cut short by cancellation. Its original flight
         // must complete (or quarantine); publication decides completed discard.
-        for (node_index, node) in nodes.iter().enumerate() {
+        let compact_decode = call.phase() == InvocationPhase::Decode
+            && observer.is_none()
+            && self.layout.native_row_regions()
+            && self.rocblas_workspace.is_some();
+        let mut pending = nodes.iter().enumerate();
+        let mut packed_at = None;
+        while let Some((node_index, node)) = pending.next() {
             let PlanOperation::SourceOperator { descriptor, .. } = &node.operation else {
                 unreachable!("validated original materialization")
             };
+            let pack_input = packed_at.take() != Some(node_index);
+            if compact_decode
+                && self
+                    .layout
+                    .compact_ffn_starts
+                    .binary_search(&node_index)
+                    .is_ok()
+                && let Some(region) = nodes.get(node_index..node_index + 3)
+            {
+                let [_, act, down] = region else {
+                    unreachable!()
+                };
+                let PlanOperation::SourceOperator {
+                    descriptor: act, ..
+                } = &act.operation
+                else {
+                    unreachable!("validated original materialization")
+                };
+                let PlanOperation::SourceOperator {
+                    descriptor: down, ..
+                } = &down.operation
+                else {
+                    unreachable!("validated original materialization")
+                };
+                if let Some(count) = self.compact_ffn(
+                    flight,
+                    region,
+                    [descriptor, act, down],
+                    call.tokens().len(),
+                    &self.slots,
+                    [&self.packed, &self.accumulation, &self.flags],
+                    pack_input,
+                )? {
+                    dispatches = dispatches
+                        .checked_add(count)
+                        .ok_or_else(|| Error::Limit("text-execution dispatch count".into()))?;
+                    let _ = pending.nth(1);
+                    continue;
+                }
+            }
+            let packed_output = if compact_decode {
+                self.packed_projection_output(
+                    flight,
+                    nodes,
+                    node_index,
+                    descriptor,
+                    1,
+                    &self.packed,
+                )?
+            } else {
+                None
+            };
             dispatches = dispatches
                 .checked_add(
-                    self.node(flight, node, descriptor, &state, device_token)
-                        .await?,
+                    self.node(
+                        flight,
+                        node,
+                        descriptor,
+                        &state,
+                        device_token,
+                        pack_input,
+                        packed_output.as_ref(),
+                    )
+                    .await?,
                 )
                 .ok_or_else(|| Error::Limit("text-execution dispatch count".into()))?;
+            if packed_output.is_some() {
+                packed_at = Some(node_index + 1);
+            }
             if let Some(observer) = &mut observer {
                 for port in self.layout.plan.source_observation_ports(node_index)? {
                     let binding = port?.bind(call.tokens().len())?;
@@ -294,6 +363,7 @@ impl Cold {
             fused_dispatches: 0,
         })
     }
+    #[allow(clippy::too_many_arguments)]
     async fn node(
         &self,
         flight: &mut Flight<'_>,
@@ -301,6 +371,8 @@ impl Cold {
         d: &SourceOperator,
         states: &BTreeMap<StateSlot, &StateBinding>,
         device_token: Option<&Handle>,
+        pack_input: bool,
+        packed_output: Option<&Handle>,
     ) -> Result<usize> {
         let rows = d.invocation().tokens().len();
         let input_lengths = d.input_elements()?;
@@ -331,6 +403,8 @@ impl Cold {
             &inputs,
             &outputs,
             device_token,
+            pack_input,
+            packed_output,
         )
         .await
     }
@@ -348,6 +422,8 @@ impl Cold {
         inputs: &[Handle],
         outputs: &[Handle],
         device_token: Option<&Handle>,
+        pack_input: bool,
+        packed_output: Option<&Handle>,
     ) -> Result<usize> {
         // Private operations bind position and roots from the same member.
         let base = d.invocation().tokens().base();
@@ -356,6 +432,11 @@ impl Cold {
         let client = self.service.client();
         let status = self.status_view()?;
         use SourceOperatorKind::*;
+        if matches!(d.kind(), Rms(_) | ResidualRms(_))
+            && let Some(packed) = packed_output
+        {
+            return self.packed_rms(d, inputs, outputs, packed, rows);
+        }
         match d.kind() {
             EmbeddingRows => {
                 let tensor = &d.matrices()[0];
@@ -494,7 +575,7 @@ impl Cold {
                     zero: &self.zero,
                 };
                 if let Some(count) =
-                    self.native_siblings(flight, d, bindings, active, combined, true)?
+                    self.native_siblings(flight, d, bindings, active, combined, pack_input)?
                 {
                     return Ok(count);
                 }
@@ -521,7 +602,7 @@ impl Cold {
                             active,
                             d.invocation().phase() == InvocationPhase::Decode
                                 || selected_row.is_some(),
-                            true,
+                            pack_input,
                         )
                         .await?;
                     if !direct {
@@ -623,6 +704,7 @@ impl Cold {
                     &b.prior.handles()[0],
                     &b.candidate.handles()[0],
                     &outputs[0],
+                    packed_output,
                     d.parameters(),
                     geometry,
                     rows,

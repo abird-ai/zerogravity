@@ -9,6 +9,78 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — X2 ROCm: shared packed singleton decode
+
+Control 3a587d9b (68161faa implementation). Reuse the existing compact
+FFN and packed RMS/GDN projection helpers for unobserved native HIP
+decode in the singleton executor. Borrow the same slots and scratch;
+carry a packed edge only to its adjacent validated consumer. Keep the
+original full-observation and prefill execution paths, ownership,
+rounding, cancellation/publication and memory admission. The cohort
+executor calls the same helpers; no new kernel or backing allocation.
+
+Original BF16 models, 24 GiB, context1024, eight slots, prompt47,
+native ROCm7.2.4 and glibc2.44. Matched ABBA, one warm and five
+timed waves/cell/load; 720 exact timed requests, all eight servers
+retired. Pooled output rates, median per-wave p95 TTFT/ITL:
+
+| Model / workload | Pooled tok/s control→packed | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| 2B C8 47+1 | 79.158→79.088 | 98.225→99.067 | — |
+| 2B C8 47+16 | 235.275→242.721 | 96.954→97.567 | 29.703→29.685 |
+| 2B C1 47+1 | 24.271→24.316 | 40.352→40.146 | — |
+| 2B C1 47+16 | 42.533→43.120 | 39.998→40.125 | 23.113→22.381 |
+| 0.8B C8 47+1 | 107.936→104.862 | 71.728→71.172 | — |
+| 0.8B C8 47+16 | 313.849→300.205 | 69.936→71.480 | 22.775→23.191 |
+| 0.8B C1 47+1 | 40.138→40.240 | 23.238→23.929 | — |
+| 0.8B C1 47+16 | 59.922→56.519 | 24.111→23.862 | 16.461→16.064 |
+
+2B singleton sustained improves in both neighboring pairs
+(42.460→43.251; 42.605→42.989). C8 retains the same lowering;
+a slow control wave makes its pooled gain unsuitable for causal
+attribution. Repeat 0.8B sustained with reversed BAAB (180 exact
+timed requests, four clean retirements): C1 57.010→61.420,
+C8 303.543→306.776 tok/s. Include every wave from both runs,
+20 waves/arm/cell for 0.8B:
+
+| Sustained 47+16 | Pooled tok/s control→packed | Median wave tok/s | Delivered ITL ms |
+|---|---:|---:|---:|
+| 0.8B C1 | 58.429→58.867 | 59.950→61.464 | 16.568→16.116 |
+| 0.8B C8 | 308.610→303.455 | 317.886→315.272 | 22.775→23.103 |
+| 2B C1 | 42.533→43.120 | 42.602→43.224 | 23.113→22.381 |
+| 2B C8 | 235.275→242.721 | 243.315→243.044 | 29.703→29.685 |
+
+Select shared singleton lowering for exactness, reduced submission work
+and sustained singleton improvement on both sizes (+0.75%/+1.38%
+pooled; lower ITL). Timing guard remains variable: combined 0.8B C8
+−1.67%, with opposite signs in the two separate runs. Retain the slow
+waves, not a universal gain. No new matched vLLM comparison; the earlier
+68161faa native/vLLM/native session remains a separate result.
+
+Physical 2B SDK trace, four warmed singleton gather-to-argmax frames
+per arm: 488→379 kernels (−109, −22.34%), 115→24 pack launches;
+18 separate gated-row RMS launches removed. Control busy
+20.416–20.516 ms, candidate20.267–20.342 ms; weight kernels remain
+18.217–18.314 /18.180–18.283 ms. No bandwidth gain established.
+Candidate C8 remains 362 gather-to-argmax kernels per warmed decode
+frame (380 including copies). Different trace runs are diagnostic,
+not a matched service-latency measurement. Initial control raw trace
+was overwritten by the candidate trace; repeated the unchanged control
+SDK executable in a separate directory to restore raw evidence and
+confirm the counts. Both raw traces retained on X2.
+
+Both original models' exact singleton/cohort/ragged/split state,
+full-vocabulary/packet digests, zero/tail roots and withheld work match
+the earlier ten-digest witnesses. Normal 2B C1/C8 SDK replay, pipeline,
+retirement and tight10769 MiB C8 SDK pass. Removed the temporary
+witness patch; no new fixture. All13 workspace gates pass on the
+selected source (source/gpu then remaining11). 900 exact timed
+requests across12 clean server retirements. GPU returns to
+259776512 B, idle, empty KFD. L5 owns source; X2 executed exact
+tested patch. Run-local evidence: tmp/zg-singleton-next/{bench.log,
+recheck/bench.log,trace,control-trace}. SVG uses all-wave pooled
+sustained rates; not selected fastest runs.
+
 ## 8 Dec — X2 ROCm: batched private-root device clear
 
 Read-only trace attribution on the recovered 2B route: timed P8

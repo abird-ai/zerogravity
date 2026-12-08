@@ -760,11 +760,23 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   0.8B C1 58.810→58.994 tok/s; TTFT −21.9%/−18.9%. Neither prior
   pooled regression reproduced; keep timing variation and selected clear.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-root-clear-sustained-timing-recheck).
-- [ ] Profile accepted singleton decode versus fresh optimized vLLM.
-  Target actual bandwidth or latency; large stock BF16 prefill remains
-  open, but do not select isolated wins without integrated improvement.
-  Warm metadata/solve synchronization not established as major timed
-  P8 bottlenecks. Row merge independent; CUDA27B/desktop separate.
+- [x] Profile accepted 2B singleton decode; weight projections dominate
+  ~18.2/20.5 ms of kernel busy time. Share existing compact FFN and
+  packed RMS/GDN lowering with native singleton decode, keep prefill
+  and observer paths. No new allocations or kernel variants. Physical
+  warmed singleton gather-to-argmax488→379, pack115→24; both models'
+  exact state/packet/logit witnesses, normal/tight SDK, 900 exact timed
+  requests and twelve clean retirements; all13 workspace gates pass.
+  Sustained C1 pooled +0.75%/+1.38% (0.8B/2B), lower delivered ITL;
+  0.8B C8 guard mixed, combined −1.67%, no causal C8 gain asserted.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-shared-packed-singleton-decode).
+- [ ] Refresh matched optimized vLLM after shared singleton lowering.
+  Target actual weight-read bandwidth/latency for 2B, not more small
+  launches. Extend qualified projection strategy to the 27B route
+  where applicable. Large stock BF16 prefill remains open; avoid isolated
+  wins without integrated improvement. Warm metadata/solve synchronization
+  not established as major timed P8 bottlenecks. Row merge independent;
+  CUDA27B/desktop separate.
 
 
 

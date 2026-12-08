@@ -436,35 +436,25 @@ impl Cold {
                     continue;
                 }
             }
-            let packed_output = if decode
-                && self.rocblas_workspace.is_some()
-                && self
-                    .layout
-                    .packed_projection_starts
-                    .binary_search(&index)
-                    .is_ok()
-                && nodes.get(index + 1).is_some()
-                && (!matches!(first.kind(), SourceOperatorKind::GatedDelta { .. })
-                    || self.layout.silu_lookup)
-            {
-                let elements = first.output_elements()?[0] * width;
-                flight.require_accesses([(&buffers.packed, DeviceAccess::Write)])?;
-                Some(view(&buffers.packed, 0, bytes(elements)? / 2)?)
-            } else {
-                None
-            };
+            let packed_output =
+                self.packed_projection_output(flight, nodes, index, first, width, &buffers.packed)?;
             if matches!(first.kind(), SourceOperatorKind::Projection { .. }) {
                 if self.layout.compact_ffn_starts.binary_search(&index).is_ok()
                     && let Some(region) = nodes.get(index..index + 3)
                 {
                     let act = cohort_descriptors(&node_lists, index + 1)?[0];
                     let down = cohort_descriptors(&node_lists, index + 2)?[0];
-                    if let Some(actual) = self.compact_ffn_cohort(
+                    if let Some(actual) = self.compact_ffn(
                         flight,
                         region,
                         [first, act, down],
                         width * rows,
-                        buffers,
+                        &buffers.slots,
+                        [
+                            &buffers.packed,
+                            &buffers.projection[1],
+                            &buffers.projection[2],
+                        ],
                         pack_input,
                     )? {
                         dispatches += actual;
@@ -597,33 +587,8 @@ impl Cold {
                     })
                     .collect::<Result<Vec<_>>>()?;
                 if let Some(packed) = packed_output.as_ref() {
-                    let (g, input) = match first.kind() {
-                        SourceOperatorKind::Rms(g) => {
-                            (g, crate::source_rms::RmsInput::Direct(&inputs[0]))
-                        }
-                        SourceOperatorKind::ResidualRms(g) => (
-                            g,
-                            crate::source_rms::RmsInput::Residual {
-                                input: &inputs[0],
-                                prior: &inputs[1],
-                                residual: &outputs[1],
-                            },
-                        ),
-                        _ => return Err(Error::State("packed RMS producer".into())),
-                    };
-                    dispatches += crate::source_rms::region::launch_native_packed(
-                        self.service.client(),
-                        &self.s(layout::RMS.start, width * rows)?,
-                        input,
-                        Some(&self.parameter(&first.parameters()[0])?),
-                        &outputs[0],
-                        packed,
-                        &self.status_view()?,
-                        &self.zero_view()?,
-                        g.width,
-                        width * rows,
-                        crate::source_rms::Gamma::OnePlusRaw,
-                    )?;
+                    dispatches +=
+                        self.packed_rms(first, &inputs, &outputs, packed, width * rows)?;
                     packed_at = Some(index + 1);
                     continue;
                 }
@@ -639,6 +604,8 @@ impl Cold {
                             &buffers.slots,
                             &inputs,
                             &outputs,
+                            None,
+                            true,
                             None,
                         )
                         .await?,
@@ -717,6 +684,8 @@ impl Cold {
                             &inputs,
                             &outputs,
                             device_tokens.map(|tokens| &tokens[row]),
+                            true,
+                            None,
                         )
                         .await?,
                     )
