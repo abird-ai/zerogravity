@@ -9,6 +9,90 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — bounded native HIPRTC subprocess catalogue (opt-in checkpoint)
+
+Control3415f85f. Native Rust private compiler-only entry and explicitly
+registered trusted executable; no PATH lookup, model-controlled command,
+Python dependency, new package or persistent executable cache. Linux
+gfx1151 resident source, original measured runtime policy only; same
+loaded RTC identity, exact SDK include, target and optimization.
+Original actor lowers all106 kernels, deduplicates93 exact source strings,
+retains each route's entrypoint/geometry/shared-memory/IO metadata, loads
+each module through the original checked admission and ownership path.
+Children compile only: private socket frames, no model state or device
+calls, bounded catalogue bytes and returned code, full joined lifetime
+before any module load. Parent-death signal, exec close-range CLOEXEC,
+480MiB address-space limit per child; admitted 16-worker maximum plus
+512MiB parent reserve within the existing exclusive8GiB compiler charge.
+Current measured host availability and independent work determine width.
+No global memory allowance increase. Known failure joins children and
+falls back serial before any module load; unknown retirement fences.
+
+Initial native standalone compiler-only screen: 16 workers, 93/93 exact
+code objects vs original captured state-test catalogue,1.847585s;
+sampled aggregate RSS2,331,488KiB; maximum observed worker VmPeak
+383,404KiB under its491,520KiB enforced address-space limit.
+This is not full startup or full-process RSS. The subsequently added
+identity check initially refused actual parallel admission: X2 Btrfs
+stat device0:27 differs from maps superblock device00:25 for the same
+canonical Nix library and inode213815359. map_files inspection refused
+EPERM. Corrected to require mapped canonical path and inode plus exact
+file stamp before/after load, without comparing incompatible device
+representations. Existing actual host policy admitted8GiB; no physical
+resource refusal and no parallel performance loss. Another early control
+completed but its comparison against the earlier separately built
+state-test kernel source identities was invalid; compare source/code
+maps within the SAME CLI executable. Retired all diagnostic owners.
+
+Corrected actual27B physical screen on X2: admitted width16 under the
+original8GiB,93 distinct sources /106 modules. Child compile+join
+1.858522s, complete native catalogue3.346035s; readiness48.368s,
+scan10.715s, upload32.190s. Same498 matrices,54,286,417,920 bytes,
+2,668 windows. All18 short requests (C1/C8 warm+measured) had exact
+tokens/usage/length, all worker children retired before readiness,
+healthy GPU shutdown to259,776,512B idle. C1 3.363tok/s and C8
+11.359tok/s, limited one-wave screen only.
+
+Same instrumented executable serial-after-parallel reached readiness,
+catalogue17.241983s, scan10.464s, upload30.850s. The exact map assertion
+then stopped before serial serving/timing record: four generated source
+strings differ across fresh processes in each arm (89 common of93,
+all89 common code digests equal;89/93 code multiset overlap).
+Earlier independently repeated serial catalogues likewise overlap only
+88 sources with the last serial catalogue, all88 common code digests
+equal. Do not infer a compiler numerical defect from different inputs,
+nor claim all93 equal across these model loads. Catalogue phase timing
+is a useful observed screen (17.242 to3.346s, approximately5.15x);
+not a completed matched cold-load/serving comparison. Both arms retired
+cleanly. The standalone exact-input compiler screen remains valid.
+Next compare compiler outputs on all93 identical actual CLI sources
+using a passive capture or same-source validation, not normalize away
+source differences; investigate nondeterministic source generation
+if it persists. Complete matched repeat and full physical/failure gate.
+
+Default CLI remains serial pending full physical qualification. The
+compiler-only entry and explicit trusted host registration are retained,
+not a selected ordinary startup path. Final source compile check
+(qwen35-hip,serve) passed. Earlier workspace gate passed11 phases
+(source,gpu,cpu,sdk,cache,references,cpu-product,serving,native-protocol,
+native-ui,acquisition) before its timeout during portable-release;
+tooling not reached. The final identity and exec-fd corrections were
+made during that earlier gate, so do not claim a full final-tree gate.
+Need repeat matched measurement, 27B/2B/0.8B exact state, normal/tight
+SDK replay and actual child failure/retirement before default selection.
+Prior32-worker authentication selection unchanged.
+
+Run-local on X2 tmp/zg-rtc-process-next/{final-instrumented-cli,
+final-bench.py,final-bench.log,final-0-parallel.log,final-1-serial.log,
+native-screen.log,mapped-rtc.sh,eligibility-1-parallel.log,state27.sh,
+state-small.sh,register-test-worker.patch,passive-test.patch}.
+L5 target/rtc-process-next-gate.log, target/rtc-process-final-check.log.
+Restore CLI registration only as a temporary qualification overlay
+(or explicitly register the held final binary in existing state tests).
+The active benchmark overlay includes registration; ordinary committed
+CLI intentionally does not. A qualifying repeat must assert actual
+worker selection and exact same-executable source/code mapping.
+
 ## 8 Dec — scale independent authentication through 32 workers
 
 Control383530e4 (runtime8f3242c4). Original27B BF16, X2 gfx1151/

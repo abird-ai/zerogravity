@@ -170,7 +170,10 @@ pub use cubecl::wgpu::{
 };
 pub use cubecl::{Device, device::WgpuDeviceKind};
 #[cfg(all(feature = "hip", target_os = "linux"))]
+pub use cubecl_hip::{hiprtc_worker_entry, register_hiprtc_worker};
+#[cfg(all(feature = "hip", target_os = "linux"))]
 pub use cubecl_hip::{is_rocblas_available as rocblas_available, rocblas_loader_error};
+
 #[cfg(all(
     feature = "cuda",
     any(feature = "qualification", feature = "cuda-native")

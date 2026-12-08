@@ -40,6 +40,8 @@ use std::sync::Arc;
 
 mod catalogue;
 use catalogue::CatalogueCodeReuse;
+#[cfg(target_os = "linux")]
+pub(crate) mod rtc_process;
 
 #[derive(Debug)]
 pub(crate) struct HipContext {
@@ -63,6 +65,8 @@ pub(crate) struct HipContext {
     /// intermediate source to key a second line on.
     pub second_line_compilation_cache: Option<Store<StableHash, KernelCacheKey>>,
     build_id: StableHash,
+    #[cfg(target_os = "linux")]
+    serial_compiler_used: bool,
 }
 
 #[derive(Debug)]
@@ -142,6 +146,8 @@ impl HipContext {
             second_line_compilation_cache,
             properties,
             build_id: build_id_hash(),
+            #[cfg(target_os = "linux")]
+            serial_compiler_used: false,
         }
     }
 
@@ -220,6 +226,38 @@ impl HipContext {
         admission: &dyn crate::prepared_native::HipNativeAdmission,
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
+        #[cfg(target_os = "linux")]
+        if !self.serial_compiler_used
+            && self.compilation_cache.is_none()
+            && matches!(HipBackend::default(), HipBackend::Cpp)
+            && !logger.compilation_activated()
+            && !matches!(
+                cubecl_environment::records::level(),
+                cubecl_environment::records::RecordLevel::Full
+            )
+            && let Some(compiler) = rtc_process::ProcessCompiler::for_catalogue(
+                &self.properties.identity.fingerprint,
+                kernels.len(),
+                admission,
+            )?
+        {
+            let kernels = kernels.collect::<Vec<_>>();
+            let compiled = self.compile_process_catalogue(&kernels, admission, &compiler)?;
+            drop(compiler);
+            if compiled {
+                return Ok(());
+            }
+            return self.compile_catalogue_serial(kernels.into_iter(), admission, logger);
+        }
+        self.compile_catalogue_serial(kernels, admission, logger)
+    }
+
+    fn compile_catalogue_serial(
+        &mut self,
+        kernels: impl ExactSizeIterator<Item = (Box<dyn CubeKernel>, KernelId)>,
+        admission: &dyn crate::prepared_native::HipNativeAdmission,
+        logger: Arc<ServerLogger>,
+    ) -> Result<(), LaunchError> {
         let mut reuse = if self.compilation_cache.is_none()
             && matches!(HipBackend::default(), HipBackend::Cpp)
         {
@@ -245,6 +283,22 @@ impl HipContext {
         logger: Arc<ServerLogger>,
         reuse: Option<&mut CatalogueCodeReuse>,
     ) -> Result<(), LaunchError> {
+        self.require_compilable(kernel_id)?;
+        let mut recording = CompilationRecording::new(kernel_id);
+        let key = match self.try_load_cached(kernel_id)? {
+            Ok(()) => {
+                recording.loaded();
+                return Ok(());
+            }
+            Err(key) => key,
+        };
+
+        let jitc_kernel = self.lower_kernel(kernel_id, &*cube_kernel, &mut recording)?;
+
+        self.load_jit_kernel(kernel_id, key, jitc_kernel, logger, recording, reuse)
+    }
+
+    fn require_compilable(&self, kernel_id: &KernelId) -> Result<(), LaunchError> {
         if self.native.active()
             && self.native.prepared(kernel_id).is_none_or(|p| {
                 p.sealed || p.failed || p.retired || p.admission.require_usable().is_err()
@@ -257,24 +311,24 @@ impl HipContext {
             }
             .into());
         }
-        let mut recording = CompilationRecording::new(kernel_id);
-        let key = match self.try_load_cached(kernel_id)? {
-            Ok(()) => {
-                recording.loaded();
-                return Ok(());
-            }
-            Err(key) => key,
-        };
+        Ok(())
+    }
 
+    fn lower_kernel(
+        &self,
+        kernel_id: &KernelId,
+        cube_kernel: &dyn CubeKernel,
+        recording: &mut CompilationRecording,
+    ) -> Result<CompiledKernel<HipCompiler>, LaunchError> {
         validate_cube_dim(&self.properties, kernel_id)?;
         validate_units(&self.properties, kernel_id)?;
 
         // CubeCL compilation
         // jitc = just-in-time compiled
-        let definition = cubecl_core::define_kernel(&*cube_kernel)?;
+        let definition = cubecl_core::define_kernel(cube_kernel)?;
         recording.defined(&definition);
         let jitc_kernel = CompiledKernel::compile(
-            &*cube_kernel,
+            cube_kernel,
             definition,
             &mut HipCompiler::default(),
             &self.compilation_options,
@@ -283,7 +337,7 @@ impl HipContext {
         self.validate_shared(&jitc_kernel.repr)?;
         recording.source(&jitc_kernel.source);
 
-        self.load_jit_kernel(kernel_id, key, jitc_kernel, logger, recording, reuse)
+        Ok(jitc_kernel)
     }
 
     /// Loads what the compiler produced, by the route that backend's output takes, and closes
@@ -449,6 +503,10 @@ impl HipContext {
             .native
             .prepared(kernel_id)
             .map(|p| (p._preparation.clone(), p.admission.clone()));
+        #[cfg(target_os = "linux")]
+        {
+            self.serial_compiler_used = true;
+        }
         let code = compile_to_binary(&jitc_kernel.source, compiler_owner)?;
         let entrypoint_name = jitc_kernel.entrypoint_name.clone();
 
@@ -745,6 +803,40 @@ fn compile_to_binary(
         Arc<dyn crate::prepared_native::HipNativeAdmission>,
     )>,
 ) -> Result<Vec<i8>, CompilationError> {
+    let include = rtc_include_option()?;
+    compile_rtc(source, owner, &include, None)
+}
+
+fn rtc_include_option() -> Result<CString, CompilationError> {
+    #[cfg(target_os = "linux")]
+    let include_path = zerogravity_platform::selected_runtime()
+        .hip_root
+        .as_ref()
+        .map(|root| root.join("include").to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "HIP SDK headers not resolved")
+        });
+    #[cfg(not(target_os = "linux"))]
+    let include_path = get_hip_include_path();
+    let include_path = include_path.map_err(|err| CompilationError::Generic {
+        reason: format!("Unable to locate the HIP headers to compile against: {err}"),
+        backtrace: BackTrace::capture(),
+    })?;
+    CString::new(format!("-I{include_path}")).map_err(|err| CompilationError::Generic {
+        reason: format!("The HIP include path is not a valid C string: {err}"),
+        backtrace: BackTrace::capture(),
+    })
+}
+
+fn compile_rtc(
+    source: &str,
+    owner: Option<(
+        crate::prepared_native::NativeRetention,
+        Arc<dyn crate::prepared_native::HipNativeAdmission>,
+    )>,
+    include_option: &CStr,
+    target: Option<&CStr>,
+) -> Result<Vec<i8>, CompilationError> {
     let source = CString::new(source).map_err(|err| CompilationError::Generic {
         reason: format!("The generated source is not a valid C string: {err}"),
         backtrace: BackTrace::capture(),
@@ -774,42 +866,19 @@ fn compile_to_binary(
         program
     };
 
-    #[cfg(target_os = "linux")]
-    let include_path = zerogravity_platform::selected_runtime()
-        .hip_root
-        .as_ref()
-        .map(|root| root.join("include").to_string_lossy().into_owned())
-        .ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "HIP SDK headers not resolved")
-        });
-    #[cfg(not(target_os = "linux"))]
-    let include_path = get_hip_include_path();
-    let include_path = include_path.map_err(|err| CompilationError::Generic {
-        reason: format!("Unable to locate the HIP headers to compile against: {err}"),
-        backtrace: BackTrace::capture(),
-    })?;
-    let include_option =
-        CString::new(format!("-I{include_path}")).map_err(|err| CompilationError::Generic {
-            reason: format!("The HIP include path is not a valid C string: {err}"),
-            backtrace: BackTrace::capture(),
-        })?;
-    // needed for rocWMMA extension to compile
-    let cpp_std_option = c"--std=c++17";
-    let optimization_level = c"-O3";
+    // The caller has resolved the original include and optional exact target.
     let mut options = [
-        cpp_std_option.as_ptr(),
+        c"--std=c++17".as_ptr(),
         include_option.as_ptr(),
-        optimization_level.as_ptr(),
+        c"-O3".as_ptr(),
+        target.map_or(std::ptr::null(), CStr::as_ptr),
     ];
+    let count = if target.is_some() { 4 } else { 3 };
 
     // SAFETY: `program.handle` is the handle created above, and `options` holds
     // null-terminated pointers that outlive the call.
     let status = unsafe {
-        cubecl_hip_sys::hiprtcCompileProgram(
-            program.handle,
-            options.len() as i32,
-            options.as_mut_ptr(),
-        )
+        cubecl_hip_sys::hiprtcCompileProgram(program.handle, count, options.as_mut_ptr())
     };
     if checked("hiprtcCompileProgram", status).is_err() {
         return Err(CompilationError::Generic {

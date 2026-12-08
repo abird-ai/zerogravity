@@ -65,6 +65,11 @@ pub trait HipNativeAdmission: Send + Sync + 'static {
     ) -> Result<Option<NativeRetention>, ServerError> {
         Ok(None)
     }
+    /// Part of the existing exclusive compiler allowance usable by fresh
+    /// compiler-only processes. Zero keeps the original serial actor.
+    fn parallel_compiler_bytes(&self) -> Result<usize, ServerError> {
+        Ok(0)
+    }
     /// Source-owned host lease before the scoped key tables are allocated.
     fn reserve_scoped_metadata(&self, _bytes: usize) -> Result<NativeRetention, ServerError> {
         Err(failure(

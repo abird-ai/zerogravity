@@ -429,10 +429,10 @@ impl HipNativeAdmission for Admission {
     ) -> std::result::Result<Option<NativeRetention>, ServerError> {
         self.require_usable()?;
         // Resident source preflight already prices a 32MiB initialization
-        // workspace acquired AFTER native preparation. Reuse at most half
-        // of that non-overlapping allowance; no larger opaque compiler cap.
+        // workspace acquired AFTER native preparation. Both catalogue routes
+        // use that non-overlapping allowance; no larger opaque compiler cap.
         #[cfg(feature = "hip-source")]
-        if self.context.reusable_compiler.is_some() && bytes <= 16 * 1024 * 1024 {
+        if self.context.reusable_compiler.is_some() && bytes <= 32 * 1024 * 1024 {
             // Leave the original full module-host allowance available.
             let available = self
                 .source
@@ -454,6 +454,45 @@ impl HipNativeAdmission for Admission {
         }
         let _ = bytes;
         Ok(None)
+    }
+    fn parallel_compiler_bytes(&self) -> std::result::Result<usize, ServerError> {
+        self.require_usable()?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if self.context.policy == HipSourceNativePolicy::Gfx1151.context_policy()
+            && let Some(owner) = &self.context.reusable_compiler
+        {
+            // Exclusive original actor; no serial RTC while these workers live.
+            // Reuse its existing charged allowance, not another HOST lease.
+            let bytes = self
+                .source
+                .detached_host_workspace_bytes(owner, SOURCE_HOST_BYTES)
+                .map_err(server)?;
+            if bytes != COMPILER_HOST as u64 {
+                return Err(ServerError::graph_state(
+                    "HIP compiler process allowance differs",
+                ));
+            }
+            let arbiter = ResourceArbiter::process_shared();
+            let observed = match arbiter.observe_host_backing() {
+                Ok(observed) => observed,
+                Err(Error::Resource(_)) => return Ok(0),
+                Err(error) => return Err(server(error)),
+            };
+            let Some((ceiling, available)) = observed.ceiling.zip(observed.available) else {
+                return Ok(0);
+            };
+            let mut backing = arbiter.host_backing().map_err(server)?;
+            backing.reserved = backing
+                .reserved
+                .checked_sub(bytes)
+                .ok_or_else(|| ServerError::graph_state("HIP original compiler charge missing"))?;
+            return Ok(bytes.min(backing.conservative_available(
+                ceiling,
+                available,
+                256 * 1024 * 1024,
+            )) as usize);
+        }
+        Ok(0)
     }
     fn reserve_scoped_metadata(
         &self,

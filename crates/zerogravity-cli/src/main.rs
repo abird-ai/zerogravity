@@ -371,6 +371,15 @@ fn models(args: &[String]) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    #[cfg(all(feature = "hip", target_os = "linux"))]
+    {
+        if let Some(status) = zerogravity::gpu::hiprtc_worker_entry() {
+            return status;
+        }
+        // Compiler-only entry is available to explicitly registered hosts.
+        // Keep ordinary CLI selection serial until the physical replay and
+        // worker-failure retirement gate is complete.
+    }
     let args = env::args_os()
         .skip(1)
         .map(|value| value.to_string_lossy().into_owned());

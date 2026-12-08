@@ -10,6 +10,8 @@ pub mod hipconfig;
 pub use hipconfig::*;
 
 mod dynamic;
+#[cfg(target_os = "linux")]
+pub use dynamic::{initialize_rtc_worker, rtc_library_identity, RtcLibraryIdentity};
 pub use dynamic::{is_available, loader_error};
 // The bindings are generated from multiple HIP versions. They intentionally
 // contain duplicate C declarations and expose the selected version through

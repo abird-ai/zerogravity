@@ -9,6 +9,8 @@ pub mod device;
 mod prepared_native;
 pub mod runtime;
 pub use compiler::{HipCompilationOptions, HipCompiler, HipRepresentation};
+#[cfg(target_os = "linux")]
+pub use compute::context::rtc_process::{hiprtc_worker_entry, register_hiprtc_worker};
 pub use compute::{HipSourcePageActor, OwnedHipTransferRetirement};
 #[cfg(feature = "source-page-event-probe")]
 pub use compute::{

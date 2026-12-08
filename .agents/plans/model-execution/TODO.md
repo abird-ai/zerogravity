@@ -906,12 +906,27 @@ weights, trust or device-configuration changes implied.
   93/93 exact code objects,8.122/4.771/2.784/1.784/1.665s.
   16 leading (8.63x vs serial; sampled aggregate RSS2384MiB,
   sum individual peaks2867MiB);32 saves0.119s but RSS4520MiB.
-  Next implement bounded native independent compiler workers,
-  actual host admission/target identity/bounded IPC/joined retirement,
-  original actor module loading and serial fallback. No Python
-  production dependency, persistent executable cache or trust change.
-  Qualify actual cold readiness and state/SDK/failure lifetime before
-  selecting. Compiler-only gains are not full startup measurements.
+  Bounded native workers implemented and retained opt-in; 16x480MiB
+  RLIMIT_AS +512MiB parent within original8GiB, real host admission,
+  exact loaded-library identity, target, bounded IPC and joined retirement.
+  Original actor owns every module; serial fallback before loads on known
+  failure. Actual native compiler-only16 screen93/93 exact1.848s. Initial
+  actual model selection refused on Btrfs maps/stat device representation
+  mismatch, corrected without weakening original file identity/stamp.
+  Corrected actual27B16 workers1.859s compile+join, catalogue3.346s,
+  ready48.368s,18/18 exact short requests, clean retirement.
+  Same-executable serial-after catalogue17.242s; map assertion stopped
+  before serial serving:89/93 common source strings, all89 common code
+  exact. Different fresh-process inputs (earlier serial repeats also
+  differ), not a compiler loss or completed matched A/B. Next validate
+  identical captured CLI input corpus, investigate source variation,
+  complete cold repeat and physical/failure qualification.
+  CLI default remains serial. Finish matched repeat, actual fault/join
+  and 27B/2B/0.8B state, normal/tight SDK replay, final gate; then enable
+  default registration if qualified. No Python dependency, cache or
+  resource/trust policy expansion. Run-local tmp/zg-rtc-process-next;
+  see baseline entry. Do not reclassify earlier eligibility refusals
+  as performance losses.
 - [ ] X2-03 — Native max-width2 and active2/3; existing B2 subcohorts
   under4/8 are not a proof of standalone cold catalogue/ABI/admission.
   Qualify actual independent roots, greedy output, refill and exact
