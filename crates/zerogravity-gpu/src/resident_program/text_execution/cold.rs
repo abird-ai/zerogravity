@@ -457,7 +457,7 @@ impl Admission {
         let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
         use crate::resident_leases::resident_matrix::UploadWindow;
         let weight_upload_window = if native_gemm && weight_padding_bytes != 0 {
-            UploadWindow::new(8 * 1024 * 1024)?.fit(
+            UploadWindow::new(24 * 1024 * 1024)?.fit(
                 source.staging_chunk_bytes(),
                 host_limit.saturating_sub(host_upper_bytes as u64),
             )

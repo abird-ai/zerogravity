@@ -239,6 +239,7 @@ impl ResidentInitialization<'_> {
         } else {
             matrix
         };
+        let direct_packing = placement.is_direct();
         let geometry = matrix.geometry();
         require_upload(self.service, geometry)?;
         if matrix.source().source_identity() != self.service.source_identity()
@@ -298,6 +299,20 @@ impl ResidentInitialization<'_> {
             } else {
                 let copy = if physical_bytes == region.bytes {
                     window.as_slice().to_vec()
+                } else if direct_packing {
+                    // Initialize each payload row once, plus its complete padding.
+                    let mut packed = Vec::new();
+                    packed
+                        .try_reserve_exact(physical_bytes)
+                        .map_err(|_| Error::Limit("BF16 upload packing allocation".into()))?;
+                    if packed.capacity() != physical_bytes {
+                        return Err(Error::Limit("BF16 upload packing capacity".into()));
+                    }
+                    for row in window.as_slice().chunks_exact(geometry.row_bytes()) {
+                        packed.extend_from_slice(row);
+                        packed.resize(packed.len() + geometry.stride() - row.len(), 0);
+                    }
+                    packed
                 } else {
                     let mut packed = vec![0; physical_bytes];
                     for (row, src) in packed
@@ -308,14 +323,20 @@ impl ResidentInitialization<'_> {
                     }
                     packed
                 };
-                if copy.capacity() != physical_bytes {
+                if copy.len() != physical_bytes || copy.capacity() != physical_bytes {
                     return Err(Error::Limit("BF16 upload copy capacity".into()));
                 }
-                let bytes = Bytes::from_bytes_vec(copy);
+                // The original direct actor consumes bytes, not typed elements.
+                // No stricter runtime alignment or additional shared owner.
+                let bytes = if direct_packing {
+                    Bytes::from_elems(copy)
+                } else {
+                    Bytes::from_bytes_vec(copy).shared()
+                };
                 if bytes.capacity() > physical_bytes {
-                    return Err(Error::Limit("BF16 aligned upload capacity".into()));
+                    return Err(Error::Limit("BF16 upload byte capacity".into()));
                 }
-                Some(bytes.shared())
+                Some(bytes)
             };
             let window = Arc::new(PendingWindow {
                 window,

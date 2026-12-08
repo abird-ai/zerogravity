@@ -9,6 +9,83 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — single-pass 24MiB resident upload and historical limit audit
+
+Control a0f17c87, original27B BF16, X2 gfx1151/ROCm7.2.4,
+context1024/cohort8/75GiB. Preferred24MiB admitted direct native upload;
+existing8MiB/1MiB fallback. Direct dense windows still borrow exact
+authenticated bytes. Pitched direct windows reserve exact capacity,
+append each payload once, initialize only padding and transfer the owned
+allocation with Bytes::from_elems, avoiding the redundant alignment copy.
+Ordinary upload retains its original Bytes conversion and shared owner.
+Same finite checks, exact row/padding coverage, conservative copy/bounce
+charge and original completion/quarantine owner. No global limit increase.
+
+Same instrumented executable, fresh processes ABBA, ordinary filesystem
+cache (not forced cold SSD). Explicit temporary per-process geometry and
+packing switches; verify every matrix actually used requested mode.
+All498 matrices and54,286,417,920 physical bytes identical. One warm
+and five timed C1/C8 47+3 waves per load. All180 timed requests
+(216 incl warm) exact, four clean retirements.
+
+| Arm / load | Ready s | Verified open s | Resident upload s |
+|---|---:|---:|---:|
+| 8-old 0 | 93.741 | 21.986 | 52.646 |
+| 24-pack 1 | 81.956 | 22.228 | 41.256 |
+| 24-pack 2 | 82.208 | 22.186 | 41.511 |
+| 8-old 3 | 93.513 | 22.277 | 52.536 |
+| 8-old median | 93.627 | 22.132 | 52.591 |
+| 24-pack median | 82.082 | 22.207 | 41.384 |
+
+Both pairs improve: ready -11.545s/-12.33%, upload -11.208s/-21.31%.
+Combined window+packing change; this A/B does not isolate their individual
+effects. Windows6,864→2,668 (-61.13%), authenticated file bytes
+60,866,682,656→56,466,857,760 (-7.23%), extents58,061→53,865.
+Process VmHWM898,408/875,372KiB control vs912,948/911,012KiB candidate;
+not total system RAM or device allocation.
+
+| Median nested elapsed stage | Control s | Candidate s |
+|---|---:|---:|
+| Read incl verification | 37.430 | 29.134 |
+| Positional IO | 15.499 | 16.674 |
+| SHA incl scoped worker handling | 16.410 | 11.003 |
+| Finite scan | 5.588 | 5.688 |
+| Staging/padding | 4.333 | 2.972 |
+| Submit | 4.739 | 3.303 |
+| Completion barrier | 0.294 | 0.119 |
+
+| Workload | Pooled tok/s control→candidate | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.36960→3.37294 | 376.869→376.402 | 256.224→256.012 |
+| C8 47+3 | 11.27501→11.26454 | 1529.993→1531.280 | 303.794→302.729 |
+
+No steady-state gain asserted; no material regression observed. Actual
+GPU retirement returned to259,776,512B, busy0, no KFD. Focused source/GPU
+workspace phases passed on the production diff; the other11 phases were
+not repeated (all13 passed on the immediate bulk-transfer precursor).
+
+Uninstrumented production selection qualified: exact state/logit witnesses
+against prior accepted binaries:27B4/4 (112 domains),2B10/10,0.8B10/10
+(42 domains each smaller model), singleton/aligned/ragged/split and
+withheld. SDK2B normal24GiB C1/C8 and tight10,769MiB C8 pass exact replay
+and native/tokenizer retirement; no fence. No new direct pitched-window
+unknown-cut fault injection; existing upload-owner/quarantine mechanism
+unchanged. All benchmark instrumentation and temporary witness changes
+removed. Select combined24MiB+single-pass direct packing, retain8/1
+fallback. Prior bulk screen remains useful, not a claim that larger
+windows cannot benefit from new overlap/allocation work.
+
+[Historical limit/untested opportunity audit](PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md):
+correct the earlier24MiB classification; distinguish measured scoped
+negatives, policy-blocked cells, incomplete runs, deadline misses and
+actual correctness failures. Reopen only opportunities with a reason.
+Next measure the four-worker authentication ceiling, unique HIPRTC
+compiler admission/concurrency, max-width2 and then wider real cohorts,
+larger prefill regions and compact graph replay. Preserve actual fit,
+original math and completion ownership. Keep CUDA27B and desktop
+qualification separate. Run-local X2 tmp/zg-direct-pack-next/;
+L5 target/direct-pack-next-gate.log.
+
 ## 8 Dec — reopen bulk resident transfers through 128MiB
 
 User direction: software-imposed/test limits are not performance evidence.
@@ -203,8 +280,10 @@ bounce allowance exceeds that cap. Original load refuses cleanly,
 process exits2, GPU idle baseline restored; no cap relaxed. Screen
 16MiB instead (2*16MiB within the original bound), preserving 8/1MiB
 fallback, all exact source, finite, padding, coverage and completion
-contracts. Additional host allowance64MiB+4096. Both larger tiers
-ultimately rejected; six production files restored byte-for-byte.
+contracts. Additional host allowance64MiB+4096. The 24MiB arm was
+policy-blocked and unmeasured; the 16MiB arm lost on measured performance.
+Both temporary policies were removed and six production files restored
+byte-for-byte. The later bulk-transfer sweep supersedes the 24MiB refusal.
 
 Original27B BF16, X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB,
 same instrumented executable, temporary process-local tier control,
@@ -246,8 +325,8 @@ elapsed timers. Don't promote by reduced command count.
 | C8 47+3 | 11.25068→11.24607 | 1534.108→1534.672 | 303.780→303.373 |
 
 All180 timed requests (216 incl warm) exact token IDs/text/usage/length
-finish; four clean retirements. Reject production selection and tier
-abstraction (existing8MiB geometry already reusable). Both trials
+finish; four clean retirements. Reject the measured16MiB selector at
+this checkpoint; defer the then-unmeasured24MiB policy. Both trials
 reached source/GPU checks; corrected16MiB candidate also CPU/SDK/cache/
 references/cpu-product phases. Remaining candidate checks and state
 replay not run after rejection; unchanged835000ce production evidence

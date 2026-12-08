@@ -828,7 +828,9 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   within cap lost both ABBA pairs (180 exact timed requests):
   windows6,864→3,584, authenticated bytes60.87→57.43GB,
   staging4.425→10.716s, upload52.602→58.662s,
-  readiness97.002→102.639s. Both policies removed, retain8/1MiB.
+  readiness97.002→102.639s. At that checkpoint remove both temporary
+  policies:16MiB measured loss,24MiB policy-blocked/unmeasured (later
+  reopened and selected below).
   Native catalogue compile20.300s of22.141s residual; diagnostic
   106 modules,18.680s HIPRTC,1.414s define/transpile,0.230s load,
   93 distinct generated-source hashes and13 repeated occurrences
@@ -860,18 +862,36 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   8MiB93.766s;64/128 slower with old packing. No global host/device
   limit increase. All13 bulk primitive workspace phases and integrity
   test pass, all actual serving outputs exact. Retain8MiB default.
-- [ ] **Immediate:** qualify combined24MiB+direct packing candidate.
-  Remove redundant alignment copy and initialize each payload once
-  plus complete padding. Second screen8-old94.247s,24-pack81.954s,
-  64-pack96.492s,128-pack95.747s; all36 exact timed requests, four
-  clean retirements. L5-authored direct-packing.patch preserved on
-  both hosts in tmp/zg-large-resident-next/; apply against current
-  bulk primitive, set preferred24MiB, compare matched repetitions
-  and exact real-model replay; retain 8/1 fallback. No premature
-  production selection or rejection. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--reopen-bulk-resident-transfers-through-128mib).
-  Further reduce allocation/IO and overlapping reads if worthwhile.
-  27B prefill/TTFT and singleton bandwidth, row merge and remaining
-  unique HIPRTC compilation separate; CUDA27B/desktop separate.
+- [x] Select combined24MiB+single-pass direct packing: matched27B ABBA,
+  ready93.627→82.082s (-12.33%), upload52.591→41.384s (-21.31%),
+  windows6,864→2,668, staged payload initialized once with exact padding
+  and no redundant alignment copy. All180 timed requests exact, four
+  clean retirements, steady C1/C8 essentially unchanged. Preferred24MiB
+  with8/1 fallback; no global cap increase. Source/GPU phases pass.
+  Exact uninstrumented27B4/4,2B10/10,0.8B10/10 and both SDK
+  memory profiles pass with joined retirement. Other11 workspace phases
+  not rerun (all13 on bulk precursor); no new physical fault injection.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--single-pass-24mib-resident-upload-and-historical-limit-audit).
+- [x] Historical refusal/limit audit: correct the 24MiB classification;
+  distinguish policy-blocked, incomplete, deadline miss, measured scoped
+  loss/neutral/inconclusive, correctness/ownership failure and selection.
+  Review four owning plans, relevant history/baseline and source guards.
+  [Audit and opportunities](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md).
+- [ ] Next cold optimization: sweep admitted1/2/4/8/16 authentication
+  workers for independent shards and staged extent hashes; four-worker
+  ceiling is not saturation evidence. Then measure unique HIPRTC compiler
+  memory/concurrency within actual fit. Consider source/packing/upload
+  overlap and dense-only direct geometry if worthwhile.
+- [ ] Reopen serving eligibility: native max-width2, active2/3; separate
+  offered concurrency from actual physical cohort size, qualify widths
+  beyond8 (16/32/64 as fit). Investigate larger prefill regions over
+  exact existing64-token GDN subchunks and compact graph replay; measure
+  actual provider scratch needs rather than assume 64MiB workspace
+  exhaustion means slower. Trace split-wave commit/receipt before
+  revisiting eager delivery. Existing true measured negatives unchanged.
+  Use the audit for exact historical scope, including real independent
+  streaming buffers and context/output ceilings. 27B prefill/TTFT and
+  singleton bandwidth, row merge, CUDA27B oracle/desktop separate.
 
 
 

@@ -25,12 +25,21 @@ Exact-source bounded catalogue reuse selected:106 modules,RTC106→93,
 catalogue20.229→17.191s, readiness96.505→92.857s; all13 phases and
 physical state/SDK replay exact.
 Bulk transfer mechanism through128MiB verified; all six sizes
-physically tested. Direct-packing second screen leads at24MiB81.954s
-vs8-old94.247s;64/128 also complete, no global limit change.
-**Next:** qualify24MiB+direct packing against the current8MiB default.
-Do not classify artificial policy refusals as measured losses; ask
-for approval if changing policy needs authorization. Remaining
-unique HIPRTC work separate. Follow the live [model-execution checklist](model-execution/TODO.md).
+physically tested, no global limit change. Single-pass24MiB matched
+27B ABBA readiness93.627→82.082s, upload52.591→41.384s, windows
+6,864→2,668; all180 timed requests exact, four clean retirements.
+Selected preferred24MiB with8/1 fallback; source/GPU phases and
+exact27B/2B/0.8B state/SDK replay pass. Full13-phase gate belongs
+to the immediate bulk-transfer precursor.
+[Historical refusal and opportunity audit](../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md)
+distinguishes untested policy-blocked cells, incomplete execution,
+measured losses and actual correctness failures.
+**Next:** sweep the four-worker authentication ceiling; measure
+unique HIPRTC compiler concurrency/fit; native max-width2 and wider
+real batching, larger prefill and compact graph replay as profiled.
+Do not let artificial limits terminate an exploration; ask for
+approval if changing policy needs authorization. Follow the live
+[model-execution checklist](model-execution/TODO.md).
 The handoff and copyable prompt above preserve historical recovery, not
 an instruction to reapply the accepted patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
