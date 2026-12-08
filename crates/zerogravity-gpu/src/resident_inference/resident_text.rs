@@ -269,6 +269,19 @@ impl ResidentTextSnapshot {
     }
 }
 
+/// Cold, source-owned HIP preparation. No GPU actor has been created;
+/// a refused candidate can be discarded without a physical retry.
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+pub struct HipTextAdmission {
+    device: Device,
+    cold: program::Admission,
+    executable: PreparedTextProgram<VerifiedTensorSource>,
+    control: WindowWorkspace,
+    contract: NumericalContract,
+    max_sessions: usize,
+    cohort_width: usize,
+}
+
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 impl ResidentModel {
     pub fn cpu_forward_source_preflight(
@@ -376,6 +389,28 @@ impl ResidentModel {
         budget: crate::hip::native::HipSourceBudget,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Arc<ResidentTextModel>> {
+        Self::admit_hip_forward_source(
+            device,
+            source,
+            plan,
+            max_sessions,
+            cohort_width,
+            budget,
+            cancelled,
+        )?
+        .prepare(source_owner, cancelled)
+        .await
+    }
+
+    pub fn admit_hip_forward_source(
+        device: Device,
+        source: VerifiedTensorSource,
+        plan: Arc<ForwardPlan>,
+        max_sessions: usize,
+        cohort_width: usize,
+        budget: crate::hip::native::HipSourceBudget,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<HipTextAdmission> {
         use zerogravity_core::numerics::NumericalProfile;
         let contract = match plan.numerical_profile() {
             NumericalProfile::TorchCpuAvx2Bf16MixedV1 => NumericalContract::TorchCpuAvx2Bf16MixedV1,
@@ -391,7 +426,6 @@ impl ResidentModel {
         }
         forward_not_cancelled(cancelled)?;
         let control = source.reserve_workspace(CONTROL_BYTES)?;
-        let capacity = plan.prefix_capacity();
         let executable = prepared_text_contract(
             &source,
             &plan,
@@ -408,7 +442,38 @@ impl ResidentModel {
             cohort_width,
             binding_limits,
         )?;
-        let prepared = program::prepare(device, admission, source_owner, cancelled).await?;
+        Ok(HipTextAdmission {
+            device,
+            cold: admission,
+            executable,
+            control,
+            contract,
+            max_sessions,
+            cohort_width,
+        })
+    }
+}
+
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+impl HipTextAdmission {
+    pub async fn prepare(
+        self,
+        source_owner: Arc<dyn std::any::Any + Send + Sync>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<Arc<ResidentTextModel>> {
+        forward_not_cancelled(cancelled)?;
+        let Self {
+            device,
+            cold,
+            executable,
+            control,
+            contract,
+            max_sessions,
+            cohort_width,
+        } = self;
+        let source = executable.model().source().clone();
+        let capacity = executable.model().program().prefix_capacity();
+        let prepared = program::prepare(device, cold, source_owner, cancelled).await?;
         require_prepared_text(&executable, &prepared.program)?;
         let admission = admission::hip(
             &prepared.service,
@@ -424,7 +489,7 @@ impl ResidentModel {
             .ok_or_else(|| Error::State("resident-text readout absent".into()))?
             .0 as usize]
             .capacity_elements()?;
-        let model = Arc::new(Self {
+        let model = Arc::new(ResidentModel {
             state_pool: std::sync::OnceLock::new(),
             service: prepared.service,
             workspace: Mutex::new(Workspace {

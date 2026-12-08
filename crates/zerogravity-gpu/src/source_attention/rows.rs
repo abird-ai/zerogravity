@@ -48,7 +48,7 @@ impl Geometry {
         self.heads * QUERY_TILE_ROWS * self.capacity
     }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
-        if !(1..=64).contains(&rows) {
+        if !(1..=128).contains(&rows) {
             return Err(Error::Limit("source attention call rows".into()));
         }
         base.checked_add(rows)

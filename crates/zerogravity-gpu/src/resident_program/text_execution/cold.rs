@@ -203,6 +203,11 @@ impl Admission {
         }
         // Native V2 retains original resident weights and compact device feedback.
         // One reusable reduction arena covers every admitted physical width.
+        if layout.region_rows > layout::GDN_CHUNK_ROWS && (max_sessions != 1 || cohort_width != 0) {
+            return Err(Error::Unsupported(
+                "larger prefill region requires singleton execution".into(),
+            ));
+        }
         let greedy_width = (layout.plan.numerical_profile()
             == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2)
             .then_some(cohort_width.max(1));
@@ -390,6 +395,14 @@ impl Admission {
                 .as_ref()
                 .is_some_and(|p| p.supports_ordered_f32_products());
 
+        // Whole-region native projections retain the qualified stock
+        // reduction order only on the admitted original provider closure.
+        // Refuse before any physical preparation, allowing a smaller plan.
+        if layout.region_rows > layout::GDN_CHUNK_ROWS && (!full_k || !ordered_f32_products) {
+            return Err(Error::Unsupported(
+                "larger prefill requires qualified stock projection order".into(),
+            ));
+        }
         // A single original tied head, not a repacked or duplicated tensor.
         // Only last-active projections can use this exact full-K path;
         // a different consumer or insufficient capacity keeps the base pitch.
@@ -601,7 +614,7 @@ impl Admission {
         let mut last_heads = None;
         for geometry in self.layout.gdn_geometries() {
             if last_heads != Some(geometry.value_heads) {
-                let chunk = ChunkGeometry::new(layout::MAX_ROWS, geometry.value_heads)?;
+                let chunk = ChunkGeometry::new(layout::GDN_CHUNK_ROWS, geometry.value_heads)?;
                 if Self::solve_method(service, native, chunk)? == NativeSolve::Direct {
                     return Ok(NativeSolve::Direct);
                 }
@@ -633,8 +646,11 @@ impl Admission {
                     if let std::collections::btree_map::Entry::Vacant(entry) =
                         methods.entry(batches)
                     {
-                        let chunk =
-                            ChunkGeometry::cohort(layout::MAX_ROWS, geometry.value_heads, width)?;
+                        let chunk = ChunkGeometry::cohort(
+                            layout::GDN_CHUNK_ROWS,
+                            geometry.value_heads,
+                            width,
+                        )?;
                         entry.insert(Self::solve_method(service, native, chunk)?);
                     }
                 }
@@ -774,7 +790,7 @@ impl Admission {
             tables.push(init.upload_bytes(&table.bytes, BufferRole::ImmutableWeights)?);
         }
         let packed = init.allocate_empty(
-            layout::aligned(layout::MAX_ROWS * self.layout.max_columns * 2)?,
+            layout::aligned(self.layout.region_rows * self.layout.max_columns * 2)?,
             BufferRole::Scratch,
         )?;
         let accumulation = init.allocate_empty(

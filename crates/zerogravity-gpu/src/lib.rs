@@ -344,7 +344,7 @@ pub use resident_inference::source_native_probe::{SourceTextNativeProbe, SourceT
 pub use cubecl_hip::{HipDeviceMetadata, observe_device as observe_hip_device};
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
 pub use hip::native::HipSourceBudget;
-#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-pub use resident_inference::ResidentTextInventory;
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 pub use resident_inference::{CudaForwardSourceInventory, CudaForwardWeightStorage};
+#[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+pub use resident_inference::{HipTextAdmission, ResidentTextInventory};

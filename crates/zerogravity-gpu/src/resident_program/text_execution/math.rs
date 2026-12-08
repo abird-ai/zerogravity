@@ -319,6 +319,65 @@ impl Cold {
         rows: usize,
         mode: InvocationPhase,
     ) -> Result<usize> {
+        if rows > layout::GDN_CHUNK_ROWS {
+            if mode != InvocationPhase::Prefill
+                || !self.layout.native_row_regions()
+                || packed_output.is_some()
+                || rows > self.layout.region_rows
+            {
+                return Err(Error::State("larger prefill recurrent region".into()));
+            }
+            let vh = geometry.value_heads;
+            let channels = (2 * geometry.key_heads + vh) * 128;
+            let values = vh * 128;
+            let chain = self.s(layout::STATE_CHAIN, vh * 16384)?;
+            let chunks = rows.div_ceil(layout::GDN_CHUNK_ROWS);
+            let mut previous = prior.clone();
+            let mut count = 0usize;
+            for (index, first) in (0..rows).step_by(layout::GDN_CHUNK_ROWS).enumerate() {
+                let n = layout::GDN_CHUNK_ROWS.min(rows - first);
+                // Final output is always the original candidate. Intermediate
+                // states live only on the ordered queue within this flight.
+                let target = if (chunks - index).is_multiple_of(2) {
+                    &chain
+                } else {
+                    next
+                };
+                let av = subview(activated, first * channels * 4, n * channels * 4)?;
+                let gv = subview(gate, first * values * 4, n * values * 4)?;
+                let bv = subview(ba, first * vh * 2 * 4, n * vh * 2 * 4)?;
+                let ov = subview(output, first * values * 4, n * values * 4)?;
+                let state = if n == 1 {
+                    GdnState::Cached {
+                        priors: std::slice::from_ref(&previous),
+                        candidates: std::slice::from_ref(target),
+                    }
+                } else {
+                    GdnState::Chunk {
+                        prior: &previous,
+                        next: target,
+                        private_next: None,
+                    }
+                };
+                count += self.gdn_with_scratch(
+                    flight,
+                    &av,
+                    &gv,
+                    &bv,
+                    state,
+                    &ov,
+                    None,
+                    parameters,
+                    geometry,
+                    n,
+                    1,
+                    self.chunk_solve,
+                    |i, words| self.s(i, words),
+                )?;
+                previous = target.clone();
+            }
+            return Ok(count);
+        }
         self.gdn_with_scratch(
             flight,
             activated,

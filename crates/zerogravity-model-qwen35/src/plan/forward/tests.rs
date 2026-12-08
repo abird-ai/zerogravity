@@ -125,6 +125,7 @@ fn plan(
         profile,
         NumericalContract::CudaSm86Bf16ReferenceV1,
         capacity,
+        FORWARD_SOURCE_MAX_CHUNK_ROWS,
         |role| Ok(matrix(source, profile, role)),
         |role| Ok(parameter(source, profile, role)),
     )
@@ -150,6 +151,58 @@ fn invocation(
     )?)?;
     bound.input().text_invocation(mode)?;
     Ok(bound)
+}
+
+#[test]
+fn wider_prefill_is_an_explicit_original_source_region() {
+    let source = SourceIdentity::for_new_allocation().unwrap();
+    let record = |profile, numerical, rows| {
+        record_forward_plan(
+            source,
+            profile,
+            numerical,
+            512,
+            rows,
+            |role| Ok(matrix(source, profile, role)),
+            |role| Ok(parameter(source, profile, role)),
+        )
+    };
+    let profile = QwenModelVariant::Qwen2B;
+    let native = NumericalContract::HipRocBlasBf16MixedV2;
+    let wide = record(profile, native, FORWARD_HIP_NATIVE_PREFILL_ROWS).unwrap();
+    assert_eq!(wide.plan.source_plan_geometry().unwrap().max_rows(), 128);
+    let bound = invocation(
+        &wide,
+        profile,
+        InvocationPhase::Prefill,
+        64,
+        Arc::from(vec![17; 128]),
+        true,
+    )
+    .unwrap();
+    assert!(bound.materialize(InvocationPhase::Prefill).is_ok());
+    assert!(
+        invocation(
+            &wide,
+            profile,
+            InvocationPhase::Prefill,
+            64,
+            Arc::from(vec![17; 129]),
+            true
+        )
+        .is_err()
+    );
+    assert!(record(QwenModelVariant::Qwen800M, native, 128).is_err());
+    assert!(record(profile, NumericalContract::CudaSm86Bf16ReferenceV1, 128).is_err());
+    assert_eq!(
+        record(profile, native, 64)
+            .unwrap()
+            .plan
+            .source_plan_geometry()
+            .unwrap()
+            .max_rows(),
+        64
+    );
 }
 
 #[test]
@@ -380,6 +433,7 @@ fn forward_plan_refuses_bad_context_chunk_frontier_ids_and_source_descriptors() 
             profile,
             NumericalContract::CudaSm86Bf16ReferenceV1,
             512,
+            FORWARD_SOURCE_MAX_CHUNK_ROWS,
             |role| Ok(matrix(foreign, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -391,6 +445,7 @@ fn forward_plan_refuses_bad_context_chunk_frontier_ids_and_source_descriptors() 
             profile,
             NumericalContract::CudaSm86Bf16ReferenceV1,
             512,
+            FORWARD_SOURCE_MAX_CHUNK_ROWS,
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(foreign, profile, role)),
         )
@@ -408,6 +463,7 @@ fn cpu_source_plan_reuses_family_traversal_with_distinct_gdn_arithmetic() {
             profile,
             numerical,
             514,
+            FORWARD_SOURCE_MAX_CHUNK_ROWS,
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -490,6 +546,7 @@ fn source_geometry_extends_the_same_plan_without_extending_captured_cuda() {
             profile,
             numerical,
             1024,
+            FORWARD_SOURCE_MAX_CHUNK_ROWS,
             |role| Ok(matrix(source, profile, role)),
             |role| {
                 let mut p = parameter(source, profile, role);

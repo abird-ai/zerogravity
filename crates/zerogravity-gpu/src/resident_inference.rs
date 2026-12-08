@@ -4003,4 +4003,4 @@ pub use resident_text::{ResidentTextFinalReader, ResidentTextReaderObservation};
 pub(crate) mod source_native_probe;
 
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-pub use resident_text::ResidentTextInventory;
+pub use resident_text::{HipTextAdmission, ResidentTextInventory};

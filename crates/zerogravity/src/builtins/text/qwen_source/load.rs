@@ -505,13 +505,16 @@ pub(crate) fn load_router(
         tokenizer,
         max_token_bytes,
         metadata,
-    } = open_source(
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        hip_admission,
+    } = open_source_for_serving(
         &aliases[0],
         cache,
         spec,
         profile.context,
         &host,
         backend.contract(),
+        Some((profile, backend)),
     )?;
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     let (backend, profile) = resolve_cuda_smart_config(
@@ -587,13 +590,24 @@ pub(crate) fn load_router(
         cohort_width: profile.cohort_width,
         cancelled: None,
     };
-    let program = source
-        .plan
-        .model_program()
-        .map_err(ServiceError::inference)?;
-    let resident = block_on(crate::models::prepare_executable(program, &provider))
-        .map_err(ServiceError::inference)?
-        .into_prepared();
+    let prepare = || {
+        let program = source
+            .plan
+            .model_program()
+            .map_err(ServiceError::inference)?;
+        block_on(crate::models::prepare_executable(program, &provider))
+            .map_err(ServiceError::inference)
+            .map(|bundle| bundle.into_prepared())
+    };
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    let resident = match hip_admission {
+        Some(admitted) => {
+            block_on(admitted.prepare(source.clone(), None)).map_err(ServiceError::inference)?
+        }
+        None => prepare()?,
+    };
+    #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
+    let resident = prepare()?;
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     if resident.supports_shared_prefix() != prefix_cache.is_some() {
         // No new cache allocation after the physical owner is prepared.
@@ -659,14 +673,29 @@ struct SourceParts {
     tokenizer: Arc<dyn TextTokenizer>,
     max_token_bytes: usize,
     metadata: Arc<zerogravity_engine::router::pending::ServingCharge>,
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    hip_admission: Option<crate::gpu::HipTextAdmission>,
 }
+#[cfg(test)]
 fn open_source(
+    alias: &str,
+    cache: CacheOptions,
+    spec: &'static Spec,
+    context: usize,
+    host: &ServingHost,
+    contract: NumericalContract,
+) -> Result<SourceParts, ServiceError> {
+    open_source_for_serving(alias, cache, spec, context, host, contract, None)
+}
+
+fn open_source_for_serving(
     alias: &str,
     mut cache: CacheOptions,
     spec: &'static Spec,
     context: usize,
     host: &ServingHost,
     contract: NumericalContract,
+    _serving: Option<(QwenServingProfile, SourceBackend)>,
 ) -> Result<SourceParts, ServiceError> {
     let admission = host.transfer_admission(alias, "original-source")?;
     // Bounds and real credit precede cache metadata, source parsing and plan.
@@ -718,6 +747,46 @@ fn open_source(
     let max_token_bytes = tokenizer
         .max_token_bytes()
         .map_err(ServiceError::inference)?;
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    let (plan, hip_admission) = {
+        use crate::qwen35::plan::{
+            FORWARD_HIP_NATIVE_PREFILL_ROWS, QwenForwardGeometry, QwenModelVariant,
+        };
+        let mut selected = None;
+        if let Some((profile, SourceBackend::Hip(budget, NumericalContract::HipRocBlasBf16MixedV2))) =
+            _serving
+            && profile.active == 1
+            && profile.cohort_width == 0
+            && seal.model_profile() == QwenForwardGeometry::from(QwenModelVariant::Qwen2B)
+        {
+            let candidate = seal
+                .build_plan_with_rows(context, FORWARD_HIP_NATIVE_PREFILL_ROWS)
+                .map_err(ServiceError::inference)?;
+            match crate::gpu::ResidentModel::admit_hip_forward_source(
+                Device::Hip(Default::default()),
+                candidate.source().clone(),
+                candidate.plan().clone(),
+                profile.active,
+                profile.cohort_width,
+                budget,
+                None,
+            ) {
+                Ok(admitted) => selected = Some((candidate, admitted)),
+                // No actor has been created. The ordinary plan will
+                // independently pass its complete original admission.
+                Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
+                Err(error) => return Err(ServiceError::inference(error)),
+            }
+        }
+        match selected {
+            Some((plan, admission)) => (plan, Some(admission)),
+            None => (
+                seal.build_plan(context).map_err(ServiceError::inference)?,
+                None,
+            ),
+        }
+    };
+    #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
     let plan = seal.build_plan(context).map_err(ServiceError::inference)?;
     let snapshot_digest = snapshot
         .manifest()
@@ -743,6 +812,8 @@ fn open_source(
         tokenizer,
         max_token_bytes,
         metadata,
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        hip_admission,
     })
 }
 

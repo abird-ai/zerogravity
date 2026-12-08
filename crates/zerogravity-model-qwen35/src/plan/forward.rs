@@ -13,6 +13,8 @@ struct QwenForwardPlanOwner {
 }
 
 pub const FORWARD_SOURCE_MAX_CHUNK_ROWS: usize = 64;
+/// Larger original HIP V2 region; the ordered recurrent chunk remains 64.
+pub const FORWARD_HIP_NATIVE_PREFILL_ROWS: usize = 128;
 pub const FORWARD_SOURCE_MIN_CONTEXT: usize = 512;
 pub const FORWARD_SOURCE_MAX_CONTEXT: usize = 32_768;
 // Existing CUDA callers retain the same bounds and source plan.
@@ -60,7 +62,11 @@ impl QwenForwardPlan {
         self.owner.plan.prefix_capacity()
     }
     pub fn max_chunk_rows(&self) -> usize {
-        FORWARD_SOURCE_MAX_CHUNK_ROWS
+        self.owner
+            .plan
+            .source_plan_geometry()
+            .expect("source geometry")
+            .max_rows()
     }
     pub fn boundaries(&self) -> &[[ValueId; 2]] {
         &self.boundaries
@@ -183,6 +189,7 @@ struct RecordedForwardPlan {
 pub(crate) fn build_forward_plan(
     source: &ForwardSourceSeal,
     context_capacity_tokens: usize,
+    region_rows: usize,
     matrix: impl FnMut(QwenMatrixRole) -> Result<SourceTensor>,
     parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
 ) -> Result<QwenForwardPlan> {
@@ -192,6 +199,7 @@ pub(crate) fn build_forward_plan(
         profile,
         source.numerical_contract(),
         context_capacity_tokens,
+        region_rows,
         matrix,
         parameter,
     )?;
@@ -220,6 +228,7 @@ fn record_forward_plan(
     profile: impl Into<QwenForwardGeometry>,
     numerical: NumericalContract,
     context_capacity_tokens: usize,
+    region_rows: usize,
     mut matrix: impl FnMut(QwenMatrixRole) -> Result<SourceTensor>,
     mut parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
 ) -> Result<RecordedForwardPlan> {
@@ -230,11 +239,22 @@ fn record_forward_plan(
             "forward source context capacity must be 512..32768".into(),
         ));
     }
+    // Larger regions preserve the source arithmetic only on the currently
+    // qualified original geometry. Other families retain the 64-row plan.
+    if region_rows != FORWARD_SOURCE_MAX_CHUNK_ROWS
+        && (region_rows != FORWARD_HIP_NATIVE_PREFILL_ROWS
+            || numerical != NumericalContract::HipRocBlasBf16MixedV2
+            || profile != QwenForwardGeometry::from(QwenModelVariant::Qwen2B))
+    {
+        return Err(Error::Unsupported(
+            "Qwen original prefill region geometry".into(),
+        ));
+    }
     let geometry = SourcePlanGeometry::new(
         identity,
         profile.vocabulary_size(),
         context_capacity_tokens,
-        FORWARD_SOURCE_MAX_CHUNK_ROWS,
+        region_rows,
     )?;
     let mut recorder = ForwardRecorder {
         profile,
@@ -333,7 +353,13 @@ impl ForwardRecorder<'_> {
             } else {
                 SourceRowSelection::AllActive
             },
-            mathematical_kind(self.profile, self.numerical, layer, operation)?,
+            mathematical_kind(
+                self.profile,
+                self.numerical,
+                layer,
+                operation,
+                self.geometry.max_rows(),
+            )?,
             self.numerical,
             matrices,
             parameters,
@@ -532,6 +558,7 @@ fn mathematical_kind(
     numerical: NumericalContract,
     layer: Option<usize>,
     operation: QwenOperation,
+    region_rows: usize,
 ) -> Result<SourceOperatorKind> {
     let index = layer.unwrap_or(0);
     let rms = || SourceRmsGeometry {
@@ -580,7 +607,7 @@ fn mathematical_kind(
             key_width: profile.kv_width(),
             packed_value: TensorView {
                 offset: 2 * profile.query_width() + profile.kv_width(),
-                rows: FORWARD_SOURCE_MAX_CHUNK_ROWS,
+                rows: region_rows,
                 width: profile.kv_width(),
                 row_stride: 2 * (profile.query_width() + profile.kv_width()),
             },
@@ -652,6 +679,7 @@ pub fn diagnostic_forward_plan(
         profile,
         NumericalContract::CudaSm86Bf16ReferenceV1,
         context_capacity_tokens,
+        FORWARD_SOURCE_MAX_CHUNK_ROWS,
         |role| Ok(diagnostic_matrix(source, profile, role)),
         |role| Ok(diagnostic_parameter(source, profile, role)),
     )?;
@@ -799,6 +827,7 @@ pub(crate) fn build_test_forward_plan(
     build_forward_plan(
         source,
         context_capacity_tokens,
+        FORWARD_SOURCE_MAX_CHUNK_ROWS,
         |role| Ok(tests::matrix(identity, profile, role)),
         |role| Ok(tests::parameter(identity, profile, role)),
     )

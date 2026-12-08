@@ -1,6 +1,152 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## X2-07 — Selected 2B singleton larger prefill
+
+Control 5a024371 (runtime eb59613d). Original source plan now
+has an explicit immutable 64/128-row region capacity, independent
+of the ordered64 GDN chunk. Default source seal build stays64.
+Only authenticated original Qwen2B geometry under HIP V2 permits
+the new128-row plan; original0.8B/27B and non-V2/CUDA plans retain64.
+Shared semantic/source attention bounds accept128; HIP larger region
+requires active1/cohort0. Existing ordered64 recurrent operators
+use one admitted intermediate private state plane and final original
+candidate. No prior/root mutation or separate publication. Native
+projection/conv/attention can share the full region. Workspace derives
+from actual plan dimensions; original all-root, provider and host
+admission remains authoritative.
+
+Cold serving selection proposes128 only for the qualified geometry,
+HIP V2 singleton. Retain one HipTextAdmission owning exact original
+source/plan, control credit, device policy, and actual cold layout.
+Require qualified native stock full-K and ordered FP32 product closure
+with actual immutable placement fit. Resource/Unsupported refusal at
+this pre-client stage discards the candidate and independently admits
+the original64 plan; no retry after creating the physical owner or
+uncertain work. Other errors propagate. Preparation consumes that
+same cold admission, preserves source issuer and exact prepared
+program identity, and constructs the original owner through the
+shared resident loader. Tokenizer/source and serving scheduler retain
+the actual selected plan. No user/environment selection flag,
+runtime probing in the hot loop, or extra source authentication.
+No widening of automatic cohort selection.
+
+Recovered original run-local terminal-region witness (base64, one
+fixed128 allocation, compare original64 partition vs larger actual
+region on original2B): all 65..128 inclusive exact full logits and
+committed state digests, including65's one-token recurrent tail.
+All64 terminal sizes tested; process retired. This complements the
+independent previous aligned320 and actual122/1016/2042 state
+witnesses. New source-model unit test verifies explicit128 capacity,
+129 refusal, unqualified0.8B/CUDA128 refusal and original64 retention.
+It passed in the full CPU gate (the first isolated cargo test command
+without source-binding selected zero tests, not counted).
+
+Matched actual serving ABBA, original2B snapshot/tokenizer,
+X2 gfx1151/ROCm7.2.4, native BF16, context18432,24GiB configured
+device,16GiB original host, active1/cohort0, same raw original
+non-thinking prompt corpus/greedy settings/no prefix reuse,
+ordinary serving binary, detailed token metadata. Distinct warmup
+per Micro/Short/Everyday/Standard; Long uses preceding warmup.
+Three successive measured Micro and Short requests, one each
+Everyday/Standard/Long per fresh process. All36 measured requests
+exact token IDs/text/usage/finish, zero request errors/admission
+refusals, actual health prefill_rows and prepared max_rows64/128.
+Four exit0/physical retirements. No fresh vLLM run; compare only
+native control to integrated native.
+
+| Profile (actual input) | R64 p95 TTFT s (A1/A2) | R128 p95 TTFT s (B1/B2) | Median TTFT s R64→R128 | Median tok/s R64→R128 | Dispatches per sample R64→R128 |
+|---|---:|---:|---:|---:|---:|
+|Micro32,3 requests|.043964/.043696|.042899/.043780|.043830→.043339|36.3581→36.6376|11349→11349|
+|Short121–122,3 requests|.107008/.105905|.068349/.067583|.106456→.067966|36.6509→37.6921|69990→68724|
+|Everyday1016|.892052/.892868|.564516/.565193|.892460→.564855|21.80245→25.43855|34293→30917|
+|Standard2042|2.021532/2.022686|1.364232/1.362759|2.022109→1.363496|21.6088→24.33615|80615→73863|
+|Long16386|50.742968/51.212176|44.832126/44.901224|50.977572→44.866675|2.0477→2.28355|278441→225157|
+
+TTFT Short -36.16%, Everyday -36.71%, Standard -32.57%, Long
+-11.99%; Micro near unchanged. Total generated counts per arm
+24/156/49/127/121. Throughput includes prefill+generation, not pure
+decode TPS. Original Long historical vLLM 5.380s not a current
+matched comparison. Required model8,025,934,772→8,052,825,012B
+(+26,890,240B), context4GiB unchanged; host upper16,596,362,004B
+and original root reserve1,894,514,688B unchanged. The same-config
+capacity change adds about25.65MiB, no host/device envelope increase.
+Prior broad R256 and 27B whole-projection numerical differences
+remain unselected. Original projection64 tiling exact but neutral
+on27B; do not weaken math to obtain speed. Run-local ABBA
+tmp/zg-prefill-integrate/abba.out, abba-summary.json, per-cell JSON.
+
+Tight physical fallback at context512, active1,9970MiB total
+device envelope (model6,159,335,424B plus4GiB). Original64
+required6,150,417,332B, leaving8,918,092B; enlarged mandatory
+workspace adds26,890,240B, exceeding the same envelope. Both
+actual original and integrated loader admit64 and identical
+model/host/root inventory; all6 matched Micro/Short request
+pairs exact, dispatches15495/97545 unchanged. Actual A/B rates
+14.5932/14.6263 Micro,14.4033/14.3603 Short; not a new
+speedup. No enlarged limit or post-submission retry. Other
+affected-policy smoke:2B C8/context512/24GiB retains64,
+all16 Micro/Short requests complete, actual4/41 C8 commits,
+zero refusals. Original0.8B singleton retains64,6 requests
+complete. All34 additional measured requests across four
+loads completed, all4 clean retirement. Only tight A/B is
+a matched output comparison; C8/0.8B are retained-policy
+smokes, not new performance or numerical claims.
+Run-local fallback.out and per-cell JSON on X2.
+
+Integrated selector independent real prompt replay through
+open_source_for_serving, actual retained cold admission and
+physical preparation (no environment selector). Original2B,
+context4096,24GiB device, actual128 rows. Short122/Everyday1016/
+Standard2042 all bit-exact full terminal logits and active state
+domains plus subsequent full decode against the original64-row
+reference digests recorded above. Direct prefill time
+.089034/.406183/1.044358s (single observation, not HTTP TTFT).
+Actual model required6,636,460,980B, host upper14,130,897,684B,
+four original roots; clean retirement. The run-local comparison
+patch is not part of production. No new fault injection; existing
+ownership/cancellation/validation tests and unchanged physical
+queue publication are retained.
+
+Separate 0.8B diagnostic (not integrated): retained earlier same-binary
+region screen, original0.8B,context18432,24GiB device,16GiB host.
+Both actual64 and128 load; all10 measured HTTP requests and
+eight distinct warmups complete and retire. Micro exact; Short,
+Everyday, Standard, Long all differ in visible output and token IDs.
+Actual work and timing, no matched ratio for divergent outputs:
+
+| Profile | R64/R128 output tokens | R64/R128 TTFT s |
+|---|---:|---:|
+|Micro32|8/8|.031192/.030462|
+|Short122|55/49|.065563/.050974|
+|Everyday1016|78/109|.579157/.448072|
+|Standard2042|232/165|1.413161/1.130792|
+|Long16386|214/207|46.080560/42.851004|
+
+Independent real prompt state replay using retained diagnostic binary,
+context2304,24GiB: Short122/Everyday1016/Standard2042 all three
+full state+logit+next decode digests differ between64 and128.
+Direct prefill .074655→.067294/.536635→.314351/1.098272→.878379s.
+These are actual numerical failures of the broad whole-projection
+route for0.8B, not memory refusals or measured losses of exact-order
+variants. Keep production0.8B R64. Next investigate actual original
+stock projection order for0.8B and27B, and separately shared
+larger-region attention/GDN scratch at real wide cohort fit.
+Run-local screen08.out, state08.out and per-arm logs; original
+diagnostic binary and overlays retained, no selected source changes.
+
+
+All13 workspace phases passed on the exact integrated source
+(private-network harness): source/gpu/cpu/sdk/cache/references/
+cpu-product/serving/native-protocol/native-ui/acquisition/
+portable-release/tooling. Physical qualification above is separate.
+Run-local full-gate.log on L5. All diagnostic work retired; no
+experimental selector in selected source.
+
 ## X2-07 — Ordered larger prefill region and packed-GDN qualification screen
+
+Historical diagnostic screen; the qualified 2B singleton R128 route
+is selected in the newer entry above. Other diagnostic routes remain
+unselected.
 
 Control 1afef773 (accepted runtime eb59613d). Preserve original
 numerical contract, all-root admission, queue completion and private

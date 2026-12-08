@@ -78,7 +78,7 @@ impl Cold {
         if call.source() != cold.source()
             || call.tokens().capacity() != cold.prefix_capacity()
             || call.tokens().vocabulary() != self.layout.vocabulary
-            || !(1..=layout::MAX_ROWS).contains(&call.tokens().len())
+            || !(1..=self.layout.region_rows).contains(&call.tokens().len())
             || call.tokens().frontier() > cold.prefix_capacity()
         {
             return Err(Error::State(

@@ -185,7 +185,7 @@ impl SourcePlanGeometry {
         max_rows: usize,
     ) -> Result<Self> {
         TextCallGeometry::new(source, vocabulary, context_capacity)?;
-        if !(1..=64).contains(&max_rows) || max_rows > context_capacity {
+        if !(1..=128).contains(&max_rows) || max_rows > context_capacity {
             return Err(Error::Malformed("source plan dynamic row bound".into()));
         }
         Ok(Self {

@@ -100,10 +100,23 @@ impl ForwardSourceSeal {
     }
 
     pub fn build_plan(&self, context_capacity_tokens: usize) -> Result<QwenForwardPlan> {
+        self.build_plan_with_rows(
+            context_capacity_tokens,
+            crate::plan::FORWARD_SOURCE_MAX_CHUNK_ROWS,
+        )
+    }
+
+    /// Explicit immutable invocation capacity, not a device admission.
+    pub fn build_plan_with_rows(
+        &self,
+        context_capacity_tokens: usize,
+        region_rows: usize,
+    ) -> Result<QwenForwardPlan> {
         let model = &self.source.0.model;
         build_forward_plan(
             self,
             context_capacity_tokens,
+            region_rows,
             |role| {
                 let descriptor = model.matrix_descriptor(role)?;
                 model.validate_matrix(role, &descriptor)?;

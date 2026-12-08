@@ -1131,14 +1131,30 @@ weights, trust or device-configuration changes implied.
   numerical state; keeping64-row projection/sibling/compact-FFN
   shapes restores aligned exactness and2B R256 real-prompt exactness.
   R128 whole wins2B direct prefill vs R256 projection64.
-  Next clean source-owned explicit region capacity and actual native
-  fit/selection (no env knobs), qualify 2B R128 first; retain original
-  64 for unqualified model/tail/width geometries. 27B medium
-  context4096 host-refused, context2304 fits unchanged policy;
-  exact R128 projection64 on real122/1016/2042, prefill
-  0.859→0.864/7.004→7.003/16.188→16.021s (essentially tied).
-  Larger regions remain singleton diagnostic only, not selected
-  production. Preserve overlays for clean integration. See baseline.
+  Selected2B singleton R128: explicit source-owned region geometry
+  and one actual cold HIP admission retained through preparation;
+  require native qualified stock full-K/ordered products and actual
+  immutable/root/workspace fit. Cold Resource/Unsupported refusal
+  falls back64 before physical preparation. Original ordered64 GDN,
+  one private intermediate plane, actual selected plan shared by
+  tokenizer/model/scheduler; no runtime override. All65..128 terminal
+  sizes exact; final actual real122/1016/2042 state/logit+decode
+  digests exact. Matched ABBA context18432/24GiB: all36 exact;
+  TTFT Short.106456→.067966,Everyday.892460→.564855,
+  Standard2.022109→1.363496,Long50.977572→44.866675s.
+  Micro unchanged; +26,890,240B device workspace, host/root unchanged.
+  Actual9970MiB tight fallback64 matches original inventory/output
+  and dispatches; C8 and0.8B remain64, all34 additional requests
+  complete. All13 final workspace phases pass. 27B context4096
+  host-refused, context2304 fits unchanged
+  policy; exact R128 projection64 real122/1016/2042 prefill
+  .859→.864/7.004→7.003/16.188→16.021s (essentially tied).
+  Separate0.8B R128 whole diagnostic actual10 HTTP requests,
+  only Micro exact; all three medium state/logit witnesses differ.
+  Not fit refusals; retain0.8B/27B original64, pursue fast exact-order
+  projection geometry. Remaining: wider outer prefill cohorts and
+  actual long-context stage costs/scratch economics,128/256 exact
+  projection alternatives. See baseline; no blanket reject.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

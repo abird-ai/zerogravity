@@ -8,7 +8,9 @@ use zerogravity_core::accelerator::program::{
 use zerogravity_core::encoding::{ScalarDType, StoredTensorEncoding};
 
 pub(super) const ALIGNMENT: usize = 256;
-pub(super) const MAX_ROWS: usize = 64;
+// GDN always retains its original ordered 64-row recurrence chunk.
+pub(super) const GDN_CHUNK_ROWS: usize = 64;
+pub(super) const STATE_CHAIN: usize = ATTENTION.start + 1;
 pub(super) const RMS: std::ops::Range<usize> = 0..8;
 pub(super) const PROJECT: usize = 8;
 pub(super) const QUERY: usize = 9;
@@ -86,6 +88,7 @@ impl PackedGdn {
 
 pub(super) struct Layout {
     pub plan: Arc<ForwardPlan>,
+    pub region_rows: usize,
     pub bindings: Vec<ValueStorageBinding>,
     pub slots: Vec<usize>,
     pub matrices: BTreeMap<String, SourceTensor>,
@@ -173,7 +176,7 @@ impl Layout {
     /// Width is a serving capability; model geometry comes from the original plan.
     /// A smaller packed width (or none) never reduces the ordinary cohort width.
     pub(super) fn prepare_packed_gdn(&mut self, max_width: usize, headroom: usize) -> Result<()> {
-        let rows = MAX_ROWS.min(self.plan.prefix_capacity());
+        let rows = GDN_CHUNK_ROWS.min(self.plan.prefix_capacity());
         if self.native_row_regions() && rows >= 2 && max_width >= 2 {
             // After Q/K repetition, every arena region scales with value_heads.
             let largest = self
@@ -203,7 +206,7 @@ impl Layout {
         } else {
             let per_lane = sum([
                 self.preflight.value_bytes,
-                MAX_ROWS * self.max_columns * 2,
+                GDN_CHUNK_ROWS * self.max_columns * 2,
                 3 * word_bytes(self.projection_scratch_words)?,
                 word_bytes(self.max_columns)?,
                 word_bytes(self.vocabulary)?,
@@ -255,6 +258,18 @@ impl Layout {
                 "text-execution static CPU arithmetic/state template".into(),
             ));
         }
+        let region_rows = plan
+            .source_plan_geometry()
+            .ok_or_else(|| Error::State("text-execution original region geometry absent".into()))?
+            .max_rows();
+        if region_rows != GDN_CHUNK_ROWS
+            && (region_rows != 128
+                || plan.numerical_profile() != NumericalProfile::HipRocBlasBf16MixedV2)
+        {
+            return Err(Error::Unsupported(
+                "text-execution prefill region capacity".into(),
+            ));
+        }
         let physical = plan
             .values()
             .iter()
@@ -272,8 +287,8 @@ impl Layout {
                 max_nodes: 8192,
                 max_values: 8192,
                 max_slots: 512,
-                max_slot_bytes: 16 * 1024 * 1024,
-                max_total_bytes: 256 * 1024 * 1024,
+                max_slot_bytes: 16 * 1024 * 1024 * (region_rows / GDN_CHUNK_ROWS),
+                max_total_bytes: 256 * 1024 * 1024 * (region_rows / GDN_CHUNK_ROWS),
                 alignment: ALIGNMENT,
                 reuse_policy: ValueStorageReusePolicy::ExactAlignedSize,
             },
@@ -308,7 +323,7 @@ impl Layout {
             };
             if d.source() != plan.source()
                 || d.numerical_contract().program_profile() != plan.numerical_profile()
-                || d.max_rows() != MAX_ROWS
+                || d.max_rows() != region_rows
                 || vocabulary != 0 && vocabulary != d.vocabulary()
             {
                 return Err(Error::State(
@@ -496,9 +511,9 @@ impl Layout {
                 "text-execution last-row complete-vocabulary readout".into(),
             ));
         }
-        let v = MAX_ROWS * heads * 128;
-        let a = MAX_ROWS * qheads * 256;
-        let rms = rms * MAX_ROWS;
+        let v = region_rows * heads * 128;
+        let a = region_rows * qheads * 256;
+        let rms = rms * region_rows;
         let mut scratch = vec![
             rms,
             64,
@@ -510,11 +525,11 @@ impl Layout {
             rms,
             project,
             v.max(a),
-            v.max(MAX_ROWS * kvheads * 256),
+            v.max(region_rows * kvheads * 256),
             v.max(a),
-            MAX_ROWS * heads,
-            MAX_ROWS * heads,
-            MAX_ROWS * heads,
+            region_rows * heads,
+            region_rows * heads,
+            region_rows * heads,
             heads,
             v.max(a),
             v.max(a),
@@ -526,8 +541,8 @@ impl Layout {
             64,
         ];
         // Shift words are F64, all other scratch words are F32.
-        scratch.push(MAX_ROWS * sigmoid_width.max(heads) * 2);
-        let g = crate::source_gdn::chunk::execution::Geometry::new(MAX_ROWS, heads)?;
+        scratch.push(region_rows * sigmoid_width.max(heads) * 2);
+        let g = crate::source_gdn::chunk::execution::Geometry::new(GDN_CHUNK_ROWS, heads)?;
         scratch.extend(g.output_words());
         scratch.extend(g.scratch_words());
         let attention =
@@ -537,6 +552,12 @@ impl Layout {
         }
         if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
             scratch.push(attention.active_words());
+            if region_rows > GDN_CHUNK_ROWS {
+                // One independent recurrent plane alternates with the final
+                // private candidate; neither the original prior nor a
+                // published root is overwritten.
+                scratch.push(heads * 16384);
+            }
         } else {
             scratch.extend(attention.scratch_words());
         }
@@ -573,7 +594,7 @@ impl Layout {
         let workspace_bytes = sum([
             sum(scratch.iter().copied())?,
             crate::resident_leases::source_page::PAGE_BYTES,
-            aligned(MAX_ROWS * max_columns * 2)?,
+            aligned(region_rows * max_columns * 2)?,
             2 * aligned(projection_scratch_words * 4)?,
         ])?;
         let tables = super::tables()
@@ -595,6 +616,7 @@ impl Layout {
         preflight.total_with_state()?;
         Ok(Self {
             plan,
+            region_rows,
             bindings,
             slots,
             matrices,
