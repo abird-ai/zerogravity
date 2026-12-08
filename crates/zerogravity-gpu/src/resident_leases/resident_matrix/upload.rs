@@ -27,13 +27,15 @@ pub(super) struct Snapshot {
 use zerogravity_artifacts::source_weights::{TensorWindow, WindowWorkspace};
 
 struct PendingWindow {
-    _window: TensorWindow,
-    bytes: Bytes,
+    window: TensorWindow,
+    bytes: Option<Bytes>,
     _staging: WindowWorkspace,
 }
 impl AsRef<[u8]> for PendingWindow {
     fn as_ref(&self) -> &[u8] {
-        &self.bytes
+        self.bytes
+            .as_ref()
+            .map_or_else(|| self.window.as_slice(), |bytes| &bytes[..])
     }
 }
 
@@ -44,15 +46,29 @@ pub(crate) struct MatrixUpload {
     pub(crate) finite_stride_bytes: Option<usize>,
     #[cfg(feature = "hip-source")]
     pub(crate) direct: Option<cubecl::hip::HipSourcePageActor>,
+    #[cfg(feature = "hip-source")]
+    pub(crate) wide_window: bool,
 }
 impl MatrixUpload {
+    fn is_direct(&self) -> bool {
+        #[cfg(feature = "hip-source")]
+        {
+            self.direct.is_some()
+        }
+        #[cfg(not(feature = "hip-source"))]
+        {
+            false
+        }
+    }
+
     fn write(
         &self,
         lease: &ResidentLease,
         offset: usize,
         window: Arc<PendingWindow>,
     ) -> Result<cubecl::server::Handle> {
-        let view = lease.view(offset, window.bytes.len())?;
+        let bytes = window.as_ref().as_ref().len();
+        let view = lease.view(offset, bytes)?;
         #[cfg(feature = "hip-source")]
         if let Some(actor) = &self.direct {
             if actor.generation() != lease.service().generation()
@@ -61,11 +77,15 @@ impl MatrixUpload {
                 return Err(Error::State("BF16 native upload actor binding".into()));
             }
             actor
-                .upload(lease.handle().binding(), offset, window.bytes.len(), window)
+                .upload(lease.handle().binding(), offset, bytes, window)
                 .map_err(|e| Error::State(format!("BF16 native weight upload: {e}")))?;
             return Ok(view);
         }
-        lease.service().client().write(&view, window.bytes.clone());
+        let copied = window
+            .bytes
+            .as_ref()
+            .ok_or_else(|| Error::State("BF16 ordinary upload needs owned bytes".into()))?;
+        lease.service().client().write(&view, copied.clone());
         Ok(view)
     }
 }
@@ -206,6 +226,20 @@ impl ResidentInitialization<'_> {
             Some(stride) => matrix.with_stride(stride)?,
             None => matrix,
         };
+        #[cfg(feature = "hip-source")]
+        let matrix = if placement.wide_window
+            && placement.is_direct()
+            && matrix.source().staging_chunk_bytes() >= layout::WIDE_WINDOW / 16
+            && matrix
+                .source()
+                .workspace_limit_bytes()?
+                .saturating_sub(matrix.source().workspace_reserved_bytes()?)
+                >= layout::WIDE_UPLOAD_HOST_BYTES as u64
+        {
+            matrix.with_wide_window()
+        } else {
+            matrix
+        };
         let geometry = matrix.geometry();
         require_upload(self.service, geometry)?;
         if matrix.source().source_identity() != self.service.source_identity()
@@ -257,28 +291,34 @@ impl ResidentInitialization<'_> {
                 .matrix
                 .source()
                 .reserve_workspace(2 * physical_bytes)?;
-            let copy = if physical_bytes == region.bytes {
-                window.as_slice().to_vec()
+            let bytes = if placement.is_direct() && physical_bytes == region.bytes {
+                // The original authenticated window is already the retained host owner.
+                None
             } else {
-                let mut packed = vec![0; physical_bytes];
-                for (row, src) in packed
-                    .chunks_exact_mut(geometry.stride())
-                    .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
-                {
-                    row[..src.len()].copy_from_slice(src);
+                let copy = if physical_bytes == region.bytes {
+                    window.as_slice().to_vec()
+                } else {
+                    let mut packed = vec![0; physical_bytes];
+                    for (row, src) in packed
+                        .chunks_exact_mut(geometry.stride())
+                        .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
+                    {
+                        row[..src.len()].copy_from_slice(src);
+                    }
+                    packed
+                };
+                if copy.capacity() != physical_bytes {
+                    return Err(Error::Limit("BF16 upload copy capacity".into()));
                 }
-                packed
+                let bytes = Bytes::from_bytes_vec(copy);
+                if bytes.capacity() > physical_bytes {
+                    return Err(Error::Limit("BF16 aligned upload capacity".into()));
+                }
+                Some(bytes.shared())
             };
-            if copy.capacity() != physical_bytes {
-                return Err(Error::Limit("BF16 upload copy capacity".into()));
-            }
-            let bytes = Bytes::from_bytes_vec(copy);
-            if bytes.capacity() > physical_bytes {
-                return Err(Error::Limit("BF16 aligned upload capacity".into()));
-            }
             let window = Arc::new(PendingWindow {
-                _window: window,
-                bytes: bytes.shared(),
+                window,
+                bytes,
                 _staging: staging,
             });
             {

@@ -3,11 +3,18 @@ use super::*;
 use zerogravity_core::placement::PreparedTensorLayout;
 
 pub(in crate::resident_leases) const WINDOW: usize = 1024 * 1024;
+/// Wider direct uploads remain below the verified-read and workspace caps.
+#[cfg(feature = "hip-source")]
+pub(crate) const WIDE_WINDOW: usize = 8 * WINDOW;
+/// One rounded verified span, copy plus conservative native bounce allowance.
+#[cfg(feature = "hip-source")]
+pub(crate) const WIDE_UPLOAD_HOST_BYTES: usize = 4 * WIDE_WINDOW + 4096;
 pub(in crate::resident_leases) const CONTROL: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::resident_leases) struct Geometry {
     layout: PreparedTensorLayout,
+    window_bytes: usize,
     // Full pitches, including the final row's initialized padding.
     bytes: usize,
 }
@@ -23,6 +30,7 @@ impl Geometry {
             .ok_or_else(|| Error::Limit("BF16 matrix row/byte overflow".into()))?;
         Ok(Self {
             layout: PreparedTensorLayout::dense(16, row_bytes, rows)?,
+            window_bytes: WINDOW,
             bytes,
         })
     }
@@ -43,18 +51,26 @@ impl Geometry {
         }
         Ok(Self {
             layout: PreparedTensorLayout::strided(16, self.row_bytes(), stride, self.rows())?,
+            window_bytes: self.window_bytes,
             bytes: self
                 .rows()
                 .checked_mul(stride)
                 .ok_or_else(|| Error::Limit("BF16 physical extent".into()))?,
         })
     }
+    #[cfg(feature = "hip-source")]
+    pub(super) fn with_wide_window(self) -> Self {
+        Self {
+            window_bytes: WIDE_WINDOW,
+            ..self
+        }
+    }
     pub(in crate::resident_leases) fn bytes(self) -> usize {
         self.bytes
     }
     fn rows_per_window(self) -> usize {
         // Even a small padded matrix stays inside its original dense staging peak.
-        let dense_peak = self.rows().min(WINDOW / self.row_bytes()) * self.row_bytes();
+        let dense_peak = self.rows().min(self.window_bytes / self.row_bytes()) * self.row_bytes();
         (dense_peak / self.stride()).max(1)
     }
     pub(in crate::resident_leases) fn windows(self) -> usize {
@@ -243,28 +259,34 @@ mod tests {
     }
     #[test]
     fn pitched_windows_cover_dense_source_and_full_physical_lease() {
-        for rows in [16, 685] {
+        for rows in [16, 685, 8193] {
             let dense = Geometry::new(rows, 1024).unwrap();
             let placed = dense.with_stride(2176).unwrap();
-            let mut coverage = Coverage::new(placed);
-            let (mut source, mut physical, mut windows) = (0, 0, 0);
-            while let Some(r) = coverage.next().unwrap() {
-                assert_eq!(r.offset, source);
-                assert_eq!(r.first * placed.stride(), physical);
-                let written = (r.end - r.first) * placed.stride();
-                assert!(written <= dense.region(0).unwrap().unwrap().bytes);
-                coverage.begin(r).unwrap();
-                coverage.checkpoint(r).unwrap();
-                source += r.bytes;
-                physical += written;
-                windows += 1;
+            #[cfg(not(feature = "hip-source"))]
+            let layouts = [placed];
+            #[cfg(feature = "hip-source")]
+            let layouts = [placed, placed.with_wide_window()];
+            for placed in layouts {
+                let mut coverage = Coverage::new(placed);
+                let (mut source, mut physical, mut windows) = (0, 0, 0);
+                while let Some(r) = coverage.next().unwrap() {
+                    assert_eq!(r.offset, source);
+                    assert_eq!(r.first * placed.stride(), physical);
+                    let written = (r.end - r.first) * placed.stride();
+                    assert!(written <= (dense.rows() * dense.row_bytes()).min(placed.window_bytes));
+                    coverage.begin(r).unwrap();
+                    coverage.checkpoint(r).unwrap();
+                    source += r.bytes;
+                    physical += written;
+                    windows += 1;
+                }
+                coverage.require_complete().unwrap();
+                assert_eq!(
+                    (source, physical, windows),
+                    (dense.bytes(), rows * 2176, placed.windows())
+                );
+                assert_eq!(placed.bytes(), physical);
             }
-            coverage.require_complete().unwrap();
-            assert_eq!(
-                (source, physical, windows),
-                (dense.bytes(), rows * 2176, placed.windows())
-            );
-            assert_eq!(placed.bytes(), physical);
         }
     }
     #[test]

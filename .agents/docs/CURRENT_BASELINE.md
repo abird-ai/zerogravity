@@ -2,12 +2,106 @@
 
 Recovered control implementation: 06516294. The 8 Dec root initialization
 entry below supersedes its preparation path.
-The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) and [exact history/open-work inventory](ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
+The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md) and [exact history/open-work inventory](ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
 map the original design, all recorded prior experiments and next unit.
 Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — X2 ROCm: wider authenticated resident upload
+
+Control 3ead6187, recovery handoff d9ba231b. Select wider 8MiB windows
+for the original finite/native HIP direct resident upload only, when
+the existing host inventory and current source workspace can price
+the extra bounded allowance (32MiB+4096); original 1MiB fallback for
+tight, non-direct, or small-chunk source. Actual read/staging tickets
+remain admitted on the original host owner. Borrow the original
+authenticated dense TensorWindow directly; pitched and ordinary
+paths retain owned copies and full initialized padding. Same finite
+BF16 check, exact physical views, original source identity, coverage,
+completion barrier and quarantine. No new dependency, persistent cache,
+GPU weight backing, numerical selector or execution arithmetic.
+
+Original27B BF16, X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB.
+Fresh process per ABBA arm, ordinary filesystem cache state (not cold
+SSD cache). Instrument both otherwise matched release binaries; no
+timers committed. One warm and five timed 47+3 waves at C1/C8 per load.
+
+| Arm / load | Ready s | Verified open s | Resident upload s |
+|---|---:|---:|---:|
+| Control 0 | 136.336 | 22.825 | 89.943 |
+| Candidate 1 | 107.028 | 22.907 | 61.166 |
+| Candidate 2 | 107.521 | 22.915 | 61.568 |
+| Control 3 | 144.102 | 22.611 | 98.516 |
+| Control median | 140.219 | 22.718 | 94.230 |
+| Candidate median | 107.275 | 22.911 | 61.367 |
+
+Both order-pairs improve. Full readiness −32.944s/−23.49%;
+resident upload −32.863s/−34.87%. Identical 498 matrix uploads and
+54,286,417,920 physical bytes (50.56GiB) per arm; 52,934→6,864 windows
+(−87.03%). Median per-load sums of actual elapsed stage timers:
+
+| Stage | Control s | Candidate s |
+|---|---:|---:|
+| Authenticated read (IO + hash) | 68.994 | 44.482 |
+| Finite BF16 validation | 6.007 | 5.840 |
+| Staging / padding | 3.031 | 4.507 |
+| Upload submission | 12.117 | 5.751 |
+| Completion barrier | 3.459 | 0.450 |
+
+These are elapsed host stage intervals, not independent physical
+DMA bandwidth. Read/authentication supplies the largest saving;
+staging is more expensive despite borrowing dense source bytes.
+Unattributed cold preparation outside verified open and resident
+upload is ~23s in both arms. Do not combine different control
+sessions into a cumulative matched speedup.
+
+| Workload | Pooled tok/s control→candidate | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.31209→3.33614 | 380.342→380.078 | 259.173→258.843 |
+| C8 47+3 | 9.77320→11.16690 | 1545.417→1542.585 | 305.856→304.576 |
+
+All180 timed requests (216 incl warm) exact tokens/text/usage/length
+finish, four clean process retirements. Retain slow control waves;
+no steady-state gain attributed to this cold-only change.
+Original27B uninstrumented release state test at context512/75GiB:
+four cross-binary full-state/logit digests exactly match the accepted
+witness, all112 domains, singleton/ragged/aligned/split/withheld,
+146.73s test, clean retirement. Original2B/0.8B state witnesses
+10/10 each match the retained original logs, widths2/4/8 and singleton,
+same complete domain/logit checks. All13 workspace phases passed
+on exact unchanged candidate, six inherited and seven resumed.
+
+Original2B public SDK at 24GiB and tight 10,769MiB: exact
+replay, selected single owner, two pipeline stages, three final tokens,
+joined native/tokenizer retirement; both dense backing profiles retain
+3,762,552,832 source/resident weight bytes. Tight C8 delivers the
+original token sequence with real width8. Model-free pressure probe
+initially failed on both candidate and unchanged control: the older
+assertion expects Error::Limit, but e79814ce changed budget exhaustion
+to Error::Resource. Update qualification-only assertion to check the
+structured requested/available bytes; no allocator behavior change.
+Corrected physical HIP probe passes three healthy matrix geometries
+(6,448,128 compared bytes total), exact whole tables/row retry,
+pressure refusal, cancellation, two roots each and zero final
+resident/event/reserved/quarantined bytes. First/last unknown upload
+cuts pass (1/0 and 3/2 commands/checkpoints), no root/Ready,
+retain source/transport, one pending event and quarantined handle,
+64MiB reserved, fence unusable service until process retirement.
+This is the ordinary shared upload owner; no separate fault injection
+on the widened direct path. All physical processes retired, idle
+259,776,512 bytes, busy0, no KFD processes.
+
+Run-local logs: X2 tmp/zg-resident-upload-next/{bench.log,state27-run.log,
+state-small-run.log,normal.log,tight.log,matrix-ownership-run.log,
+matrix-followup-run.log,matrix-fixed-run.log}; L5 target/
+resident-upload-next-{gate,remainder-gate}.log. Next isolate positional
+read vs SHA256 within remaining 44.482s authenticated upload reads;
+screen bounded parallel extent hashing or avoiding repeated boundary
+reads without changing source proof, host charge or completion ownership.
+Also measure the ~23s other cold preparation. 27B prefill/TTFT and
+steady-state weight bandwidth remain independent targets.
 
 ## 8 Dec — shared bounded parallel shard authentication
 

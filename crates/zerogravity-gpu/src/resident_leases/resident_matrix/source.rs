@@ -22,6 +22,11 @@ impl Bf16MatrixSource {
         self.geometry = self.geometry.with_stride(stride)?;
         Ok(self)
     }
+    #[cfg(feature = "hip-source")]
+    pub(super) fn with_wide_window(mut self) -> Self {
+        self.geometry = self.geometry.with_wide_window();
+        self
+    }
     pub(crate) fn source(&self) -> &VerifiedTensorSource {
         &self.source
     }

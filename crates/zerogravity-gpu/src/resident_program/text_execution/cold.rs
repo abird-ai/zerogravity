@@ -81,6 +81,7 @@ pub(crate) struct Admission {
     greedy_width: Option<usize>,
     silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
+    wide_weight_upload: bool,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,
     pub(super) operands: BTreeMap<String, Arc<PreparedBf16Projection>>,
@@ -454,6 +455,15 @@ impl Admission {
         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
         layout.consume_headroom(weight_padding_bytes);
         let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
+        use crate::resident_leases::resident_matrix::{WIDE_UPLOAD_HOST_BYTES, WIDE_WINDOW};
+        let wide_weight_upload = native_gemm
+            && weight_padding_bytes != 0
+            && source.staging_chunk_bytes() >= WIDE_WINDOW / 16
+            && host_limit.saturating_sub(host_upper_bytes as u64) >= WIDE_UPLOAD_HOST_BYTES as u64;
+        let host_upper_bytes = layout::sum([
+            host_upper_bytes,
+            usize::from(wide_weight_upload) * WIDE_UPLOAD_HOST_BYTES,
+        ])?;
         let model_device_upper_bytes = layout::sum([
             cold_device_bytes,
             weight_padding_bytes,
@@ -487,6 +497,7 @@ impl Admission {
             greedy_width,
             silu_table,
             stock_bbs,
+            wide_weight_upload,
             source,
             layout,
             operands,
@@ -650,7 +661,7 @@ impl Admission {
                 } else {
                     None
                 };
-                operand.finite_upload(direct)
+                operand.finite_upload(direct, self.wide_weight_upload)
             } else {
                 Default::default()
             };

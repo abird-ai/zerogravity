@@ -9,15 +9,17 @@ this folder keeps the live queue and per-plan checklists.
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
 New agent: [8 Dec comprehensive handoff — original design through resident upload](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md) · [complete history/specification/open-work concordance](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_RESIDENT_UPLOAD.md).
-Accepted implementation 3ead6187, all13 workspace gates and exact
-27B state replay complete. Selected original source authentication
-60.547→22.744s, cold readiness176.907→142.622s; resident upload96.825s.
-Fresh matched 2B C1/C8 native/vLLM43.079/48.879 and231.492/234.209
-tok/s; 27B3.326/3.799 and11.164/13.316. [Measured baseline](../docs/CURRENT_BASELINE.md).
-**Immediate recovery:** six uncommitted wider-resident-upload source
-files retained identically on L5/X2; two release builds complete, six
-workspace phases pass, no candidate physical run or speedup yet.
-Read the handoff §§0,8–9 before continuing. The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
+The resident-upload phase is selected: 27B matched readiness
+140.219→107.275s, upload94.230→61.367s, exact state and SDK replay,
+all13 production workspace phases. Earlier selected source authentication
+60.547→22.744s. Fresh matched 2B C1/C8 native/vLLM43.079/48.879
+and231.492/234.209 tok/s; 27B3.326/3.799 and11.164/13.316.
+[Measured baseline](../docs/CURRENT_BASELINE.md).
+**Next:** separate remaining authenticated read/hash and other cold
+preparation costs; follow the live [model-execution checklist](model-execution/TODO.md).
+The handoff and copyable prompt above preserve historical recovery, not
+an instruction to reapply the accepted patch.
+The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
 packs preserve earlier original design, decisions and historical evidence.

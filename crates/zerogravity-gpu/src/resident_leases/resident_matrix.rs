@@ -11,6 +11,8 @@ pub(crate) mod view;
 pub(crate) use source::Bf16MatrixSource;
 pub(in crate::resident_leases) mod upload;
 use layout::Geometry;
+#[cfg(feature = "hip-source")]
+pub(crate) use layout::{WIDE_UPLOAD_HOST_BYTES, WIDE_WINDOW};
 #[cfg(any(feature = "hip-source", feature = "gemma-bf16-qualification"))]
 pub(crate) use upload::MatrixUpload;
 pub(crate) use upload::PendingResidentMatrix;

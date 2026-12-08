@@ -802,22 +802,24 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   176.907→142.622s. All13 workspace gates and four prior exact
   27B state/logit witnesses (112 domains) pass. No steady-state gain asserted.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-shard-authentication).
-- [~] Resident upload: wider 8MiB direct HIP windows and borrowed dense
-  authenticated bytes candidate authored on L5, identical uncommitted
-  six-file diff on X2. Both instrumented release builds passed;
-  source/gpu/cpu/sdk/cache/references phases pass, cpu-product
-  interrupted for handoff (no reported failure). No candidate physical
-  run, state replay, measured speedup or production acceptance.
-  [Exact recovery and acceptance sequence](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md#8-immediate-resume-unaccepted-resident-upload-experiment).
-  Finish matched27B ABBA stage attribution, original state and physical
-  ownership/pressure guards, then remaining7 workspace phases. Keep
-  original exact source verification, finite validation, admission,
-  complete coverage and barrier semantics. Select only integrated gain.
-- [ ] After resident upload qualification, target residual read/hash,
-  finite validation, packing and actual transfer/barrier costs if useful.
-  27B prefill gap separate; consider narrower short-prefill reuse
-  only with real matched improvement. Row merge independent;
-  CUDA27B/desktop separate.
+- [x] Resident upload: admitted wider 8MiB HIP direct windows, borrowed
+  authenticated dense bytes, existing 1MiB fallback and original
+  finite/coverage/physical completion guards. Original27B ABBA180
+  exact timed requests, four clean retirements: ready140.219→107.275s,
+  upload94.230→61.367s, windows52,934→6,864. Exact state/logit witnesses
+  27B4/4, 2B10/10, 0.8B10/10; normal/tight SDK exact replay and joined
+  retirement; all13 workspace phases pass on unchanged production diff.
+  Ordinary physical matrix healthy/first/last unknown pass; corrected
+  stale structured resource refusal assertion (control failed identically).
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-wider-authenticated-resident-upload).
+- [ ] Next separate residual authenticated window reads (~44.5s) into
+  actual positional IO and SHA256; screen bounded parallel extent
+  authentication or fewer redundant boundary reads with unchanged
+  source proof, host admission and physical lifetime. Measure other
+  cold preparation (~23s), finite validation/packing and upload
+  submission if worthwhile. 27B prefill/TTFT and singleton bandwidth
+  remain separate targets. Row merge independent; CUDA27B/desktop
+  separate.
 
 
 

@@ -176,11 +176,13 @@ pub async fn qualify_bf16_matrix_transport(
     queue.finish()?;
     let precancel = AtomicBool::new(true);
     let resident_before = service.resident_bytes()?;
+    let available = service.remaining_capacity()?;
     if !matches!(matrix.prepare_rows(ids.clone(),Some(&precancel)),Err(Error::State(ref s)) if s == "verified matrix rows cancelled")
         || service.resident_bytes()? != resident_before
         || !matches!(
-            service.allocate_uninitialized(service.remaining_capacity()? + 1, BufferRole::Scratch),
-            Err(Error::Limit(_))
+            service.allocate_uninitialized(available + 1, BufferRole::Scratch),
+            Err(Error::Resource(ref limit))
+                if limit.requested == (available + 1) as u64 && limit.available == available as u64
         )
         || service.resident_bytes()? != resident_before
     {
