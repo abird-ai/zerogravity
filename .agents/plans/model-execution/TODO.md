@@ -955,7 +955,7 @@ weights, trust or device-configuration changes implied.
   Larger widths/regions remain X2-06/07; current32MiB smaller scratch
   is a possible untested whole-model candidate, not a rejected one.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
-- [ ] X2-05 — Revisit shared resident transfer economics.
+- [x] X2-05 — Revisit shared resident transfer economics (core screen complete).
   - [x] a6cbc26f: packed portable finite BF16 validation and dense/no-pad
     scoped direct eligibility. Matched27B46.485→41.740s (-10.21%);
     tight2B13.164→9.150s (-30.49%), actual zero-padding24MiB direct.
@@ -1005,12 +1005,33 @@ weights, trust or device-configuration changes implied.
     tight zero-padding40 actual flights, clean retirement. Initial affected
     source/gpu/sdk/cache/tooling and final source/gpu pass, not new full13.
     [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--bounded-resident-host-preparation-overlap).
-  - [ ] Controlled pipeline window-size screen after this material
-    mechanism change:16/32/64/128MiB where actual double-buffer fit
-    permits;24/8/1 remains selected. Consider8MiB+packing missing
-    ablation if useful. Examine charged authenticated boundary reuse
-    between adjacent independently owned windows; measure actual IO/SHA.
-    No cap increase without actual fit; separate policy refusals.
+  - [x] Physical pipeline window screen24/16/32/64/128/24MiB:
+    readiness39.980/39.860/45.108/52.879/59.384s (24 median),
+    all exact requested geometry including128 under original16GiB
+    host limit; actual wider-window losses, not refusals.108 exact
+    requests and six retirements. Counterbalanced16/24 and borrowed
+    boundary comparison: unchanged39.853/39.856s, borrowed40.603/39.351s.
+    Select24/8/1MiB unchanged plus actual adjacent boundary reuse
+    (1,784 extents,1,870,659,584B skipped read/hash at24MiB).
+    Two independently charged owners, same issuer/shard/adjacency
+    and descriptor stamp before/after; host worker releases predecessor
+    before returning next owner, actual GPU barrier before reuse.
+    All144 diagnostic and72 final uninstrumented requests exact;
+    raw final ABBA46.650→39.353s with anomalous slow final control,
+    no stable15.6% claim. Source/gpu/cache/sdk/tooling,40 source
+    tests, joined worker test,30 original state witnesses, normal/tight
+    SDK and clean retirement pass. Prior full13 gate retained.
+    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--physical-prefetch-window-size-screen-and-adjacent-boundary-reuse).
+
+**Transfer follow-ups — not gating X2-06**
+
+- [ ] 8MiB+packing missing individual ablation remains untested, not
+  refused or a measured loss. Consider with a causal new consumer or
+  a tight host profile. Cross-matrix first-window overlap and discrete
+  DMA/consumer timeline remain separate opportunities; repeat larger
+  tiers only after a relevant mechanism/device/fit change. Do not
+  broaden current host policy or treat this X2 unified-memory screen
+  as general PCIe-device economics.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 

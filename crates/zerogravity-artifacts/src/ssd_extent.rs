@@ -400,6 +400,7 @@ impl ExtentSource {
             MAX_READ,
             admission,
             previous.map(|p| p.stage),
+            None,
         )
     }
 
@@ -423,6 +424,19 @@ impl ExtentSource {
         admission: &TransferAdmission,
         previous: Option<StagedSlice>,
     ) -> Result<StagedSlice> {
+        self.read_transfer_window_with_boundary(offset, bytes, admission, previous, None)
+    }
+
+    /// Both allocations are independently owned. The boundary is a borrowed,
+    /// still-admitted immutable stage of this same original shard.
+    pub(crate) fn read_transfer_window_with_boundary(
+        &self,
+        offset: u64,
+        bytes: usize,
+        admission: &TransferAdmission,
+        previous: Option<StagedSlice>,
+        boundary: Option<&StagedSlice>,
+    ) -> Result<StagedSlice> {
         if bytes > MAX_TRANSFER_WINDOW {
             return Err(Error::Limit("SSD bulk transfer window bound".into()));
         }
@@ -432,6 +446,7 @@ impl ExtentSource {
             MAX_TRANSFER_READ,
             admission,
             previous.map(|p| p.stage),
+            boundary.map(|p| &p.stage),
         )
     }
 
@@ -442,6 +457,7 @@ impl ExtentSource {
         max_read: usize,
         admission: &TransferAdmission,
         previous: Option<StagedExtents>,
+        boundary: Option<&StagedExtents>,
     ) -> Result<StagedSlice> {
         let end = offset
             .checked_add(bytes as u64)
@@ -477,6 +493,7 @@ impl ExtentSource {
             CHUNKS,
             admission,
             previous,
+            boundary,
         )?;
         let start = usize::try_from(offset - self.chunks[first].offset)
             .map_err(|_| Error::Limit("source local tile offset overflow".into()))?;
@@ -498,7 +515,7 @@ impl ExtentSource {
         indices: &[usize],
         admission: &TransferAdmission,
     ) -> Result<StagedExtents> {
-        self.read_verified_bounded(indices, MAX_READ, MAX_READ_CHUNKS, admission, None)
+        self.read_verified_bounded(indices, MAX_READ, MAX_READ_CHUNKS, admission, None, None)
     }
 
     fn read_verified_bounded(
@@ -508,6 +525,7 @@ impl ExtentSource {
         max_chunks: usize,
         admission: &TransferAdmission,
         previous: Option<StagedExtents>,
+        boundary: Option<&StagedExtents>,
     ) -> Result<StagedExtents> {
         if indices.is_empty()
             || indices.len() > max_chunks
@@ -541,7 +559,7 @@ impl ExtentSource {
         // Reuse one unique, fully charged allocation. A smaller final read
         // keeps the original charge; an insufficient buffer is dropped before
         // admitting a new allocation. Never expose capacity as verified bytes.
-        let (mut stage, reused) = match previous {
+        let (mut stage, mut reused) = match previous {
             Some(mut stage)
                 if stage.bytes.capacity() >= count && stage.offsets.capacity() >= indices.len() =>
             {
@@ -598,6 +616,23 @@ impl ExtentSource {
             }
         };
 
+        // A concurrently consumed adjacent window can supply its final
+        // complete authenticated extent without surrendering ownership.
+        // Copy only into this independently charged destination, and apply
+        // exactly the same before/after descriptor stamp check as serial reuse.
+        if reused == 0
+            && !cfg!(windows)
+            && let Some(prefix) = boundary
+                .and_then(|stage| {
+                    let (index, range) = stage.offsets.last()?;
+                    (*index == indices[0]).then(|| &stage.bytes[range.clone()])
+                })
+                .filter(|prefix| prefix.len() == self.chunks[indices[0]].bytes)
+            && self.cache_stamp_unchanged()?
+        {
+            stage.bytes[..prefix.len()].copy_from_slice(prefix);
+            reused = 1;
+        }
         let mut offset = 0usize;
         for index in indices {
             let expected = &self.chunks[*index];

@@ -1,9 +1,10 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Selected resident transfer: bounded host preparation overlap at this
-checkpoint (X2-05 remains open). Prior fully qualified resident staging:
-25817315 (all13 phases); load-scoped scratch100cb08e is retained and used
-only with the newly selected pipeline or an explicit internal caller.
+Selected resident transfer: 24MiB bounded host preparation overlap plus
+authenticated adjacent-boundary reuse at this checkpoint. X2-05 core
+revisit complete; next X2-06 wider native cohorts. Prior fully qualified
+resident staging:25817315 (all13 phases); prefetch c1b2d87c and
+load-scoped scratch100cb08e retained.
 Prior accepted finite scan/dense upload: a6cbc26f.
 Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
@@ -15,6 +16,155 @@ Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — physical prefetch window-size screen and adjacent boundary reuse
+
+Control c1b2d87c, original27B BF16, X2 gfx1151/ROCm7.2.4,
+context1024, active/cohort8,75GiB device admission,16GiB host
+admission,1MiB original extents,32 auth workers and parallel HIPRTC.
+Same temporary diagnostic release binary for all requested tiers;
+strict exact geometry preflight, actual selected size for each
+matrix and count of completed next-window preparations. Ordinary
+filesystem cache; no host policy expansion, new weights or forced
+cache eviction. Fresh processes in order24/16/32/64/128/24MiB.
+One warm and one measured C1/C8 47+3 wave per load.
+
+| Window MiB | Ready s | Resident upload s | Uploads | Prefetch flights | Host upper bytes |
+|---:|---:|---:|---:|---:|---:|
+|24 (first)|40.610|24.041|2668|2170|15,595,176,760|
+|16|39.860|24.872|3584|3086|15,528,067,896|
+|32|45.108|29.623|2040|1542|15,662,285,624|
+|64|52.879|37.953|1260|762|15,930,721,080|
+|128|59.384|44.077|1030|532|16,467,591,992|
+|24 (last)|39.349|24.366|2668|2170|15,595,176,760|
+
+24MiB median39.980s readiness/24.204s resident upload. Every tier
+actually selected the requested geometry on all498 matrices,
+54,286,417,920 physical bytes, exact completed flights (windows
+minus one per matrix), and no concurrent Resource fallback.
+All108 warm/measured requests exact IDs/text/usage/length finish;
+six exit0 and clean physical retirements. 128MiB fit original
+17,179,869,184B host envelope with double-window admission;
+no software refusal. 32/64/128 are measured slower on this
+pipeline and workload, not permanently excluded geometries.
+One run per non-control size in this initial screen, not a matched
+confidence interval or a universal throughput claim. Larger windows
+reduce the number of overlapping preparations (the first window per
+matrix remains serial) but total resident upload time increases;
+no claim of complete IO/allocator/authentication phase attribution
+or independent device DMA. 16 and24 competitive; repeat in both
+orders with adjacent-boundary candidate.
+
+### Borrow the adjacent immutable extent without a third allocation
+
+The prefetch worker gets an Arc of the current immutable PendingWindow
+in addition to its independently retired allocation. Same sealed
+SourceOwner pointer, held shard, exact adjacent logical byte range,
+complete last extent index/length and unchanged original descriptor
+stamp are required. Copy only the actual authenticated prefix into
+the independently charged next stage; reread/hash all other extents.
+Check the original stamp before and after reuse, exactly like serial
+staging reuse; NTFS never skips authentication. Foreign, nonadjacent,
+cached or changed source falls back to ordinary verification.
+Worker drops the predecessor before returning the next owner.
+After the actual current-copy barrier, join/consume the preparation
+result before recovering unique retired buffers. No third allocation,
+no separate cache/digest authority, new stream, policy cap or
+completion authority. Cancellation/unknown completion continues to
+join the host worker while the original pending upload owner retains
+the submitted allocation. Extend existing source and worker lifetime
+fixtures rather than a new test framework.
+
+Eight-load counterbalanced diagnostic comparison:
+24/control,16/control,16/borrow,24/borrow,24/borrow,16/borrow,
+16/control,24/control. Exact same selected pipeline geometries;
+actual original24MiB and16MiB controls use the screen binary,
+candidate adds borrowed-boundary and actual read counters.
+
+| Window/mechanism | Ready s (forward/reverse) | Median ready s | Resident upload s (forward/reverse) |
+|---|---:|---:|---:|
+|24 original|40.614/39.098|39.856|24.461/23.902|
+|16 original|40.357/39.349|39.853|25.056/24.175|
+|16 borrowed|40.351/40.855|40.603|25.220/25.364|
+|24 borrowed|39.847/38.854|39.351|24.394/23.796|
+
+All144 warm/measured requests exact and eight physical retirements.
+Original16/24 essentially tied in readiness; 24 had fewer uploads
+and lower median resident upload. At16MiB boundary reuse did not
+earn selection (+0.750s/+1.88% median readiness). At24MiB both
+order comparisons favor borrowing (-0.505s/-1.27% median readiness;
+resident upload -0.087s, small). Retain24/8/1MiB preferred/fallback
+geometry, qualify the 24MiB mechanism in uninstrumented release.
+
+Actual extent/positional-read counters during the candidate's
+resident upload only; identical across its two runs per size:
+
+| Window | Borrowed 1MiB extents | Borrowed bytes | All reused bytes | Actual positional read bytes |
+|---:|---:|---:|---:|---:|
+|16MiB|2910|3,051,356,160|3,300,917,248|54,124,338,976|
+|24MiB|1784|1,870,659,584|2,120,220,672|54,346,637,088|
+
+Each borrowed extent directly avoids rereading and rehashing its
+actual bytes. Control lacks source IO counters (the runner's zero
+placeholders are not measurements); do not claim a measured net
+SSD bandwidth or whole-model control read-volume delta. Counts
+include existing ordinary/retired-source reuse, not a new cache.
+No inference of independent GPU DMA or consumer overlap.
+
+Source extent/tensor-window tests all40 passed after correcting
+the first fixture's insufficient recycled allocation geometry.
+The extended fixture verifies exact charge retention, immutable
+predecessor, and changed boundary reauthentication. Focused worker
+test passed borrowed predecessor released before result, joined
+drop and stack admission refusal. Source/gpu/cache/sdk/tooling gates passed.
+
+Final uninstrumented release ABBA against the signed c1b2d87c
+prefetch implementation, same original27B workload:
+
+| Arm | Ready s |
+|---|---:|
+| Control A1 |41.612|
+| Boundary B1 |39.857|
+| Boundary B2 |38.850|
+| Control A2 |51.687|
+| Raw median control→candidate |46.650→39.353|
+
+All72 requests exact and four clean retirements. Last control
+was anomalously slower than other current-control runs; cause
+not isolated. Do not claim the raw ~15.6% median reduction as
+a stable improvement. Initial uninstrumented order-pair improves
+1.756s and both candidate loads remain near39s. The counterbalanced
+diagnostic comparison (-1.27%) and directly avoided extent IO
+are the conservative selection evidence. Short steady serving
+samples are not evidence of a new decode speedup.
+
+Final exact-source diagnostic replay: all30 original 0.8B/2B/27B
+state/logit witnesses bit-exact against accepted reference results.
+27B state context512 independently reproduced 498 matrices,
+2,668 windows/2,170 flights,1,784 borrowed extents (1,870,659,584B),
+54,346,637,088 actual positional-read bytes,24.179s resident upload.
+Normal2B SDK:187 matrices,414 windows/227 flights,3,867,549,696B
+physical upload,104,996,864B padding. Tight2B SDK:187 matrices,
+227 windows/40 flights,3,762,552,832B upload,zero padding. Both
+exact replay, language pipeline owner1/stages2/final tokens3,
+native and tokenizer retired,4GiB device context,10,820,471,254B
+host with support,unfenced,closed. All18 cold benchmark loads
+and324 warm/measured requests passed, not a pooled timing estimate.
+X2 retired to259,776,512B VRAM,idle0%,no KFD process.
+Affected five workspace phases passed; prior full13 qualification
+retained, not a new full13 run or GPU unknown-completion injection.
+
+Run-local evidence: tmp/zg-pipeline-window-next/{screen.out,
+boundary.out,final-abba.out,state-08.log,state-2b.log,state-27b.log,
+normal.log,tight.log} on X2; L5 source/gpu/cache/sdk/tooling logs
+and exact boundary.patch. Temporary execution instrumentation
+removed; production contains no diagnostic selection override.
+
+X2-05 core revisit complete. Optional individual 8MiB+packing
+ablation, cross-matrix first-window overlap and independent
+discrete-device DMA remain separate untested follow-ups, not
+refusals or measured losses. Next X2-06 actual 0.8B/2B native
+C16/C32/C64, then 27B where actual fit permits.
 
 ## 8 Dec — bounded resident host preparation overlap
 

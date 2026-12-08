@@ -9,9 +9,10 @@ this folder keeps the live queue and per-plan checklists.
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
 New agent: [8 Dec comprehensive handoff — original design through planned rocBLAS workspace](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md) · [complete history/specification/open-work concordance](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_PROVIDER_WORKSPACE.md).
-Accepted implementation a2a0a027, X2-01/02/03/04 complete, clean
-synchronized L5/X2 at handoff. Next X2-05 resident transfer economics.
-No uncommitted candidate to recover. The [prior resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
+That historical handoff starts at a2a0a027. X2-01/02/03/04 and
+the core X2-05 resident transfer revisit are now complete. Read the
+current baseline and live queue for the newer signed checkpoints;
+next X2-06 wider native cohorts. No recovery patch to reapply. The [prior resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
 and [history](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
 remain integral historical records; do not reapply its old recovery patch.
 The resident-upload phase is selected: 27B matched readiness
@@ -58,9 +59,12 @@ HIP width2 smoke exact; CUDA0/4/8 unchanged.
 X2-04 qualified: actual rocBLAS scratch queries, variable admitted
 workspace64/128/256MiB and planned geometry capacity beyond8; exact
 operator results and model state/SDK replay. Current64MiB model default
-unchanged. **Next:** X2-05 resident transfer economics, then wider
-cohorts/prefill, compact graphs, independent streaming and context/
-output capacity on actual fit. Defer only hardware-dependent cells and
+unchanged. X2-05 completed: packed finite validation, dense direct
+eligibility, retired staging and bounded host overlap, 16/24/32/64/128MiB
+actual screen, selected24MiB+adjacent authenticated boundary reuse.
+See [current baseline](../docs/CURRENT_BASELINE.md).
+**Next:** X2-06 wider native cohorts, then prefill, compact graphs,
+independent streaming and context/output capacity on actual fit. Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.

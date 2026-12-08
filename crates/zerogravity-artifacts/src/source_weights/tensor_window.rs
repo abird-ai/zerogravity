@@ -947,7 +947,7 @@ impl VerifiedTensorSource {
         Ok(())
     }
     pub fn read_rows(&self, matrix: &VerifiedMatrix, rows: Range<usize>) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, None, false, None)
+        self.read_rows_inner(matrix, rows, None, false, None, None)
     }
     pub fn read_rows_cancellable(
         &self,
@@ -955,7 +955,7 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: &AtomicBool,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, Some(cancelled), false, None)
+        self.read_rows_inner(matrix, rows, Some(cancelled), false, None, None)
     }
     /// Authenticated bulk rows for a resident transfer, not an operator tile.
     pub fn read_transfer_rows(
@@ -977,7 +977,22 @@ impl VerifiedTensorSource {
         cancelled: Option<&AtomicBool>,
         previous: Option<TensorWindow>,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, cancelled, true, previous)
+        self.read_rows_inner(matrix, rows, cancelled, true, previous, None)
+    }
+
+    /// Prepare the next bulk window using independently owned destination
+    /// storage and, if adjacent on this held source, actual authenticated
+    /// boundary bytes borrowed from an immutable preceding window.
+    /// No digest-only permission or transfer completion authority is granted.
+    pub fn read_transfer_rows_with_boundary(
+        &self,
+        matrix: &VerifiedMatrix,
+        rows: Range<usize>,
+        cancelled: Option<&AtomicBool>,
+        previous: Option<TensorWindow>,
+        boundary: &TensorWindow,
+    ) -> Result<TensorWindow> {
+        self.read_rows_inner(matrix, rows, cancelled, true, previous, Some(boundary))
     }
 
     /// Ordinary cached row reads with the same retired-allocation mechanism.
@@ -989,7 +1004,7 @@ impl VerifiedTensorSource {
         cancelled: Option<&AtomicBool>,
         previous: Option<TensorWindow>,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, cancelled, false, previous)
+        self.read_rows_inner(matrix, rows, cancelled, false, previous, None)
     }
 
     fn read_rows_inner(
@@ -999,6 +1014,7 @@ impl VerifiedTensorSource {
         cancelled: Option<&AtomicBool>,
         transfer: bool,
         previous: Option<TensorWindow>,
+        boundary: Option<&TensorWindow>,
     ) -> Result<TensorWindow> {
         self.require_matrix_binding(matrix)?;
         if rows.start >= rows.end || rows.end > matrix.rows {
@@ -1030,10 +1046,28 @@ impl VerifiedTensorSource {
             }
         });
         let staged = if transfer {
+            let boundary = boundary.and_then(|p| {
+                if !Arc::ptr_eq(&p.matrix.owner, &self.0)
+                    || p.matrix.location.shard != location.shard
+                    || p.source_offset().checked_add(p.as_slice().len() as u64) != Some(start)
+                {
+                    return None;
+                }
+                match &p.staged {
+                    cache::Storage::Staged(stage) => Some(stage),
+                    cache::Storage::Cached(..) => None,
+                }
+            });
             cache::Storage::Staged(
                 self.0.shards[location.shard]
                     .source
-                    .read_transfer_window_reusing(start, bytes, &self.0.admission, previous)?,
+                    .read_transfer_window_with_boundary(
+                        start,
+                        bytes,
+                        &self.0.admission,
+                        previous,
+                        boundary,
+                    )?,
             )
         } else {
             self.read_window_reusing(location.shard, start, bytes, previous)?

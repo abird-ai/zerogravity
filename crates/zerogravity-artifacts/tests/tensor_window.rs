@@ -313,11 +313,37 @@ fn retired_bulk_windows_reuse_charged_storage_and_reauthenticate_changed_source(
     drop(other);
     assert_eq!(reserved(&host), META);
 
+    // Borrow an immutable predecessor while independently recycling the
+    // previous allocation. Both exact owners retain their actual charges.
+    let first = source.read_transfer_rows(&matrix, 0..4, None).unwrap();
+    let charge = first.charged_staging_bytes();
+    let middle = source.read_transfer_rows(&matrix, 1..3, None).unwrap();
+    let expected = middle.as_slice().to_vec();
+    let two_charges = reserved(&host);
+    let next = source
+        .read_transfer_rows_with_boundary(&matrix, 3..4, None, Some(first), &middle)
+        .unwrap();
+    assert_eq!(middle.as_slice(), expected);
+    assert_eq!(
+        next.as_slice(),
+        (13..=16)
+            .flat_map(|n| (n as f32).to_le_bytes())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(next.charged_staging_bytes(), charge);
+    assert_eq!(reserved(&host), two_charges);
+    drop((middle, next));
+    assert_eq!(reserved(&host), META);
+
     // A changed boundary must be authenticated again, not merely recognized.
     let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
     let mut changed = fixture.first.clone();
     changed[fixture.first.len() - 16] ^= 1;
     fs::write(fixture.path.join(A), changed).unwrap();
+    assert!(matches!(
+        source.read_transfer_rows_with_boundary(&matrix, 3..4, None, None, &first),
+        Err(Error::Malformed(_))
+    ));
     assert!(matches!(
         source.read_transfer_rows_reusing(&matrix, 3..4, None, Some(first)),
         Err(Error::Malformed(_))

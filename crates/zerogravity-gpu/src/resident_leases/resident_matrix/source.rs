@@ -97,6 +97,7 @@ impl Bf16MatrixSource {
         cancel: Option<&AtomicBool>,
         previous: Option<TensorWindow>,
         cached_tails: bool,
+        boundary: Option<&TensorWindow>,
     ) -> Result<TensorWindow> {
         if self.geometry.region(region.first)? != Some(region) {
             return Err(Error::State(
@@ -104,12 +105,22 @@ impl Bf16MatrixSource {
             ));
         }
         if region.bytes > 8 * super::layout::WINDOW || (!cached_tails && previous.is_some()) {
-            self.source.read_transfer_rows_reusing(
-                &self.matrix,
-                region.first..region.end,
-                cancel,
-                previous,
-            )
+            if let Some(boundary) = boundary {
+                self.source.read_transfer_rows_with_boundary(
+                    &self.matrix,
+                    region.first..region.end,
+                    cancel,
+                    previous,
+                    boundary,
+                )
+            } else {
+                self.source.read_transfer_rows_reusing(
+                    &self.matrix,
+                    region.first..region.end,
+                    cancel,
+                    previous,
+                )
+            }
         } else if cached_tails {
             self.source
                 .read_rows_reusing(&self.matrix, region.first..region.end, cancel, previous)

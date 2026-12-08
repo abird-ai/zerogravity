@@ -8,6 +8,7 @@ struct Job {
     region: Region,
     preparation: Preparation,
     retired: RetiredBuffers,
+    boundary: Option<Arc<PendingWindow>>,
 }
 
 pub(super) struct HostPrefetch {
@@ -38,9 +39,16 @@ impl HostPrefetch {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let result =
-                        job.preparation
-                            .prepare(&job.matrix, job.region, Some(&stop), job.retired);
+                    let result = job.preparation.prepare(
+                        &job.matrix,
+                        job.region,
+                        Some(&stop),
+                        job.retired,
+                        job.boundary.as_ref().map(|p| &p.window),
+                    );
+                    // Release the immutable predecessor before publishing the
+                    // next owner; after its barrier the caller can recycle it.
+                    drop(job.boundary);
                     if outgoing.send(result).is_err() {
                         break;
                     }
@@ -70,6 +78,7 @@ impl HostPrefetch {
         region: Region,
         preparation: Preparation,
         retired: RetiredBuffers,
+        boundary: Option<Arc<PendingWindow>>,
     ) -> Result<Flight<'_>> {
         self.jobs
             .as_ref()
@@ -79,6 +88,7 @@ impl HostPrefetch {
                 region,
                 preparation,
                 retired,
+                boundary,
             })
             .map_err(|_| Error::State("resident prefetch worker exited".into()))?;
         Ok(Flight {

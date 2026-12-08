@@ -164,6 +164,7 @@ impl Preparation {
         region: Region,
         cancelled: Option<&AtomicBool>,
         mut retired: RetiredBuffers,
+        boundary: Option<&TensorWindow>,
     ) -> Result<PendingWindow> {
         let Self {
             finite,
@@ -174,7 +175,13 @@ impl Preparation {
         let geometry = matrix.geometry();
         not_cancelled(cancelled)?;
         let window = if reuse_staging {
-            matrix.read_region_reusing(region, cancelled, retired.source.take(), shared_scratch)?
+            matrix.read_region_reusing(
+                region,
+                cancelled,
+                retired.source.take(),
+                shared_scratch,
+                boundary,
+            )?
         } else {
             matrix.read_region(region, cancelled)?
         };
@@ -556,6 +563,7 @@ impl ResidentInitialization<'_> {
                         region,
                         cancelled,
                         std::mem::take(&mut scratch.retired),
+                        None,
                     ) {
                         Err(Error::Resource(_)) if pipeline => {
                             pipeline = false;
@@ -568,6 +576,7 @@ impl ResidentInitialization<'_> {
                                 region,
                                 cancelled,
                                 RetiredBuffers::default(),
+                                None,
                             )?
                         }
                         result => result?,
@@ -580,8 +589,10 @@ impl ResidentInitialization<'_> {
                 region,
                 cancelled,
                 std::mem::take(&mut scratch.retired),
+                None,
             )?;
             owner.matrix.require_window(&window.window, region)?;
+            let window = Arc::new(window);
             // The worker has no GPU authority. It prepares one distinct next
             // window before this copy, while the current owner stays immutable.
             #[cfg(feature = "hip-source")]
@@ -594,6 +605,7 @@ impl ResidentInitialization<'_> {
                         next,
                         preparation,
                         std::mem::take(&mut scratch.retired),
+                        Some(window.clone()),
                     )?),
                     _ => None,
                 }
@@ -601,7 +613,6 @@ impl ResidentInitialization<'_> {
                 None
             };
             let physical_bytes = (region.end - region.first) * geometry.stride();
-            let window = Arc::new(window);
             {
                 let mut progress = owner
                     .progress
@@ -640,6 +651,8 @@ impl ResidentInitialization<'_> {
                 progress.checkpoints += 1;
                 progress.pending.take()
             };
+            #[cfg(feature = "hip-source")]
+            let next_prepared = flight.map(prefetch::Flight::wait);
             if reuse_staging {
                 // Actual barrier + unique ownership before recycling either
                 // allocation. The bounce reservation retires with this copy.
@@ -652,8 +665,6 @@ impl ResidentInitialization<'_> {
             } else {
                 drop(retired);
             }
-            #[cfg(feature = "hip-source")]
-            let next_prepared = flight.map(prefetch::Flight::wait);
             #[cfg(feature = "hip-source")]
             if let Some(next_prepared) = next_prepared {
                 match next_prepared {
@@ -701,16 +712,35 @@ pub(super) fn check_prefetch_host_retirement(matrix: &Bf16MatrixSource) -> Resul
             first,
             preparation,
             RetiredBuffers::default(),
+            None,
         )?
         .wait()?;
     matrix.require_window(&prepared.window, first)?;
     assert_eq!(prepared.as_ref(), prepared.window.as_slice());
-    drop(prepared);
+    let prepared = Arc::new(prepared);
+    let next = matrix.geometry().region(first.end)?.unwrap();
+    let next_prepared = worker
+        .submit(
+            matrix.clone(),
+            next,
+            preparation,
+            RetiredBuffers::default(),
+            Some(prepared.clone()),
+        )?
+        .wait()?;
+    matrix.require_window(&next_prepared.window, next)?;
+    assert_eq!(Arc::strong_count(&prepared), 1);
+    drop((prepared, next_prepared));
 
     // Drop a real outstanding host flight; no result may escape into an
     // actor, and its stack/staging must be retired before Drop returns.
-    let next = matrix.geometry().region(first.end)?.unwrap();
-    drop(worker.submit(matrix.clone(), next, preparation, RetiredBuffers::default())?);
+    drop(worker.submit(
+        matrix.clone(),
+        next,
+        preparation,
+        RetiredBuffers::default(),
+        None,
+    )?);
     assert!(!worker.available());
     assert_eq!(source.workspace_reserved_bytes()?, baseline);
     worker.finish()?;
