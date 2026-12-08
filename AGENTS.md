@@ -108,6 +108,10 @@ remain part of the implementation wherever needed.
   first, then optimize measured hot paths with focused changes. Keep cold
   configuration, discovery and diagnostics out of inference loops. Do not
   add complexity or claim speedups without a concrete benefit.
+- **Policy limits are not performance results.** A test/runtime software
+  refusal leaves a candidate unmeasured. Fix bounded policy constraints
+  when authorized while preserving actual admission and ownership; if
+  authorization is needed, ask the user before abandoning exploration.
 
 - Keep test assertions, expected outputs, fixture prompts, testcase schedules and
   reference-data catalogues in Rust test support. Unit tests use `#[cfg(test)]`

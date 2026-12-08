@@ -23,6 +23,11 @@ const MAX_CHUNKS: usize = 200_000;
 const MAX_CHUNK: usize = 4 * 1024 * 1024;
 const MAX_READ: usize = 32 * 1024 * 1024;
 const MAX_READ_CHUNKS: usize = 32;
+/// Logical bytes in one admitted bulk transfer; ordinary readers stay bounded
+/// by their smaller existing contract.
+pub const MAX_TRANSFER_WINDOW: usize = 128 * 1024 * 1024;
+const MAX_TRANSFER_READ: usize = MAX_TRANSFER_WINDOW + 2 * MAX_CHUNK;
+const MAX_TRANSFER_CHUNKS: usize = MAX_TRANSFER_WINDOW / (512 * 1024) + 2;
 const MAX_FILE: u64 = 1024 * 1024 * 1024 * 1024;
 
 fn digest_ok(s: &str) -> bool {
@@ -372,10 +377,34 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
     ) -> Result<StagedSlice> {
+        self.read_window_bounded::<MAX_READ_CHUNKS>(offset, bytes, MAX_READ, admission)
+    }
+
+    /// Bulk contiguous transfer, using the same authenticated extents and
+    /// actual staging admission. No large ordinary operator/read allowance.
+    pub fn read_transfer_window(
+        &self,
+        offset: u64,
+        bytes: usize,
+        admission: &TransferAdmission,
+    ) -> Result<StagedSlice> {
+        if bytes > MAX_TRANSFER_WINDOW {
+            return Err(Error::Limit("SSD bulk transfer window bound".into()));
+        }
+        self.read_window_bounded::<MAX_TRANSFER_CHUNKS>(offset, bytes, MAX_TRANSFER_READ, admission)
+    }
+
+    fn read_window_bounded<const CHUNKS: usize>(
+        &self,
+        offset: u64,
+        bytes: usize,
+        max_read: usize,
+        admission: &TransferAdmission,
+    ) -> Result<StagedSlice> {
         let end = offset
             .checked_add(bytes as u64)
             .ok_or_else(|| Error::Limit("source tensor window byte offset overflow".into()))?;
-        if bytes == 0 || bytes > MAX_READ || end > self.file_bytes {
+        if bytes == 0 || bytes > max_read || end > self.file_bytes {
             return Err(Error::Limit(
                 "SSD tensor tile outside source or byte cap".into(),
             ));
@@ -390,17 +419,18 @@ impl ExtentSource {
             .partition_point(|chunk| chunk.offset < end)
             .checked_sub(1)
             .ok_or_else(|| Error::Malformed("source last extent missing".into()))?;
-        if last < first || last - first + 1 > MAX_READ_CHUNKS {
+        if last < first || last - first + 1 > CHUNKS {
             return Err(Error::Limit(
                 "SSD tensor window crosses too many chunks".into(),
             ));
         }
         let selected = last - first + 1;
-        let mut indices = [0usize; MAX_READ_CHUNKS];
+        let mut indices = [0usize; CHUNKS];
         for (index, slot) in indices[..selected].iter_mut().enumerate() {
             *slot = first + index;
         }
-        let stage = self.read_verified(&indices[..selected], admission)?;
+        let stage =
+            self.read_verified_bounded(&indices[..selected], max_read, CHUNKS, admission)?;
         let start = usize::try_from(offset - self.chunks[first].offset)
             .map_err(|_| Error::Limit("source local tile offset overflow".into()))?;
         let tail = start
@@ -421,8 +451,18 @@ impl ExtentSource {
         indices: &[usize],
         admission: &TransferAdmission,
     ) -> Result<StagedExtents> {
+        self.read_verified_bounded(indices, MAX_READ, MAX_READ_CHUNKS, admission)
+    }
+
+    fn read_verified_bounded(
+        &self,
+        indices: &[usize],
+        max_read: usize,
+        max_chunks: usize,
+        admission: &TransferAdmission,
+    ) -> Result<StagedExtents> {
         if indices.is_empty()
-            || indices.len() > MAX_READ_CHUNKS
+            || indices.len() > max_chunks
             || indices.windows(2).any(|w| w[0] >= w[1])
         {
             return Err(Error::Limit(
@@ -438,7 +478,7 @@ impl ExtentSource {
             count = count
                 .checked_add(chunk.bytes)
                 .ok_or_else(|| Error::Limit("SSD staged bytes overflow".into()))?;
-            if count > MAX_READ {
+            if count > max_read {
                 return Err(Error::Limit(
                     "SSD staged read exceeds bounded capacity".into(),
                 ));

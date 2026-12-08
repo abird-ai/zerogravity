@@ -9,6 +9,110 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — reopen bulk resident transfers through 128MiB
+
+User direction: software-imposed/test limits are not performance evidence.
+Raise bounded limits when authorized, preserve actual resource/ownership
+checks, and ask for guidance before closing an exploration solely because
+a policy cannot accommodate it. The earlier24MiB refusal was untested,
+not a measured loss. Prior16MiB negative result was a real measurement.
+
+Control618ed965, original27B BF16, X2 gfx1151/ROCm7.2.4,
+context1024/cohort8/75GiB. Separate admitted bulk transfer from ordinary
+operator/source read caps; original 32MiB ordinary read and workspace
+APIs unchanged. Bulk logical window up to128MiB, rounded span up to
+136MiB, at most258 chunks (original scans at least512KiB on this route).
+Bulk copy/bounce reservation up to256MiB, actual TransferStaging charge
+on original host domain/owner. Parameterized cold upload geometry,
+requested tier or existing8MiB/1MiB fallback after source geometry and
+host headroom checks. Conservative additional allowance4*window+metadata,
+actual read bytes and offset table admitted, original scoped hash workers
+join before copy; exact row/padding coverage and physical completion
+owner unchanged. No global host/device limit increased. Actual preflight
+headroom1,787,100,328 bytes;128MiB tier allowance536,887,296 bytes fits.
+Production default remains8MiB during exploration.
+
+Same instrumented executable, explicit temporary per-process requested
+window. Require selected tier and every actual matrix geometry match,
+not silent smaller fallback. All498 matrices and54,286,417,920 physical
+bytes identical. Fresh process per arm; ordinary filesystem cache,
+not forced cold SSD. One warm/one timed C1/C8 47+3 wave per load;
+63 exact timed requests (126 incl warm), seven clean retirements.
+
+| Window MiB / load | Ready s | Upload s | Windows | Read bytes | SHA s | Staging s |
+|---|---:|---:|---:|---:|---:|---:|
+|8 /0|94.024|52.697|6864|60866682656|15.635|4.433|
+|24 /1|91.225|50.529|2668|56466857760|11.010|11.775|
+|64 /2|112.267|71.703|1260|54990462752|9.102|24.374|
+|128 /3|111.527|70.589|1030|54749290272|8.737|23.905|
+|32 /4|112.519|71.332|2040|55806254880|10.137|23.309|
+|16 /5|104.526|63.846|3584|57425256224|12.258|14.152|
+|8 /6|93.509|52.352|6864|60866682656|16.309|4.534|
+|8 median|93.766|52.525|6864|60866682656|15.972|4.484|
+
+All requested larger windows complete; no policy refusal.24MiB screen
+wins by2.541s/-2.71%; not yet a repeated matched selection.16MiB still
+loses;32/64/128MiB stage costs dominate.128MiB reduces windows85.0%
+and rounded bytes10.05%, but total readiness +18.94% with old packing.
+Do not infer the optimum independent of staging implementation.
+Bookend controls differ0.515s. Process VmHWM as logged includes
+runtime/host process memory, not device allocation or total system RAM;
+128MiB956,880KiB vs8MiB904,476/882,848KiB. AllGPU retirement at
+259,776,512 bytes, busy0, no KFD.
+
+Inspect actual direct staging: CubeCL Bytes::from_bytes_vec erases
+Vec<u8> alignment and enforces MAX_ALIGN using reported allocation
+alignment (u8=1), which recopies the full payload. Direct HIP actor
+only requires immutable raw bytes and original retention, as already
+used for dense windows. Test safe single-pass row copy + zero only
+the padding, Bytes::from_elems for direct (ordinary path unchanged).
+Retain conservative copy/bounce and original physical owner. Revisit
+larger tiers with this materially different packing implementation.
+
+Independent second screen, same instrumented binary with per-process
+old/direct-packing switch.8-old vs24/64/128 direct pack. Same model,
+geometry/admission and output contract. All36 timed requests (72 incl
+warm) exact, four clean retirements. No causal inference throughput
+gain claimed. Retain copy/bounce charge despite reduced copies.
+
+| Arm | Ready s | Upload s | Read s | Staging s | SHA s |
+|---|---:|---:|---:|---:|---:|
+|8 old|94.247|52.702|37.181|4.387|16.381|
+|24 pack|81.954|40.917|28.621|2.969|11.017|
+|64 pack|96.492|55.563|31.299|10.025|8.993|
+|128 pack|95.747|54.661|30.976|9.663|8.769|
+
+24MiB+direct packing leads: readiness -12.293s/-13.04%, resident
+upload -11.785s/-22.36% vs same-executable8-old. Each size only one
+screening load in second campaign, not a repeated matched qualification.
+64/128 substantially improved vs respective original sweep, still
+slower than24 in this campaign. Further investigate page allocation/
+IO costs, safe reuse and pipelining rather than reject large transfers
+in general. Compare 8-pack and nearby sizes only if useful after
+qualification; don't needlessly repeat entire sweep.
+
+Bulk transfer primitive with8MiB default: all13 workspace phases passed
+(source through portable-release in initial job; tooling interrupted by
+execution timeout, resumed separately exit0 with unchanged source).
+New34-extent read verifies exact bytes across old cap, corrupt extent
+refusal and typed actual-budget refusal, zero final charge. All eleven
+physical benchmark processes retired and99 timed requests exact.
+No new uninstrumented full-state/SDK replay or large direct fault
+injection in this turn. Keep conservative default until combined
+candidate qualified; not a rejection or constraint refusal.
+
+Run-local both hosts tmp/zg-large-resident-next/: bench.log,
+packing-bench.log, instrumented-cli/packing-cli on X2, tested.patch
+(now committed bulk primitive), direct-packing.patch (ready to apply
+against this checkpoint), packing-instrumented.patch (against618ed965,
+diagnostic only). L5 target/large-resident-next-gate.log and
+target/large-resident-next-tooling.log. Next apply direct-packing.patch
+on L5, select24MiB preferred with8/1 fallback, compare same-executable
+8-old/24-pack both orders (or enough repetitions to resolve actual
+gain), run uninstrumented exact real-model state and tight SDK replay,
+then select if retained. Do not repeat initial cap refusal or entire
+large-window sweep. Next compiler work separate.
+
 ## 8 Dec — bounded exact-source HIP catalogue code reuse
 
 Control7dfae457 (production835000ce). One synchronous original

@@ -23,8 +23,8 @@ impl Bf16MatrixSource {
         Ok(self)
     }
     #[cfg(feature = "hip-source")]
-    pub(super) fn with_wide_window(mut self) -> Self {
-        self.geometry = self.geometry.with_wide_window();
+    pub(super) fn with_upload_window(mut self, window: super::UploadWindow) -> Self {
+        self.geometry = self.geometry.with_upload_window(window);
         self
     }
     pub(crate) fn source(&self) -> &VerifiedTensorSource {
@@ -73,6 +73,12 @@ impl Bf16MatrixSource {
             return Err(Error::State(
                 "BF16 source region differs from authenticated geometry".into(),
             ));
+        }
+        #[cfg(feature = "hip-source")]
+        if region.bytes > super::UploadWindow::WIDE.bytes() {
+            return self
+                .source
+                .read_transfer_rows(&self.matrix, region.first..region.end, cancel);
         }
         match cancel {
             Some(flag) => {

@@ -215,6 +215,40 @@ fn large_verified_read_and_tight_fallback_keep_exact_bytes_and_admission() {
 }
 
 #[test]
+fn bulk_transfer_crosses_ordinary_cap_with_original_hash_and_budget() {
+    let fx = Fixture::new();
+    let chunk = 1024 * 1024;
+    let raw = (0..34)
+        .flat_map(|n| std::iter::repeat_n(n as u8, chunk))
+        .collect::<Vec<_>>();
+    let path = fx.write(&raw);
+    let index = manifest(&raw, chunk);
+    let source =
+        ExtentSource::from_open_file(File::open(&path).unwrap(), &index, &sha(&index)).unwrap();
+    let bytes = 33 * chunk;
+    let charge = staging_charge(raw.len(), 34);
+    let (admit, key) = admission(charge);
+    assert!(source.read_window(1, bytes, &admit).is_err());
+    let staged = source.read_transfer_window(1, bytes, &admit).unwrap();
+    assert_eq!(staged.as_slice(), &raw[1..1 + bytes]);
+    assert_eq!(staged.charged_bytes() as u64, charge);
+    assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, charge);
+    assert!(matches!(
+        source.read_transfer_window(1, bytes, &admit),
+        Err(Error::Resource(_))
+    ));
+    drop(staged);
+    let mut changed = raw;
+    changed[32 * chunk + 7] ^= 1;
+    fs::write(path, changed).unwrap();
+    assert!(matches!(
+        source.read_transfer_window(1, bytes, &admit),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(admit.arbiter.snapshot(&key).unwrap().reserved, 0);
+}
+
+#[test]
 fn pathname_replacement_keeps_opened_descriptor_identity() {
     let fx = Fixture::new();
     let raw = vec![88u8; 8192];

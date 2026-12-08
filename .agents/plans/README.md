@@ -18,15 +18,19 @@ and231.492/234.209 tok/s; 27B3.326/3.799 and11.164/13.316.
 Parallel extent verification selected: SHA26.141→16.021s,
 upload57.329→51.911s, readiness101.258→95.885s; exact state/SDK
 and all13 phases pass. Separate C8 guard11.224→11.236 tok/s.
-Larger16/24MiB upload tiers rejected; keep8/1MiB. Native catalogue
+Earlier16MiB lost;24MiB was refused, not measured. Reopened below. Native catalogue
 compilation accounts for20.3s of22.1s other cold prep (106 modules,
 18.68s HIPRTC,13 repeated source hashes/3.15s repeat work).
 Exact-source bounded catalogue reuse selected:106 modules,RTC106→93,
 catalogue20.229→17.191s, readiness96.505→92.857s; all13 phases and
 physical state/SDK replay exact.
-**Next:** investigate the remaining15.586s unique HIPRTC compilation
-with bounded concurrency under original ownership/admission. Follow
-the live [model-execution checklist](model-execution/TODO.md).
+Bulk transfer mechanism through128MiB verified; all six sizes
+physically tested. Direct-packing second screen leads at24MiB81.954s
+vs8-old94.247s;64/128 also complete, no global limit change.
+**Next:** qualify24MiB+direct packing against the current8MiB default.
+Do not classify artificial policy refusals as measured losses; ask
+for approval if changing policy needs authorization. Remaining
+unique HIPRTC work separate. Follow the live [model-execution checklist](model-execution/TODO.md).
 The handoff and copyable prompt above preserve historical recovery, not
 an instruction to reapply the accepted patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),

@@ -545,6 +545,23 @@ impl VerifiedTensorSource {
             }],
         )
     }
+    /// Bulk transport copy and runtime bounce allowance. Distinct from
+    /// operator scratch; actual bytes remain charged through physical completion.
+    pub fn reserve_transfer_workspace(&self, bytes: usize) -> Result<WindowWorkspace> {
+        if bytes == 0 || bytes > 2 * crate::ssd_extent::MAX_TRANSFER_WINDOW {
+            return Err(Error::Limit(
+                "verified source transfer workspace bound".into(),
+            ));
+        }
+        self.admit_workspace(
+            bytes,
+            &[AllocationRequest {
+                kind: AllocationClass::TransferStaging,
+                bytes: bytes as u64,
+            }],
+        )
+    }
+
     /// Conservative private output + scratch envelope, under this same owner.
     pub fn reserve_operator_buffers(
         &self,
@@ -921,7 +938,7 @@ impl VerifiedTensorSource {
         Ok(())
     }
     pub fn read_rows(&self, matrix: &VerifiedMatrix, rows: Range<usize>) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, None)
+        self.read_rows_inner(matrix, rows, None, false)
     }
     pub fn read_rows_cancellable(
         &self,
@@ -929,13 +946,24 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: &AtomicBool,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, Some(cancelled))
+        self.read_rows_inner(matrix, rows, Some(cancelled), false)
     }
+    /// Authenticated bulk rows for a resident transfer, not an operator tile.
+    pub fn read_transfer_rows(
+        &self,
+        matrix: &VerifiedMatrix,
+        rows: Range<usize>,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<TensorWindow> {
+        self.read_rows_inner(matrix, rows, cancelled, true)
+    }
+
     fn read_rows_inner(
         &self,
         matrix: &VerifiedMatrix,
         rows: Range<usize>,
         cancelled: Option<&AtomicBool>,
+        transfer: bool,
     ) -> Result<TensorWindow> {
         self.require_matrix_binding(matrix)?;
         if rows.start >= rows.end || rows.end > matrix.rows {
@@ -951,7 +979,15 @@ impl VerifiedTensorSource {
         let bytes = (rows.end - rows.start)
             .checked_mul(matrix.row_bytes)
             .ok_or_else(|| Error::Limit("original tensor window length overflow".into()))?;
-        let staged = self.read_window(location.shard, start, bytes)?;
+        let staged = if transfer {
+            cache::Storage::Staged(self.0.shards[location.shard].source.read_transfer_window(
+                start,
+                bytes,
+                &self.0.admission,
+            )?)
+        } else {
+            self.read_window(location.shard, start, bytes)?
+        };
         // Blocking IO has retired before cancellation may release its staging.
         source_not_cancelled(cancelled)?;
         Ok(TensorWindow {

@@ -47,7 +47,7 @@ pub(crate) struct MatrixUpload {
     #[cfg(feature = "hip-source")]
     pub(crate) direct: Option<cubecl::hip::HipSourcePageActor>,
     #[cfg(feature = "hip-source")]
-    pub(crate) wide_window: bool,
+    pub(crate) window: UploadWindow,
 }
 impl MatrixUpload {
     fn is_direct(&self) -> bool {
@@ -227,16 +227,15 @@ impl ResidentInitialization<'_> {
             None => matrix,
         };
         #[cfg(feature = "hip-source")]
-        let matrix = if placement.wide_window
-            && placement.is_direct()
-            && matrix.source().staging_chunk_bytes() >= layout::WIDE_WINDOW / 16
-            && matrix
-                .source()
-                .workspace_limit_bytes()?
-                .saturating_sub(matrix.source().workspace_reserved_bytes()?)
-                >= layout::WIDE_UPLOAD_HOST_BYTES as u64
-        {
-            matrix.with_wide_window()
+        let matrix = if placement.is_direct() {
+            let window = placement.window.fit(
+                matrix.source().staging_chunk_bytes(),
+                matrix
+                    .source()
+                    .workspace_limit_bytes()?
+                    .saturating_sub(matrix.source().workspace_reserved_bytes()?),
+            );
+            matrix.with_upload_window(window)
         } else {
             matrix
         };
@@ -287,10 +286,12 @@ impl ResidentInitialization<'_> {
             // TensorWindow already owns its exact source staging. This separate
             // ticket prices Bytes plus the runtime pinned/fallback bounce.
             let physical_bytes = (region.end - region.first) * geometry.stride();
-            let staging = owner
-                .matrix
-                .source()
-                .reserve_workspace(2 * physical_bytes)?;
+            let source = owner.matrix.source();
+            let staging = if placement.is_direct() && physical_bytes > 8 * layout::WINDOW {
+                source.reserve_transfer_workspace(2 * physical_bytes)?
+            } else {
+                source.reserve_workspace(2 * physical_bytes)?
+            };
             let bytes = if placement.is_direct() && physical_bytes == region.bytes {
                 // The original authenticated window is already the retained host owner.
                 None

@@ -252,12 +252,12 @@ impl PreparedBf16Projection {
     pub(crate) fn finite_upload(
         &self,
         direct: Option<cubecl::hip::HipSourcePageActor>,
-        wide_window: bool,
+        window: crate::resident_leases::resident_matrix::UploadWindow,
     ) -> MatrixUpload {
         MatrixUpload {
             finite_stride_bytes: Some(self.weight_stride_bytes),
             direct,
-            wide_window,
+            window,
         }
     }
     pub(crate) async fn upload_placed(

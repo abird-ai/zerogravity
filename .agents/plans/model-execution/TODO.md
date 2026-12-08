@@ -853,11 +853,25 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   all loads on original actor, join before sealing/fencing. Do not
   assume multiple compilers fit original8GiB opaque allowance.
   Retain selected serial reuse if unsupported or not beneficial.
-- [ ] Reduce remaining window preparation/rounded reads and pitched
-  staging (avoid redundant whole-buffer zeroing while initializing
-  all padding). No repeated16/24MiB policy without a new technical
-  reason. 27B prefill/TTFT and singleton bandwidth remain separate;
-  row merge independent; CUDA27B/desktop separate.
+- [x] Reopen larger windows at user direction: separate bulk source
+  read/copy allowance from ordinary32MiB limits; admit actual original
+  host bytes through128MiB logical (136MiB rounded,256MiB copy/bounce).
+  Real 8/16/24/32/64/128 sweep all complete;24MiB91.225s vs
+  8MiB93.766s;64/128 slower with old packing. No global host/device
+  limit increase. All13 bulk primitive workspace phases and integrity
+  test pass, all actual serving outputs exact. Retain8MiB default.
+- [ ] **Immediate:** qualify combined24MiB+direct packing candidate.
+  Remove redundant alignment copy and initialize each payload once
+  plus complete padding. Second screen8-old94.247s,24-pack81.954s,
+  64-pack96.492s,128-pack95.747s; all36 exact timed requests, four
+  clean retirements. L5-authored direct-packing.patch preserved on
+  both hosts in tmp/zg-large-resident-next/; apply against current
+  bulk primitive, set preferred24MiB, compare matched repetitions
+  and exact real-model replay; retain 8/1 fallback. No premature
+  production selection or rejection. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--reopen-bulk-resident-transfers-through-128mib).
+  Further reduce allocation/IO and overlapping reads if worthwhile.
+  27B prefill/TTFT and singleton bandwidth, row merge and remaining
+  unique HIPRTC compilation separate; CUDA27B/desktop separate.
 
 
 

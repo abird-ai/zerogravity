@@ -3,12 +3,58 @@ use super::*;
 use zerogravity_core::placement::PreparedTensorLayout;
 
 pub(in crate::resident_leases) const WINDOW: usize = 1024 * 1024;
-/// Wider direct uploads remain below the verified-read and workspace caps.
+/// Direct resident transfer size, independent of ordinary operator windows.
 #[cfg(feature = "hip-source")]
-pub(crate) const WIDE_WINDOW: usize = 8 * WINDOW;
-/// One rounded verified span, copy plus conservative native bounce allowance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UploadWindow(usize);
 #[cfg(feature = "hip-source")]
-pub(crate) const WIDE_UPLOAD_HOST_BYTES: usize = 4 * WIDE_WINDOW + 4096;
+impl Default for UploadWindow {
+    fn default() -> Self {
+        Self(WINDOW)
+    }
+}
+#[cfg(feature = "hip-source")]
+impl UploadWindow {
+    pub(crate) const WIDE: Self = Self(8 * WINDOW);
+    pub(crate) fn new(bytes: usize) -> Result<Self> {
+        if (bytes != WINDOW && bytes < Self::WIDE.bytes())
+            || bytes > zerogravity_artifacts::ssd_extent::MAX_TRANSFER_WINDOW
+            || !bytes.is_multiple_of(WINDOW)
+        {
+            return Err(Error::Limit("resident transfer window size".into()));
+        }
+        Ok(Self(bytes))
+    }
+    pub(crate) fn bytes(self) -> usize {
+        self.0
+    }
+    /// Actual rounded authenticated span, conservative copy/bounce pair,
+    /// extent metadata and hash workers. Workers join before copy allocation.
+    pub(crate) fn host_bytes(self) -> usize {
+        if self == Self::default() {
+            0
+        } else {
+            4 * self.0
+                + if self.0 <= Self::WIDE.0 {
+                    4096
+                } else {
+                    16 * 1024
+                }
+        }
+    }
+    pub(crate) fn fit(self, chunk_bytes: usize, available: u64) -> Self {
+        for window in [self, Self::WIDE] {
+            if window.0 <= self.0
+                && window != Self::default()
+                && chunk_bytes >= WINDOW / 2
+                && available >= window.host_bytes() as u64
+            {
+                return window;
+            }
+        }
+        Self::default()
+    }
+}
 pub(in crate::resident_leases) const CONTROL: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,9 +105,9 @@ impl Geometry {
         })
     }
     #[cfg(feature = "hip-source")]
-    pub(super) fn with_wide_window(self) -> Self {
+    pub(super) fn with_upload_window(self, window: UploadWindow) -> Self {
         Self {
-            window_bytes: WIDE_WINDOW,
+            window_bytes: window.bytes(),
             ..self
         }
     }
@@ -259,13 +305,17 @@ mod tests {
     }
     #[test]
     fn pitched_windows_cover_dense_source_and_full_physical_lease() {
-        for rows in [16, 685, 8193] {
+        for rows in [16, 685, 131073] {
             let dense = Geometry::new(rows, 1024).unwrap();
             let placed = dense.with_stride(2176).unwrap();
             #[cfg(not(feature = "hip-source"))]
             let layouts = [placed];
             #[cfg(feature = "hip-source")]
-            let layouts = [placed, placed.with_wide_window()];
+            let layouts = [
+                placed,
+                placed.with_upload_window(UploadWindow::WIDE),
+                placed.with_upload_window(UploadWindow::new(128 * WINDOW).unwrap()),
+            ];
             for placed in layouts {
                 let mut coverage = Coverage::new(placed);
                 let (mut source, mut physical, mut windows) = (0, 0, 0);
