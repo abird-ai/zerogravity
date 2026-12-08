@@ -1,9 +1,11 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Recovered control implementation: 06516294. The 8 Dec root initialization
-entry below supersedes its preparation path.
-The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md) and [exact history/open-work inventory](ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
-map the original design, all recorded prior experiments and next unit.
+Accepted implementation: a2a0a027 (X2-04 provider workspace).
+The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
+and [complete history/open-work inventory](ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
+map the original design, all recorded prior experiments and next X2-05 unit.
+The historical control 06516294 and [prior resident-upload handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
+remain in the earlier record; the old interrupted candidate is superseded.
 Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate

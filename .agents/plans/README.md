@@ -8,7 +8,12 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [8 Dec comprehensive handoff — original design through resident upload](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md) · [complete history/specification/open-work concordance](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_RESIDENT_UPLOAD.md).
+New agent: [8 Dec comprehensive handoff — original design through planned rocBLAS workspace](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md) · [complete history/specification/open-work concordance](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_PROVIDER_WORKSPACE.md).
+Accepted implementation a2a0a027, X2-01/02/03/04 complete, clean
+synchronized L5/X2 at handoff. Next X2-05 resident transfer economics.
+No uncommitted candidate to recover. The [prior resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
+and [history](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
+remain integral historical records; do not reapply its old recovery patch.
 The resident-upload phase is selected: 27B matched readiness
 140.219→107.275s, upload94.230→61.367s, exact state and SDK replay,
 all13 production workspace phases. Earlier selected source authentication
@@ -59,8 +64,8 @@ output capacity on actual fit. Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
-The handoff and copyable prompt above preserve historical recovery, not
-an instruction to reapply the accepted patch.
+The latest handoff and copyable prompt above start from the accepted
+X2-04 checkpoint, not the historical uncommitted upload patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
