@@ -1,6 +1,6 @@
 //! Public STRTRI + supplied-inverse TRSM-EX, for one packed diagonal block.
 mod two_block;
-use super::{Api, Provider, ROCBLAS_WORKSPACE_BYTES, RocBlasUnitLowerSolve, checked, failure};
+use super::{Api, Provider, RocBlasSolveWorkspace, RocBlasUnitLowerSolve, checked, failure};
 use cubecl_core::server::ServerError;
 use cubecl_hip_sys::{hipMemsetAsync, hipStream_t};
 use libloading::Library;
@@ -84,11 +84,14 @@ fn inspected_query_mapping(maps: &str, symbols: &[usize]) -> bool {
 
 impl RocBlasUnitLowerSolve {
     // Exact views: coefficient, packed factor, in-place RHS, exclusive workspace.
-    pub(crate) fn factored_extents(self) -> Result<[usize; 4], ServerError> {
+    pub(crate) fn factored_extents(
+        self,
+        workspace_bytes: usize,
+    ) -> Result<[usize; 4], ServerError> {
         if self.order > PANEL_LD {
             return Err(failure("rocBLAS factor requires a single diagonal block"));
         }
-        let [lower, rhs, workspace] = self.extents()?;
+        let [lower, rhs, workspace] = self.extents_with_workspace(workspace_bytes)?;
         let factor = (self.panel_elements() as usize)
             .checked_mul(self.batches as usize)
             .and_then(|n| n.checked_mul(size_of::<f32>()))
@@ -104,8 +107,43 @@ impl RocBlasUnitLowerSolve {
 }
 
 impl Provider {
-    /// Query each independent batch geometry before use. Never evict a live
-    /// geometry: a full table retains ordinary TRSM for subsequent shapes.
+    /// Cold query on the same attached handle. A different library or
+    /// numerics policy is unmeasured, not a zero-byte requirement.
+    pub(crate) fn solve_workspace(
+        &self,
+        op: RocBlasUnitLowerSolve,
+    ) -> Result<Option<RocBlasSolveWorkspace>, ServerError> {
+        let Some(api) = self
+            .factored
+            .filter(|api| api.inspected_query_build(self.api))
+        else {
+            return Ok(None);
+        };
+        op.extents()?;
+        let handle = self.handle as *mut c_void;
+        let direct_bytes = unsafe {
+            api.query(handle, || {
+                query_status(
+                    self.api
+                        .solve_call(handle, op, ptr::null_mut(), ptr::null_mut()),
+                    "direct TRSM",
+                )
+            })?
+        };
+        let factored_bytes = if op.order <= PANEL_LD {
+            op.factored_extents(self.api.workspace_bytes)?;
+            Some(unsafe { api.workspace(handle, op)? })
+        } else {
+            None
+        };
+        Ok(Some(RocBlasSolveWorkspace {
+            direct_bytes,
+            factored_bytes,
+        }))
+    }
+
+    /// Query each planned independent batch geometry before use.
+    /// Never evict a previously prepared geometry.
     pub(crate) fn prepare_factored_solve(
         &mut self,
         op: RocBlasUnitLowerSolve,
@@ -113,20 +151,20 @@ impl Provider {
         let Some(api) = self.factored else {
             return Ok(false);
         };
-        if self.factored_geometries.contains(&Some(op)) {
+        if self.factored_geometries.contains(&op) {
             return Ok(true);
         }
-        let Some(slot) = self.factored_geometries.iter_mut().find(|s| s.is_none()) else {
-            return Ok(false);
-        };
-        if op.order > PANEL_LD || !api.inspected_query_build(self.api) {
-            return Ok(false);
-        }
-        op.factored_extents()?;
-        if unsafe { api.workspace(self.handle as *mut c_void, op)? } > ROCBLAS_WORKSPACE_BYTES {
+        if op.order > PANEL_LD
+            || self.factored_geometries.len() == self.factored_geometries.capacity()
+            || !api.inspected_query_build(self.api)
+        {
             return Ok(false);
         }
-        *slot = Some(op);
+        op.factored_extents(self.api.workspace_bytes)?;
+        if unsafe { api.workspace(self.handle as *mut c_void, op)? } > self.api.workspace_bytes {
+            return Ok(false);
+        }
+        self.factored_geometries.push(op);
         Ok(true)
     }
 
@@ -135,8 +173,16 @@ impl Provider {
         op: RocBlasUnitLowerSolve,
     ) -> Result<FactoredApi, ServerError> {
         self.factored
-            .filter(|_| self.factored_geometries.contains(&Some(op)))
+            .filter(|_| self.factored_geometries.contains(&op))
             .ok_or_else(|| failure("rocBLAS factored geometry not preflighted"))
+    }
+}
+
+fn query_status(status: c_int, name: &'static str) -> Result<(), ServerError> {
+    if matches!(status, 9 | 10) {
+        Ok(())
+    } else {
+        Err(failure(format!("rocBLAS {name} workspace query: {status}")))
     }
 }
 
@@ -167,6 +213,7 @@ impl FactoredApi {
             self.trtri as usize,
             self.trsm as usize,
             api.sgemm_batched as usize,
+            api.strsm_batched as usize,
             self.start_query as usize,
             self.stop_query as usize,
         ];
@@ -233,27 +280,37 @@ impl FactoredApi {
         }
     }
 
+    unsafe fn query(
+        self,
+        handle: *mut c_void,
+        call: impl FnOnce() -> Result<(), ServerError>,
+    ) -> Result<usize, ServerError> {
+        unsafe {
+            checked((self.start_query)(handle), "start workspace query")?;
+            let result = call();
+            let mut bytes = 0;
+            checked(
+                (self.stop_query)(handle, &mut bytes),
+                "stop workspace query",
+            )?;
+            result?;
+            Ok(bytes)
+        }
+    }
+
     unsafe fn workspace(
         self,
         handle: *mut c_void,
         op: RocBlasUnitLowerSolve,
     ) -> Result<usize, ServerError> {
-        // Same host alpha, sizes/strides and invA_size as execution. Size query
-        // uses the supplied element count, not the invA pointer (7.2.4).
+        // Exact sizes/strides and host alpha as execution; supplied invA
+        // element count, not the pointer, drives the inspected 7.2.4 query.
         unsafe {
-            checked((self.start_query)(handle), "start factored workspace query")?;
-            let p = ptr::null_mut();
-            let invert = self.invert(handle, op, p, p);
-            let valid = |status| matches!(status, 9 | 10); // size_increased / size_unchanged
-            let apply = valid(invert).then(|| self.apply(handle, op, p, p, p));
-            let mut bytes = 0;
-            let stop = (self.stop_query)(handle, &mut bytes);
-            if stop != 0 || !apply.is_some_and(valid) {
-                return Err(failure(format!(
-                    "rocBLAS factored workspace query: trtri={invert} trsm_ex={apply:?} stop={stop}"
-                )));
-            }
-            Ok(bytes)
+            self.query(handle, || {
+                let p = ptr::null_mut();
+                query_status(self.invert(handle, op, p, p), "TRTRI")?;
+                query_status(self.apply(handle, op, p, p, p), "TRSM-EX")
+            })
         }
     }
 

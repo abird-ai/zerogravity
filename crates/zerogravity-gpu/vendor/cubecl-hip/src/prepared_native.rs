@@ -70,6 +70,10 @@ pub trait HipNativeAdmission: Send + Sync + 'static {
     fn parallel_compiler_bytes(&self) -> Result<usize, ServerError> {
         Ok(0)
     }
+    /// Host lease for the exact cold factored-geometry table.
+    fn reserve_rocblas_metadata(&self, _bytes: usize) -> Result<NativeRetention, ServerError> {
+        Err(failure("HIP admission does not support rocBLAS metadata"))
+    }
     /// Source-owned host lease before the scoped key tables are allocated.
     fn reserve_scoped_metadata(&self, _bytes: usize) -> Result<NativeRetention, ServerError> {
         Err(failure(
@@ -352,8 +356,15 @@ impl PreparedHipNative {
     /// provider. It must retain the complete context envelope until process
     /// retirement, including any rocBLAS caches surviving handle destruction.
     #[cfg(target_os = "linux")]
-    pub unsafe fn prepare_rocblas(&self, client: &Client) -> Result<(), ServerError> {
-        unsafe { self.prepare_rocblas_with_stock_bbs(client, None) }
+    pub unsafe fn prepare_rocblas(
+        &self,
+        client: &Client,
+        workspace_bytes: usize,
+        factored_capacity: usize,
+    ) -> Result<(), ServerError> {
+        unsafe {
+            self.prepare_rocblas_with_stock_bbs(client, None, workspace_bytes, factored_capacity)
+        }
     }
 
     /// Attach the same GEMM provider inspected by cold placement, if selected.
@@ -364,11 +375,15 @@ impl PreparedHipNative {
         &self,
         client: &Client,
         stock: Option<crate::StockBbsProvider>,
+        workspace_bytes: usize,
+        factored_capacity: usize,
     ) -> Result<(), ServerError> {
         self.require_live(client)?;
         let key = self.key;
         self.actor
-            .submit_blocking(move |server| server.prepare_rocblas(key, stock))
+            .submit_blocking(move |server| {
+                server.prepare_rocblas(key, stock, workspace_bytes, factored_capacity)
+            })
             .map_err(|e| failure(format!("HIP rocBLAS preparation actor: {e:?}")))?
     }
 
@@ -443,6 +458,19 @@ impl PreparedHipNative {
     ) -> Result<(), ServerError> {
         self.submit_rocblas(client, move |server, key, stream| {
             server.enqueue_rocblas_solve(key, stream, op, handles)
+        })
+    }
+
+    /// Actual optimal scratch from the original inspected provider, without
+    /// preparing a factor or authorizing an unadmitted execution.
+    #[cfg(target_os = "linux")]
+    pub fn rocblas_solve_workspace(
+        &self,
+        client: &Client,
+        op: crate::RocBlasUnitLowerSolve,
+    ) -> Result<Option<crate::RocBlasSolveWorkspace>, ServerError> {
+        self.submit_rocblas(client, move |server, key, stream| {
+            server.rocblas_solve_workspace(key, stream, op)
         })
     }
 

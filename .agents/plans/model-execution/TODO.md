@@ -934,10 +934,27 @@ weights, trust or device-configuration changes implied.
   0.8B active2 width0/2 exact replay (18 requests). All owners joined,
   all13 workspace phases pass. No new physical fence fault injection.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--standalone-hip-two-member-cohorts-and-active23).
-- [ ] X2-04 — Query real rocBLAS workspace and factored geometry needs
-  for current and wider workloads. Compare admitted64/128/256MiB or
-  larger if query/useful candidate warrants it; separate table-count
-  and panel-order restrictions. Preserve exact numerical traversal.
+- [x] X2-04 — Actual rocBLAS provider scratch and planned geometry
+  capacity. 1,400 query cells (current original inventory and wider
+  dimensions): all sampled BF16/pair/FP32 products and inversions0
+  extra bytes; order64/128RHS,384 independent matrices direct24MiB,
+  factor12MiB; 1536 direct96/factor48,3072 direct192/factor96.
+  Parameterize attached provider/actual scratch view, exact cold
+  table capacity from planned geometries with source host lease;
+  current64MiB model default unchanged, no global cap increase.
+  Physical64/128/256/64 bookends: all executed direct/factored
+  cells exact, short views refused;14/16 prepared entries beyond
+  old8 limit. 3072 batch factor+two solves6.875ms vs direct59.876ms
+  at256MiB, no established gain from more scratch once fit.
+  Final128MiB repeat exact, invalid cold config refused without fence.
+  All10 state digests per0.8B/2B/27B exact,51 SDK requests exact
+  incl actual width8 normal/tight;13 workspace phases and final
+  affected source/GPU rerun pass. No new unknown-completion fault.
+  Order128 single-panel physically exact (factor96MiB at1536);
+  >128 needs different packed-panel implementation, not just bytes.
+  Larger widths/regions remain X2-06/07; current32MiB smaller scratch
+  is a possible untested whole-model candidate, not a rejected one.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
 - [ ] X2-05 — Revisit shared resident transfer economics: dense/no-pad
   eligibility, boundary extent reuse, allocation/packing, host prefetch
   and copy overlap. Retest16/32/64/128MiB only after material changes
@@ -953,12 +970,21 @@ weights, trust or device-configuration changes implied.
   Qualify each actual width; don't gate larger screens on smaller
   width *speed superiority*. Record non-fitting model/context/width
   cells separately, not as a rejected batching mechanism.
+  X2-04: actual order64 direct/factor scratch for27B C16=48/24,
+  C32=96/48,C64=192/96MiB. Use new actual provider query and caller
+  admitted workspace/table capacity, price complete geometry/fit.
+  No fixed vendor64MiB ceiling or8-entry table; do not infer a full
+  C64 model fit from isolated exact operator results.
 - [ ] X2-07 — Larger prefill regions128/256 rows and long prompts:
   share projections/attention around the existing64-token ordered
   GDN subchunks before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
   Revisit retained two-activation-tile/stock geometry screens only
   with narrower shape/regime selection or changed stage economics.
+  X2-04: actual128 single-panel factor supported; >128 factor is
+  a layout/implementation boundary, not workspace rejection.
+  Direct256/768 batches exact at256MiB; query direct512/3072
+  needs960MiB, unexecuted. Keep64-token exact subchunks first.
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare

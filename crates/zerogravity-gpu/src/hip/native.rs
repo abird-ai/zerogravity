@@ -494,6 +494,15 @@ impl HipNativeAdmission for Admission {
         }
         Ok(0)
     }
+    fn reserve_rocblas_metadata(
+        &self,
+        bytes: usize,
+    ) -> std::result::Result<NativeRetention, ServerError> {
+        self.require_usable()?;
+        Ok(Arc::new(
+            self.source.reserve_workspace(bytes).map_err(server)?,
+        ))
+    }
     fn reserve_scoped_metadata(
         &self,
         bytes: usize,
@@ -1057,13 +1066,19 @@ impl PreparedSourceNative {
         &self,
         service: &Arc<ResidentService>,
         stock: Option<cubecl::hip::StockBbsProvider>,
+        workspace_bytes: usize,
+        factored_capacity: usize,
     ) -> Result<()> {
         self.require_live(service.client(), service.source_identity())?;
         // The qualified original persistent context already has a 4 GiB
         // device / 2 GiB host allowance; workspace is separately leased.
         unsafe {
-            self.prepared
-                .prepare_rocblas_with_stock_bbs(service.client(), stock)
+            self.prepared.prepare_rocblas_with_stock_bbs(
+                service.client(),
+                stock,
+                workspace_bytes,
+                factored_capacity,
+            )
         }
         .map_err(native)
     }

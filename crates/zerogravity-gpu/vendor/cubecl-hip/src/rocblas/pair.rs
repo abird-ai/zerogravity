@@ -55,6 +55,12 @@ impl RocBlasGemm {
     /// inspected BF16 TN default bypasses GEMV even at N=1 (transB=none).
     /// No projection-role or model-shape whitelist.
     pub fn pair_extents(self) -> Result<[usize; 7], ServerError> {
+        self.pair_extents_with_workspace(ROCBLAS_WORKSPACE_BYTES)
+    }
+    pub fn pair_extents_with_workspace(
+        self,
+        workspace_bytes: usize,
+    ) -> Result<[usize; 7], ServerError> {
         if !self.bf16 || self.batches != 1 || self.rows <= 1 {
             return Err(failure("rocBLAS pair requires a BF16 TN matrix projection"));
         }
@@ -64,7 +70,7 @@ impl RocBlasGemm {
         if self.weight_pitch.max(self.columns).max(self.rows) >= 1 << 24 {
             return Err(failure("rocBLAS pair exceeds stock TN buffer offset bound"));
         }
-        let [w, x, y, workspace] = self.extents()?;
+        let [w, x, y, workspace] = self.extents_with_workspace(workspace_bytes)?;
         Ok([x, w, w, y, y, 6 * size_of::<u64>(), workspace])
     }
 }

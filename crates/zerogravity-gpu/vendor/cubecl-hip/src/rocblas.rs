@@ -9,7 +9,15 @@ mod factored;
 mod full_k;
 mod pair;
 
+/// Default scratch for the existing text route; not a provider limit.
 pub const ROCBLAS_WORKSPACE_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn rocblas_factored_metadata_bytes(geometries: usize) -> Result<usize, ServerError> {
+    geometries
+        .checked_mul(size_of::<RocBlasUnitLowerSolve>())
+        .filter(|&bytes| bytes <= isize::MAX as usize)
+        .ok_or_else(|| failure("rocBLAS factored table extent"))
+}
 /// Probe the same SONAME used by the provider, without creating a handle.
 pub fn is_rocblas_available() -> bool {
     Provider::open().is_ok()
@@ -159,6 +167,9 @@ impl RocBlasGemm {
     }
     /// Binding order: right, left, output, workspace.
     pub fn extents(self) -> Result<[usize; 4], ServerError> {
+        self.extents_with_workspace(ROCBLAS_WORKSPACE_BYTES)
+    }
+    pub fn extents_with_workspace(self, workspace_bytes: usize) -> Result<[usize; 4], ServerError> {
         let extent = |a: i32, b: i32| {
             (a as usize)
                 .checked_mul(b as usize)
@@ -170,7 +181,7 @@ impl RocBlasGemm {
             extent(self.rows, self.weight_pitch)?,
             extent(self.requests, self.columns)?,
             extent(self.requests, self.rows)?,
-            ROCBLAS_WORKSPACE_BYTES,
+            workspace_bytes,
         ])
     }
 }
@@ -193,6 +204,9 @@ impl RocBlasUnitLowerSolve {
         Ok(op)
     }
     pub fn extents(self) -> Result<[usize; 3], ServerError> {
+        self.extents_with_workspace(ROCBLAS_WORKSPACE_BYTES)
+    }
+    pub fn extents_with_workspace(self, workspace_bytes: usize) -> Result<[usize; 3], ServerError> {
         let extent = |a: i32, b: i32| {
             (a as usize)
                 .checked_mul(b as usize)
@@ -203,9 +217,17 @@ impl RocBlasUnitLowerSolve {
         Ok([
             extent(self.order, self.order)?,
             extent(self.order, self.rhs_columns)?,
-            ROCBLAS_WORKSPACE_BYTES,
+            workspace_bytes,
         ])
     }
+}
+
+/// Optimal exclusive scratch for the exact attached solve ABI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RocBlasSolveWorkspace {
+    pub direct_bytes: usize,
+    /// None when the single-panel supplied-inverse route is unavailable.
+    pub factored_bytes: Option<usize>,
 }
 
 type Create = unsafe extern "C" fn(*mut *mut c_void) -> c_int;
@@ -284,6 +306,7 @@ pub(crate) struct Api {
     destroy: Destroy,
     stream: SetStream,
     workspace: SetWorkspace,
+    pub(crate) workspace_bytes: usize,
     gemm: Gemm,
     pair: Option<pair::GemmBatchedEx>,
     sgemm_batched: SgemmBatched,
@@ -305,8 +328,9 @@ pub(crate) struct Provider {
     unresolved: bool,
     pointer_mode: SetPointerMode,
     factored: Option<factored::FactoredApi>,
-    // Bounded cold metadata, not a restriction on ordinary TRSM geometries.
-    factored_geometries: [Option<RocBlasUnitLowerSolve>; 8],
+    // Exact caller-planned cold table, separately host-admitted.
+    factored_geometries: Vec<RocBlasUnitLowerSolve>,
+    _factored_storage: Option<crate::prepared_native::NativeRetention>,
 }
 impl std::fmt::Debug for Provider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -329,6 +353,7 @@ impl Provider {
             destroy: symbol(&library, b"rocblas_destroy_handle\0")?,
             stream: symbol(&library, b"rocblas_set_stream\0")?,
             workspace: symbol(&library, b"rocblas_set_workspace\0")?,
+            workspace_bytes: ROCBLAS_WORKSPACE_BYTES,
             gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
             pair: None,
             sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
@@ -340,7 +365,8 @@ impl Provider {
         Ok(Self {
             library: Some(library),
             factored,
-            factored_geometries: [None; 8],
+            factored_geometries: Vec::new(),
+            _factored_storage: None,
             handle: 0,
             api,
             create,
@@ -348,6 +374,33 @@ impl Provider {
             unresolved: false,
         })
     }
+    pub(crate) fn configure(
+        &mut self,
+        workspace_bytes: usize,
+        factored_capacity: usize,
+        admission: &dyn crate::prepared_native::HipNativeAdmission,
+    ) -> Result<(), ServerError> {
+        if workspace_bytes == 0
+            || !workspace_bytes.is_multiple_of(256)
+            || workspace_bytes > isize::MAX as usize
+        {
+            return Err(failure("rocBLAS admitted workspace extent"));
+        }
+        self.api.workspace_bytes = workspace_bytes;
+        if self.factored.is_some() && factored_capacity != 0 {
+            let bytes = rocblas_factored_metadata_bytes(factored_capacity)?;
+            let owner = admission.reserve_rocblas_metadata(bytes)?;
+            self.factored_geometries
+                .try_reserve_exact(factored_capacity)
+                .map_err(|_| failure("rocBLAS factored table allocation"))?;
+            if self.factored_geometries.capacity() != factored_capacity {
+                return Err(failure("rocBLAS factored table allocation extent"));
+            }
+            self._factored_storage = Some(owner);
+        }
+        Ok(())
+    }
+
     pub(crate) fn initialize(&mut self) -> Result<(), ServerError> {
         self.unresolved = true;
         let mut handle = std::ptr::null_mut();
@@ -396,7 +449,7 @@ impl Api {
         unsafe {
             checked((self.stream)(handle, stream), "original stream")?;
             checked(
-                (self.workspace)(handle, workspace, ROCBLAS_WORKSPACE_BYTES),
+                (self.workspace)(handle, workspace, self.workspace_bytes),
                 "original workspace",
             )
         }
@@ -493,30 +546,42 @@ impl Api {
     ) -> Result<(), ServerError> {
         let handle = handle as *mut c_void;
         let [lower, rhs, workspace] = ptrs;
-        let alpha = 1.0f32;
-        // Row-major L*X=B becomes X^T*L^T=B^T: right, upper,
-        // no transpose, unit diagonal in the column-major vendor ABI.
         unsafe {
             self.bind(handle, stream, workspace)?;
             checked(
-                (self.strsm_batched)(
-                    handle,
-                    142,
-                    121,
-                    111,
-                    132,
-                    op.rhs_columns,
-                    op.order,
-                    &alpha,
-                    lower.cast(),
-                    op.order,
-                    i64::from(op.order) * i64::from(op.order),
-                    rhs.cast(),
-                    op.rhs_columns,
-                    i64::from(op.order) * i64::from(op.rhs_columns),
-                    op.batches,
-                ),
+                self.solve_call(handle, op, lower, rhs),
                 "strsm_strided_batched",
+            )
+        }
+    }
+
+    /// Exact original call, also used by the inspected size-query path.
+    unsafe fn solve_call(
+        self,
+        handle: *mut c_void,
+        op: RocBlasUnitLowerSolve,
+        lower: *mut c_void,
+        rhs: *mut c_void,
+    ) -> c_int {
+        let alpha = 1.0f32;
+        // Row-major L*X=B becomes X^T*L^T=B^T.
+        unsafe {
+            (self.strsm_batched)(
+                handle,
+                142,
+                121,
+                111,
+                132,
+                op.rhs_columns,
+                op.order,
+                &alpha,
+                lower.cast(),
+                op.order,
+                i64::from(op.order) * i64::from(op.order),
+                rhs.cast(),
+                op.rhs_columns,
+                i64::from(op.order) * i64::from(op.rhs_columns),
+                op.batches,
             )
         }
     }

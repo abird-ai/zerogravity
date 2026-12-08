@@ -38,7 +38,12 @@ impl<'a> Dense<'a> {
         workspace: &'a ResidentLease,
         flight: &ResidentSubmission<'_>,
     ) -> Result<Self> {
-        flight.require_provider(service, Self::REQUIREMENTS, Some(workspace), &[])?;
+        flight.require_provider(
+            service,
+            ProviderRequirements::original_queue(workspace.bytes(), 0),
+            Some(workspace),
+            &[],
+        )?;
         Ok(Self {
             native,
             service,
@@ -80,10 +85,10 @@ impl<'a> Dense<'a> {
             output.clone(),
             self.workspace.handle(),
         ];
-        for (handle, bytes) in handles
-            .iter()
-            .zip(op.extents().map_err(|e| Error::State(e.to_string()))?)
-        {
+        for (handle, bytes) in handles.iter().zip(
+            op.extents_with_workspace(self.workspace.bytes())
+                .map_err(|e| Error::State(e.to_string()))?,
+        ) {
             BufferRange::new(handle)?.require_exact_len(bytes)?;
         }
         self.native.enqueue_rocblas(self.service, op, handles)

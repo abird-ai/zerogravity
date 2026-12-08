@@ -9,6 +9,134 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — actual rocBLAS scratch requirements and planned geometry capacity
+
+Control8531102e, X2 gfx1151/ROCm7.2.4, actual installed librocblas
+5.2.70204. Existing one-stream provider and original resident leases.
+The default64MiB is not a physical or vendor upper limit. New immutable
+workspace bytes on the attached provider; all GEMM, paired GEMM,
+direct solve, factor and factored solve binding extents and the actual
+rocblas_set_workspace call agree with this capacity. Original exact
+length/alignment/nonoverlap/service/read/write checks and flight
+ownership remain. Default existing text64MiB allocation unchanged;
+future planned workloads may admit a different size without changing
+the vendor backend's constants. Dense requirements use actual owned
+workspace. No global host/device increase, new math or dependency.
+
+Factored geometry metadata now preallocated from the actual distinct
+planned (64,128,batches) singleton/packed geometries, with an exact
+source host lease and checked vector capacity; no fixed8-entry table.
+Cold configuration/allocation happens before attaching or creating
+a native handle. Known invalid/insufficient configuration leaves the
+original owner healthy; query/handle failures retain existing fence.
+A full explicitly admitted table or unsupported panel returns optional
+unavailability, not a measured loss. No eviction or growth in flight.
+New original-actor query for direct and optional single-panel factored
+workspace, using the exact existing solve ABI and inspected query
+symbols. Unobservable/unsupported library or numerics mode => None,
+not zero. Query uses start/stop and checked9/10 statuses, no device
+math, preserves the actual handle and original numerical traversal.
+
+Physical provider sweep: 1,400 query cells, all9/10 status, original
+cached projection geometry inventory (dense and pitched, including
+head) and proposed wider token/independent-batch dimensions.
+630 BF16 TN,585 pointer-pair BF16,60 GDN FP32,30 actual two-block
+factor SGEMMs and37 inversion queries reported0 extra workspace.
+36 direct and22 supplied-inverse TRSM queries positive. Ordinary
+provider own32MiB initial size unchanged by diagnostic query. These
+are size observations, not proof of executing every proposed shape.
+
+| Order64 independent batch | Direct MiB | Factored MiB |
+|---:|---:|---:|
+|16|1|0.5|
+|48|3|1.5|
+|128|8|4|
+|384|24|12|
+|768|48|24|
+|1024|64|32|
+|1536|96|48|
+|2048|128|64|
+|3072|192|96|
+
+Current16/48 heads x8 max384 batches: direct24MiB, factored12MiB.
+Small-model C64 (1024 independent heads) direct64/factored32.
+27B C16/C32/C64 (768/1536/3072 heads): direct48/96/192,
+factored24/48/96MiB. The existing64MiB does not block current
+C8; direct C32 and both C64 methods may be policy-blocked at64.
+Order128 doubles those order64 values (same128 RHS columns).
+Order256 direct768 batches144MiB; order512 direct3072 batches960MiB.
+Factored order>128 is a single-panel layout/implementation restriction,
+not a workspace limit or measured negative. Wider recurrence/geometry
+remains X2-07; no larger GDN regions or cohorts enabled by query alone.
+Use actual provider query plus complete live fit for wider plans.
+
+Physical original-actor leased workspace64/128/256/64 (bookend):
+existing owned lifecycle qualification expanded in run-local overlay
+only, one cycle per arm, exact original BF16 GEMM, NN/NT/TN FP32,
+direct and shared-factor-two-RHS checks,17 planned geometry slots.
+Query actual provider (direct and optional factored), require actual
+fit before launching. All short scratch views refused before write;
+actual independent lower matrices have unit diagonal and -1 subdiagonal,
+patterned RHS, exact row-prefix output oracle. One warm and three
+timed device profile intervals, each two original RHS solves plus
+one shared factor for factored route. Full outputs validated on every
+repetition. Not a trained-model performance benchmark.
+
+| Order/batches | Method | 64 MiB ms | 128 MiB ms | 256 MiB ms | 64 repeat ms |
+|---|---|---:|---:|---:|---:|
+|64/384|direct|7.070817|6.984081|6.995420|6.980772|
+|64/384|factored|1.333125|0.760141|0.749381|0.759430|
+|64/1536|direct|unmeasured|30.957144|30.109936|unmeasured|
+|64/1536|factored|3.621187|3.629877|3.615797|3.618617|
+|64/3072|direct|unmeasured|unmeasured|59.876034|unmeasured|
+|64/3072|factored|unmeasured|6.952661|6.874684|unmeasured|
+|128/1536|direct|unmeasured|unmeasured|93.507004|unmeasured|
+|128/1536|factored|unmeasured|40.144939|39.970463|unmeasured|
+|256/768|direct|unmeasured|unmeasured|54.938461|unmeasured|
+
+All executed cells exact; unmeasured cells were explicitly insufficient
+admitted scratch, never executed. Order256 factored separately
+unsupported panel. 64MiB admitted14/17 factored geometry rows;
+128/256 admit16/17 (last is order256), first retained and reusable.
+The repeat64 and larger128/256 controls agree for common shapes;
+do not treat first64 factored384 timing drift as capacity speedup.
+Extra scratch has no established gain once required size fits.
+At64/3072, factored6.875 vs direct59.876ms on256MiB (8.71x);
+both available and physically executed with exact integer results.
+Keep64MiB default for current original text until a smaller-scratch
+whole-model candidate is qualified; query screen suggests32 may
+suffice for current stock shapes, not proof for every provider policy.
+128MiB suffices for the order64 factored C64-size operator;256MiB
+also covers direct. No claim of actual C64 full-model fit/performance.
+
+Final small correction separates configure (known invalid extent or
+host-table admission failure) from handle attachment/creation
+(unknown native failure keeps original fence). Full planned table
+retains ordinary optional refusal, never evicts. Final128MiB physical
+repeat: invalid nonaligned cold extent refused while original owner
+remained healthy, valid attach succeeds,16 retained exact geometries,
+short views refused, all6 applicable wide direct/factored cells exact,
+one joined lifecycle. Original64/128/256/64 campaign preceded only
+that cold known-refusal correction; successful execution ABI identical.
+
+Final candidate physical state replay: original0.8B/2B/27B all10
+singleton/B2/B4/B8 ragged and aligned/split-prefill witness digests
+each match the prior accepted controls. Actual2B SDK normal24GiB
+and tight10,769MiB profiles:51 requests (34 timed) exact expected
+IDs, actual fused8 on C8, pipeline2/native/tokenizer retirement pass,
+no fence. All physical work joined; GPU returned259776512B/busy0,
+no KFD owner. Final invalid-cold and short-view refusals exercised;
+no new physical unknown-completion fault injection. Diagnostic build
+type mismatch and early width2-only replay runner corrected, not
+performance failures. All13 workspace phases passed; last known-cold
+refusal correction also passed the final targeted source/GPU rerun.
+Run-local X2 evidence tmp/zg-rocblas-workspace-next/{query.log,
+wide-64.log,wide-128.log,wide-256.log,wide-64-repeat.log,
+wide-final-128.log,final-run.log,state-2b.log,state-08.log,
+state-27b.log,normal.log,tight.log}. No temporary witness changes
+retained. Next X2-05 resident transfer economics; wider model
+admission and provider sizing X2-06/07.
+
 ## 8 Dec — standalone HIP two-member cohorts and active2/3
 
 Control82a30a54. Admit explicit width0/2/4/8 in shared serving profile,

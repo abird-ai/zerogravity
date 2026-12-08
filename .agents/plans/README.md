@@ -50,8 +50,10 @@ Standalone native max-width2 and active2/3 selected on X2:
 2B C2~36→70tok/s, C1 unchanged, exact0.8B/2B/27B state,
 SDK independent roots/refill and ordinary CLI Auto2/3. Reference
 HIP width2 smoke exact; CUDA0/4/8 unchanged.
-**Next:** actual rocBLAS provider scratch/geometry requirements
-(X2-04), then resident transfer work; then wider
+X2-04 qualified: actual rocBLAS scratch queries, variable admitted
+workspace64/128/256MiB and planned geometry capacity beyond8; exact
+operator results and model state/SDK replay. Current64MiB model default
+unchanged. **Next:** X2-05 resident transfer economics, then wider
 cohorts/prefill, compact graphs, independent streaming and context/
 output capacity on actual fit. Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered

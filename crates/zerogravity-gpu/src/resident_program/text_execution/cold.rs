@@ -79,6 +79,7 @@ pub(crate) struct Admission {
     pub(super) native_policy: crate::hip::native::HipSourceNativePolicy,
     guarded_triangular: bool,
     greedy_width: Option<usize>,
+    factored_capacity: usize,
     silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     weight_upload_window: crate::resident_leases::resident_matrix::UploadWindow,
@@ -241,6 +242,23 @@ impl Admission {
             })?;
         layout.prepare_packed_gdn(cohort_width, headroom)?;
         let cohort_gdn_scratch_bytes = layout.packed_gdn.map_or(0, |gdn| gdn.arena_bytes);
+        let factored_capacity = if native_gemm {
+            let packed_width = layout.packed_gdn.map_or(1, |gdn| gdn.max_width);
+            layout
+                .gdn_geometries()
+                .flat_map(|geometry| {
+                    [1, 2, 4, 8]
+                        .into_iter()
+                        .filter(move |&width| width <= packed_width)
+                        .map(move |width| geometry.value_heads * width)
+                })
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        } else {
+            0
+        };
+        let factored_metadata = cubecl::hip::rocblas_factored_metadata_bytes(factored_capacity)
+            .map_err(|error| Error::State(error.to_string()))?;
         for p in layout.parameters.values() {
             source.bind_declared_parameter(p)?;
         }
@@ -257,6 +275,7 @@ impl Admission {
             root_count,
         )?;
         let host_upper_bytes = layout::sum([
+            factored_metadata,
             usize::try_from(source.metadata_reserved_bytes())
                 .map_err(|_| Error::Limit("text-execution source metadata extent".into()))?,
             source.staging_chunk_bytes() * 3,
@@ -491,6 +510,7 @@ impl Admission {
             native_policy,
             guarded_triangular: native_policy.prefers_guarded_triangular(),
             greedy_width,
+            factored_capacity,
             silu_table,
             stock_bbs,
             weight_upload_window,
@@ -630,7 +650,12 @@ impl Admission {
         init.retain_completion_owner(native.clone())?;
         let native_gemm = self.layout.plan.numerical_profile().uses_hip_native_dense();
         let chunk_solve = if native_gemm {
-            native.prepare_rocblas(&service, self.stock_bbs.take())?;
+            native.prepare_rocblas(
+                &service,
+                self.stock_bbs.take(),
+                crate::hip::dense::Dense::REQUIREMENTS.workspace_bytes,
+                self.factored_capacity,
+            )?;
             self.chunk_solve(&service, &native)?
         } else {
             NativeSolve::Direct

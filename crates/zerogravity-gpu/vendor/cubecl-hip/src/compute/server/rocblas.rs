@@ -19,6 +19,8 @@ impl HipServer {
         &mut self,
         key: u64,
         stock: Option<crate::StockBbsProvider>,
+        workspace_bytes: usize,
+        factored_capacity: usize,
     ) -> Result<(), ServerError> {
         self.require_native(key)?;
         let prepared = self
@@ -30,11 +32,33 @@ impl HipServer {
             return Err(failure("rocBLAS already attached"));
         }
         // Symbol discovery is cold. No foreign workspace allocator or stream.
-        prepared.rocblas = Some(match stock {
+        let mut provider = match stock {
             Some(stock) => stock.0,
             None => Provider::open()?,
-        });
+        };
+        // A known cold admission refusal has no native handle to fence.
+        provider.configure(
+            workspace_bytes,
+            factored_capacity,
+            prepared.admission.as_ref(),
+        )?;
+        prepared.rocblas = Some(provider);
         let result = prepared.rocblas.as_mut().unwrap().initialize();
+        if result.is_err() {
+            self.ctx.native.fence_all();
+        }
+        result
+    }
+
+    pub(crate) fn rocblas_solve_workspace(
+        &mut self,
+        key: u64,
+        stream: StreamId,
+        op: RocBlasUnitLowerSolve,
+    ) -> Result<Option<crate::RocBlasSolveWorkspace>, ServerError> {
+        self.require_native(key)?;
+        self.ctx.native.require_stream(stream)?;
+        let result = self.rocblas_provider(key)?.solve_workspace(op);
         if result.is_err() {
             self.ctx.native.fence_all();
         }
@@ -74,7 +98,7 @@ impl HipServer {
         self.enqueue_dense(
             key,
             stream,
-            op.extents()?,
+            op.extents_with_workspace(self.rocblas_provider(key)?.api.workspace_bytes)?,
             [
                 op.element_bytes(),
                 op.element_bytes(),
@@ -144,7 +168,7 @@ impl HipServer {
         self.enqueue_dense(
             key,
             stream,
-            op.pair_extents()?,
+            op.pair_extents_with_workspace(self.rocblas_provider(key)?.api.workspace_bytes)?,
             // Match the pack producer's 16-byte data-plane contract on actual
             // resolved addresses, not just on relative view offsets.
             [16, 16, 16, 16, 16, 8, 256],
@@ -171,7 +195,7 @@ impl HipServer {
         self.enqueue_dense(
             key,
             stream,
-            op.extents()?,
+            op.extents_with_workspace(self.rocblas_provider(key)?.api.workspace_bytes)?,
             [4, 4, 256],
             [
                 (lower, Access::Read),
@@ -190,7 +214,7 @@ impl HipServer {
         [lower, factor, work]: [Handle; 3],
     ) -> Result<(), ServerError> {
         let kernels = self.rocblas_provider(key)?.prepared_factor(op)?;
-        let [a, f, _, w] = op.factored_extents()?;
+        let [a, f, _, w] = op.factored_extents(self.rocblas_provider(key)?.api.workspace_bytes)?;
         self.enqueue_dense(
             key,
             stream,
@@ -218,7 +242,7 @@ impl HipServer {
         self.enqueue_dense(
             key,
             stream,
-            op.factored_extents()?,
+            op.factored_extents(self.rocblas_provider(key)?.api.workspace_bytes)?,
             [4, 4, 4, 256],
             [
                 (lower, Access::Read),

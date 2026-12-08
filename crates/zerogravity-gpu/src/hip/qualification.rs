@@ -125,6 +125,15 @@ impl HipNativeAdmission for Admission {
             _source: self.fixture.clone(),
         }))
     }
+    fn reserve_rocblas_metadata(
+        &self,
+        bytes: usize,
+    ) -> std::result::Result<NativeRetention, ServerError> {
+        self.require_usable()?;
+        Ok(Arc::new(
+            host(bytes as u64, "rocblas factored geometry table").map_err(server)?,
+        ))
+    }
     fn reserve_module(
         &self,
         artifact: HipNativeInventory,
@@ -573,8 +582,10 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
         if rocblas {
             // Context caches are covered by the original persistent envelope;
             // the GEMM workspace is a regular, exclusive resident lease.
-            unsafe { native.prepare_rocblas(service.client()) }
-                .map_err(|e| Error::State(format!("rocBLAS prepare: {e}")))?;
+            unsafe {
+                native.prepare_rocblas(service.client(), cubecl::hip::ROCBLAS_WORKSPACE_BYTES, 1)
+            }
+            .map_err(|e| Error::State(format!("rocBLAS prepare: {e}")))?;
             let (rows, columns, requests) = (6144, 1024, 128);
             let op = cubecl::hip::RocBlasGemm::new(rows, columns, requests)
                 .map_err(|e| Error::State(e.to_string()))?;

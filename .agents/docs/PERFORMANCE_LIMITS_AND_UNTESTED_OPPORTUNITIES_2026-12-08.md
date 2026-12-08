@@ -142,14 +142,19 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
    Test compact greedy decode region on current runtime; measure host gaps and
    true graph children separately, never turn off active-set fence blindly.
 
-6. **Provider scratch and shape admission.** vendor cubecl-hip rocblas.rs
-   ROCBLAS_WORKSPACE_BYTES=64MiB; factored.rs prepare_factored_solve returns
-   false if queried workspace exceeds it, table limited8 geometries, PANEL_LD
-   128. Those refusals are unsupported/fit, not slower solves. Query actual
-   workspace for wider prefill/cohorts and real shapes before testing 128/256MiB
-   or larger admitted sizes. Do not infer a gain, change stock arithmetic or
-   silently select another Tensile traversal. Compare exact outputs/whole model;
-   explicit provider/runtime/environment identity remains essential.
+6. **Provider scratch and shape admission — X2-04 qualified.** The old
+   fixed64MiB provider ceiling and8-entry table are superseded by actual
+   admitted scratch and a preplanned, host-leased exact geometry capacity.
+   1,400 actual queries; current384 batch order64 direct/factored24/12MiB.
+   1536 needs96/48,3072 needs192/96MiB. 64/128/256MiB operators
+   physically exercised,16 factored geometries retained together;
+   all executed cells exact. More scratch once fit has no established
+   speed gain. Existing model default64MiB unchanged. Proposed32MiB
+   whole-model scratch untested. >128 factored order still needs an
+   implemented multi-panel layout, not a larger allocation. Actual
+   wider model admission/geometry remains X2-06/07. Do not change stock
+   arithmetic or silently select another Tensile traversal. See
+   [baseline](CURRENT_BASELINE.md#8-dec--actual-rocblas-scratch-requirements-and-planned-geometry-capacity).
    Existing qualified native gfx1151 1GiB opaque device allowance was itself
    reduced from8GiB by measurement (~194MB first-use increment). Use that
    precedent to review other conservative context/compiler/resident allowances.
@@ -231,7 +236,7 @@ must be checked per new workload.
 | Cohort admission | X2-03/06: max-width2, then16/32/64 starting small and extending on actual fit | Host-02: exact model/width/context cells that do not physically fit |
 | Prefill | X2-07/12: larger regions, narrow and authentic retained kernels, long prompts | Host-01/02/03: CUDA-specific, too-large or architecture-specific cells |
 | Graphs/dispatch | X2-08/09: compact HIP graph, shared mixed-arrival/eager-delivery trace | Host-01: CUDA-specific eager/graph revalidation |
-| Provider scratch | X2-04: query64MiB allowance, larger actual needs/geometry count | Host-02/03: actual non-fit or provider-specific cases |
+| Provider scratch | X2-04 qualified: variable admitted scratch, exact planned geometry count; X2-06/07 wider models | Host-02/03: actual non-fit or provider-specific cases |
 | Streaming | X2-10: independently admitted buffers and constrained resident envelopes | Host-01/03: constrained CUDA and discrete/separate-device transfer |
 | Context/output | X2-11/13: source-valid context/output scaling and available trained MTP | Host-02/Inputs-01: actual capacity limits or absent source/reference |
 
