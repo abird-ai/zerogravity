@@ -379,7 +379,7 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
     ) -> Result<StagedSlice> {
-        self.read_window_bounded::<MAX_READ_CHUNKS>(offset, bytes, MAX_READ, admission)
+        self.read_window_bounded::<MAX_READ_CHUNKS>(offset, bytes, MAX_READ, admission, None)
     }
 
     /// Bulk contiguous transfer, using the same authenticated extents and
@@ -390,10 +390,28 @@ impl ExtentSource {
         bytes: usize,
         admission: &TransferAdmission,
     ) -> Result<StagedSlice> {
+        self.read_transfer_window_reusing(offset, bytes, admission, None)
+    }
+
+    /// The caller can supply uniquely owned staging from the same sealed
+    /// source and admission, after its last consumer has physically retired.
+    pub(crate) fn read_transfer_window_reusing(
+        &self,
+        offset: u64,
+        bytes: usize,
+        admission: &TransferAdmission,
+        previous: Option<StagedSlice>,
+    ) -> Result<StagedSlice> {
         if bytes > MAX_TRANSFER_WINDOW {
             return Err(Error::Limit("SSD bulk transfer window bound".into()));
         }
-        self.read_window_bounded::<MAX_TRANSFER_CHUNKS>(offset, bytes, MAX_TRANSFER_READ, admission)
+        self.read_window_bounded::<MAX_TRANSFER_CHUNKS>(
+            offset,
+            bytes,
+            MAX_TRANSFER_READ,
+            admission,
+            previous.map(|p| p.stage),
+        )
     }
 
     fn read_window_bounded<const CHUNKS: usize>(
@@ -402,6 +420,7 @@ impl ExtentSource {
         bytes: usize,
         max_read: usize,
         admission: &TransferAdmission,
+        previous: Option<StagedExtents>,
     ) -> Result<StagedSlice> {
         let end = offset
             .checked_add(bytes as u64)
@@ -431,8 +450,13 @@ impl ExtentSource {
         for (index, slot) in indices[..selected].iter_mut().enumerate() {
             *slot = first + index;
         }
-        let stage =
-            self.read_verified_bounded(&indices[..selected], max_read, CHUNKS, admission)?;
+        let stage = self.read_verified_bounded(
+            &indices[..selected],
+            max_read,
+            CHUNKS,
+            admission,
+            previous,
+        )?;
         let start = usize::try_from(offset - self.chunks[first].offset)
             .map_err(|_| Error::Limit("source local tile offset overflow".into()))?;
         let tail = start
@@ -453,7 +477,7 @@ impl ExtentSource {
         indices: &[usize],
         admission: &TransferAdmission,
     ) -> Result<StagedExtents> {
-        self.read_verified_bounded(indices, MAX_READ, MAX_READ_CHUNKS, admission)
+        self.read_verified_bounded(indices, MAX_READ, MAX_READ_CHUNKS, admission, None)
     }
 
     fn read_verified_bounded(
@@ -462,6 +486,7 @@ impl ExtentSource {
         max_read: usize,
         max_chunks: usize,
         admission: &TransferAdmission,
+        previous: Option<StagedExtents>,
     ) -> Result<StagedExtents> {
         if indices.is_empty()
             || indices.len() > max_chunks
@@ -486,59 +511,98 @@ impl ExtentSource {
                 ));
             }
         }
-        let offset_bytes = indices
-            .len()
-            .checked_mul(std::mem::size_of::<(usize, Range<usize>)>())
-            .ok_or_else(|| Error::Limit("SSD staged offset metadata overflow".into()))?;
-        let charged_bytes = count
-            .checked_add(offset_bytes)
-            .ok_or_else(|| Error::Limit("SSD staging total charge overflow".into()))?;
-        let lease = admission.arbiter.admit(
-            &admission.resource,
-            admission.owner.clone(),
-            &[AllocationRequest {
-                kind: AllocationClass::TransferStaging,
-                bytes: charged_bytes as u64,
-            }],
-        )?;
-        let mut bytes = vec![0u8; count];
-        let mut ranges = Vec::with_capacity(indices.len());
-        if bytes.capacity() != count || ranges.capacity() != indices.len() {
-            return Err(Error::State(
-                "SSD staging allocator capacity changed".into(),
-            ));
-        }
-        let mut offset = 0usize;
-        for index in indices {
-            let expected = &self.chunks[*index];
-            let end = offset + expected.bytes;
-            ranges.push((*index, offset..end));
-            offset = end;
-        }
         if self.file.metadata()?.len() != self.file_bytes {
             return Err(Error::Malformed(
                 "SSD source descriptor size mutated".into(),
             ));
         }
+
+        // Reuse one unique, fully charged allocation. A smaller final read
+        // keeps the original charge; an insufficient buffer is dropped before
+        // admitting a new allocation. Never expose capacity as verified bytes.
+        let (mut stage, reused) = match previous {
+            Some(mut stage)
+                if stage.bytes.capacity() >= count && stage.offsets.capacity() >= indices.len() =>
+            {
+                // Adjacent tensor windows can intersect one rounded extent.
+                // Only reuse the actual immutable bytes, and only while the
+                // original descriptor stamp still agrees. Windows must reread.
+                let reused = if !cfg!(windows)
+                    && stage.offsets.last().is_some_and(|(i, _)| *i == indices[0])
+                    && self.cache_stamp_unchanged()?
+                {
+                    let range = stage.offsets.last().unwrap().1.clone();
+                    stage.bytes.copy_within(range, 0);
+                    1
+                } else {
+                    0
+                };
+                stage.bytes.resize(count, 0);
+                stage.offsets.clear();
+                (stage, reused)
+            }
+            other => {
+                drop(other);
+                let offset_bytes = indices
+                    .len()
+                    .checked_mul(std::mem::size_of::<(usize, Range<usize>)>())
+                    .ok_or_else(|| Error::Limit("SSD staged offset metadata overflow".into()))?;
+                let charged_bytes = count
+                    .checked_add(offset_bytes)
+                    .ok_or_else(|| Error::Limit("SSD staging total charge overflow".into()))?;
+                let lease = admission.arbiter.admit(
+                    &admission.resource,
+                    admission.owner.clone(),
+                    &[AllocationRequest {
+                        kind: AllocationClass::TransferStaging,
+                        bytes: charged_bytes as u64,
+                    }],
+                )?;
+                let bytes = vec![0u8; count];
+                let offsets = Vec::with_capacity(indices.len());
+                if bytes.capacity() != count || offsets.capacity() != indices.len() {
+                    return Err(Error::State(
+                        "SSD staging allocator capacity changed".into(),
+                    ));
+                }
+                (
+                    StagedExtents {
+                        bytes,
+                        offsets,
+                        charged_bytes,
+                        _lease: lease,
+                    },
+                    0,
+                )
+            }
+        };
+
+        let mut offset = 0usize;
+        for index in indices {
+            let expected = &self.chunks[*index];
+            let end = offset + expected.bytes;
+            stage.offsets.push((*index, offset..end));
+            offset = end;
+        }
         let mut reader = positioned_reader(&self.file)?;
-        let mut start = 0usize;
+        let mut start = reused;
         while start < indices.len() {
             let mut end = start + 1;
             while end < indices.len() && indices[end] == indices[end - 1] + 1 {
                 end += 1;
             }
-            let range = ranges[start].1.start..ranges[end - 1].1.end;
+            let range = stage.offsets[start].1.start..stage.offsets[end - 1].1.end;
             reader.seek(SeekFrom::Start(self.chunks[indices[start]].offset))?;
-            reader.read_exact(&mut bytes[range])?;
+            reader.read_exact(&mut stage.bytes[range])?;
             start = end;
         }
-        self.verify_staged(&bytes, &ranges, admission)?;
-        Ok(StagedExtents {
-            bytes,
-            offsets: ranges,
-            charged_bytes,
-            _lease: lease,
-        })
+        self.verify_staged(&stage.bytes, &stage.offsets[reused..], admission)?;
+        if reused != 0 && !self.cache_stamp_unchanged()? {
+            return Err(Error::Malformed(
+                "SSD source changed during extent reuse".into(),
+            ));
+        }
+        Ok(stage)
     }
 
     fn verify_ranges(&self, bytes: &[u8], ranges: &[(usize, Range<usize>)]) -> Result<()> {

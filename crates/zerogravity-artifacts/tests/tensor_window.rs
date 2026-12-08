@@ -255,6 +255,55 @@ fn disabled_reuse_keeps_original_staging_charges_and_bytes() {
 }
 
 #[test]
+fn retired_bulk_windows_reuse_charged_storage_and_reauthenticate_changed_source() {
+    let fixture = Fixture::new();
+    let host = admission(64 * 1024 * 1024, "host");
+    let source = SourceWeights::prepare_verified_windows(
+        &fixture.index,
+        &sha(&fixture.index),
+        fixture.shards(),
+        WindowOpenLimits {
+            scan_chunk_bytes: 32,
+            ..limits()
+        },
+        &host,
+    )
+    .unwrap()
+    .open()
+    .unwrap();
+    let matrix = source.matrix("matrix", MatrixAxes::OutputInput).unwrap();
+    let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
+    let charge = first.charged_staging_bytes();
+    let reserved_first = reserved(&host);
+    let next = source
+        .read_transfer_rows_reusing(&matrix, 3..4, None, Some(first))
+        .unwrap();
+    assert_eq!(
+        next.as_slice(),
+        (13..=16)
+            .flat_map(|n| (n as f32).to_le_bytes())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(next.charged_staging_bytes(), charge);
+    assert_eq!(reserved(&host), reserved_first);
+    drop(next);
+    assert_eq!(reserved(&host), META);
+
+    // A changed boundary must be authenticated again, not merely recognized.
+    let first = source.read_transfer_rows(&matrix, 0..3, None).unwrap();
+    let mut changed = fixture.first.clone();
+    changed[fixture.first.len() - 16] ^= 1;
+    fs::write(fixture.path.join(A), changed).unwrap();
+    assert!(matches!(
+        source.read_transfer_rows_reusing(&matrix, 3..4, None, Some(first)),
+        Err(Error::Malformed(_))
+    ));
+    assert_eq!(reserved(&host), META);
+    drop((matrix, source));
+    assert_eq!(reserved(&host), 0);
+}
+
+#[test]
 fn warm_reuse_preserves_held_source_when_path_is_replaced() {
     let f = Fixture::new();
     let host = admission(64 * 1024 * 1024, "host");

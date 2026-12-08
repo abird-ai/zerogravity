@@ -90,6 +90,29 @@ impl Bf16MatrixSource {
                 .read_rows(&self.matrix, region.first..region.end),
         }
     }
+    #[cfg(feature = "hip-source")]
+    pub(super) fn read_region_reusing(
+        &self,
+        region: Region,
+        cancel: Option<&AtomicBool>,
+        previous: Option<TensorWindow>,
+    ) -> Result<TensorWindow> {
+        if self.geometry.region(region.first)? != Some(region) {
+            return Err(Error::State(
+                "BF16 source region differs from authenticated geometry".into(),
+            ));
+        }
+        if previous.is_some() || region.bytes > super::UploadWindow::WIDE.bytes() {
+            self.source.read_transfer_rows_reusing(
+                &self.matrix,
+                region.first..region.end,
+                cancel,
+                previous,
+            )
+        } else {
+            self.read_region(region, cancel)
+        }
+    }
     pub(in crate::resident_leases) fn require_window(
         &self,
         window: &TensorWindow,

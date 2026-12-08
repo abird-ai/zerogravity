@@ -1,6 +1,8 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
-Accepted implementation: a6cbc26f (X2-05 finite scan and dense upload eligibility; X2-05 remains open).
+Current measured and physically qualified candidate: resident staging reuse
+(this signed checkpoint; final workspace gate incomplete, X2-05 remains open).
+Prior accepted finite scan/dense upload: a6cbc26f.
 Prior accepted provider-workspace implementation: a2a0a027.
 The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
 and [complete history/open-work inventory](ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
@@ -11,6 +13,104 @@ Dated entries below retain their actual measured scope. Newer selected
 results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
+
+## 8 Dec — recycle completed resident source staging
+
+Control fafe9a5a (selected finite/dense source a6cbc26f). Same admitted
+original BF16 source, actual completion barrier and immutable row coverage.
+An adjacent bulk window may consume uniquely retired TensorWindow
+storage from the exact same sealed matrix issuer. Keep the original
+payload/offset capacity charge, resize within it, and recover at most
+one window after the original physical checkpoint and Arc uniqueness.
+Insufficient capacity drops the old allocation before fresh admission;
+foreign/incompatible binding or cached storage falls back to verified
+bulk reads. When the previous final extent is the next first extent,
+copy the actual retained bytes to the new leading range only if the
+original held descriptor stamp agrees before and after the operation.
+Changed stamps reread and hash all extents; NTFS does not skip hashes.
+All new ranges retain independent SHA checks, all consumed BF16 values
+retain finite validation, exact original coverage and padding. No new
+durable cache, unsafe code, second in-flight allocation or changed
+unknown-completion authority. Enable only for direct admitted >8MiB
+windows; the 24/8/1MiB policy and smaller ordinary paths remain.
+
+Fresh original27B context1024/cohort8/75GiB on X2, same compiler/auth
+policy, two fresh release binaries, ABBA, ordinary filesystem cache.
+One warm and one measured C1/C8 47+3 wave per load. No instrumentation
+in matched CLI binaries.
+
+| Arm | Ready seconds |
+|---|---:|
+| Control A1 | 43.368 |
+| Candidate B1 | 41.359 |
+| Candidate B2 | 41.349 |
+| Control A2 | 42.105 |
+| Median control→candidate | 42.737→41.354 |
+
+Both paired orders improve, -1.382s/-3.23%. All72 warm/measured
+requests exact IDs, text, usage and length finish; four clean physical
+retirements. Short C1/C8 samples show no material steady-state change.
+Do not combine this with historical matched controls.
+
+Separate same-instrumented-binary 27B state profile (context512,
+cohort8), temporary reuse-disable control and candidate. Same 2,668
+upload windows, 53,786,705,920 logical/54,286,417,920 physical bytes.
+
+| Measured scope | Control | Reuse |
+|---|---:|---:|
+| Allocated staged read groups |2567|2668|
+| Recycled allocations |0|1809|
+| Fresh stage allocations |2567|859|
+| Actual read bytes |56,466,857,760|54,675,889,952|
+| Reused authenticated extent bytes |0|1,896,873,984|
+| Allocation/admission/metadata/reposition s |1.217|0.446|
+| Positional IO s |14.459|14.259|
+| Extent SHA/worker time s |3.504|3.451|
+| Inclusive authenticated read s |19.314|18.276|
+| Finite scan s |1.730|1.664|
+| Packing/admission s |2.919|2.670|
+| Upload submit s |3.274|3.217|
+| Barrier s |0.117|0.110|
+| Resident upload s |27.528|26.026|
+
+Actual retained1,809 boundary extents at1MiB each. The candidate
+also replaces some small ordinary cache hits with bulk tail reads:
+101 additional staged read groups and105,906,176 bytes of rounded coverage
+relative to the control. Net actual positional IO decreases1,790,967,808B;
+do not claim every retained byte is a net SSD saving. Timers are nested,
+and positional IO includes filesystem/cache behavior, not measured disk
+or DMA bandwidth. Staging savings lead; packing buffers themselves
+are not yet recycled. Separate source profiles:0.8B160 and2B204
+actual recycled allocations and boundary extents.
+
+Qualification: all40 source extent/tensor-window tests pass. The first
+fixture incorrectly expected a smaller allocation to serve a larger
+rounded tail; corrected extent geometry tests actual reuse and changed
+boundary rejection. All10 state/logit witnesses per0.8B/2B/27B
+cross-binary exact against accepted digests, plus all10 on 27B
+same-instrumented-binary control. Normal24GiB and tight10,769MiB
+SDK replay/pipeline pass, original selected owner1/final tokens3,
+joined native/tokenizer retirement, context4GiB and host
+10,820,471,254B restored, no fence. All owned physical processes
+returned to259,776,512B VRAM, busy0/no KFD. Existing unknown
+completion fence retained; no new direct upload fault injection.
+Full isolated workspace gate completed source, gpu, cpu, sdk, cache,
+references, cpu-product and serving (8/13). At the requested turn
+boundary explicitly cancelled during native-protocol, no test failure
+reported. Resume native-protocol, native-ui, acquisition,
+portable-release and tooling on unchanged source before full acceptance.
+No unsupervised jobs. This is a measured/physical checkpoint,
+not a claim of all13 workspace phases.
+L5/X2 run-local tmp/zg-upload-reuse-next; gate.log and
+source-tests-final.log on L5; abba.out, state-{08,2b,27b,27b-control}.log,
+normal.log and tight.log on X2. No diagnostic overlays in production.
+
+X2-05 remains open: examine clean packed allocation reuse under
+original retained charge, useful across-matrix reuse, preserve small
+cached tail eligibility where worthwhile, and independently admitted
+host prefetch/copy overlap. Do not skip the completion barrier or
+add extra in-flight storage without pricing and joined retirement.
+No broader window sweep until a material mechanism change.
 
 ## 8 Dec — packed finite BF16 validation and dense direct resident upload
 

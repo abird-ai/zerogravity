@@ -227,7 +227,7 @@ impl ResidentInitialization<'_> {
             None => matrix,
         };
         #[cfg(feature = "hip-source")]
-        let matrix = if placement.is_direct() {
+        let (matrix, reuse_staging) = if placement.is_direct() {
             let window = placement.window.fit(
                 matrix.source().staging_chunk_bytes(),
                 matrix
@@ -235,9 +235,12 @@ impl ResidentInitialization<'_> {
                     .workspace_limit_bytes()?
                     .saturating_sub(matrix.source().workspace_reserved_bytes()?),
             );
-            matrix.with_upload_window(window)
+            (
+                matrix.with_upload_window(window),
+                window.bytes() > UploadWindow::WIDE.bytes(),
+            )
         } else {
-            matrix
+            (matrix, false)
         };
         let direct_packing = placement.is_direct();
         let geometry = matrix.geometry();
@@ -263,6 +266,8 @@ impl ResidentInitialization<'_> {
         });
         self.retain_completion_owner(owner.clone())?;
         self.matrix_source_uploads.push(owner.clone());
+        #[cfg(feature = "hip-source")]
+        let mut retired_window = None;
         loop {
             not_cancelled(cancelled)?;
             let region = owner
@@ -274,6 +279,15 @@ impl ResidentInitialization<'_> {
             let Some(region) = region else {
                 break;
             };
+            #[cfg(feature = "hip-source")]
+            let window = if reuse_staging {
+                owner
+                    .matrix
+                    .read_region_reusing(region, cancelled, retired_window.take())?
+            } else {
+                owner.matrix.read_region(region, cancelled)?
+            };
+            #[cfg(not(feature = "hip-source"))]
             let window = owner.matrix.read_region(region, cancelled)?;
             owner.matrix.require_window(&window, region)?;
             if finite && !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice()) {
@@ -376,6 +390,17 @@ impl ResidentInitialization<'_> {
                 progress.checkpoints += 1;
                 progress.pending.take()
             };
+            #[cfg(feature = "hip-source")]
+            if reuse_staging {
+                // Only recover storage after exact completion AND unique
+                // ownership. A still-retained actor reference cannot be reused.
+                retired_window = retired
+                    .and_then(|window| Arc::try_unwrap(window).ok())
+                    .map(|window| window.window);
+            } else {
+                drop(retired);
+            }
+            #[cfg(not(feature = "hip-source"))]
             drop(retired);
         }
         owner.require_complete()?;

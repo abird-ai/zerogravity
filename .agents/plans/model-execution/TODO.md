@@ -963,12 +963,25 @@ weights, trust or device-configuration changes implied.
     cross-binary exact, normal/tight SDK replay and physical retirement;
     affected source/GPU and encoding checks pass. 24/8/1MiB unchanged.
     [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--packed-finite-bf16-validation-and-dense-direct-resident-upload).
-  - [ ] Allocation/staging reuse and authenticated repeated boundary
-    extent reuse; 27B observed18.632s inclusive authenticated read,
-    2.807s pack/admission,3.223s submit,0.116s barrier. Recycle uniquely
-    retired storage under original source and admission; retain exact
-    authenticated bytes with original stamp/extent identity, not digest
-    permission. Measure actual IO/SHA and allocation/zeroing separately.
+  - [x] Completed bulk staging and authenticated adjacent-boundary
+    reuse: current27B matched42.737→41.354s,72 exact requests,
+    all four clean retirements. Physical27B profile:1,809 actual
+    allocations/extents reused, read56.467→54.676GB,
+    upload27.528→26.026s, allocation/admission1.217→0.446s.
+    Exact source/matrix, capacity and original charge, physical barrier
+    and Arc uniqueness, descriptor stamp before/after; changed stamps
+    reauthenticate, Windows rereads. 40 source tests,30 candidate
+    state/logit witnesses and10 same-binary27B control exact, normal/tight
+    SDK replay and joined retirement. No new unknown injection.
+    [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--recycle-completed-resident-source-staging).
+  - [ ] Complete remaining final workspace phases for the physically
+    qualified staging candidate: native-protocol (interrupted at turn
+    boundary), native-ui, acquisition, portable-release, tooling.
+    Reuse eight completed exact-source phases, no reported failure.
+  - [ ] Pitched pack-buffer allocation reuse and useful cross-matrix
+    staging reuse; retain actual capacity/charge until physical retirement.
+    Review small cache tail reads (101 additional staged groups in selected
+    27B trace, net IO still reduced). Measure remaining IO/packing costs.
   - [ ] Bounded independently admitted host prefetch and actual copy
     overlap; preserve physical completion/quarantine and exact coverage.
     Retest16/32/64/128MiB only after material changes or a useful missing

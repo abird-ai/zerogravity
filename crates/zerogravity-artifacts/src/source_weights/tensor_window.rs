@@ -938,7 +938,7 @@ impl VerifiedTensorSource {
         Ok(())
     }
     pub fn read_rows(&self, matrix: &VerifiedMatrix, rows: Range<usize>) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, None, false)
+        self.read_rows_inner(matrix, rows, None, false, None)
     }
     pub fn read_rows_cancellable(
         &self,
@@ -946,7 +946,7 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: &AtomicBool,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, Some(cancelled), false)
+        self.read_rows_inner(matrix, rows, Some(cancelled), false, None)
     }
     /// Authenticated bulk rows for a resident transfer, not an operator tile.
     pub fn read_transfer_rows(
@@ -955,7 +955,20 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: Option<&AtomicBool>,
     ) -> Result<TensorWindow> {
-        self.read_rows_inner(matrix, rows, cancelled, true)
+        self.read_transfer_rows_reusing(matrix, rows, cancelled, None)
+    }
+
+    /// Consume an already retired window for the adjacent original rows.
+    /// Incompatible storage falls back to an ordinary authenticated bulk read.
+    /// The original admission remains charged for any reused allocation.
+    pub fn read_transfer_rows_reusing(
+        &self,
+        matrix: &VerifiedMatrix,
+        rows: Range<usize>,
+        cancelled: Option<&AtomicBool>,
+        previous: Option<TensorWindow>,
+    ) -> Result<TensorWindow> {
+        self.read_rows_inner(matrix, rows, cancelled, true, previous)
     }
 
     fn read_rows_inner(
@@ -964,6 +977,7 @@ impl VerifiedTensorSource {
         rows: Range<usize>,
         cancelled: Option<&AtomicBool>,
         transfer: bool,
+        previous: Option<TensorWindow>,
     ) -> Result<TensorWindow> {
         self.require_matrix_binding(matrix)?;
         if rows.start >= rows.end || rows.end > matrix.rows {
@@ -980,11 +994,21 @@ impl VerifiedTensorSource {
             .checked_mul(matrix.row_bytes)
             .ok_or_else(|| Error::Limit("original tensor window length overflow".into()))?;
         let staged = if transfer {
-            cache::Storage::Staged(self.0.shards[location.shard].source.read_transfer_window(
-                start,
-                bytes,
-                &self.0.admission,
-            )?)
+            let previous = previous.and_then(|p| {
+                if p.matrix.same_binding(matrix) && p.rows.end == rows.start {
+                    match p.staged {
+                        cache::Storage::Staged(stage) => Some(stage),
+                        cache::Storage::Cached(..) => None,
+                    }
+                } else {
+                    None
+                }
+            });
+            cache::Storage::Staged(
+                self.0.shards[location.shard]
+                    .source
+                    .read_transfer_window_reusing(start, bytes, &self.0.admission, previous)?,
+            )
         } else {
             self.read_window(location.shard, start, bytes)?
         };
