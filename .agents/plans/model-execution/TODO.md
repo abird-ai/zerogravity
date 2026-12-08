@@ -802,9 +802,19 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   176.907→142.622s. All13 workspace gates and four prior exact
   27B state/logit witnesses (112 domains) pass. No steady-state gain asserted.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--shared-bounded-parallel-shard-authentication).
-- [ ] Attribute remaining ~97s 27B resident upload cost and reduce
-  redundant source-window hashing, finite-validation, staging copies
-  and/or barrier overhead under original admission and exact completion.
+- [~] Resident upload: wider 8MiB direct HIP windows and borrowed dense
+  authenticated bytes candidate authored on L5, identical uncommitted
+  six-file diff on X2. Both instrumented release builds passed;
+  source/gpu/cpu/sdk/cache/references phases pass, cpu-product
+  interrupted for handoff (no reported failure). No candidate physical
+  run, state replay, measured speedup or production acceptance.
+  [Exact recovery and acceptance sequence](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md#8-immediate-resume-unaccepted-resident-upload-experiment).
+  Finish matched27B ABBA stage attribution, original state and physical
+  ownership/pressure guards, then remaining7 workspace phases. Keep
+  original exact source verification, finite validation, admission,
+  complete coverage and barrier semantics. Select only integrated gain.
+- [ ] After resident upload qualification, target residual read/hash,
+  finite validation, packing and actual transfer/barrier costs if useful.
   27B prefill gap separate; consider narrower short-prefill reuse
   only with real matched improvement. Row merge independent;
   CUDA27B/desktop separate.

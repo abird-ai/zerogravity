@@ -8,19 +8,19 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [8 Dec comprehensive handoff — original design through exact prefill and submission frontier](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) · [complete history/open-work inventory](../docs/ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_PREFILL_AND_SUBMISSION.md).
-Verified implementation cutoff 06516294; all13 gates complete. The
-[latest measured baseline](../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections)
-has P8 1066 / D8 380 actual executions, 2B C1/C8 42.545/233.755 tok/s
-and 0.8B 59.086/301.031. Prior optimized vLLM 2B C1/C8
-49.451/235.737 is a separate-session comparison. Staggered K/V,
-native cached GDN, packed edges, pitched head, paired FP32 and narrow
-prefill are selected on their qualified routes. Next: first-token and
-singleton latency, especially actor submission, metadata uploads,
-solve synchronization and large stock BF16 prefill. No outstanding
-workspace gate at the source cutoff. Earlier [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
+New agent: [8 Dec comprehensive handoff — original design through resident upload](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md) · [complete history/specification/open-work concordance](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_RESIDENT_UPLOAD.md).
+Accepted implementation 3ead6187, all13 workspace gates and exact
+27B state replay complete. Selected original source authentication
+60.547→22.744s, cold readiness176.907→142.622s; resident upload96.825s.
+Fresh matched 2B C1/C8 native/vLLM43.079/48.879 and231.492/234.209
+tok/s; 27B3.326/3.799 and11.164/13.316. [Measured baseline](../docs/CURRENT_BASELINE.md).
+**Immediate recovery:** six uncommitted wider-resident-upload source
+files retained identically on L5/X2; two release builds complete, six
+workspace phases pass, no candidate physical run or speedup yet.
+Read the handoff §§0,8–9 before continuing. The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
+[7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
-handoffs retain the historical measurements and exact decisions.
+packs preserve earlier original design, decisions and historical evidence.
 
 Repository naming follows the short canonical vocabulary in
 [TERMINOLOGY.md](../docs/TERMINOLOGY.md). New code must name the engineering

@@ -1,0 +1,350 @@
+diff --git a/crates/zerogravity-gpu/src/resident_leases/resident_matrix.rs b/crates/zerogravity-gpu/src/resident_leases/resident_matrix.rs
+index c6b96b56..cb02baa8 100644
+--- a/crates/zerogravity-gpu/src/resident_leases/resident_matrix.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/resident_matrix.rs
+@@ -11,6 +11,8 @@ pub(crate) mod view;
+ pub(crate) use source::Bf16MatrixSource;
+ pub(in crate::resident_leases) mod upload;
+ use layout::Geometry;
++#[cfg(feature = "hip-source")]
++pub(crate) use layout::{WIDE_UPLOAD_HOST_BYTES, WIDE_WINDOW};
+ #[cfg(any(feature = "hip-source", feature = "gemma-bf16-qualification"))]
+ pub(crate) use upload::MatrixUpload;
+ pub(crate) use upload::PendingResidentMatrix;
+diff --git a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/layout.rs b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/layout.rs
+index 2d81deb5..aefe0671 100644
+--- a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/layout.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/layout.rs
+@@ -3,11 +3,18 @@ use super::*;
+ use zerogravity_core::placement::PreparedTensorLayout;
+ 
+ pub(in crate::resident_leases) const WINDOW: usize = 1024 * 1024;
++/// Wider direct uploads remain below the verified-read and workspace caps.
++#[cfg(feature = "hip-source")]
++pub(crate) const WIDE_WINDOW: usize = 8 * WINDOW;
++/// One rounded verified span, copy plus conservative native bounce allowance.
++#[cfg(feature = "hip-source")]
++pub(crate) const WIDE_UPLOAD_HOST_BYTES: usize = 4 * WIDE_WINDOW + 4096;
+ pub(in crate::resident_leases) const CONTROL: usize = 64 * 1024;
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(in crate::resident_leases) struct Geometry {
+     layout: PreparedTensorLayout,
++    window_bytes: usize,
+     // Full pitches, including the final row's initialized padding.
+     bytes: usize,
+ }
+@@ -23,6 +30,7 @@ impl Geometry {
+             .ok_or_else(|| Error::Limit("BF16 matrix row/byte overflow".into()))?;
+         Ok(Self {
+             layout: PreparedTensorLayout::dense(16, row_bytes, rows)?,
++            window_bytes: WINDOW,
+             bytes,
+         })
+     }
+@@ -43,18 +51,26 @@ impl Geometry {
+         }
+         Ok(Self {
+             layout: PreparedTensorLayout::strided(16, self.row_bytes(), stride, self.rows())?,
++            window_bytes: self.window_bytes,
+             bytes: self
+                 .rows()
+                 .checked_mul(stride)
+                 .ok_or_else(|| Error::Limit("BF16 physical extent".into()))?,
+         })
+     }
++    #[cfg(feature = "hip-source")]
++    pub(super) fn with_wide_window(self) -> Self {
++        Self {
++            window_bytes: WIDE_WINDOW,
++            ..self
++        }
++    }
+     pub(in crate::resident_leases) fn bytes(self) -> usize {
+         self.bytes
+     }
+     fn rows_per_window(self) -> usize {
+         // Even a small padded matrix stays inside its original dense staging peak.
+-        let dense_peak = self.rows().min(WINDOW / self.row_bytes()) * self.row_bytes();
++        let dense_peak = self.rows().min(self.window_bytes / self.row_bytes()) * self.row_bytes();
+         (dense_peak / self.stride()).max(1)
+     }
+     pub(in crate::resident_leases) fn windows(self) -> usize {
+@@ -243,28 +259,34 @@ mod tests {
+     }
+     #[test]
+     fn pitched_windows_cover_dense_source_and_full_physical_lease() {
+-        for rows in [16, 685] {
++        for rows in [16, 685, 8193] {
+             let dense = Geometry::new(rows, 1024).unwrap();
+             let placed = dense.with_stride(2176).unwrap();
+-            let mut coverage = Coverage::new(placed);
+-            let (mut source, mut physical, mut windows) = (0, 0, 0);
+-            while let Some(r) = coverage.next().unwrap() {
+-                assert_eq!(r.offset, source);
+-                assert_eq!(r.first * placed.stride(), physical);
+-                let written = (r.end - r.first) * placed.stride();
+-                assert!(written <= dense.region(0).unwrap().unwrap().bytes);
+-                coverage.begin(r).unwrap();
+-                coverage.checkpoint(r).unwrap();
+-                source += r.bytes;
+-                physical += written;
+-                windows += 1;
++            #[cfg(not(feature = "hip-source"))]
++            let layouts = [placed];
++            #[cfg(feature = "hip-source")]
++            let layouts = [placed, placed.with_wide_window()];
++            for placed in layouts {
++                let mut coverage = Coverage::new(placed);
++                let (mut source, mut physical, mut windows) = (0, 0, 0);
++                while let Some(r) = coverage.next().unwrap() {
++                    assert_eq!(r.offset, source);
++                    assert_eq!(r.first * placed.stride(), physical);
++                    let written = (r.end - r.first) * placed.stride();
++                    assert!(written <= (dense.rows() * dense.row_bytes()).min(placed.window_bytes));
++                    coverage.begin(r).unwrap();
++                    coverage.checkpoint(r).unwrap();
++                    source += r.bytes;
++                    physical += written;
++                    windows += 1;
++                }
++                coverage.require_complete().unwrap();
++                assert_eq!(
++                    (source, physical, windows),
++                    (dense.bytes(), rows * 2176, placed.windows())
++                );
++                assert_eq!(placed.bytes(), physical);
+             }
+-            coverage.require_complete().unwrap();
+-            assert_eq!(
+-                (source, physical, windows),
+-                (dense.bytes(), rows * 2176, placed.windows())
+-            );
+-            assert_eq!(placed.bytes(), physical);
+         }
+     }
+     #[test]
+diff --git a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/source.rs b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/source.rs
+index 61a8fe56..2b7bd572 100644
+--- a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/source.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/source.rs
+@@ -22,6 +22,11 @@ impl Bf16MatrixSource {
+         self.geometry = self.geometry.with_stride(stride)?;
+         Ok(self)
+     }
++    #[cfg(feature = "hip-source")]
++    pub(super) fn with_wide_window(mut self) -> Self {
++        self.geometry = self.geometry.with_wide_window();
++        self
++    }
+     pub(crate) fn source(&self) -> &VerifiedTensorSource {
+         &self.source
+     }
+diff --git a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/upload.rs b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/upload.rs
+index 8097f233..981552cc 100644
+--- a/crates/zerogravity-gpu/src/resident_leases/resident_matrix/upload.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/resident_matrix/upload.rs
+@@ -27,13 +27,15 @@ pub(super) struct Snapshot {
+ use zerogravity_artifacts::source_weights::{TensorWindow, WindowWorkspace};
+ 
+ struct PendingWindow {
+-    _window: TensorWindow,
+-    bytes: Bytes,
++    window: TensorWindow,
++    bytes: Option<Bytes>,
+     _staging: WindowWorkspace,
+ }
+ impl AsRef<[u8]> for PendingWindow {
+     fn as_ref(&self) -> &[u8] {
+-        &self.bytes
++        self.bytes
++            .as_ref()
++            .map_or_else(|| self.window.as_slice(), |bytes| &bytes[..])
+     }
+ }
+ 
+@@ -44,15 +46,29 @@ pub(crate) struct MatrixUpload {
+     pub(crate) finite_stride_bytes: Option<usize>,
+     #[cfg(feature = "hip-source")]
+     pub(crate) direct: Option<cubecl::hip::HipSourcePageActor>,
++    #[cfg(feature = "hip-source")]
++    pub(crate) wide_window: bool,
+ }
+ impl MatrixUpload {
++    fn is_direct(&self) -> bool {
++        #[cfg(feature = "hip-source")]
++        {
++            self.direct.is_some()
++        }
++        #[cfg(not(feature = "hip-source"))]
++        {
++            false
++        }
++    }
++
+     fn write(
+         &self,
+         lease: &ResidentLease,
+         offset: usize,
+         window: Arc<PendingWindow>,
+     ) -> Result<cubecl::server::Handle> {
+-        let view = lease.view(offset, window.bytes.len())?;
++        let bytes = window.as_ref().as_ref().len();
++        let view = lease.view(offset, bytes)?;
+         #[cfg(feature = "hip-source")]
+         if let Some(actor) = &self.direct {
+             if actor.generation() != lease.service().generation()
+@@ -61,11 +77,15 @@ impl MatrixUpload {
+                 return Err(Error::State("BF16 native upload actor binding".into()));
+             }
+             actor
+-                .upload(lease.handle().binding(), offset, window.bytes.len(), window)
++                .upload(lease.handle().binding(), offset, bytes, window)
+                 .map_err(|e| Error::State(format!("BF16 native weight upload: {e}")))?;
+             return Ok(view);
+         }
+-        lease.service().client().write(&view, window.bytes.clone());
++        let copied = window
++            .bytes
++            .as_ref()
++            .ok_or_else(|| Error::State("BF16 ordinary upload needs owned bytes".into()))?;
++        lease.service().client().write(&view, copied.clone());
+         Ok(view)
+     }
+ }
+@@ -206,6 +226,20 @@ impl ResidentInitialization<'_> {
+             Some(stride) => matrix.with_stride(stride)?,
+             None => matrix,
+         };
++        #[cfg(feature = "hip-source")]
++        let matrix = if placement.wide_window
++            && placement.is_direct()
++            && matrix.source().staging_chunk_bytes() >= layout::WIDE_WINDOW / 16
++            && matrix
++                .source()
++                .workspace_limit_bytes()?
++                .saturating_sub(matrix.source().workspace_reserved_bytes()?)
++                >= layout::WIDE_UPLOAD_HOST_BYTES as u64
++        {
++            matrix.with_wide_window()
++        } else {
++            matrix
++        };
+         let geometry = matrix.geometry();
+         require_upload(self.service, geometry)?;
+         if matrix.source().source_identity() != self.service.source_identity()
+@@ -257,28 +291,34 @@ impl ResidentInitialization<'_> {
+                 .matrix
+                 .source()
+                 .reserve_workspace(2 * physical_bytes)?;
+-            let copy = if physical_bytes == region.bytes {
+-                window.as_slice().to_vec()
++            let bytes = if placement.is_direct() && physical_bytes == region.bytes {
++                // The original authenticated window is already the retained host owner.
++                None
+             } else {
+-                let mut packed = vec![0; physical_bytes];
+-                for (row, src) in packed
+-                    .chunks_exact_mut(geometry.stride())
+-                    .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
+-                {
+-                    row[..src.len()].copy_from_slice(src);
++                let copy = if physical_bytes == region.bytes {
++                    window.as_slice().to_vec()
++                } else {
++                    let mut packed = vec![0; physical_bytes];
++                    for (row, src) in packed
++                        .chunks_exact_mut(geometry.stride())
++                        .zip(window.as_slice().chunks_exact(geometry.row_bytes()))
++                    {
++                        row[..src.len()].copy_from_slice(src);
++                    }
++                    packed
++                };
++                if copy.capacity() != physical_bytes {
++                    return Err(Error::Limit("BF16 upload copy capacity".into()));
+                 }
+-                packed
++                let bytes = Bytes::from_bytes_vec(copy);
++                if bytes.capacity() > physical_bytes {
++                    return Err(Error::Limit("BF16 aligned upload capacity".into()));
++                }
++                Some(bytes.shared())
+             };
+-            if copy.capacity() != physical_bytes {
+-                return Err(Error::Limit("BF16 upload copy capacity".into()));
+-            }
+-            let bytes = Bytes::from_bytes_vec(copy);
+-            if bytes.capacity() > physical_bytes {
+-                return Err(Error::Limit("BF16 aligned upload capacity".into()));
+-            }
+             let window = Arc::new(PendingWindow {
+-                _window: window,
+-                bytes: bytes.shared(),
++                window,
++                bytes,
+                 _staging: staging,
+             });
+             {
+diff --git a/crates/zerogravity-gpu/src/resident_program/bf16_projection.rs b/crates/zerogravity-gpu/src/resident_program/bf16_projection.rs
+index b5ed8cd2..2b428178 100644
+--- a/crates/zerogravity-gpu/src/resident_program/bf16_projection.rs
++++ b/crates/zerogravity-gpu/src/resident_program/bf16_projection.rs
+@@ -252,10 +252,12 @@ impl PreparedBf16Projection {
+     pub(crate) fn finite_upload(
+         &self,
+         direct: Option<cubecl::hip::HipSourcePageActor>,
++        wide_window: bool,
+     ) -> MatrixUpload {
+         MatrixUpload {
+             finite_stride_bytes: Some(self.weight_stride_bytes),
+             direct,
++            wide_window,
+         }
+     }
+     pub(crate) async fn upload_placed(
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
+index 5fd31779..591e19b5 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
+@@ -81,6 +81,7 @@ pub(crate) struct Admission {
+     greedy_width: Option<usize>,
+     silu_table: Option<SiluTable>,
+     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
++    wide_weight_upload: bool,
+     pub(super) source: VerifiedTensorSource,
+     pub(super) layout: Arc<layout::Layout>,
+     pub(super) operands: BTreeMap<String, Arc<PreparedBf16Projection>>,
+@@ -454,6 +455,15 @@ impl Admission {
+         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
+         layout.consume_headroom(weight_padding_bytes);
+         let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
++        use crate::resident_leases::resident_matrix::{WIDE_UPLOAD_HOST_BYTES, WIDE_WINDOW};
++        let wide_weight_upload = native_gemm
++            && weight_padding_bytes != 0
++            && source.staging_chunk_bytes() >= WIDE_WINDOW / 16
++            && host_limit.saturating_sub(host_upper_bytes as u64) >= WIDE_UPLOAD_HOST_BYTES as u64;
++        let host_upper_bytes = layout::sum([
++            host_upper_bytes,
++            usize::from(wide_weight_upload) * WIDE_UPLOAD_HOST_BYTES,
++        ])?;
+         let model_device_upper_bytes = layout::sum([
+             cold_device_bytes,
+             weight_padding_bytes,
+@@ -487,6 +497,7 @@ impl Admission {
+             greedy_width,
+             silu_table,
+             stock_bbs,
++            wide_weight_upload,
+             source,
+             layout,
+             operands,
+@@ -650,7 +661,7 @@ impl Admission {
+                 } else {
+                     None
+                 };
+-                operand.finite_upload(direct)
++                operand.finite_upload(direct, self.wide_weight_upload)
+             } else {
+                 Default::default()
+             };
