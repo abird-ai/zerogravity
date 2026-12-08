@@ -1,9 +1,12 @@
-# Current performance baseline — 22 Nov 2026
+# Current performance baseline — selected results through 7 Dec 2026
 
-This is the active performance baseline for ZeroGravity work after 2a595be.
-It replaces older benchmark/evidence chronology as engineering authority. Git
-history preserves prior experiments; do not carry old benchmark artifacts or
-historical comparison numbers into new implementation decisions.
+Active selected implementation at the 8 Dec recovery: 06516294.
+The [comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) and [exact history/open-work inventory](ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
+map the original design, all recorded prior experiments and next unit.
+Dated entries below retain their actual measured scope. Newer selected
+results supersede older pending/negative selectors; current source,
+tests and owning TODOs remain authoritative. Do not combine separate
+control sessions into a new matched performance claim.
 
 ## 7 Dec — X2 ROCm: narrow and short-prefill BF16 projections
 

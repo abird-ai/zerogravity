@@ -8,7 +8,19 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [7 Dec handoff — original design through exact staggered K/V](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md) · [history and open-work inventory](../docs/ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-07_STAGGERED_KV.md). Historical source boundary `0bb9a5a7`; the [current baseline](../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections) supersedes the pending qualification: selected 380 D8 executions, zero stock decode weight calls on the qualified route. Cached GDN now uses the exact native recurrence at actual widths 1/2/4/8. Full-K projection tiles now use K64/two-wave or K128/four-wave operand loads. Compact prefill FFN, terminal projection and private GDN reduce actual P8 executions to 2082 and improve 2B C8 TTFT. Fresh physical vLLM confirms 1334 prefill and 389 steady D8 executions; Exact native ordered QKV/direct RMS and grouped Gram are selected; original residual RMS stays. Shared gathers, member Conv4, adjacent pack reuse and independent vectorized sibling grids now reduce P8 to 1564 and D8 to 507. Shared ordered QK/rotary and multirow private attention now reduce P8 to 1174 and D8 to 465. Packed normalization and gated GDN edges now reduce D8 to 380 with P8 unchanged1174, both below prior vLLM389/1334. Non-temporal K64 medium projection operands now reduce packed gate/up device time by about 21%; host timing drift prevents a causal total-rate estimate. Fresh native/vLLM/native 2B comparison and pitched tied head now reach 42.54/226.10 tok/s C1/C8 in a subsequent matched native pair (86.0%/95.9% of comparator). Final pitched-head feature gates complete. Ordered paired FP32 prefill products reduce P8 to1138 with D8 unchanged380; latest matched 2B C8 rate232.65 tok/s. Narrow/short-prefill vectorized projections reduce P8 to1066, D8 unchanged380; 2B C8 reaches233.75 tok/s and 0.8B C1/C8 improve8.31%/5.68%. Focus on first-token/singleton latency and actor submission overhead; large stock BF16 prefill remains. The [6 Dec handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md) retains the earlier comparator and history.
+New agent: [8 Dec comprehensive handoff — original design through exact prefill and submission frontier](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) · [complete history/open-work inventory](../docs/ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_PREFILL_AND_SUBMISSION.md).
+Verified implementation cutoff 06516294; all13 gates complete. The
+[latest measured baseline](../docs/CURRENT_BASELINE.md#7-dec--x2-rocm-narrow-and-short-prefill-bf16-projections)
+has P8 1066 / D8 380 actual executions, 2B C1/C8 42.545/233.755 tok/s
+and 0.8B 59.086/301.031. Prior optimized vLLM 2B C1/C8
+49.451/235.737 is a separate-session comparison. Staggered K/V,
+native cached GDN, packed edges, pitched head, paired FP32 and narrow
+prefill are selected on their qualified routes. Next: first-token and
+singleton latency, especially actor submission, metadata uploads,
+solve synchronization and large stock BF16 prefill. No outstanding
+workspace gate at the source cutoff. Earlier [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
+and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
+handoffs retain the historical measurements and exact decisions.
 
 Repository naming follows the short canonical vocabulary in
 [TERMINOLOGY.md](../docs/TERMINOLOGY.md). New code must name the engineering

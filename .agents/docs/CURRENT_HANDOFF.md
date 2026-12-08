@@ -1,6 +1,6 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
-> **Start here (7 Dec 2026):** [Comprehensive design, history and current handoff through `0bb9a5a7`](FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md) · [history/open-work inventory](ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md) · [copyable next-agent prompt](NEXT_AGENT_2026-12-07_STAGGERED_KV.md). The [6 Dec cached-decode handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md), earlier desktop and programmable-stack packs and the original 30 Nov body below remain historical. Current source, measured results and live plans remain authoritative.
+> **Start here (8 Dec 2026):** [Comprehensive design, history and current handoff through `06516294`](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md) · [history/open-work inventory](ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [copyable next-agent prompt](NEXT_AGENT_2026-12-08_PREFILL_AND_SUBMISSION.md). The [7 Dec staggered K/V](FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md), [6 Dec cached-decode](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md), earlier desktop and programmable-stack packs and original 30 Nov body below remain historical. Current source, measured results and live plans remain authoritative.
 
 
 Read the [comprehensive native-transfer recovery handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md),
