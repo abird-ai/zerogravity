@@ -376,9 +376,9 @@ fn main() -> ExitCode {
         if let Some(status) = zerogravity::gpu::hiprtc_worker_entry() {
             return status;
         }
-        // Compiler-only entry is available to explicitly registered hosts.
-        // Keep ordinary CLI selection serial until the physical replay and
-        // worker-failure retirement gate is complete.
+        // The installed executable also implements the compiler-only entry.
+        // An unavailable executable leaves the original serial RTC route.
+        let _ = zerogravity::gpu::register_hiprtc_worker(Path::new("/proc/self/exe"));
     }
     let args = env::args_os()
         .skip(1)

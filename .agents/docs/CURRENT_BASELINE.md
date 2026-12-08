@@ -9,6 +9,98 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — select native HIPRTC compiler workers
+
+Control2d778927. Ordinary Linux HIP CLI registers its own held ELF
+(/proc/self/exe) after the private worker entry check; SDK embeddings
+can explicitly register a trusted executable or keep serial. Existing
+gfx1151/runtime admission, up to16x480MiB address-space bounds plus
+512MiB parent within8GiB, exact source reuse, joined compiler lifetime,
+module admission and fallback/fence contract unchanged. No new
+dependency, binary, persistent executable cache, or memory-policy
+expansion. Source change for selection only main.rs registration.
+
+Original27B BF16, X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB.
+One instrumented candidate-capable executable ABBA, fresh processes,
+ordinary filesystem cache, not forced cold SSD. Original24MiB window
+and32-worker authentication policy. One warm and five measured C1/C8
+47+3 waves per load. Require actual worker selection, 93 distinct
+generated source strings, exact common source/code digest mapping,
+same actual module/weight geometry and no live children at readiness.
+All180 timed (216 incl warm) requests exact; four clean retirements.
+
+| Arm | Ready s | Source scan s | Catalogue s | RTC s | Upload s |
+|---|---:|---:|---:|---:|---:|
+| serial0|60.901|11.151|17.040|15.423|30.640|
+| parallel1|45.858|10.324|3.126|1.750|30.750|
+| parallel2|46.115|10.400|3.152|1.728|31.047|
+| serial3|60.908|10.452|17.599|15.952|31.335|
+| serial median|60.904|10.802|17.320|15.687|30.988|
+| parallel median|45.986|10.362|3.139|1.739|30.899|
+
+Both comparison orders win. Readiness -14.918s/-24.49%;
+catalogue -14.181s/-81.88% (5.52x), compiler-only -13.948s/-88.91%.
+Same106 independent module routes,93 compiled code objects totaling
+1,408,056B per arm,498 matrices,54,286,417,920 physical weight bytes,
+2,668 windows. Parent VmHWM911164/921212KiB serial,844308/843000KiB
+parallel; separate worker peaks not included. No steady-state gain
+asserted; C1/C8 within ordinary noise.
+
+| Workload | Pooled tok/s serial→parallel | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 |3.36720→3.37078|376.856→376.184|256.681→255.839|
+| C8 47+3 |11.25183→11.24131|1532.951→1536.483|304.019→303.140|
+
+Fresh-process source variation resolved diagnostically: first two
+actual CLI captures93 each,89 common with exact code digests.
+Remaining four pairs differ exclusively by bijections of generated
+shared-memory slice variable names. Their complete source texts become
+identical under those diagnostic identifier substitutions; offsets,
+types, operations and order unchanged. Upstream cubecl-opt
+AllocateSharedMemoryBlockPass collects analysis.allocations.values()
+before replacing slice operations, explaining variable assignment order.
+No normalization used for compilation, code reuse, acceptance or
+runtime changes. Every original exact source independently recompiled:
+serial capture via actual native16-worker protocol93/93 byte-identical,
+2.030s, sampled aggregate RSS2,254,028KiB, max individual VmPeak384,000KiB.
+Parallel capture via one native compiler process93/93 byte-identical,
+15.759s, VmPeak385,532KiB. Same explicit target and selected runtime
+identity as production, enforced480MiB per child. No source substitution
+or code-object cache. Earlier opt-in eligibility/mapping failures are
+superseded, not negative timing evidence.
+
+Additional real failure load: kill one actual owned child after valid
+handshake, all16 joined (success=false, unknown=false) BEFORE serial
+RTC begins. Failed parallel attempt3.096s; original serial catalogue
+17.327s; ready63.405s. All93 resulting code/source mappings exact on
+common input, nine timed (18 incl warm) requests exact, no children
+at readiness, healthy physical retirement. Unknown wait/fence fault
+not injected; original fence retained. Total189 timed/234 incl warm
+requests across five loads; GPU returned to259,776,512B, busy0/no KFD.
+
+Final physical exact replay:27B4/4 original112 domains (16 workers,
+93 unique/106 modules,84.21s);2B10/10 (16 workers,96/116,19.24s)
+and0.8B10/10 (16 workers,92/103,13.37s),42 domains each. SDK2B
+normal24GiB (16 workers,96/116) and tight10,769MiB (16 workers,
+90/94) both exact pipeline2, one selected owner,3 final tokens,
+native/tokenizer joined retirement and no fence. Host/context
+retention10820471254/4294967296 bytes unchanged. State/SDK parent
+has temporary selection observer and explicit registration of the
+actual uninstrumented production worker ELF; all temporary test
+and benchmark overlays removed. All13 final workspace phases
+pass (L5 target/rtc-select-next-gate.log). Select ordinary CLI default
+on the qualified policy; unobservable identity, unavailable/trusted
+worker executable, insufficient admitted width, other backend/target,
+or previous serial compiler usage keep the original serial route.
+
+Run-local X2 tmp/zg-rtc-select-next/{bench.log,qualify.log,
+rtc-0-serial.log,rtc-1-parallel.log,rtc-2-parallel.log,rtc-3-serial.log,
+rtc-4-fallback.log,captured-serial,captured-parallel,candidate-state27.log,
+state-2b.log,state-08.log,normal.log,tight.log}. L5 same run-local
+patches/scripts. Next X2-03 standalone max-width2 and active2/3
+eligibility; no further duplicate compilation campaign required.
+Cold IO, wider source windows and overlap remain separate X2-05.
+
 ## 8 Dec — bounded native HIPRTC subprocess catalogue (opt-in checkpoint)
 
 Control3415f85f. Native Rust private compiler-only entry and explicitly

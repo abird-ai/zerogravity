@@ -78,9 +78,12 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
    all remaining93 sources/code objects distinct; in-process threads
    serialize, independent16 processes give1.784s vs15.396s serial,
    all93 objects exact,32 gives1.665s at nearly twice sampled RSS.
-   Integration and physical cold-load/lifetime qualification remain
-   open; no hardware refusal or compiler-memory reduction asserted.
-   See [measured update](CURRENT_BASELINE.md#8-dec--scale-independent-authentication-through-32-workers).
+   X2-02 integration selected: bounded native16 worker path under
+   original8GiB, matched27B readiness60.904→45.986s,
+   catalogue17.320→3.139s. Exact same-input CLI code objects,
+   real child failure/joined serial fallback, all13 final phases and
+   exact state/SDK pass. No hardware refusal or compiler-memory
+   reduction asserted. See [measured update](CURRENT_BASELINE.md#8-dec--select-native-hiprtc-compiler-workers).
 
 2. **Large transfer candidate, then source/packing overlap.** Current
    bulk transfer primitive supports128MiB logical. 24MiB+direct packing led the

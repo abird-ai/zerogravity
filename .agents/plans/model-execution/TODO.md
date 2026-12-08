@@ -895,38 +895,28 @@ weights, trust or device-configuration changes implied.
   saturation claim or new pool. Focused source/cache pass, exact
   physical27B4/4 (passive RTC capture),2B10/10,0.8B10/10, normal
   and tight SDK replay/retirement pass; remaining11 phases not rerun. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--scale-independent-authentication-through-32-workers).
-- [~] X2-02 — Exact-source reuse already removed13/106 RTC calls.
-  Fresh actual27B capture:93 distinct sources,93 distinct code objects.
-  Explicit actual target gfx1151 recreates all93 original code objects
-  bit-for-bit. In-process1/2/4/8/16/32 native compiler calls all
-  complete,15.396/15.441/15.593/15.582/15.728/16.128s wall;
-  process CPU~15–16s, RSS235→898MiB. Measured native serialization,
-  not capacity refusal. Keep serial exact-source reuse, no thread
-  pool. Separate2/4/8/16/32 processes all physically fit and return
-  93/93 exact code objects,8.122/4.771/2.784/1.784/1.665s.
-  16 leading (8.63x vs serial; sampled aggregate RSS2384MiB,
-  sum individual peaks2867MiB);32 saves0.119s but RSS4520MiB.
-  Bounded native workers implemented and retained opt-in; 16x480MiB
-  RLIMIT_AS +512MiB parent within original8GiB, real host admission,
-  exact loaded-library identity, target, bounded IPC and joined retirement.
-  Original actor owns every module; serial fallback before loads on known
-  failure. Actual native compiler-only16 screen93/93 exact1.848s. Initial
-  actual model selection refused on Btrfs maps/stat device representation
-  mismatch, corrected without weakening original file identity/stamp.
-  Corrected actual27B16 workers1.859s compile+join, catalogue3.346s,
-  ready48.368s,18/18 exact short requests, clean retirement.
-  Same-executable serial-after catalogue17.242s; map assertion stopped
-  before serial serving:89/93 common source strings, all89 common code
-  exact. Different fresh-process inputs (earlier serial repeats also
-  differ), not a compiler loss or completed matched A/B. Next validate
-  identical captured CLI input corpus, investigate source variation,
-  complete cold repeat and physical/failure qualification.
-  CLI default remains serial. Finish matched repeat, actual fault/join
-  and 27B/2B/0.8B state, normal/tight SDK replay, final gate; then enable
-  default registration if qualified. No Python dependency, cache or
-  resource/trust policy expansion. Run-local tmp/zg-rtc-process-next;
-  see baseline entry. Do not reclassify earlier eligibility refusals
-  as performance losses.
+- [x] X2-02 — Exact-source reuse13/106, independent native compiler
+  workers selected on qualified Linux gfx1151 resident text policy.
+  Original93 distinct sources/code objects;1–32 in-process callers
+  serialize,16 independent processes lead actual cost/fit (1.784s
+  compiler-only vs15.396s serial). Native bounded16x480MiB RLIMIT_AS
+  +512MiB parent within original8GiB; actual host admission, loaded
+  library identity, exact target/options, bounded private IPC, joined
+  child retirement; original actor owns all106 modules. Btrfs maps/stat
+  mismatch resolved in2d778927; not a performance refusal.
+  Final matched27B ABBA ready60.904→45.986s (-24.49%),
+  catalogue17.320→3.139s (-81.88%), RTC15.687→1.739s. Same
+  physical inventory,180 timed exact requests, four clean retirements,
+  steady C1/C8 unchanged. Exact actual CLI source corpus recompiled
+  on opposite routes93/93 each; varying fresh-process names are
+  shared-memory slice identifier permutations, not normalized for
+  production or acceptance. Actual one child killed after handshake,
+  all16 joined before serial fallback, nine timed exact requests
+  and clean retirement. All13 final workspace phases pass; actual
+  27B4/4,2B10/10,0.8B10/10 state and normal/tight SDK replay exact
+  with16 workers. Default CLI registers held ELF, SDK opt-in explicit;
+  serial fallback preserved. No new physical unknown wait injection,
+  cache, dependency or budget change. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--select-native-hiprtc-compiler-workers).
 - [ ] X2-03 — Native max-width2 and active2/3; existing B2 subcohorts
   under4/8 are not a proof of standalone cold catalogue/ABI/admission.
   Qualify actual independent roots, greedy output, refill and exact

@@ -41,8 +41,12 @@ exact state/SDK. HIPRTC exact-source reuse13/106 already selected;
 remaining93 sources/code objects unique. All1–32 in-process threads
 serialize; separate16 processes compile all93 exact objects in1.784s
 vs15.396s serial (32 gives1.665s at much higher memory).
-Next bounded native independent compiler-worker integration and
-physical qualification, then native max-width2, provider scratch
+Native independent compiler workers now selected: actual27B ABBA
+readiness60.904→45.986s, catalogue17.320→3.139s, all180 timed
+requests exact; same-input CLI corpora93/93 each, actual child
+failure fallback and all13 final workspace phases, exact state/SDK.
+Default qualified Linux HIP CLI registration; SDK opt-in.
+**Next:** native max-width2 and active2/3, provider scratch
 and transfer work; then wider
 cohorts/prefill, compact graphs, independent streaming and context/
 output capacity on actual fit. Defer only hardware-dependent cells and
