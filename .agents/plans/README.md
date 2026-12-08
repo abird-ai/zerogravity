@@ -35,8 +35,15 @@ to the immediate bulk-transfer precursor.
 distinguishes untested policy-blocked cells, incomplete execution,
 measured losses and actual correctness failures.
 **Next — X2 first:** follow the [host-prioritized revisit queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
-Start with authentication worker scaling, measured HIPRTC concurrency,
-native max-width2, provider scratch and transfer work; then wider
+Authentication worker scaling selected:32 ceiling/1MiB grain,
+27B readiness82.483→59.656s, actual32-wide staged SHA36.0GB/s,
+exact state/SDK. HIPRTC exact-source reuse13/106 already selected;
+remaining93 sources/code objects unique. All1–32 in-process threads
+serialize; separate16 processes compile all93 exact objects in1.784s
+vs15.396s serial (32 gives1.665s at much higher memory).
+Next bounded native independent compiler-worker integration and
+physical qualification, then native max-width2, provider scratch
+and transfer work; then wider
 cohorts/prefill, compact graphs, independent streaming and context/
 output capacity on actual fit. Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered

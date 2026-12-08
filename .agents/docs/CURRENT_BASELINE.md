@@ -9,6 +9,169 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — scale independent authentication through 32 workers
+
+Control383530e4 (runtime8f3242c4). Original27B BF16, X2 gfx1151/
+ROCm7.2.4,16 cores/32 logical CPUs, context1024/cohort8/75GiB,
+selected24MiB single-pass upload. Sweep one instrumented executable,
+fresh process per arm; ordinary filesystem cache, no forced cold SSD.
+One warm and one timed C1/C8 47+3 wave per load. Separate scan/hash
+requested widths; high-width diagnostic reduces per-hash-worker
+minimum from2MiB to1MiB to avoid silently clipping24MiB at12 workers.
+Actual independent shard count, chunk count and stack/buffer admission
+still constrain width. No digest, source stamp, immutable descriptor,
+ordered whole-file hash or completion policy change.
+
+| Requested scan/hash | Verified open s | SHA s | Upload s | Ready s |
+|---|---:|---:|---:|---:|
+|4/4 control0|21.741|11.063|41.589|82.506|
+|8/8|14.088|6.738|35.427|67.916|
+|16/16|12.985|5.300|32.850|64.658|
+|32/32|10.291|3.677|30.862|59.650|
+|2/2|38.292|18.772|48.106|105.286|
+|1/1|58.247|23.799|53.149|129.830|
+|4/4 control6|22.198|11.252|41.871|82.460|
+|32/32 repeat|10.058|3.813|30.654|59.662|
+|4 median|21.970|11.158|41.730|82.483|
+|32 median|10.175|3.745|30.758|59.656|
+
+Selected high-width repeated gain: ready -22.827s/-27.67%;
+verified open -11.795s/-53.69%; staged hash -7.413s/-66.44%;
+resident upload -10.972s/-26.29%. Same498 matrices,54,286,417,920
+physical bytes,2,668 windows;56,466,857,760 authenticated read bytes
+and53,865 extents per arm. 32 request actually scans all18 shards
+together;2042 large upload read groups use24/25 hashing workers
+(675/1367),52,822,016,000 bytes in those groups. Smaller/tight
+groups use fewer workers. Do not report full32-way hashing or
+32 concurrent shards for these24MiB model loads. Both control
+readiness values agree within46ms; both high-width values within12ms.
+Source verification includes IO/manifest/header closure, and staged
+SHA includes scoped-thread handling; not isolated hardware SHA rates.
+
+All72 timed (144 incl warm) requests exact, eight healthy retirements.
+Short serving controls C1~3.354 vs high-width3.363/3.376tok/s;
+C8~11.465 vs11.342/11.389. Limited one-wave/load serving screen;
+no steady-state gain asserted. No auth workers retained into inference.
+VmHWM control897452/910512KiB, candidate920472/922760KiB;
+not total system RAM or device memory. Actual GPU idle unchanged.
+
+Production change only shared ssd_extent.rs: one measured
+32-worker ceiling, one MiB minimum work per staged hash worker,
+actual available CPUs/independent geometry and original typed
+stack/buffer admission with serial fallback. No extra dependency,
+persistent pool or environment switch. The metadata envelope already
+sums all shard chunk records and stays unchanged; workers join before
+staged bytes are exposed. Existing small/tight/corruption/retirement
+tests reused. Focused source/cache phases passed.
+
+Independent actual CPU-width screen, same original shard manifest digest,
+one whole-file scan per process and three retained authenticated128MiB
+spans (384MiB total) under512MiB diagnostic transfer/stack ledger. Rotate
+spans, three warm + nine timed verification calls, no disk IO/copies
+in timed section; all digests exact, original stage charge unchanged
+after each call, zero charge after drop. All requested widths actual,
+including32; reverse/repeat16 and32.
+
+| Actual workers | Median ms | Effective GB/s |
+|---|---:|---:|
+|1|54.180|2.477|
+|2|36.803|3.647|
+|4|20.077|6.685|
+|8|10.083|13.311|
+|16|5.480 (5.543/5.416)|24.494|
+|32|3.727 (3.806/3.648)|36.012|
+
+Improvement persists through all32 logical CPUs; no universal saturation
+claim beyond this hardware or on different memory/cache/IO workloads.
+Selected cap32 is an engineering ceiling for this measurement, not a
+physical prohibition. Actual work and admission reduce it; remeasure
+wider hosts or different grain/worker lifetime when justified.
+No persistent diagnostic runner/source/test in production. Run-local
+X2 tmp/zg-auth-workers-next/{bench.log,repeat.log,large-hash-run.log}.
+L5 target/auth-workers-next-gate.log.
+
+Physical state/SDK gate: 27B exact4/4 against the prior selected
+112-domain witness (passive RTC input/output capture only);
+2B10/10 and0.8B10/10 exact uninstrumented,42 domains each.
+Normal24GiB and tight10,769MiB SDK replay exact, pipeline2,
+3 final tokens, native/tokenizer retirement, original context
+host/device accounting restored. No new physical fault injection;
+original failure/ownership mechanism unchanged. Source/cache workspace
+phases passed; remaining11 not rerun on this auth-only diff.
+All eight CPU span tests passed. All temporary diagnostic overlays removed.
+
+### Remaining HIPRTC compilation — exact captured catalogue and parallel screen
+
+Existing618ed965 reuse eliminated13/106 repeated generated sources.
+On the actual27B state witness with the selected auth candidate, passively
+capture only original RTC input/output pairs in run-local scratch, not
+a cache and never loaded back as executables. All93 captured source
+strings and93 code objects are distinct (source6,220,995B, code1,408,056B;
+maximum source417,229B/code51,904B); target hip-kernel_gfx1151.
+No additional byte-identical reuse opportunity in this catalogue.
+Original state witnesses remain exact. The first standalone screen
+stopped before compilation on incompatible shell Python/glibc2.42 vs
+installed ROCm LLVM requiring2.44; retry uses existing compatible
+Nix Python3.14.10, no runtime/trust/dependency change.
+
+Fresh isolated compiler-only processes on the exact installed HIPRTC9.0,
+same original --std=c++17 / SDK include / -O3, explicit actual
+--gpu-architecture=gfx1151. No GPU module load or execution. All93
+outputs byte-for-byte equal to original implicit-target actor output
+at every requested width. ctypes CDLL releases the GIL during native
+calls, so measured process CPU and elapsed time distinguish native
+serialization from Python scheduling.
+
+| Threads in one process | Wall s | Process CPU s | RSS peak MiB |
+|---|---:|---:|---:|
+|1|15.396|15.251|235.0|
+|2|15.441|15.348|263.0|
+|4|15.593|15.518|314.3|
+|8|15.582|15.498|427.9|
+|16|15.728|15.645|613.2|
+|32|16.128|16.039|898.4|
+
+Real in-process parallelism does not improve the compiler wall time;
+one CPU's worth of work, summed per-job latency scales with concurrent
+callers. Evidence supports serialization inside this library/runtime
+closure, not an identified internal mutex or universal HIPRTC claim.
+All widths execute and fit; no compiler memory refusal. Keep selected
+serial exact-source reuse; no in-process compiler-worker complexity.
+The existing8GiB opaque lifetime allowance is not inferred to equal
+actual compiler peak or safe to reduce solely from this compiler-only
+RSS measurement.
+
+Independent compiler processes partition the same93 original unique
+sources, with the same explicit target/options/runtime, and join fully
+before completion. Every width physically fits and produces93/93
+byte-identical code objects. No GPU module loading or execution.
+Aggregate sampled RSS counts shared pages in each process; sum of
+individual peaks is a conservative upper observation, not an
+allocator reservation or a simultaneous measurement.
+
+| Independent processes | Wall s | Total CPU s | Sampled aggregate RSS MiB | Sum peak RSS MiB |
+|---|---:|---:|---:|---:|
+|2|8.122|15.743|342.8|428.9|
+|4|4.771|16.652|639.8|798.4|
+|8|2.784|17.139|1251.8|1552.6|
+|16|1.784|18.978|2383.9|2866.5|
+|32|1.665|26.478|4519.7|5300.4|
+
+Against the15.396s serial compiler-only control,16 processes
+give8.63x/88.41% reduction,32 give9.25x/89.18%. 32 save only
+0.119s more with1.90x sampled RSS and1.40x CPU work. Leading
+candidate16; choose actual admitted width, not a fixed process count.
+No end-to-end readiness claim or production concurrent compiler
+selected yet. Diagnostic process timing includes launching and joining
+workers; run-local X2 tmp/zg-auth-workers-next/rtc/process-run.log
+and preceding thread screen. Next implement bounded independent
+native compiler workers (no Python production dependency), exact
+runtime/target/options/source identity, bounded IPC and charged host
+memory, joined worker lifetime and original actor module loading.
+Preserve existing serial fallback, native failure/unknown fences and
+no persistent executable cache. Physically qualify actual cold-load
+gain and full exact state/SDK/lifetime contract before selecting.
+
 ## 8 Dec — single-pass 24MiB resident upload and historical limit audit
 
 Control a0f17c87, original27B BF16, X2 gfx1151/ROCm7.2.4,

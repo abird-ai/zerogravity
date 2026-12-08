@@ -61,7 +61,7 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
 
 ### A. Immediate, independent of wider model support
 
-1. **Cold source + compiler parallelism.** Current ssd_extent.rs caps both
+1. **Cold source + compiler parallelism.** At audit cutoff ssd_extent.rs capped both
    independent shard scanning and extent digest workers at four, not at measured
    throughput saturation. Whole-file hashes still require original order per
    shard. Sweep 1/2/4/8/16 workers on original held descriptors/bytes with admitted
@@ -73,6 +73,14 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
    and target/runtime/thread-safety; price bounded additional workers before
    launching, join on failure, load each module on original actor. No unqualified
    concurrent compiler or trust change. Existing exact-source reuse selected.
+   Update: X2-01 now selected after actual1/2/4/8/16/32 screens;
+   27B readiness82.483→59.656s,32-wide SHA36.0GB/s. X2-02:
+   all remaining93 sources/code objects distinct; in-process threads
+   serialize, independent16 processes give1.784s vs15.396s serial,
+   all93 objects exact,32 gives1.665s at nearly twice sampled RSS.
+   Integration and physical cold-load/lifetime qualification remain
+   open; no hardware refusal or compiler-memory reduction asserted.
+   See [measured update](CURRENT_BASELINE.md#8-dec--scale-independent-authentication-through-32-workers).
 
 2. **Large transfer candidate, then source/packing overlap.** Current
    bulk transfer primitive supports128MiB logical. 24MiB+direct packing led the

@@ -884,18 +884,34 @@ weights, trust or device-configuration changes implied.
 
 **X2 first — existing hardware and cached source; contained screens**
 
-- [ ] X2-01 — Sweep admitted authentication workers1/2/4/8/16 for
-  independent shards and staged extent SHA256, then32 only if justified.
-  Actual saturation, core/SMT and IO contention; no digest shortcuts.
-  Retain measured default and resource fallback. This is the immediate
-  next implementation unit (current4-worker cap is not saturation).
-- [ ] X2-02 — Remaining15.586s unique HIPRTC: measure actual compiler
-  host peaks and SDK concurrency/target behavior, then bounded2/4/8
-  workers as fit. Preserve original module loads, metadata, ordered
-  completion and failure fencing. 8GiB opaque allowance is policy;
-  don't assume additional workers fit or need an additional8GiB each.
-  If larger safe worker counts exceed actual CPU RAM, defer those
-  counts only; keep serial exact-source reuse.
+- [x] X2-01 — Authentication worker scaling1/2/4/8/16/32 complete.
+  Real27B24MiB bookend and repeated best: readiness82.483→59.656s,
+  verified open21.970→10.175s, staged SHA11.158→3.745s. 32 requested
+  uses18 independent shard workers and24/25 large-window hash
+  workers; actual128MiB span screen exercises all32, 36.0GB/s vs
+  4-worker6.69GB/s. All72 timed serving requests exact, eight clean
+  retirements. Select shared32 ceiling/1MiB work grain; actual CPU,
+  geometry and admitted buffer/stack fallback retained. No universal
+  saturation claim or new pool. Focused source/cache pass, exact
+  physical27B4/4 (passive RTC capture),2B10/10,0.8B10/10, normal
+  and tight SDK replay/retirement pass; remaining11 phases not rerun. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--scale-independent-authentication-through-32-workers).
+- [~] X2-02 — Exact-source reuse already removed13/106 RTC calls.
+  Fresh actual27B capture:93 distinct sources,93 distinct code objects.
+  Explicit actual target gfx1151 recreates all93 original code objects
+  bit-for-bit. In-process1/2/4/8/16/32 native compiler calls all
+  complete,15.396/15.441/15.593/15.582/15.728/16.128s wall;
+  process CPU~15–16s, RSS235→898MiB. Measured native serialization,
+  not capacity refusal. Keep serial exact-source reuse, no thread
+  pool. Separate2/4/8/16/32 processes all physically fit and return
+  93/93 exact code objects,8.122/4.771/2.784/1.784/1.665s.
+  16 leading (8.63x vs serial; sampled aggregate RSS2384MiB,
+  sum individual peaks2867MiB);32 saves0.119s but RSS4520MiB.
+  Next implement bounded native independent compiler workers,
+  actual host admission/target identity/bounded IPC/joined retirement,
+  original actor module loading and serial fallback. No Python
+  production dependency, persistent executable cache or trust change.
+  Qualify actual cold readiness and state/SDK/failure lifetime before
+  selecting. Compiler-only gains are not full startup measurements.
 - [ ] X2-03 — Native max-width2 and active2/3; existing B2 subcohorts
   under4/8 are not a proof of standalone cold catalogue/ABI/admission.
   Qualify actual independent roots, greedy output, refill and exact

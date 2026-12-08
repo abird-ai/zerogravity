@@ -29,6 +29,9 @@ pub const MAX_TRANSFER_WINDOW: usize = 128 * 1024 * 1024;
 const MAX_TRANSFER_READ: usize = MAX_TRANSFER_WINDOW + 2 * MAX_CHUNK;
 const MAX_TRANSFER_CHUNKS: usize = MAX_TRANSFER_WINDOW / (512 * 1024) + 2;
 const MAX_FILE: u64 = 1024 * 1024 * 1024 * 1024;
+// Measured cold authentication ceiling; actual available CPUs, independent
+// work and admitted stacks/buffers can all reduce it.
+const MAX_AUTH_WORKERS: usize = 32;
 
 fn digest_ok(s: &str) -> bool {
     s.len() == 64
@@ -139,11 +142,10 @@ impl ExtentSource {
         admission: &TransferAdmission,
         cancelled: Option<&AtomicBool>,
     ) -> Result<Vec<Self>> {
-        const MAX_WORKERS: usize = 4;
         const SCAN_STACK_BYTES: usize = 1024 * 1024;
         let workers = std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(MAX_WORKERS);
+            .min(MAX_AUTH_WORKERS);
         let mut pending = shards.into_iter();
         let mut verified = Vec::with_capacity(pending.len());
         while pending.len() != 0 {
@@ -559,14 +561,14 @@ impl ExtentSource {
         ranges: &[(usize, Range<usize>)],
         admission: &TransferAdmission,
     ) -> Result<()> {
-        const MIN_WORK_BYTES: usize = 2 * 1024 * 1024;
+        const MIN_WORK_BYTES: usize = 1024 * 1024;
         const STACK_BYTES: usize = 1024 * 1024;
         if bytes.len() < 2 * MIN_WORK_BYTES || ranges.len() < 2 {
             return self.verify_ranges(bytes, ranges);
         }
         let mut width = std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(4)
+            .min(MAX_AUTH_WORKERS)
             .min(ranges.len())
             .min(bytes.len() / MIN_WORK_BYTES);
         let stack = loop {
