@@ -470,7 +470,7 @@ impl Admission {
         layout.consume_headroom(weight_padding_bytes);
         let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
         use crate::resident_leases::resident_matrix::UploadWindow;
-        let weight_upload_window = if native_gemm && weight_padding_bytes != 0 {
+        let weight_upload_window = if native_gemm {
             UploadWindow::new(24 * 1024 * 1024)?.fit(
                 source.staging_chunk_bytes(),
                 host_limit.saturating_sub(host_upper_bytes as u64),
@@ -671,17 +671,16 @@ impl Admission {
         let mut pending = Vec::new();
         for operand in self.operands.values() {
             operand.require_capability(&service)?;
-            // A pitched load must not grow the actor's persistent mapped staging pool.
-            // One direct writer per complete matrix on this prepared stream; all matrix
-            // windows in the selected load bypass CubeCL's pinned/fallback drop queue.
+            // One direct writer per complete matrix on the original prepared
+            // stream. Dense windows can borrow the authenticated bytes just
+            // as pitched windows can use their owned packed bytes.
             let placement = if native_gemm {
-                let direct = if self.inventory.weight_padding_bytes != 0 {
-                    Some(native.source_page_actor(&service).ok_or_else(|| {
-                        Error::State("pitched weight upload requires original scoped actor".into())
-                    })?)
-                } else {
-                    None
-                };
+                let direct = native.source_page_actor(&service);
+                if direct.is_none() && self.inventory.weight_padding_bytes != 0 {
+                    return Err(Error::State(
+                        "pitched weight upload requires original scoped actor".into(),
+                    ));
+                }
                 operand.finite_upload(direct, self.weight_upload_window)
             } else {
                 Default::default()

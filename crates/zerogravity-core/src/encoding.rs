@@ -115,9 +115,46 @@ impl StoredTensorEncoding {
     }
 }
 
+/// Validate every little-endian BF16 encoding without decoding floating-point values.
+pub fn bf16_bytes_are_finite(bytes: &[u8]) -> bool {
+    const EXPONENT: u64 = 0x7f80_7f80_7f80_7f80;
+    const HIGH: u64 = 0x8000_8000_8000_8000;
+    const ONE: u64 = 0x0001_0001_0001_0001;
+
+    let (words, tail) = bytes.as_chunks::<8>();
+    words.iter().all(|word| {
+        // An all-ones exponent has no missing bits. Set each lane's high
+        // bit before subtraction so no borrow can cross a lane boundary.
+        let missing = !u64::from_le_bytes(*word) & EXPONENT;
+        (((missing | HIGH) - ONE) & HIGH) == HIGH
+    }) && tail.len().is_multiple_of(2)
+        && tail
+            .chunks_exact(2)
+            .all(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 != 0x7f80)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_bf16_bytes_match_every_encoding() {
+        // Include unaligned storage, all four packed lanes, and the tail.
+        let mut bytes = [0u8; 17];
+        for bits in 0..=u16::MAX {
+            for lane in 0..7 {
+                bytes.fill(0);
+                let start = 1 + lane * 2;
+                bytes[start..start + 2].copy_from_slice(&bits.to_le_bytes());
+                assert_eq!(
+                    bf16_bytes_are_finite(&bytes[1..15]),
+                    bits & 0x7f80 != 0x7f80
+                );
+            }
+        }
+        assert!(bf16_bytes_are_finite(&[]));
+        assert!(!bf16_bytes_are_finite(&[0]));
+    }
 
     #[test]
     fn exact_source_mapping_names_geometry_and_inventory_order() {

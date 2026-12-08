@@ -110,10 +110,7 @@ impl Bf16MatrixSource {
     ) -> Result<()> {
         self.require_window(window, self.region(ordinal)?)?;
         if window.charged_staging_bytes() > staging_upper
-            || window
-                .as_slice()
-                .chunks_exact(2)
-                .any(|w| u16::from_le_bytes([w[0], w[1]]) & 0x7f80 == 0x7f80)
+            || !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice())
         {
             return Err(Error::State("BF16 finite window/staging bound".into()));
         }

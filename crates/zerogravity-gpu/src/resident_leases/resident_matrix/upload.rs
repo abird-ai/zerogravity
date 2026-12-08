@@ -276,12 +276,7 @@ impl ResidentInitialization<'_> {
             };
             let window = owner.matrix.read_region(region, cancelled)?;
             owner.matrix.require_window(&window, region)?;
-            if finite
-                && window
-                    .as_slice()
-                    .chunks_exact(2)
-                    .any(|word| u16::from_le_bytes([word[0], word[1]]) & 0x7f80 == 0x7f80)
-            {
+            if finite && !zerogravity_core::encoding::bf16_bytes_are_finite(window.as_slice()) {
                 return Err(Error::State("nonfinite BF16 native GEMM source".into()));
             }
             // TensorWindow already owns its exact source staging. This separate
