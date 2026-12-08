@@ -1065,14 +1065,20 @@ weights, trust or device-configuration changes implied.
   divergence flagged, ratio withheld; raw metrics retained. Optional
   closed-loop varied JSON workloads avoid artificial C1 queue delay.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--initial-realistic-serving-profiles).
-- [ ] Establish matched Micro/Short on the actual new cohorts and
-  fitting original models as part of X2-06; extend longer profiles
-  when relevant to prefill/context work or meaningful milestones.
-  X2-06 next; X2-07 addresses the observed long-context TTFT gap.
+- [x] Initial corrected original2B C1/C32 Micro/Short ABBA against
+  pinned optimized vLLM (context512); all280 requests complete.
+  Relative output throughput Micro C1 90.68%, Short C1 85.10%,
+  Micro C32 46.61%; Short C32 raw328.01/540.86tok/s, ratio withheld
+  for five length-divergent request IDs. Actual Micro C32 only four
+  C32 commits per run, mixed smaller cohorts also observed.
+  [Baseline](../../docs/CURRENT_BASELINE.md#x2-06--corrected-matched-2b-serving-and-packed-gdn-lane-economics).
+- [ ] Extend corrected matched Micro/Short on other actual cohort/model
+  cells at relevant performance checkpoints. Longer profiles remain
+  explicit for X2-07 prefill/context work; no compulsory campaign.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 
-- [ ] X2-06 — True active/cohort16→32→64, starting 0.8B/2B, then
+- [x] X2-06 — True active/cohort16→32→64, starting 0.8B/2B, then
   27B with current exact weight/root/scratch inventory. Separate
   offered, queued, active, physical members and step-token budgets.
   Qualify each actual width; don't gate larger screens on smaller
@@ -1087,21 +1093,42 @@ weights, trust or device-configuration changes implied.
   measured Micro/Short requests complete with genuine physical widths
   and one C64 Short fallback refusal. Short aggregate25.31/40.95/45.66
   tok/s, p95 TTFT9.74/16.64/32.98s. Single screens, not matched medians.
-  No automatic width change (<=8). Remaining: corrected repeated
-  matched Micro/Short native/vLLM, 27B independent state replay,
-  independent wide packed-prefill coverage, actual C64 path/dispatch
-  economics. Prior pre-fix small-model rates not qualified selectors.
-  See CURRENT_BASELINE for inventory and exact scope. No C64 speed
-  superiority requirement; compare throughput and latency.
+  No automatic width change (<=8). Corrected2B C1/C32 matched ABBA
+  and actual27B dispatch attribution complete; see CURRENT_BASELINE.
+  C64 Micro prefill70231 vs C32 3111:
+  actual per-lane GDN fallback under full-root/mandatory workspace
+  bound, both decode1589 dispatches/step. At86GiB still full arena
+  unavailable; candidate power-of-two smaller GDN tile cuts C64
+  Micro total81898→18730 dispatches, but35.743→35.574tok/s.
+  Short440189 unchanged,44.161→44.109tok/s; tile path unexercised
+  on its actual row/fit shapes. All130 paired outputs exact.
+  Not selected, owned patch retained for causal scratch/prefill work,
+  not a blanket loss across other geometries. Independent tiled state
+  witness unexecuted. Original27B independent ragged/aligned replay
+  C16/C32/C64 all exact (84.40/131.37/235.38s), clean retirement
+  under85GiB/16GiB device/host budgets. All nine model/width decode
+  cases now exact. Core X2-06 complete; remaining independent wide
+  packed-prefill numerical coverage explicitly moves to X2-07.
+  Other corrected matched cells at useful checkpoints, not a
+  compulsory campaign. Prior pre-fix small-model rates not qualified
+  selectors. No C64 speed superiority requirement.
   X2-04: actual order64 direct/factor scratch for27B C16=48/24,
   C32=96/48,C64=192/96MiB. Use new actual provider query and caller
   admitted workspace/table capacity, price complete geometry/fit.
   No fixed vendor64MiB ceiling or8-entry table; do not infer a full
   C64 model fit from isolated exact operator results.
 - [ ] X2-07 — Larger prefill regions128/256 rows and long prompts:
-  share projections/attention around the existing64-token ordered
+  first establish independent wide packed-prefill state/logit coverage
+  against existing same-width original arithmetic (carry from X2-06).
+  Then share projections/attention around the existing64-token ordered
   GDN subchunks before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
+  X2-06 actual27B C64 Micro dispatch cut77.1% via smaller GDN
+  lanes did not improve TTFT/throughput; larger prefill shapes did
+  not fit that tile path. Investigate peak mandatory activation and
+  projection scratch, actual provider-stage timing and preserved
+  optional immutable stock-BBS padding under real fit, rather than
+  repeating launch-count-only optimization.
   Realistic2B C1 initial smoke shows 16K TTFT52.702 vs optimized
   vLLM5.380s;1K0.898 vs0.167s,2K2.062 vs0.396s. Use the new
   real-text profiles for meaningful long-prefill checkpoints.
@@ -1116,7 +1143,10 @@ weights, trust or device-configuration changes implied.
   stable controls and original graph completion/fencing. Compare
   real host dispatch and graph children, not launch count alone.
 - [ ] X2-09 — Trace mixed-arrival scheduling, split-wave eligibility
-  and post-commit output waiting. Revisit shared eager delivery if
+  and post-commit output waiting. Corrected2B C32 Micro ABBA
+  actually commits four full C32 steps per run plus smaller widths;
+  measure initial fill and refill, not offered concurrency alone.
+  Revisit shared eager delivery if
   current HIP trace confirms the boundary; CUDA-specific old trial
   remains incomplete (compiler exhaustion fixed after the trial).
   X2-03: offered6 active3 max2 yields53.811tok/s vs active2 max2

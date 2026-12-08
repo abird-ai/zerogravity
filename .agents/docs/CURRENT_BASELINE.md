@@ -1,5 +1,138 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## X2-06 — Corrected matched 2B serving and packed GDN lane economics
+
+Control d8cbbb4c (runtime eb59613d), original verified Qwen3.5-2B
+BF16 snapshot and its tokenizer; X2 gfx1151 native ROCm7.2.4,
+pinned vLLM0.33.0 optimized ROCm7.2, context512, active ceiling32,
+native24GiB configured total/device budget and vLLM0.25 utilization,
+no prefix cache, raw original non-thinking prompt frame, temperature0,
+top_p1, natural EOS. Same Micro/Short prepared workload across
+native/vLLM/vLLM/native; one distinct warmup per profile/concurrency
+per process; C1 three successive distinct requests, C32 one population
+of32 drawn cyclically from the fixed8-prompt corpus. All280 measured
+requests,16 warmups and four owned process retirements complete.
+Not a claim of full numerical/quality equivalence.
+
+| Profile | Native two rates | vLLM two rates | Native/vLLM median tok/s | p95 TTFT native/vLLM s | Matched-work ratio |
+|---|---:|---:|---:|---:|---:|
+|Micro C1|42.087/42.718|46.999/46.524|42.402/46.761|0.03533/0.03741|0.90678|
+|Short C1|42.505/42.676|50.170/49.926|42.591/50.048|0.08459/0.05310|0.85099|
+|Micro C32|234.654/250.680|524.981/516.386|242.667/520.684|0.44287/0.23135|0.46605|
+|Short C32|330.741/325.273|554.315/527.409|328.007/540.862|1.23676/0.80171|withheld|
+
+Post-first-text latency per additional reported token (ms, not true ITL):
+Micro C1 21.718/19.089; Short C1 22.278/19.335; Micro C32
+86.943/36.159; Short C32 63.501/36.835. Short C32 actual native
+output2209/2209 vs vLLM2127/2182; five request IDs exceed the
+declared length-divergence rule (short-5,-7,-15,-23,-31).
+All input counts match and usage complete. Native Micro C32 actual
+four C32 commits in both samples, plus four C16/C8/C4 and four/eight
+C2; dispatches14228/12100. Short C32 actual41 C32 commits each,
+30 C16,36 C8,48 C4,2 C2; dispatches72501 each. Offered32 does not
+imply every step executed width32. Mixed-fill and scheduler economics
+remain X2-09; the wider native path remains far from parity.
+Run-local X2 tmp/zg-wide-qualification/compare32-{samples,summary}.json,
+compare32.out, lifecycle receipts. Earlier pre-fix wide timings are
+not current performance selectors.
+
+27B actual C64 dispatch inflation trace, same corrected source
+with temporary observations of actual cold layout and per-flight
+allocations/dispatches. Micro32+8, context512, original tokenizer.
+85GiB device budget C32 vs C64; actual86GiB budget C64 retains
+the default physical headroom (no process HOST expansion).
+Observed exact shape and counts, not a kernel timing trace.
+
+| Width/budget GiB | Cold free after complete root reserve B | Prepared GDN width | Arena cap B | Mandatory 32-row extra B | Live free before extra B | Actual GDN allocation B | Prefill dispatches | Decode dispatches/step |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+|32/85|15,902,512,000|32|983,832,576|827,654,144|16,923,941,970|932,911,104|3,111|1,589|
+|64/85|1,339,514,112|32|983,832,576|1,655,308,288|2,860,487,640|0|70,231|1,589|
+|64/86|2,413,255,936|64|1,967,665,152|1,655,308,288|3,934,229,464|0|70,231|1,589|
+
+C32 has499,712,000B weight padding and stock full-K/ordered F32
+paths; both C64 cells have zero padding and disabled optional stock
+paths due complete cold extension+arena bounds. SiLU lookup was
+false in all three observations; not the cause. Decode fused
+dispatch count497 and total1589 per step across both widths.
+C64 total81898 vs C32 14522; difference is principally prefill,
+where the GDN path processes members separately. Micro rates
+36.5353/35.6975/35.5150, all exact input/complete outputs, retired.
+Increasing to86GiB permits prepared C64 arena but still fails full
+flight scratch after mandatory extra. Actual root backing pool is
+lazy, so do not spend unmaterialized full configured root reserve
+just because current ledger free exceeds conservative cold headroom.
+
+Candidate: select largest actual prepared power-of-two recurrent
+lane tile within full configured-root and live ledger capacity;
+retain one arena and use contiguous lane-major views of already
+admitted shared activations, exact independent prior/candidate
+roots and original ordered queue. Repeat GDN over tiles inside
+each layer, not an outer-cohort split. No duplicate weights,
+extra device memory copy, numerical contract change, or publication
+authority. Existing allocation-refusal check can try a smaller tile
+only on proven pre-submit refusal, never uncertain completion.
+Full width remains one tile; singleton fallback unchanged. The
+85GiB C64 Micro cell may still lack conservative tile headroom;
+86GiB can fit actual smaller lanes while keeping outer C64.
+
+Uninstrumented release A/B at same86GiB total budget, actual C64,
+original 27B snapshot, context512, Micro/Short canonical profiles,
+distinct warmups, C1 and one full population each. Both release
+processes completed all130 measured requests each; all130 paired
+request IDs have equal input, visible output digest, token IDs,
+usage counts and finish reason. Exact serving output is not
+independent state qualification.
+
+| Profile | Control tok/s | Tiled tok/s | Control/candidate p95 TTFT s | Control/candidate dispatches | Output tokens |
+|---|---:|---:|---:|---:|---:|
+|Micro C1|3.0125|3.0145|0.41894/0.41755|14337/14337|8|
+|Micro C64|35.7431|35.5735|8.67763/8.74083|81898/18730|512|
+|Short C1|2.9595|2.9600|1.11326/1.11418|127067/127067|74|
+|Short C64|44.1609|44.1094|34.04280/34.16915|440189/440189|5202|
+
+Micro C64 actual eight C64 commits both, no refusals; dispatches
+reduce by63,168/77.13%, but aggregate throughput changes -0.47%
+and TTFT +0.73%. Short actual62 C64,24 C32,26 C16,21 C8,4 C4,2 C2
+both; no admission refusals. No dispatch change: the tested larger
+row shapes did not exercise the new tile path under the unchanged
+cold+live fit contract. This is not a measured loss of tiled GDN
+on the unexercised Short geometries. Neither workload shows a
+meaningful speed improvement. Retain the design and run-local
+patch, do not select it or add dormant production knobs. Source/gpu
+gates passed with candidate; independent tiled-prefill state witness
+was authored but not run, since no speedup earned selection.
+No claim of numerical equivalence of all tiled states. Only
+owned candidate source diff reversed on L5; original accepted
+source unchanged. No branches/stash/reset. Candidate and trace
+binaries and overlays retained under tmp/zg-wide-economics on X2;
+tiled.patch sha256 eba846037dfd7282684357e5aae75c499ee5951519445bd9d3703681501d2580.
+L5 retains authored patches, witness.sh and witness.patch,
+gate.log, record.md. Revisit only after meaningful change in
+mandatory activation scratch, exact provider order or stage costs.
+Potential actual opportunities: compact peak activation/projection
+scratch while preserving full configured root reserve; separate
+optional immutable padding fit from peak prefill workspace; measure
+actual per-region device time. A launch-count decrease alone is
+not a serving speedup.
+
+
+Original27B independent aligned-vs-ragged decode replay, same
+corrected unmodified runtime and existing compiled oracle (no tiled
+selection). Context512,85GiB device and16GiB host policy, 31/47
+prefixes, two decode steps, full logits and compact packet, domain
+digests, original roots, foreign packet and reordered commit
+refusal. C16 passed in84.40s; C32 passed in131.37s; both clean
+retirement. C64 passed in235.38s, all130 root inventory fit and
+clean retirement within the bounded physical replay. All nine
+original 0.8B/2B/27B C16/C32/C64 independent ragged-decode cases
+are now exact. No wider automatic selection change. X2-06 core
+physical width/decode qualification complete. Move remaining
+independent wide packed-prefill coverage into X2-07 as an explicit
+pre-selection gate; extend matched model/width cells at useful
+performance checkpoints, not a compulsory campaign.
+Run-local X2 tmp/zg-wide-qualification/state-27b-c{16,32,64}.log
+and tmp/zg-wide-economics/replay27.out.
+
 ## X2-06 — Wide ragged rotary correctness and large-model fit
 
 Control c3adb0ef. The initial wide serving screen was not an independent

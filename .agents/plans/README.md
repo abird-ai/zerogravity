@@ -63,7 +63,8 @@ unchanged. X2-05 completed: packed finite validation, dense direct
 eligibility, retired staging and bounded host overlap, 16/24/32/64/128MiB
 actual screen, selected24MiB+adjacent authenticated boundary reuse.
 See [current baseline](../docs/CURRENT_BASELINE.md).
-**Next:** X2-06 wider native cohorts, then prefill, compact graphs,
+**Next:** X2-07 larger prefill regions (including the remaining wide
+packed-prefill qualification), then compact graphs,
 independent streaming and context/output capacity on actual fit.
 New rapid performance feedback uses Micro32+8 and Short128+128 at
 C1 and the actual cohort under investigation. Historical47+3 is an
