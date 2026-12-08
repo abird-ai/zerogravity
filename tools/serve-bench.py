@@ -196,7 +196,7 @@ def wire_token_observation(groups: list[dict], extension: object, aggregate: obj
                         or (index and (last_gpu is None or gpu["producer_frontier"] != last_gpu + 1))):
                     raise ValueError("invalid/nonconsecutive GPU producer frontier")
                 last_gpu = gpu["producer_frontier"]
-                cohort = gpu.get("native_cohort")
+                cohort = gpu.get("fused_cohort")
                 if cohort is not None:
                     if (not isinstance(cohort, dict) or type(cohort.get("publication_sequence")) is not int
                             or not 1 <= cohort["publication_sequence"] <= 0xFFFFFFFFFFFFFFFF
@@ -922,10 +922,10 @@ def self_test() -> None:
     gpu_metadata = copy.deepcopy(metadata)
     for index,record in enumerate(gpu_metadata["tokens"]):
         record["gpu"] = dict(producer_frontier=7+index,
-            native_cohort=dict(publication_sequence=2+index,width=2))
+            fused_cohort=dict(publication_sequence=2+index,width=2))
     gpu_observed = wire_token_observation(groups,gpu_metadata,None,"run:request","chatcmpl-zg-1",2,2)
     assert gpu_observed["provider_token_records"][1]["gpu"]["producer_frontier"] == 8
-    for field,value in [("producer_frontier",7),("producer_frontier",True),("native_cohort",dict(publication_sequence=2,width=2)),("native_cohort",dict(publication_sequence=3,width=True)),("native_cohort",dict(publication_sequence=3,width=3))]:
+    for field,value in [("producer_frontier",7),("producer_frontier",True),("fused_cohort",dict(publication_sequence=2,width=2)),("fused_cohort",dict(publication_sequence=3,width=True)),("fused_cohort",dict(publication_sequence=3,width=3))]:
         bad = copy.deepcopy(gpu_metadata);bad["tokens"][1]["gpu"][field]=value
         try:
             wire_token_observation(groups,bad,None,"run:request","chatcmpl-zg-1",2,2)

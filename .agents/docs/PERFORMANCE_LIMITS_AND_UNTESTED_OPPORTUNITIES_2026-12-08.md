@@ -111,6 +111,12 @@ qualification and C16), [serving/speculation](../plans/serving-and-speculation/T
    per-lane state/metadata/greedy/catalogue/arena contracts rather than blindly
    editing MAX_ACTIVE. Measure 27B weight reuse and small-model bandwidth,
    latency/throughput/memory. Retain smaller tiers on actual fit.
+   X2-03 selected: true standalone max2 and active2/3, exact original
+   0.8B/2B/27B states; 2B C2~36→70tok/s, C1 unchanged, independent
+   roots/queued refill, actual CLI Auto and reference HIP smoke.
+   CUDA width2 remains separately unqualified. Active3 offered6
+   is slower than active2's full pairs; revisit fill/fairness in X2-09.
+   See [measured update](CURRENT_BASELINE.md#8-dec--standalone-hip-two-member-cohorts-and-active23).
 
 4. **Long-prefill regions.** FORWARD_SOURCE_MAX_CHUNK_ROWS=64
    (model-qwen35/plan/forward.rs), text_execution/layout.rs MAX_ROWS=64,

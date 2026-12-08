@@ -133,10 +133,10 @@ pub fn validate_serving_capacity(settings: &ServeDoc) -> Result<()> {
         return Err(bad("serve.device_mib must be 1..=1048576"));
     }
     if settings.cohort_width.is_some_and(|width| {
-        !matches!(width, 0 | 4 | 8) || width > settings.active_per_worker.unwrap_or(2)
+        !matches!(width, 0 | 2 | 4 | 8) || width > settings.active_per_worker.unwrap_or(2)
     }) {
         return Err(bad(
-            "serve.cohort_width must be 0, 4 or 8 within active_per_worker",
+            "serve.cohort_width must be 0, 2, 4 or 8 within active_per_worker",
         ));
     }
     Ok(())

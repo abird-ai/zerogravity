@@ -9,6 +9,118 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — standalone HIP two-member cohorts and active2/3
+
+Control82a30a54. Admit explicit width0/2/4/8 in shared serving profile,
+configuration/CLI, HIP cold admission and original resident cohort
+preparation. Auto chooses2 at active2/3; scheduler advertises [2,1]
+and retains independent session roots, phase/frontier compatibility,
+original finite/greedy observation and commit/cancellation contract.
+No B3 kernel or padding. CUDA auto candidate set and explicit
+standalone eligibility remain0/4/8 (2 refused before source IO).
+Native V2 greedy arena and its member-dependent prepared kernels
+now follow cohort_width.max(1), not active session count; selected-row
+gather specializations also follow that native width. Root reserve
+still exactly2*active+2. Existing primitive reuse, no new math,
+backend, scheduler, budget or dependency.
+
+X2 gfx1151/ROCm7.2.4 original BF16; actual native max-width2,
+context512. State/logit/packet withheld and original root clear:
+2B active2 and0.8B active2 all four exact witnesses each equal to
+prior accepted B2 subcohorts in max-width8. 27B active3 actual B2
+passes independent aligned-vs-ragged full-logit/state and compact
+greedy, aligned/split prefill and withheld publication; singleton
+digest exact against prior27B. Separate max-width4/active4 27B
+control same B2 witness checks the new capacity; original112 domains
+vs42 domains each small model. No new numerical reference repin.
+
+Actual native 2B public SDK context1024/output3/device24GiB,
+same held executable and previous47-token prompt, offered1/2/3/6.
+One warm and two measured waves each; no forced equal arrival
+schedule beyond issuing the finite population. Active2 sequential,
+active2 native2, active3 native2, active3 sequential; independent
+roots observed, expected original IDs [248068,198,90700], exact
+repeat/output/usage/retirement. Six requests force refill beyond
+the active limit. Actual native widths2 only (no width4/8), peak
+active2/3 as configured, no cohort admission refusals or failed
+GPU quanta, all pipeline2/native/tokenizer retirement checks pass.
+
+| Active | Offered | Sequential tok/s | B2 tok/s | Seq median ms | B2 median ms |
+|---|---:|---:|---:|---:|---:|
+|2|1|36.680|36.564|81.789|82.047|
+|2|2|36.025|70.070|166.549|85.628|
+|2|3|36.270|53.682|248.137|167.654|
+|2|6|36.660|70.210|490.994|256.372|
+|3|1|36.277|36.446|82.696|82.313|
+|3|2|36.037|70.348|166.497|85.291|
+|3|3|36.679|53.897|245.371|166.985|
+|3|6|36.776|53.811|489.451|334.505|
+
+Pooled aggregate output/time; 2 timed waves per cell, not an ABBA
+repeated-load selection of throughput. Actual B2 primitive already
+qualified; standalone configuration now measured ~1.945x C2, no
+meaningful C1 change. Active3's singleton survivor work means the
+even offered6 population is slower than active2's full pairs;
+do not infer actual B3 execution. Revisit pairing/fill/scheduling
+under mixed arrivals X2-09, and wider cohorts X2-06.
+Four initial loads:96 timed/144 incl warm exact requests; no
+state sharing, padding, or hidden larger cohort. SDK test reuses
+existing population helper with actual active capacity and supported
+offered2/3, actual fused observation bounds and per-wave fused
+counter delta rather than cumulative singleton assertion.
+
+Former minimum capacity control active4/width4, same 2B SDK:
+C1/C2/C3/C6 36.075/70.259/53.846/95.102tok/s, B2 at C2/C3 and
+actual B4 also at C6. All24 timed/36 incl warm exact; root identities,
+pipeline2 and retirement pass. 27B width4 active4 control: all
+four B2 hashes equal standalone active3 width2; original B4 ragged
+and aligned/split prefill also pass, no numerical/layout regression.
+Actual preflight model requirements (not observed RSS/VRAM peaks):
+
+| Model, context | Active / width | Roots | State reserve bytes | Model required bytes |
+|---|---|---:|---:|---:|
+|2B,1024|4/4|10|458096640|6621894096|
+|2B,1024|3/2|8|366477312|6509754984|
+|2B,1024|2/2|6|274857984|6418135656|
+|27B,512|4/4|10|2259681280|59005169616|
+|27B,512|3/2|8|1807745024|58491720552|
+
+2B reduction194.319MiB active2,106.944MiB active3 vs4/4.
+27B reduction489.663MiB active3 vs4/4. Actual required bytes
+include optional retained geometry; no change to global budget.
+Other cells separately measured; do not claim this is a change to
+GPU total memory or every model's peak.
+
+Ordinary CLI Auto physical smoke2B native, context1024 active2 and3:
+health reports selected2, widths[2,1], max_members2 and max_tokens128,
+unequal_decode=true; actual B2 fused wire observations, no B4/8 or
+admission refusal, exact IDs/usage/length on offered2/6 and3/6,
+17 requests total, two clean retirements. First HTTP smoke checked
+the old wrong diagnostic field name and stopped after correct IDs;
+fixed shared tools/serve-bench.py validation/self-test to actual
+wire gpu.fused_cohort (not native_cohort), then completed. No production
+wire schema change. Corrected source-free comparator self-test passes.
+
+Reference (TorchCpuAvx2Bf16MixedV1) HIP0.8B active2 width0/2,
+context1024 same prompt/C1/C2, exact IDs [248068,198,90700] across
+18 requests (12 timed), nine B2 publications in width2, no wider
+width/admission refusal, both pipeline2 and retirement pass.
+C2 pooled16.337→17.967tok/s, limited smoke not a new numerical
+reference qualification. This covers the other HIP auto selection;
+CUDA eligibility unchanged. No new physical cancellation/fence fault
+injection; original withheld-publication state test exercised.
+All physical owners retired; original idle GPU259776512B/busy0/no KFD.
+
+Run-local X2 tmp/zg-cohort2-next/{qualify.log,extra.log,
+wire-and-reference.log,state-2b.log,state-08.log,state-27b.log,
+state-27b-control4.log,sdk-{2-0,2-2,3-2,3-0,4-4}.log,
+reference-{0,2}.log,cli-auto.log}. L5 same scripts/patches,
+target/cohort2-next-gate.log: all13 workspace phases passed.
+The comparator field correction landed before tooling and its focused
+self-test passed. Temporary witness overlays removed;
+existing ignored physical test helpers generalized rather than new
+fixtures. X2-04 provider workspace/geometry query next.
+
 ## 8 Dec — select native HIPRTC compiler workers
 
 Control2d778927. Ordinary Linux HIP CLI registers its own held ELF

@@ -383,7 +383,7 @@ impl ResidentModel {
             NumericalProfile::HipRocBlasBf16MixedV2 => NumericalContract::HipRocBlasBf16MixedV2,
             _ => return Err(Error::Unsupported("resident HIP numerical profile".into())),
         };
-        if !matches!(cohort_width, 0 | 4 | 8) || cohort_width != 0 && max_sessions < cohort_width {
+        if !matches!(cohort_width, 0 | 2 | 4 | 8) || max_sessions < cohort_width {
             return Err(Error::Limit("resident-text HIP cohort capacity".into()));
         }
         forward_not_cancelled(cancelled)?;
@@ -789,7 +789,7 @@ impl ResidentTextModel {
             NumericalContract::CudaSm86Bf16ReferenceV1 => true,
             // HIP cold preparation admits V2 only on the qualified native device.
             NumericalContract::HipRocBlasBf16MixedV2 => {
-                matches!(self.admission.cohort_width, 4 | 8)
+                matches!(self.admission.cohort_width, 2 | 4 | 8)
             }
             _ => false,
         }

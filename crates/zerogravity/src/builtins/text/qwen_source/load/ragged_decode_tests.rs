@@ -393,6 +393,11 @@ async fn check_width(model: &Arc<ResidentTextModel>, plan: &QwenForwardPlan, pro
 #[test]
 #[ignore = "approved original 0.8B source, native HIP V2, isolated process"]
 fn native_hip_ragged_decode_matches_aligned_peers() {
+    let max_width =
+        std::env::var("ZG_QWEN_HIP_COHORT_WIDTH").map_or(8, |s| s.parse::<usize>().unwrap());
+    let max_sessions = std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE")
+        .map_or(max_width, |s| s.parse::<usize>().unwrap());
+    assert!(matches!(max_width, 2 | 4 | 8) && max_width <= max_sessions);
     let arbiter = ResourceArbiter::process_shared();
     let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
     arbiter
@@ -439,8 +444,8 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
             plan.source().clone(),
             parts.source.clone(),
             plan.plan().clone(),
-            8,
-            8,
+            max_sessions,
+            max_width,
             crate::gpu::HipSourceBudget::default(),
             None,
         ),
@@ -449,7 +454,7 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
             check_singleton(&model, plan, &prompts[0]).await;
-            for width in [2, 4, 8] {
+            for width in [2, 4, 8].into_iter().filter(|&width| width <= max_width) {
                 check_width(&model, plan, &prompts[..width]).await;
             }
         })

@@ -917,10 +917,23 @@ weights, trust or device-configuration changes implied.
   with16 workers. Default CLI registers held ELF, SDK opt-in explicit;
   serial fallback preserved. No new physical unknown wait injection,
   cache, dependency or budget change. [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--select-native-hiprtc-compiler-workers).
-- [ ] X2-03 — Native max-width2 and active2/3; existing B2 subcohorts
-  under4/8 are not a proof of standalone cold catalogue/ABI/admission.
-  Qualify actual independent roots, greedy output, refill and exact
-  C1/C2/C3 comparison before widening the serving envelope.
+- [x] X2-03 — Select standalone HIP max-width2 and active2/3.
+  Auto2 at active2/3; exact [2,1] scheduler, native greedy arena and
+  width-dependent catalogue sized from admitted width, independent
+  roots2*active+2. CUDA0/4/8 unchanged. Actual native0.8B/2B/27B
+  max2 state/logit/packet/withheld witnesses exact vs wider controls;
+  27B B4 regression passes. Public2B active2/3 sequential vs B2,
+  offered1/2/3/6 (including refill), plus existing4/4 control:
+  120 timed/180 incl warm exact requests, no admission refusal or
+  hidden larger width. C2 ~36→70tok/s, C1 unchanged; active3 odd
+  survivor work can reduce even offered6 throughput vs active2,
+  revisit X2-09. Actual2B model upper6,621,894,096→6,418,135,656B
+  active4→2, roots10→6;27B active4→3 saves489.7MiB. CLI auto2/3
+  exact17 requests with actual fused_cohort wire observation and
+  health widths[2,1]; fix comparator field/self-test. Reference HIP
+  0.8B active2 width0/2 exact replay (18 requests). All owners joined,
+  all13 workspace phases pass. No new physical fence fault injection.
+  [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--standalone-hip-two-member-cohorts-and-active23).
 - [ ] X2-04 — Query real rocBLAS workspace and factored geometry needs
   for current and wider workloads. Compare admitted64/128/256MiB or
   larger if query/useful candidate warrants it; separate table-count
@@ -954,6 +967,10 @@ weights, trust or device-configuration changes implied.
   and post-commit output waiting. Revisit shared eager delivery if
   current HIP trace confirms the boundary; CUDA-specific old trial
   remains incomplete (compiler exhaustion fixed after the trial).
+  X2-03: offered6 active3 max2 yields53.811tok/s vs active2 max2
+  70.210tok/s (same2B SDK workload); actual singleton survivors,
+  not B3. Investigate pair-fill/refill fairness before more complex
+  width-specific kernels.
 - [ ] X2-10 — Genuine independently admitted transfer buffers/pages
   and copy/consumer streams; larger authenticated16/32/64MiB pages
   for actual memory-constrained workloads, reuse retirement ring.

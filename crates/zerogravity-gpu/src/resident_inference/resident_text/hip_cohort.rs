@@ -51,7 +51,7 @@ impl ResidentTextModel {
         compact: bool,
         device_tokens: Option<&[&ResidentToken]>,
     ) -> Result<ResidentTextCohortPreparation> {
-        if !matches!(self.admission.cohort_width, 4 | 8)
+        if !matches!(self.admission.cohort_width, 2 | 4 | 8)
             || !matches!(rows.len(), 2 | 4 | 8)
             || rows.len() > self.admission.cohort_width
             || !self.contract.uses_torch_mixed_operators()

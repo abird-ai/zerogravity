@@ -61,8 +61,9 @@ impl QwenServingProfile {
     /// preparation. Shared with CUDA's capacity-aware plan selection.
     pub(crate) fn cohort_candidates(self) -> &'static [usize] {
         match self.active {
-            8.. => &[8, 4, 0],
-            4..=7 => &[4, 0],
+            8.. => &[8, 4, 2, 0],
+            4..=7 => &[4, 2, 0],
+            2..=3 => &[2, 0],
             _ => &[0],
         }
     }
@@ -79,11 +80,11 @@ impl QwenServingProfile {
     }
 
     pub(crate) fn validate_cohort_width(self, cohort_width: usize) -> Result<(), ServiceError> {
-        if !matches!(cohort_width, 0 | 4 | 8) || (cohort_width != 0 && self.active < cohort_width) {
+        if !matches!(cohort_width, 0 | 2 | 4 | 8) || cohort_width > self.active {
             return Err(ServiceError::new(
                 400,
                 "invalid_source_profile",
-                "source GPU requires cohort_width=0|4|8 with active>=cohort_width",
+                "source GPU requires cohort_width=0|2|4|8 with active>=cohort_width",
             ));
         }
         Ok(())
@@ -211,12 +212,20 @@ mod tests {
                 .and_then(|_| profile.validate_cohort_width(profile.cohort_width))
         };
         assert!(valid(good).is_ok());
-        for (active, width) in [(1, 0), (2, 0), (4, 4), (7, 4), (8, 8)] {
+        for (active, width) in [(1, 0), (2, 2), (3, 2), (4, 4), (7, 4), (8, 8)] {
             let profile = QwenServingProfile { active, ..good };
             assert_eq!(profile.with_cohort(None).unwrap().cohort_width, width);
             assert_eq!(profile.with_cohort(Some(0)).unwrap().cohort_width, 0);
         }
         assert!(good.with_cohort(Some(4)).is_err());
+        assert_eq!(good.with_cohort(Some(2)).unwrap().cohort_width, 2);
+        assert_eq!(
+            QwenServingProfile { active: 8, ..good }
+                .with_cohort(Some(2))
+                .unwrap()
+                .cohort_width,
+            2
+        );
         assert_eq!(
             QwenServingProfile { active: 8, ..good }
                 .with_cohort(Some(4))
@@ -252,7 +261,13 @@ mod tests {
                 ..good
             },
             QwenServingProfile {
+                active: 1,
                 cohort_width: 2,
+                ..good
+            },
+            QwenServingProfile {
+                active: 3,
+                cohort_width: 3,
                 ..good
             },
             QwenServingProfile {

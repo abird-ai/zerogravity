@@ -479,17 +479,20 @@ fn public_source_population_benchmark() {
         .split(',')
         .map(|s| s.parse().unwrap())
         .collect();
-    assert!(!clients.is_empty() && clients.iter().all(|c| [1, 4, 8, 16, 32, 64].contains(c)));
+    assert!(!clients.is_empty() && clients.iter().all(|&c| (1..=64).contains(&c)));
+    let active =
+        std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE").map_or(8, |s| s.parse::<usize>().unwrap());
+    assert!((1..=8).contains(&active));
     let cohort_width = std::env::var("ZG_QWEN_HIP_COHORT_WIDTH")
         .ok()
         .map(|value| value.parse::<usize>().unwrap())
         .unwrap_or(0);
     let load = Instant::now();
-    let mut h = Harness::open_benchmark(&label, 8, 1024, 3, 65);
+    let mut h = Harness::open_benchmark(&label, active, 1024, 3, 65);
     println!(
         "HIP_BENCH_LOAD {}",
         serde_json::json!({"model":label,"load_ms":load.elapsed().as_secs_f64()*1000.0,
-        "active_limit":8,"context":1024,"output":3,
+        "active_limit":active,"context":1024,"output":3,
         "total_device_budget_bytes":h.budget.total_device_bytes(),
         "context_device_bytes":h.budget.context_device_bytes(),
         "model_device_capacity_bytes":h.budget.model_device_bytes(),
@@ -506,12 +509,14 @@ fn public_source_population_benchmark() {
     for clients in clients {
         let mut expected = None;
         for wave in 0..3 {
+            let before = h.admission()["gpu_fused_batches"].as_u64().unwrap();
             let start = Instant::now();
             let requests: Vec<_> = (0..clients)
                 .map(|_| h.runtime.request_text(request("source", prompt)).unwrap())
                 .collect();
             let mut sessions = BTreeSet::new();
             let mut outputs = Vec::with_capacity(clients);
+            let mut fused_widths = BTreeSet::new();
             for events in requests {
                 let output = complete_with_fused(
                     events,
@@ -520,6 +525,12 @@ fn public_source_population_benchmark() {
                     cohort_width != 0 && clients > 1,
                 );
                 assert!(sessions.insert(output.roots[0].producer_root.unwrap().session_id));
+                for observation in &output.roots {
+                    if let Some(cohort) = observation.fused_cohort {
+                        assert!(cohort.width <= cohort_width);
+                        fused_widths.insert(cohort.width);
+                    }
+                }
                 outputs.push(output.ids);
             }
             if let Some(expected) = &expected {
@@ -534,17 +545,20 @@ fn public_source_population_benchmark() {
             let admission = h.admission();
             assert_eq!(admission["failed_gpu_quanta"], 0);
             assert_eq!(admission["queued_requests"], 0);
+            let batches = admission["gpu_fused_batches"].as_u64().unwrap() - before;
             if cohort_width == 0 || clients == 1 {
-                assert_eq!(admission["gpu_fused_batches"], 0);
+                assert_eq!(batches, 0);
+                assert!(fused_widths.is_empty());
             } else {
-                assert!(admission["gpu_fused_batches"].as_u64().unwrap() > 0);
+                assert!(batches > 0);
+                assert!(!fused_widths.is_empty());
             }
             println!(
                 "HIP_BENCH_WAVE {}",
                 serde_json::json!({"model":label,"clients":clients,"wave":wave,
                 "warmup":wave==0,"elapsed_ms":elapsed_ms,"completed":outputs.len(),"output_tokens":3*outputs.len(),
                 "token_ids":outputs,"expected":expected,"replay_match":true,"lane_invariant":lane_invariant,
-                "native_batch_width":cohort_width,"active_sessions_limit":8,"admission":admission})
+                "native_batch_width":cohort_width,"active_sessions_limit":active,"fused_widths":fused_widths,"admission":admission})
             );
         }
     }

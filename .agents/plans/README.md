@@ -46,8 +46,12 @@ readiness60.904→45.986s, catalogue17.320→3.139s, all180 timed
 requests exact; same-input CLI corpora93/93 each, actual child
 failure fallback and all13 final workspace phases, exact state/SDK.
 Default qualified Linux HIP CLI registration; SDK opt-in.
-**Next:** native max-width2 and active2/3, provider scratch
-and transfer work; then wider
+Standalone native max-width2 and active2/3 selected on X2:
+2B C2~36→70tok/s, C1 unchanged, exact0.8B/2B/27B state,
+SDK independent roots/refill and ordinary CLI Auto2/3. Reference
+HIP width2 smoke exact; CUDA0/4/8 unchanged.
+**Next:** actual rocBLAS provider scratch/geometry requirements
+(X2-04), then resident transfer work; then wider
 cohorts/prefill, compact graphs, independent streaming and context/
 output capacity on actual fit. Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered

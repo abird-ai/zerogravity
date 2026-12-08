@@ -50,7 +50,7 @@ impl SourceBackend {
                 validate_cuda_state_policy(profile, policy)?;
             }
             if let Some(cohort_width) = smart_config.overrides.cohort_width {
-                profile.validate_cohort_width(cohort_width)?;
+                validate_cuda_cohort_width(profile, cohort_width)?;
             }
         }
         #[cfg(all(feature = "model-qwen35", feature = "hip"))]
@@ -72,6 +72,22 @@ impl SourceBackend {
             Self::Cuda { .. } => NumericalContract::CudaSm86Bf16ReferenceV1,
         }
     }
+}
+
+#[cfg(all(feature = "model-qwen35", feature = "cuda"))]
+fn validate_cuda_cohort_width(
+    profile: QwenServingProfile,
+    width: usize,
+) -> Result<(), ServiceError> {
+    profile.validate_cohort_width(width)?;
+    if width == 2 {
+        return Err(ServiceError::new(
+            400,
+            "invalid_source_profile",
+            "standalone CUDA source cohort width 2 is not qualified; use 0, 4 or 8",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
@@ -239,7 +255,7 @@ fn resolve_cuda_smart_config(
         })
         .map_err(ServiceError::inference)?;
         validate_cuda_state_policy(profile, state.value)?;
-        profile.validate_cohort_width(native.value)?;
+        validate_cuda_cohort_width(profile, native.value)?;
         profile.cohort_width = native.value;
 
         let mut report = crate::smart_config::SmartConfigReport::new(model, "cuda", mode, None);
@@ -293,19 +309,27 @@ fn resolve_cuda_smart_config(
             },
         ]
     };
+    let automatic_widths = || {
+        profile
+            .cohort_candidates()
+            .iter()
+            .copied()
+            .filter(|&width| width != 2)
+            .collect::<Vec<_>>()
+    };
     let native_values = if mode == SmartConfigMode::Enabled {
         native_user
             .map(|rows| vec![rows])
-            .unwrap_or_else(|| profile.cohort_candidates().to_vec())
+            .unwrap_or_else(automatic_widths)
     } else {
-        profile.cohort_candidates().to_vec()
+        automatic_widths()
     };
 
     for state in &state_values {
         validate_cuda_state_policy(profile, *state)?;
     }
     for rows in &native_values {
-        profile.validate_cohort_width(*rows)?;
+        validate_cuda_cohort_width(profile, *rows)?;
     }
 
     let (effective_cap, observed_unix_ms, observation) =
@@ -611,10 +635,11 @@ pub(crate) fn load_router(
                     unequal_decode,
                     cohort_width: profile.cohort_width,
                     cohorts: Cohorts::Fused {
-                        widths: if profile.cohort_width == 8 {
-                            &[8, 4, 2, 1]
-                        } else {
-                            &[4, 2, 1]
+                        widths: match profile.cohort_width {
+                            8 => &[8, 4, 2, 1],
+                            4 => &[4, 2, 1],
+                            2 => &[2, 1],
+                            _ => unreachable!("validated source cohort width"),
                         },
                         split_prefix: true,
                         retry: RetryOrder::Regroup,

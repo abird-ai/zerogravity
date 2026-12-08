@@ -127,7 +127,7 @@ impl Admission {
         binding_limits: crate::hip::native::SourceBindingLimits,
     ) -> Result<Self> {
         if !(1..=64).contains(&max_sessions)
-            || !matches!(cohort_width, 0 | 4 | 8)
+            || !matches!(cohort_width, 0 | 2 | 4 | 8)
             || cohort_width > max_sessions
             || source.source_identity() != plan.source()
         {
@@ -189,12 +189,7 @@ impl Admission {
         // One reusable reduction arena covers every admitted physical width.
         let greedy_width = (layout.plan.numerical_profile()
             == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2)
-            .then_some(match max_sessions {
-                8.. => 8,
-                4..=7 => 4,
-                2..=3 => 2,
-                _ => 1,
-            });
+            .then_some(cohort_width.max(1));
         if let Some(width) = greedy_width {
             let sizes = crate::resident_batch_greedy::workspace_bytes(layout.vocabulary, width)?;
             layout.preflight.workspace_bytes =

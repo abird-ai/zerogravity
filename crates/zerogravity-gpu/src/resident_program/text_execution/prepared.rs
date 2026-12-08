@@ -282,7 +282,10 @@ pub(super) fn kernels(
                 if d.row_selection()
                     == zerogravity_core::accelerator::program::SourceRowSelection::LastActive
                 {
-                    for members in [2usize, 4, 8] {
+                    for members in [2usize, 4, 8]
+                        .into_iter()
+                        .filter(|&m| m <= greedy_width.unwrap_or(8))
+                    {
                         add!(
                             crate::program_kernels::copy_strided_words::CopyStridedWords,
                             32,
