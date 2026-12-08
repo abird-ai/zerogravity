@@ -18,8 +18,12 @@ and231.492/234.209 tok/s; 27B3.326/3.799 and11.164/13.316.
 Parallel extent verification selected: SHA26.141→16.021s,
 upload57.329→51.911s, readiness101.258→95.885s; exact state/SDK
 and all13 phases pass. Separate C8 guard11.224→11.236 tok/s.
-**Next:** reduce rounded authenticated reads and measure other cold
-preparation; follow the live [model-execution checklist](model-execution/TODO.md).
+Larger16/24MiB upload tiers rejected; keep8/1MiB. Native catalogue
+compilation accounts for20.3s of22.1s other cold prep (106 modules,
+18.68s HIPRTC,13 repeated source hashes/3.15s repeat work).
+**Next:** bounded exact-source native code-object reuse; then measured
+compiler concurrency under original ownership/admission. Follow the
+live [model-execution checklist](model-execution/TODO.md).
 The handoff and copyable prompt above preserve historical recovery, not
 an instruction to reapply the accepted patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),

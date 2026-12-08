@@ -9,6 +9,115 @@ results supersede older pending/negative selectors; current source,
 tests and owning TODOs remain authoritative. Do not combine separate
 control sessions into a new matched performance claim.
 
+## 8 Dec — resident window sizing rejected; cold catalogue attribution
+
+Control 835000ce. Keep the selected8MiB/1MiB admitted native HIP
+direct upload. A temporary24MiB tier within the rounded extent
+reader's 32MiB bound hit the separate original 32MiB source workspace
+cap on its first real matrix: the retained 2*physical_bytes copy/
+bounce allowance exceeds that cap. Original load refuses cleanly,
+process exits2, GPU idle baseline restored; no cap relaxed. Screen
+16MiB instead (2*16MiB within the original bound), preserving 8/1MiB
+fallback, all exact source, finite, padding, coverage and completion
+contracts. Additional host allowance64MiB+4096. Both larger tiers
+ultimately rejected; six production files restored byte-for-byte.
+
+Original27B BF16, X2 gfx1151/ROCm7.2.4, context1024/cohort8/75GiB,
+same instrumented executable, temporary process-local tier control,
+fresh process per ABBA arm; ordinary file cache state, not cold SSD
+cache. One warm and five timed C1/C8 47+3 waves per load.
+
+| Arm / load | Ready s | Verified open s | Resident upload s |
+|---|---:|---:|---:|
+| 8MiB 0 | 98.007 | 22.377 | 53.125 |
+| 16MiB 1 | 99.001 | 22.412 | 54.961 |
+| 16MiB 2 | 106.277 | 22.119 | 62.363 |
+| 8MiB 3 | 95.998 | 22.142 | 52.079 |
+| 8MiB median | 97.002 | 22.260 | 52.602 |
+| 16MiB median | 102.639 | 22.266 | 58.662 |
+
+Both pairs lose. Readiness +5.637s/+5.81%, upload +6.060s/+11.52%.
+Identical498 matrix uploads,54,286,417,920 physical bytes; 6,864→3,584
+windows (-47.79%), 58,061→54,779 authenticated extents,
+60,866,682,656→57,425,256,224 rounded read bytes (-5.65%).
+Median stage sums (nested IO/SHA included in authenticated window):
+
+| Stage | 8MiB s | 16MiB s |
+|---|---:|---:|
+| Positional IO | 15.463 | 17.173 |
+| SHA256 incl scoped workers | 16.284 | 12.165 |
+| Authenticated window preparation | 37.236 | 35.120 |
+| Finite BF16 validation | 5.740 | 5.642 |
+| Staging / padding | 4.425 | 10.716 |
+| Upload submission | 4.718 | 4.154 |
+| Completion barrier | 0.290 | 0.187 |
+
+Fewer reads/hashes are real, but staging regresses 2.42x and offsets
+the savings. Do not infer a specific allocator or OS cause from these
+elapsed timers. Don't promote by reduced command count.
+
+| Workload | Pooled tok/s 8→16MiB | TTFT ms | Delivered ITL ms |
+|---|---:|---:|---:|
+| C1 47+3 | 3.37425→3.35030 | 376.108→376.237 | 255.897→256.874 |
+| C8 47+3 | 11.25068→11.24607 | 1534.108→1534.672 | 303.780→303.373 |
+
+All180 timed requests (216 incl warm) exact token IDs/text/usage/length
+finish; four clean retirements. Reject production selection and tier
+abstraction (existing8MiB geometry already reusable). Both trials
+reached source/GPU checks; corrected16MiB candidate also CPU/SDK/cache/
+references/cpu-product phases. Remaining candidate checks and state
+replay not run after rejection; unchanged835000ce production evidence
+(all13 gates, prior state/SDK/ownership) retained.
+
+**Other cold preparation attributed:** for the 8MiB control the
+previously unattributed ready - scan - upload is22.141s median.
+Native catalogue prepare/compile20.300s (91.7% of residual), device
+policy/admission0.845s, post-upload parameters/scratch0.311s, source
+member open0.032s, context/catalogue construction, initialization
+barrier, binding and root pool each under0.011s. Four actual native
+catalogue intervals20.241–20.389s. These are nested elapsed
+preparation boundaries, not independent GPU busy time. Serial native
+actor compiles and loads the complete admitted catalogue. Existing
+CubeCL durable compilation store defaults off; no new executable
+cache, trust policy, provider cap or concurrency change.
+
+Independent diagnostic on restored835000ce/8MiB: original27B
+same source, context1024/cohort8/75GiB, one warm and one timed C1/C8
+wave (9 timed requests,18 incl warm) exact, clean retirement.
+Instrument actual native prepare and transpile/RTC/module-load path:
+106 modules, compilation cache=false, total20.342s;
+generated-kernel definition/transpilation1.414s,
+HIPRTC create/compile/get-code/destroy18.680s,
+module loading0.230s, remaining ~0.018s. Source text totals6,356,985
+bytes and compiled objects1,837,664 bytes. 93 distinct diagnostic
+128-bit source hashes among106 compilations, 13 later occurrences
+account for3.152s HIPRTC time; not yet proof of exact source equality,
+compatible metadata or a reusable compiler result. No cache enabled,
+no parallel compiler invocation or new production selection.
+
+Next attack native catalogue preparation: first screen bounded
+in-catalogue reuse of compiled code for byte-identical generated
+source and identical target/options/RTC environment, not hash-only
+authorization or sharing mutable module/stream state. Preserve each
+original routed kernel's IO/launch metadata, module load and lifetime
+charge, exact preparation owner and unknown-failure fence. Price
+retained source/code bytes under the existing host owner, fall back
+to original compilation if reuse does not fit. Avoid persistent
+executable cache or additional opaque compiler instances without an
+explicit trust and admission contract. After this, measure any
+remaining compile concurrency opportunity under actual host cap.
+Separately consider simpler pitched staging (avoid redundant initial
+zeroing while initializing all padding), boundary reuse or load
+ordering; do not increase window sizes again on the same transport
+without addressing the measured staging regression.
+
+Run-local X2 tmp/zg-cold-window-next/{bench.log,comparator-1-candidate.log},
+tmp/zg-cold-window16-next/{bench.log,comparator-*.log} and
+tmp/zg-catalogue-next/{profile.log,comparator-0-control.log};
+L5 target/cold-window{,16}-next-gate.log. Temporary diagnostic patches
+and losing production changes removed. X2 idle259,776,512 bytes,
+busy0, no KFD. No new runtime acceptance claimed.
+
 ## 8 Dec — shared bounded parallel extent verification
 
 Control d21c720a. Large authenticated extent reads already own a bounded
