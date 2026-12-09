@@ -26,12 +26,13 @@ void zg_pack_pv_values(const float* values,unsigned* packed,unsigned* status,
 // Four source stripes, each in original order. Adjacent dimension pairs
 // and four consecutive temporal steps arrive in one vector load. Each
 // query/head retains its own two independent FP32 carries.
-template<unsigned RT,bool PackedP>
+template<unsigned RT,bool PackedP,bool Temporal=false>
 __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float* output,
     const float* zero,unsigned* status,const unsigned long long* info) {
     constexpr unsigned HT=4,D=2;
     const unsigned tokens=info[0],row=info[1],heads=info[2],kh=info[3];
-    const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31,stripe=threadIdx.x/32;
+    const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31;
+    const unsigned stripe=attention_wave();
     const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
     const unsigned dim=blockIdx.y*64+lane*2,pair=dim/2;
     const unsigned head=(group%heads)/(heads/kh);
@@ -57,14 +58,43 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
         const unsigned at=pv_pair_index(block*16+stripe,head,pair,blocks);
         const uint4 words=*reinterpret_cast<const uint4*>(v+at);
         const unsigned first=block*16+stripe;
-        step(first,words.x);step(first+4,words.y);step(first+8,words.z);step(first+12,words.w);
+        if constexpr(Temporal) {
+            // Source stripe-major P tiles. One uniform vector read per
+            // head for the same four temporal steps as the packed V.
+            const unsigned vw[4]={words.x,words.y,words.z,words.w};
+            #pragma unroll
+            for(unsigned h=0;h<RT*HT;++h) {
+                const unsigned g=group+(h/HT)*heads+h%HT;
+                float probs[4];
+                if constexpr(PackedP) {
+                    const uint2 pw=*reinterpret_cast<const uint2*>(p+g*tokens+block*8+stripe*2);
+                    probs[0]=__uint_as_float(pw.x<<16);
+                    probs[1]=__uint_as_float(pw.x&0xffff0000u);
+                    probs[2]=__uint_as_float(pw.y<<16);
+                    probs[3]=__uint_as_float(pw.y&0xffff0000u);
+                } else {
+                    const float4 pp=*reinterpret_cast<const float4*>(p+g*tokens+block*16+stripe*4);
+                    probs[0]=pp.x;probs[1]=pp.y;probs[2]=pp.z;probs[3]=pp.w;
+                }
+                #pragma unroll
+                for(unsigned j=0;j<4;++j) {
+                    const float a=__uint_as_float(vw[j]<<16),b=__uint_as_float(vw[j]&0xffff0000u);
+                    carry[h][0]=ordered_add(carry[h][0],ordered_mul(a,probs[j]));
+                    carry[h][1]=ordered_add(carry[h][1],ordered_mul(b,probs[j]));
+                }
+            }
+        } else {
+            step(first,words.x);step(first+4,words.y);step(first+8,words.z);step(first+12,words.w);
+        }
     }
-    for(unsigned b=tokens/16*4;b<tokens/4;++b) {
-        const unsigned t=b*4+stripe;
-        step(t,v[pv_pair_index(t,head,pair,blocks)]);
+    if constexpr(!Temporal) {
+        for(unsigned b=tokens/16*4;b<tokens/4;++b) {
+            const unsigned t=b*4+stripe;
+            step(t,v[pv_pair_index(t,head,pair,blocks)]);
+        }
+        if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)
+            step(t,v[pv_pair_index(t,head,pair,blocks)]);
     }
-    if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)
-        step(t,v[pv_pair_index(t,head,pair,blocks)]);
     pv_store<HT,RT,D,true>(carry,output,status,tokens,row,heads,group,dim,false);
 }
 #define PACKED_PV(R,P) \
@@ -79,3 +109,17 @@ PACKED_PV(4,0)
 PACKED_PV(1,1)
 PACKED_PV(2,1)
 PACKED_PV(4,1)
+
+// The original token-major route handles incomplete temporal tiles.
+#define TEMPORAL_PV(R,P) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_temporal_pv_##R##_##P(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<R,P,true>(p,v,y,z,status,info); \
+}
+TEMPORAL_PV(1,0)
+TEMPORAL_PV(2,0)
+TEMPORAL_PV(4,0)
+TEMPORAL_PV(1,1)
+TEMPORAL_PV(2,1)
+TEMPORAL_PV(4,1)

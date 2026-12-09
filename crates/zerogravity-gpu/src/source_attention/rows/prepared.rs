@@ -123,22 +123,29 @@ pub(crate) fn kernels(
                     }
                 }
             }
-            add!(
-                grouped_values::probability_rows::ProbabilityRows,
-                256,
-                b(),
-                b(),
-                (),
-                selected.packed_probabilities,
-                selected.native_probabilities
-            );
+            let temporal = packed_values && selected.native_value_dimensions.is_some();
+            for temporal in std::iter::once(false).chain(temporal.then_some(true)) {
+                add!(
+                    grouped_values::probability_rows::ProbabilityRows,
+                    256,
+                    b(),
+                    b(),
+                    (),
+                    selected.packed_probabilities,
+                    selected.native_probabilities,
+                    temporal
+                );
+            }
             if packed_values && selected.native_value_dimensions.is_some() {
                 kernels.push(Box::new(OrderedAttention::PackValues));
                 for rows in widths(selected.value_rows) {
-                    kernels.push(Box::new(OrderedAttention::PackedValues {
-                        rows,
-                        packed_probabilities: selected.packed_probabilities,
-                    }));
+                    for temporal in [false, true] {
+                        kernels.push(Box::new(OrderedAttention::PackedValues {
+                            rows,
+                            packed_probabilities: selected.packed_probabilities,
+                            temporal,
+                        }));
+                    }
                 }
             } else if let Some(dimensions) = selected.native_value_dimensions {
                 for rows in widths(selected.value_rows) {

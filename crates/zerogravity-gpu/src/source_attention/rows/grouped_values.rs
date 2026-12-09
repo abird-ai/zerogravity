@@ -15,6 +15,7 @@ pub(super) fn probability_rows(
     tokens: u32,
     #[comptime] packed: bool,
     #[comptime] ieee: bool,
+    #[comptime] temporal: bool,
 ) {
     let tokens = usize::cast_from(tokens);
     let start = usize::cast_from(CUBE_POS_X) * tokens;
@@ -32,7 +33,30 @@ pub(super) fn probability_rows(
             }
             probability = rounded_probability(x, inv, status, ieee);
         }
-        if comptime!(packed) {
+        if comptime!(temporal) {
+            // All reads of this exponent tile precede its in-place
+            // permutation. Complete 16-token tiles preserve source stripes.
+            if comptime!(packed) {
+                let other = plane_shuffle_xor(probability, 4u32);
+                sync_cube();
+                if lane % 8usize < 4usize && first + lane < tokens {
+                    let word = (u32::reinterpret(probability) >> 16u32)
+                        | (u32::reinterpret(other) & 0xffff0000u32);
+                    let at = (first + lane) / 16usize * 8usize
+                        + (lane % 4usize) * 2usize
+                        + (lane % 16usize) / 8usize;
+                    scores[start + at] = f32::reinterpret(word);
+                }
+            } else {
+                sync_cube();
+                if first + lane < tokens {
+                    let at = (first + lane) / 16usize * 16usize
+                        + (lane % 4usize) * 4usize
+                        + (lane % 16usize) / 4usize;
+                    scores[start + at] = probability;
+                }
+            }
+        } else if comptime!(packed) {
             // Keep the original pitch; pack pairs into each group's first half.
             // Complete every tile's reads before stores: later waves can
             // otherwise overtake reads of the earlier exponent tiles.

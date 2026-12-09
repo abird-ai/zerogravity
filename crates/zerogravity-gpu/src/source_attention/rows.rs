@@ -353,6 +353,9 @@ fn launch_active_ordered(
             }
         }
     }
+    // The packed V consumer reads complete source-stripe P tiles.
+    // Keep the original token-major representation for partial tiles.
+    let temporal = packed_values.is_some() && tokens.is_multiple_of(16);
     let batch_rows = (words / (tokens * g.heads)).min(rows);
     let batch_rows = grouped.map_or(batch_rows, |tile| tile.align(batch_rows));
     let q = rows * g.heads * 256;
@@ -445,12 +448,14 @@ fn launch_active_ordered(
                     tokens as u32,
                     lowering.packed_probabilities,
                     lowering.native_probabilities,
+                    temporal,
                 );
                 if let Some(v) = packed_values {
                     use crate::hip::ordered_attention::OrderedAttention;
                     OrderedAttention::PackedValues {
                         rows: lowering.value_rows,
                         packed_probabilities: lowering.packed_probabilities,
+                        temporal,
                     }
                     .packed_values(
                         client,

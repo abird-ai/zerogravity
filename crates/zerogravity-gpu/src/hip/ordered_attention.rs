@@ -33,6 +33,7 @@ pub(crate) enum OrderedAttention {
     PackedValues {
         rows: usize,
         packed_probabilities: bool,
+        temporal: bool,
     },
     Values {
         heads: usize,
@@ -55,27 +56,63 @@ impl OrderedAttention {
             Self::PackedValues {
                 rows: 1,
                 packed_probabilities: false,
+                temporal: false,
             } => Some("zg_packed_pv_1_0"),
+            Self::PackedValues {
+                rows: 1,
+                packed_probabilities: false,
+                temporal: true,
+            } => Some("zg_temporal_pv_1_0"),
             Self::PackedValues {
                 rows: 2,
                 packed_probabilities: false,
+                temporal: false,
             } => Some("zg_packed_pv_2_0"),
+            Self::PackedValues {
+                rows: 2,
+                packed_probabilities: false,
+                temporal: true,
+            } => Some("zg_temporal_pv_2_0"),
             Self::PackedValues {
                 rows: 4,
                 packed_probabilities: false,
+                temporal: false,
             } => Some("zg_packed_pv_4_0"),
+            Self::PackedValues {
+                rows: 4,
+                packed_probabilities: false,
+                temporal: true,
+            } => Some("zg_temporal_pv_4_0"),
             Self::PackedValues {
                 rows: 1,
                 packed_probabilities: true,
+                temporal: false,
             } => Some("zg_packed_pv_1_1"),
+            Self::PackedValues {
+                rows: 1,
+                packed_probabilities: true,
+                temporal: true,
+            } => Some("zg_temporal_pv_1_1"),
             Self::PackedValues {
                 rows: 2,
                 packed_probabilities: true,
+                temporal: false,
             } => Some("zg_packed_pv_2_1"),
+            Self::PackedValues {
+                rows: 2,
+                packed_probabilities: true,
+                temporal: true,
+            } => Some("zg_temporal_pv_2_1"),
             Self::PackedValues {
                 rows: 4,
                 packed_probabilities: true,
+                temporal: false,
             } => Some("zg_packed_pv_4_1"),
+            Self::PackedValues {
+                rows: 4,
+                packed_probabilities: true,
+                temporal: true,
+            } => Some("zg_temporal_pv_4_1"),
             Self::Values {
                 heads: 2,
                 rows: 1,
@@ -288,7 +325,10 @@ impl OrderedAttention {
         tokens: usize,
         [p, v, y, zero, status]: [&Handle; 5],
     ) -> Result<()> {
-        let Self::PackedValues { rows: rt, .. } = self else {
+        let Self::PackedValues {
+            rows: rt, temporal, ..
+        } = self
+        else {
             return Err(Error::State("packed attention PV kind".into()));
         };
         if self.entry().is_none()
@@ -299,6 +339,12 @@ impl OrderedAttention {
         }
         let words = Self::packed_value_words(tokens, kv_heads)?;
         let grid = [batch / rt * (heads / 4), 4];
+        if temporal {
+            if !tokens.is_multiple_of(16) {
+                return Err(Error::State("temporal probability tile extent".into()));
+            }
+            check_launch(client, grid, [(p, p.size_in_used() as usize, 16)])?;
+        }
         check_launch(client, grid, [(v, words * 4, 16)])?;
         use BufferIOAttr::*;
         self.enqueue(

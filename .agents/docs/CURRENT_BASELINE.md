@@ -1,5 +1,82 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — wave-uniform packed attention and temporal P
+
+Following the SiLU selection, actual Long attention dominated the
+sampled stage integral (4.463s of8.163s). Three isolated screens
+on X2, same 256-query8/2 geometry, exact output and existing fault
+differential including tail, nonfinite V and masked dot overflow:
+- Certified BF16 FMA: nonzero |V| in [2^-32,2^32], |P| in
+  [2^-100,1], products exact FP32 (least bit >=2^-146);
+  preserve signed zero, original stripes and separate RN fallback.
+  Certify V during packing, P at probability producer; no new
+  numerical approximation. 16K PV8.139->7.671ms, complete
+  attention23.691->23.285ms; gain too small for extra certificate
+  storage/reset and branches. Retain full run-local implementation
+  in tmp/zg-pv-certified; no production selector.
+- Temporal P: in-place complete 16-token stripe-major tiles,
+  widened or packed BF16. Same original probability rounding and
+  score pitch, read-before-permuted-write barrier, four original
+  temporal steps per uniform vector load. At8K whole10.079ms,
+  uniform-index only9.908, widened temporal1-row9.000,
+  widened temporal2-row8.910; at16K22.998,21.722,21.628,21.569.
+  Packed temporal P slower at16K; wider widened tile marginal.
+  Both exact and retained without selection.
+- Packed QK wave-uniform token coordinate and PV wave-uniform
+  stripe coordinate. Combined screen, no static-head specialization:
+  8K10.1925->8.5875ms,16K23.2305->20.978ms (15.7%/9.7%).
+  Four-head unroll little extra benefit; retain run-local variant.
+  All screen cells exact; no attribution to isolated arithmetic
+  alone. Retained overlays/scripts in L5 tmp/zg-pv-temporal,
+  tmp/zg-attention-uniform, corresponding X2 screen.log/fault.log.
+
+Selected shared attention_wave() native scalar address lowering on
+packed QK/PV, and widened temporal P for complete 16-token tiles
+on existing packed V route; original token-major fallback for
+incomplete tiles and nonpacked routes. Prepare both producer and
+consumer at cold catalogue, not runtime compile. Packed P and
+wider row temporal primitives remain available. Original QK FMA
+tree, probability and output BF16 boundaries, separate PV RN
+mul/add, stripe fold, all status, authoritative KV and private
+flight unchanged. No additional scratch, root or dispatch.
+Assembled physical differential passes (existing test plus two
+complete-tile fault cases). L5 source/GPU feature gates pass.
+
+Actual original2B Long16386 direct7.481749s vs prior8.312588s
+(-10.0%), complete state, terminal logits and next decode exact.
+Matched warmed native ABBA C1/R256/context18432/24GiB:
+
+| Input/output | TTFT control -> candidate | Effective tok/s | Dispatches |
+|---|---:|---:|---:|
+|Micro32/8|39.353 -> 39.412ms|37.784 -> 38.288|3531|
+|Short122/43|52.882 -> 52.683ms|38.977 -> 38.899|17625|
+|Long16386/121|8.246578 -> 7.543426s|7.434 -> 7.775|182879|
+
+All12 complete wire token IDs, prompt/text hashes, usage and finish
+exact, no errors/refusals; both candidate Long runs beat both
+controls. Long TTFT -8.53%, effective rate +4.60%, latency
+16.2763->15.5608s. Historical optimized vLLM5.443s ratio1.386x
+(not fresh comparator). Model bytes8143567796, host16596362012,
+context4GiB, roots/weights unchanged. Actual11800MiB selects R128,
+model8053087156B unchanged; all3 outputs/dispatches exact vs
+retained tight control. Long12.6555->12.6212s single samples
+(no matched speed claim). All5 servers retire; no additional fit
+or broader model/cohort claims. L5 tmp/zg-attention-temporal-selected
+selected.patch/gate.log/profile.patch and scripts; X2 fault.log,
+state.log, abba.log/tight.log and per-request JSON.
+Post-selection actual Long split profile exact, direct7.533772s;
+same ten-region interpolation over64 full calls, terminal2 excluded.
+Attention3.782349s (prior4.462585, -15.24%), GDN1.353104,
+other projection.703876, FFN1.031762 (activation.039190,
+gate/up.675514, down.303382, pack.013675), convolution.065852,
+remaining.482911; total7.419854s. Sampled stream-event estimate,
+not exhaustive kernel busy time. Attention still51.0%; GDN next
+largest individual stage. Investigate actual GDN substages and
+material attention algorithm/data reuse rather than re-running
+marginal instruction screens. Remaining2B gap to historical vLLM
+2.100s, so further exact work needed before parity. Other models,
+wider cohorts and a fresh comparator remain open.
+
 ## 9 Dec X2-07 — device-initialized SiLU table and native packed FFN
 
 Actual Long R256 FFN split localized1.156755s to activation. Existing

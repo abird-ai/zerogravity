@@ -65,6 +65,8 @@ fn compact_attention_matches_capacity_calls() {
         (1023, 9, 0),
         (0, 2, 1),
         (1, 7, 2),
+        (0, 16, 1), // complete temporal tile, masked dot overflow
+        (9, 7, 2),  // complete temporal tile, invalid V
     ] {
         let tokens = base + rows;
         let qw = g.heads * 256;

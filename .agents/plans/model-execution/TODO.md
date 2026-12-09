@@ -1441,6 +1441,41 @@ weights, trust or device-configuration changes implied.
   projection/FFN actual costs; preserve source arithmetic and
   cold admission. Do not repeat marginal QK/PV scheduling trials
   without a new mechanism. Other model and cohort work stays open.
+  9 Dec selected wave-uniform packed QK/PV and temporal probability
+  reuse. Existing exact fault differential and 256-query1K/8K/16K
+  screens pass. Certified exact BF16 FMA with V/P exponent bounds
+  and separate RN fallback: 16K23.691->23.285ms whole, small
+  gain; retain safe run-local implementation, no cert selector.
+  In-place complete16-token stripe-major P (widened/packed BF16),
+  original score pitch and read-before-permutation barrier; vector
+  read aligned with packed V. Scalar wave coordinate reuse reduces
+  address overhead. Combined widened temporal1-row/native4-key
+  screen8K10.1925->8.5875ms,16K23.2305->20.978ms. Static four-head
+  unroll marginal; packed temporal slower at16K, wider widened
+  marginal. Preserve exact reusable variants, no extra prod knobs.
+  Select shared wave-uniform coordinate and widened temporal P
+  only on packed V complete16-token route; prepare both temporal
+  and original fallback, no new scratch or dispatch. Original
+  state, BF16 boundaries, QK tree, PV stripe/fold and faults
+  unchanged. Actual Long16386 direct8.312588->7.481749s exact
+  complete state/logits/next decode. Matched native ABBA C1/R256:
+  Micro39.353->39.412ms, Short52.882->52.683ms, Long8.246578
+  ->7.543426s (-8.53%), effective7.434->7.775tok/s (+4.60%).
+  All12 exact IDs/text/usage/finish, zero refusals/errors, both
+  candidate Long samples faster than both controls. Model memory
+  and dispatches unchanged. Actual11800MiB R128 all3 exact
+  outputs/dispatches and unchanged inventory; Long12.621s single
+  sample, not a matched gain. All5 retire; source/GPU gates pass.
+  Historical vLLM5.443s ratio1.386x, no fresh comparator. Reuse
+  diagnostic overlays in tmp/zg-pv-certified, zg-pv-temporal,
+  zg-attention-uniform and selected runtime replay in
+  zg-attention-temporal-selected. Post-selection actual Long profile
+  exact, direct7.533772s, ten-region integral estimate: attention
+  3.782s (prior4.463, -15.24%, now51.0%), GDN1.353, FFN1.032,
+  other projections.704, conv.066, rest.483; total7.420s.
+  Next isolate GDN substage costs and material exact attention
+  data/algorithm reuse; no repeat of marginal scheduling screens.
+  Historical comparator gap2.100s; broader models/cohorts open.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.

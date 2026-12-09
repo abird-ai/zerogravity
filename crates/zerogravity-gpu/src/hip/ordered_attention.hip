@@ -13,6 +13,12 @@ __device__ __forceinline__ unsigned attention_group(unsigned tile,unsigned heads
     return (tile/groups)*rt*heads+(tile%groups)*ht;
 }
 
+// A packed wave owns an independent token tile/stripe. Make the
+// wave-uniform coordinate explicit to the scalar address lowering.
+__device__ __forceinline__ unsigned attention_wave() {
+    return __builtin_amdgcn_readfirstlane(threadIdx.x/32);
+}
+
 // Pair the two original 32-lane halves; one aligned uint4 per
 // lane contains all four consecutive source reduction terms.
 extern "C" __global__ __launch_bounds__(128)
@@ -83,7 +89,8 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
     const float* zero,unsigned* status,const unsigned long long* info) {
     const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
         kh=info[4], ht=info[5], rt=info[6];
-    const unsigned token=(blockIdx.x*4+threadIdx.x/32)*KT, lane=threadIdx.x&31;
+    const unsigned wave=Packed?attention_wave():threadIdx.x/32;
+    const unsigned token=(blockIdx.x*4+wave)*KT, lane=threadIdx.x&31;
     if(token>=tokens)return;
     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
     const unsigned head=(group%heads)/(heads/kh);
