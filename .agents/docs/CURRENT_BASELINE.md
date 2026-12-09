@@ -1,4 +1,48 @@
-# Current performance baseline — selected results through 8 Dec 2026
+# Current performance baseline — selected results through 9 Dec 2026
+
+## 9 Dec X2-07 — long-context attention
+
+On original2B R128/context18432, actual Long16386 prefill,
+bounded existing stream-event windows resolved after submitting
+each sampled region, no synchronization per operator. Six attention
+layers dominate increasingly; elapsed ms for all sampled operators:
+
+| Frontier | Attention | Projections | GDN | Conv4 | FFN activation |
+|---:|---:|---:|---:|---:|---:|
+|1024|25.36|22.31|12.50|6.69|8.73|
+|2048|58.33|22.01|12.54|6.68|8.73|
+|8192|256.45|22.32|12.96|7.02|9.17|
+|16384|593.49|22.79|12.74|6.77|8.74|
+
+These are stream spans, not profiler kernel-busy accounting. Original
+long prefill44.489s, complete terminal logit/state/next-decode witness.
+New shared grouped attention reuses register K/V values across query
+heads sharing a KV head, retains original QK tree and four sequential
+PV stripes (parallel independent stripes, original terminal remainder
+and left-fold finish). In-place BF16 probabilities use the existing
+score plane and original Vec8 softmax. Bounded ordinary BF16 QK tree
+uses hardware add, with guarded original exceptional path otherwise.
+No new root, scratch lease, KV format, provider, owner or global override.
+Original fused path retained; explicit grouped alternatives cover
+1/2/4-head PV and 2/4-head QK, independent of model label.
+Existing complete-call attention differential exact including fault
+cases; run-local128-query synthetic operator screen exact.
+PV-only at16K96.592->83.352ms. Combined grouped QK/PV matched
+operator medians at1K3.703->2.594,8K42.485->24.219,
+16K98.192->58.648ms. Select four-head sharing geometry only,
+rows>=16/frontier>=1024; other groupings and short/cached rows
+retain fused route. Real Long16386 direct prefill30.044s with
+complete terminal logits, state and next-decode exact to 44.489s
+instrumented control. Matched uninstrumented singleton ABBA
+R128/context18432/24GiB: all12 requests exact, four retirements.
+Micro TTFT43.337->44.356ms; Short67.392->67.859ms; Long
+44.710->30.274s (-32.29%), end-to-end effective tok/s
+2.291->3.151 (+37.6%), dispatches225157->228307.
+Model requirement unchanged8052825012B. All13 workspace phases
+passed after correcting two lint issues. Historical optimized
+vLLM Long5.380s still far ahead; no fresh vLLM arm.
+Next: cross-query reuse and softmax/PV traffic, then wider
+region/cohort eligibility.
 
 ## 9 Dec X2-07 — selected exact-order singleton prefill
 
@@ -19,9 +63,9 @@ Select R128 HIP V2 singleton for original0.8B/2B/27B; actual
 8019MiB 0.8B cold fallback64 exact Micro/Short and model device
 requirement; host metadata estimate +8B.
 No wider cohort or R256 model selection. No fresh vLLM arm.
-Workspace gate 11/13 passed; 1200s deadline during portable CPU
-release rebuild, tooling not run. No observed test failure; finish
-these two phases before extending the checkpoint.
+Workspace gate complete13/13 on 01a3a05c: the original11
+passed; portable-release and tooling passed in resumed run.
+No observed test failure.
 Next: outer-region/cohort eligibility, actual long stage/scratch
 costs. [Detailed result](ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md#selected-partial-region-extension).
 

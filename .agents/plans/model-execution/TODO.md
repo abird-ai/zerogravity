@@ -1229,11 +1229,32 @@ weights, trust or device-configuration changes implied.
   23,547,904/81,981,440, roots unchanged. Select original
   0.8B/2B/27B R128 with existing cold R64 fallback. Actual
   8019MiB 0.8B fallback64 exact four requests and dispatches.
-  Workspace gate 11/13 green; deadline during portable-release,
-  tooling unrun. Finish those phases on this checkpoint.
+  Workspace gate complete13/13 on 01a3a05c: original11 green,
+  resumed portable-release/tooling both passed.
   No new cohort or R256 model selection. Remaining X2-07:
   wider outer-region/cohort eligibility, actual long-context
   stage and scratch economics, profiler compatibility.
+  9 Dec actual long-stage attribution: original2B R128,
+  context18432, real16386 input. Existing device-event spans
+  after submission: attention6 layers25.36/58.33/256.45/
+  593.49ms at1K/2K/8K/16K frontier, vs all projections
+  ~22ms and GDN~13ms. Long prefill44.489s. Target full attention
+  before additional region widening. Shared grouped QK/PV:
+  reuse K/V per KV head; in-place original softmax; four independent
+  PV stripes with original remainder/fold; exact guarded fallback.
+  No additional scratch/root/weight storage. Existing physical
+  attention differential passes, isolated 128-query16K
+  98.192->58.648ms exact, grouped PV alone96.592->83.352ms.
+  Original fused route and independently reusable variants retained.
+  Select grouped four-head sharing for rows>=16/frontier>=1024.
+  Actual2B R128 Long16386 prefill30.044s exact state/logits/next
+  decode. Matched serving ABBA Long TTFT44.710->30.274s,
+  effective2.291->3.151tok/s, all12 exact and four retirements.
+  Micro/Short original route, model bytes unchanged8052825012.
+  All13 workspace phases pass. Prior01a3a05c gate completed via
+  portable-release/tooling resume. No fresh vLLM comparison;
+  historical5.380s Long remains far ahead. Next cross-query tile
+  reuse and softmax/PV traffic; wider region/cohort after that.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

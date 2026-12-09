@@ -88,6 +88,46 @@ pub(crate) fn kernels(
             g.heads,
             g.kv_heads
         );
+        if g.prefers_grouped_prefill() {
+            if g.shared_head_tile() > 1 {
+                add!(
+                    active::grouped_scores::GroupedScores,
+                    128,
+                    b(),
+                    b(),
+                    b(),
+                    b(),
+                    b(),
+                    (),
+                    (),
+                    (),
+                    g.heads,
+                    g.kv_heads,
+                    g.shared_head_tile()
+                );
+            }
+            add!(
+                grouped_values::probability_rows::ProbabilityRows,
+                256,
+                b(),
+                b(),
+                ()
+            );
+            add!(
+                grouped_values::grouped_pv::GroupedPv,
+                128,
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                (),
+                (),
+                g.heads,
+                g.kv_heads,
+                g.shared_head_tile()
+            );
+        }
         for m in widths(client, member_limit, members::Operation::Attention) {
             let more = || (1..m).map(|_| b()).collect();
             add!(

@@ -4,6 +4,7 @@
 use cubecl::{client::Client, prelude::*, server::Handle};
 use zerogravity_core::{Error, Result};
 mod active;
+mod grouped_values;
 mod member_kernels;
 pub(crate) mod members;
 pub(crate) use member_kernels::append_row;
@@ -46,6 +47,21 @@ impl Geometry {
     /// One score plane; compact pitch fits at least the original query tile.
     pub(crate) fn active_words(self) -> usize {
         self.heads * QUERY_TILE_ROWS * self.capacity
+    }
+    fn shared_head_tile(self) -> usize {
+        let shared = self.heads / self.kv_heads;
+        if shared.is_multiple_of(4) {
+            4
+        } else if shared.is_multiple_of(2) {
+            2
+        } else {
+            1
+        }
+    }
+    /// Select only the measured four-head reuse regime. Short/cached rows
+    /// retain the original fused kernels; other head tiles remain reusable.
+    fn prefers_grouped_prefill(self) -> bool {
+        self.capacity >= 1024 && self.shared_head_tile() == 4
     }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
         if !(1..=128).contains(&rows) {
@@ -143,6 +159,37 @@ pub(crate) fn launch_active(
     status: &Handle,
     zero: &Handle,
 ) -> Result<usize> {
+    launch_active_ordered(
+        client,
+        g,
+        base,
+        rows,
+        query,
+        keys,
+        values,
+        output,
+        scores,
+        status,
+        zero,
+        g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_active_ordered(
+    client: &Client,
+    g: Geometry,
+    base: usize,
+    rows: usize,
+    query: &Handle,
+    keys: &Handle,
+    values: &Handle,
+    output: &Handle,
+    scores: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    grouped: bool,
+) -> Result<usize> {
     let words = g.active_words();
     let tokens = validate(
         client,
@@ -165,38 +212,84 @@ pub(crate) fn launch_active(
     for row in (0..rows).step_by(batch_rows) {
         let groups = (rows - row).min(batch_rows) * g.heads;
         unsafe {
-            active::active_scores::launch_unchecked(
-                client,
-                CubeCount::Static(tokens.div_ceil(4) as u32, groups as u32, 1),
-                CubeDim::new_1d(128),
-                arg(query, q),
-                arg(keys, kv),
-                arg(scores, words),
-                arg(status, 1),
-                arg(zero, 1),
-                tokens as u32,
-                row as u32,
-                (base + row + 1) as u32,
-                g.heads,
-                g.kv_heads,
-            );
-            active::normalized_values::launch_unchecked(
-                client,
-                CubeCount::Static(groups as u32, 1, 1),
-                CubeDim::new_1d(256),
-                arg(scores, words),
-                arg(values, kv),
-                arg(output, q),
-                arg(status, 1),
-                arg(zero, 1),
-                tokens as u32,
-                row as u32,
-                g.heads,
-                g.kv_heads,
-            );
+            let tile = g.shared_head_tile();
+            if grouped && tile > 1 {
+                active::grouped_scores::launch_unchecked(
+                    client,
+                    CubeCount::Static(tokens.div_ceil(4) as u32, (groups / tile) as u32, 1),
+                    CubeDim::new_1d(128),
+                    arg(query, q),
+                    arg(keys, kv),
+                    arg(scores, words),
+                    arg(status, 1),
+                    arg(zero, 1),
+                    tokens as u32,
+                    row as u32,
+                    (base + row + 1) as u32,
+                    g.heads,
+                    g.kv_heads,
+                    tile,
+                );
+            } else {
+                active::active_scores::launch_unchecked(
+                    client,
+                    CubeCount::Static(tokens.div_ceil(4) as u32, groups as u32, 1),
+                    CubeDim::new_1d(128),
+                    arg(query, q),
+                    arg(keys, kv),
+                    arg(scores, words),
+                    arg(status, 1),
+                    arg(zero, 1),
+                    tokens as u32,
+                    row as u32,
+                    (base + row + 1) as u32,
+                    g.heads,
+                    g.kv_heads,
+                );
+            }
+            if grouped {
+                grouped_values::probability_rows::launch_unchecked(
+                    client,
+                    CubeCount::Static(groups as u32, 1, 1),
+                    CubeDim::new_1d(256),
+                    arg(scores, words),
+                    arg(status, 1),
+                    tokens as u32,
+                );
+                grouped_values::grouped_pv::launch_unchecked(
+                    client,
+                    CubeCount::Static((groups / tile) as u32, 8, 1),
+                    CubeDim::new_1d(128),
+                    arg(scores, words),
+                    arg(values, kv),
+                    arg(output, q),
+                    arg(status, 1),
+                    arg(zero, 1),
+                    tokens as u32,
+                    row as u32,
+                    g.heads,
+                    g.kv_heads,
+                    tile,
+                );
+            } else {
+                active::normalized_values::launch_unchecked(
+                    client,
+                    CubeCount::Static(groups as u32, 1, 1),
+                    CubeDim::new_1d(256),
+                    arg(scores, words),
+                    arg(values, kv),
+                    arg(output, q),
+                    arg(status, 1),
+                    arg(zero, 1),
+                    tokens as u32,
+                    row as u32,
+                    g.heads,
+                    g.kv_heads,
+                );
+            }
         }
     }
-    Ok(rows.div_ceil(batch_rows) * 2)
+    Ok(rows.div_ceil(batch_rows) * if grouped { 3 } else { 2 })
 }
 
 #[allow(clippy::too_many_arguments)]

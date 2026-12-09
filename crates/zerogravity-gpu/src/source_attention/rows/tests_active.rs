@@ -94,9 +94,9 @@ fn compact_attention_matches_capacity_calls() {
             h.clone()
                 .offset_end(((g.capacity - tokens) * kw * 4) as u64)
         });
-        let outs = [(); 2].map(|_| upload(&vec![poison; rows * qw + 32]));
+        let outs = [(); 3].map(|_| upload(&vec![poison; rows * qw + 32]));
         let outputs = outs.each_ref().map(|h| h.clone().offset_end(128));
-        let flags = [(); 2].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
+        let flags = [(); 3].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
         launch(
             &client,
             g,
@@ -126,15 +126,32 @@ fn compact_attention_matches_capacity_calls() {
         )
         .unwrap();
         assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
-        let [expected, actual] = outs.map(read);
+        let n = launch_active_ordered(
+            &client,
+            g,
+            base,
+            rows,
+            &query,
+            &keys,
+            &values,
+            &outputs[2],
+            &scratch,
+            &flags[2],
+            &zero,
+            true,
+        )
+        .unwrap();
+        assert_eq!(n, 3 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
+        let [expected, actual, grouped] = outs.map(read);
         if fault == 0 {
             assert_eq!(actual, expected, "base={base} rows={rows}");
+            assert_eq!(grouped, expected, "grouped base={base} rows={rows}");
         }
-        for output in [&actual, &expected] {
+        for output in [&actual, &expected, &grouped] {
             assert!(output[rows * qw..].iter().all(|&w| w == poison.to_bits()));
         }
         let flag = 64 | if fault == 0 { 0 } else { NONFINITE_VALUE };
-        assert_eq!(flags.map(read), [vec![flag], vec![flag]]);
+        assert_eq!(flags.map(read), [vec![flag], vec![flag], vec![flag]]);
         for (handle, original) in backing.into_iter().zip([k, v]) {
             assert!(
                 read(handle)

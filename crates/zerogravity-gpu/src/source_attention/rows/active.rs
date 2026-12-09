@@ -18,7 +18,7 @@ use cubecl::prelude::*;
 #[cube]
 fn ordinary(x: f32) -> bool {
     let b = u32::reinterpret(x) & 0x7fffffffu32;
-    b == 0u32 || (b & 0xffffu32 == 0u32 && b >= 0x27800000u32 && b <= 0x57800000u32)
+    (b == 0u32) | ((b & 0xffffu32 == 0u32) & (b >= 0x27800000u32) & (b <= 0x57800000u32))
 }
 
 #[cube]
@@ -109,30 +109,167 @@ pub(super) fn score_body(
             z,
             status,
         );
+        let dot = score_dot(a, b, false);
+        store_score(
+            dot,
+            z,
+            scores,
+            status,
+            group,
+            token,
+            tokens,
+            usize::cast_from(visible) + group / heads,
+        );
+    }
+}
+
+/// Preserve the 64-way source reduction tree. When every input in the
+/// wave was bounded, sums are multiples of 2^-110 or signed zero and cannot
+/// underflow or overflow. The hardware add is then exact to the guarded add.
+#[cube]
+fn score_dot(a: f32, b: f32, bounded: bool) -> f32 {
+    if bounded {
+        let mut dot = fma(a, 1.0f32, b);
+        #[unroll]
+        for i in 0..5usize {
+            dot = fma(
+                dot,
+                1.0f32,
+                plane_shuffle_xor(dot, 16u32 >> u32::cast_from(i)),
+            );
+        }
+        dot
+    } else {
         let mut dot = add(a, b);
-        // Lane zero sees the original +32,+16,+8,+4,+2,+1 tree.
         #[unroll]
         for i in 0..5usize {
             dot = add(dot, plane_shuffle_xor(dot, 16u32 >> u32::cast_from(i)));
         }
-        if (lane & 31usize) == 0usize {
-            dot = bf16(add(dot, z));
-            if !finite(dot) {
+        dot
+    }
+}
+
+#[cube]
+fn store_score(
+    dot: f32,
+    zero: f32,
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    group: usize,
+    token: usize,
+    tokens: usize,
+    visible: usize,
+) {
+    let lane = usize::cast_from(UNIT_POS);
+    if (lane & 31usize) == 0usize {
+        let dot = bf16(add(dot, zero));
+        if !finite(dot) {
+            status[0].fetch_or(NONFINITE_VALUE);
+        }
+        let mut y = f32::reinterpret(0xff800000u32);
+        if token < visible {
+            y = bf16(mul_normal(dot, 0.0625f32));
+            if !finite(y) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
-            let mut y = f32::reinterpret(0xff800000u32);
-            if token < usize::cast_from(visible) + group / heads {
-                y = bf16(mul_normal(dot, 0.0625f32));
-                if !finite(y) {
-                    status[0].fetch_or(NONFINITE_VALUE);
-                }
+        }
+        scores[group * tokens + token] = y;
+    }
+}
+
+/// Register-resident K lane values shared by multiple query heads. The
+/// exceptional arithmetic is the original fused four-term partial.
+#[cube]
+fn cached_partial(
+    query: &[f32],
+    keys: &Array<f32>,
+    qi: usize,
+    zero: f32,
+    status: &[Atomic<u32>],
+    key_bounded: bool,
+    #[comptime] half: usize,
+) -> (f32, bool) {
+    let mut sum = zero;
+    let mut bounded = key_bounded;
+    #[unroll]
+    for chunk in 0..4usize {
+        let a = query[qi + chunk * 64usize];
+        let b = keys[half * 4usize + chunk];
+        bounded &= ordinary(a);
+        sum = fma(a, b, sum);
+    }
+    if !bounded {
+        sum = zero;
+        #[unroll]
+        for chunk in 0..4usize {
+            let a = query[qi + chunk * 64usize];
+            let b = keys[half * 4usize + chunk];
+            if !source_bf16(a) || !source_bf16(b) {
+                status[0].fetch_or(NONFINITE_VALUE);
             }
-            scores[group * tokens + token] = y;
+            sum = fused(a, b, sum);
+        }
+    }
+    (sum, bounded)
+}
+
+/// One key per wave, multiple queries sharing that KV head. Preserve every
+/// masked dot's validation, including future entries.
+#[cube(launch_unchecked)]
+pub(super) fn grouped_scores(
+    query: &[f32],
+    keys: &[f32],
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    zero: &[f32],
+    tokens: u32,
+    row: u32,
+    visible: u32,
+    #[comptime] heads: usize,
+    #[comptime] kv_heads: usize,
+    #[comptime] tile_heads: usize,
+) {
+    let group = usize::cast_from(CUBE_POS_Y) * tile_heads;
+    let lane = usize::cast_from(UNIT_POS);
+    let token = usize::cast_from(CUBE_POS_X) * 4usize + lane / 32usize;
+    let tokens = usize::cast_from(tokens);
+    if token < tokens {
+        let q_base = (usize::cast_from(row) * heads + group) * 256usize + lane % 32usize;
+        let k_base =
+            (token * kv_heads + group % heads / (heads / kv_heads)) * 256usize + lane % 32usize;
+        let z = zero[0];
+        let mut cache = Array::<f32>::new(8usize);
+        let mut low = true;
+        let mut high = true;
+        #[unroll]
+        for chunk in 0..4usize {
+            let a = keys[k_base + chunk * 64usize];
+            let b = keys[k_base + chunk * 64usize + 32usize];
+            cache[chunk] = a;
+            cache[4usize + chunk] = b;
+            low &= ordinary(a);
+            high &= ordinary(b);
+        }
+        #[unroll]
+        for h in 0..tile_heads {
+            let qi = q_base + h * 256usize;
+            let (a, a_ok) = cached_partial(query, &cache, qi, z, status, low, 0usize);
+            let (b, b_ok) = cached_partial(query, &cache, qi + 32usize, z, status, high, 1usize);
+            let dot = score_dot(a, b, plane_all(a_ok & b_ok));
+            store_score(
+                dot,
+                z,
+                scores,
+                status,
+                group + h,
+                token,
+                tokens,
+                usize::cast_from(visible) + group / heads,
+            );
         }
     }
 }
 
-#[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
 #[cube]
 fn accumulate(
     values: &[f32],
@@ -143,7 +280,12 @@ fn accumulate(
     carry: f32,
     status: &[Atomic<u32>],
 ) -> f32 {
-    let v = private_load(values, more, member, index);
+    accumulate_value(private_load(values, more, member, index), p, carry, status)
+}
+
+#[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
+#[cube]
+pub(super) fn accumulate_value(v: f32, p: f32, carry: f32, status: &[Atomic<u32>]) -> f32 {
     let c = u32::reinterpret(carry) & 0x7fffffffu32;
     // p was rounded/validated once per token. A bounded product is exact;
     // even near cancellation a nonzero sum is >=2^-120. Two RN operations
@@ -159,51 +301,19 @@ fn accumulate(
     }
 }
 
-/// Tile boundaries are multiples of both 8 (softmax stripes) and 4 (PV
-/// accumulators). Only the full-call end has a PV remainder. For long rows
-/// spill earlier exponent tiles in the compact score slots, read back by
-/// their same producing thread; the final (usually only) tile is kept live.
-#[allow(clippy::manual_range_contains)]
-#[cube(launch_unchecked)]
-pub(super) fn normalized_values(
-    scores: &mut [f32],
-    values: &[f32],
-    output: &mut [f32],
-    status: &[Atomic<u32>],
-    zero: &[f32],
-    tokens: u32,
-    row: u32,
-    #[comptime] heads: usize,
-    #[comptime] kv_heads: usize,
-) {
-    let more = Sequence::<Box<[f32]>>::new();
-    value_body(
-        scores, values, &more, 0usize, output, status, zero, tokens, row, heads, kv_heads,
-    );
-}
-
+/// Original Vec8 max/sum and final exponent tile, shared by both value paths.
 #[allow(clippy::manual_range_contains)]
 #[cube]
-pub(super) fn value_body(
+pub(super) fn normalize_scores(
     scores: &mut [f32],
-    values: &[f32],
-    more: &Sequence<Box<[f32]>>,
-    member: usize,
-    output: &mut [f32],
     status: &[Atomic<u32>],
-    zero: &[f32],
-    tokens: u32,
-    row: u32,
-    #[comptime] heads: usize,
-    #[comptime] kv_heads: usize,
-) {
-    let tokens = usize::cast_from(tokens);
-    let group = usize::cast_from(CUBE_POS_X);
-    let lane = usize::cast_from(UNIT_POS);
-    let start = group * tokens;
+    start: usize,
+    tokens: usize,
+    lane: usize,
+    tile: &mut Shared<[f32]>,
+) -> (f32, f32) {
     let mut lanes = Shared::<[f32]>::new_slice(8usize);
     let mut scalar = Shared::<[f32]>::new_slice(1usize);
-    let mut tile = Shared::<[f32]>::new_slice(256usize);
     if lane < 8usize && lane < tokens {
         let mut m = scores[start + lane];
         for t in range_stepped(lane + 8usize, tokens, 8usize) {
@@ -269,6 +379,64 @@ pub(super) fn value_body(
     }
     sync_cube();
     let inv = scalar[0];
+    (inv, e)
+}
+
+#[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
+#[cube]
+pub(super) fn rounded_probability(x: f32, inv: f32, status: &[Atomic<u32>]) -> f32 {
+    let p = bf16(mul_normal(x, inv));
+    if !source_bf16(p) || p < 0.0f32 || p > 1.0f32 {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    p
+}
+
+/// Tile boundaries are multiples of both 8 (softmax stripes) and 4 (PV
+/// accumulators). Only the full-call end has a PV remainder. For long rows
+/// spill earlier exponent tiles in the compact score slots, read back by
+/// their same producing thread; the final (usually only) tile is kept live.
+#[allow(clippy::manual_range_contains)]
+#[cube(launch_unchecked)]
+pub(super) fn normalized_values(
+    scores: &mut [f32],
+    values: &[f32],
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    zero: &[f32],
+    tokens: u32,
+    row: u32,
+    #[comptime] heads: usize,
+    #[comptime] kv_heads: usize,
+) {
+    let more = Sequence::<Box<[f32]>>::new();
+    value_body(
+        scores, values, &more, 0usize, output, status, zero, tokens, row, heads, kv_heads,
+    );
+}
+
+#[allow(clippy::manual_range_contains)]
+#[cube]
+pub(super) fn value_body(
+    scores: &mut [f32],
+    values: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    output: &mut [f32],
+    status: &[Atomic<u32>],
+    zero: &[f32],
+    tokens: u32,
+    row: u32,
+    #[comptime] heads: usize,
+    #[comptime] kv_heads: usize,
+) {
+    let tokens = usize::cast_from(tokens);
+    let group = usize::cast_from(CUBE_POS_X);
+    let lane = usize::cast_from(UNIT_POS);
+    let start = group * tokens;
+    let mut tile = Shared::<[f32]>::new_slice(256usize);
+    let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile);
+    let tiles = tokens.div_ceil(256usize);
     let stride = kv_heads * 256usize;
     let index = (group % heads / (heads / kv_heads)) * 256usize + lane;
     let z = zero[0];
@@ -284,11 +452,7 @@ pub(super) fn value_body(
             if block + 1usize < tiles {
                 x = scores[start + first + lane];
             }
-            let p = bf16(mul_normal(x, inv));
-            tile[lane] = p;
-            if !source_bf16(p) || p < 0.0f32 || p > 1.0f32 {
-                status[0].fetch_or(NONFINITE_VALUE);
-            }
+            tile[lane] = rounded_probability(x, inv, status);
         }
         sync_cube();
         for k in 0..n / 4usize {
