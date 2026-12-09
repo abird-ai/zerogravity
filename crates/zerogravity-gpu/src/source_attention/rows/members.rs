@@ -105,6 +105,7 @@ pub(crate) fn launch_append_members<'a>(
     packed: &Handle,
     status: &Handle,
     compact: bool,
+    write_tokens: Option<&[usize]>,
 ) -> Result<Option<usize>> {
     let Launch { client, limits } = on.into();
     let members = priors.len();
@@ -127,12 +128,24 @@ pub(crate) fn launch_append_members<'a>(
     }
     let state_width = if compact { width / 2 } else { width };
     let words = capacity * state_width;
-    let cubes = words.div_ceil(32) as u32;
+    if let Some(extents) = write_tokens
+        && (!compact || extents.len() != members)
+    {
+        return Err(Error::State("member compact append write coverage".into()));
+    }
+    let write_extent = |member: usize| write_tokens.map_or(capacity, |extents| extents[member]);
+    let mut longest = 0;
+    for (member, p) in priors.iter().enumerate() {
+        let frontier = p.frontier(capacity, rows)?;
+        let extent = write_extent(member);
+        if !(frontier..=capacity).contains(&extent) {
+            return Err(Error::State("member compact append write frontier".into()));
+        }
+        longest = longest.max(extent);
+    }
+    let cubes = (longest * state_width).div_ceil(32) as u32;
     if cubes > limits.grid.0 || members as u32 > limits.grid.1 {
         return Ok(None);
-    }
-    for p in priors {
-        p.frontier(capacity, rows)?;
     }
     validate_ranges(
         client,
@@ -148,6 +161,17 @@ pub(crate) fn launch_append_members<'a>(
                 (packed, members * rows * packed_stride),
             ]),
     )?;
+    let next = |plane: usize| {
+        candidates
+            .iter()
+            .enumerate()
+            .map(|(member, c)| {
+                let n = write_extent(member) * state_width;
+                let view = c[plane].clone().offset_end(((words - n) * 4) as u64);
+                arg(&view, n)
+            })
+            .collect()
+    };
     unsafe {
         k::append_members::launch_unchecked(
             client,
@@ -163,8 +187,8 @@ pub(crate) fn launch_append_members<'a>(
                 .collect(),
             arg(key, members * rows * width),
             arg(packed, members * rows * packed_stride),
-            candidates.iter().map(|c| arg(c[0], words)).collect(),
-            candidates.iter().map(|c| arg(c[1], words)).collect(),
+            next(0),
+            next(1),
             arg(status, 1),
             value_offset as u32,
             rows as u32,

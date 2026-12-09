@@ -1596,10 +1596,25 @@ weights, trust or device-configuration changes implied.
   10.694->11.502tok/s (single pair). 27B direct full state
   exact but Short negative single sample, medium near-flat;
   no new27B service gain claim. All owned tests/servers retire.
-  Next remove capacity-wide copy/validation and tail writes using
-  existing immutable paged-state/private append ownership; no
-  duplicate canonical cache. Then exact tiled attention,
-  independent GDN and shape-stable scheduling.
+  Reused-root zero suffix: retain physical known-zero bound on
+  retired whole pooled backing, consume on original exclusive
+  write, renew only after validated completion. Compact singleton/
+  member append covers actual frontier plus previous dirty tail;
+  fresh/unknown full write, physical +0 and private ownership
+  retained. Seven small-model state witnesses and existing ragged
+  oracles pass. Native2B ABBA16 and0.8B A/B8 exact;2B Short
+  +6.76%, Everyday+8.28% effective rate,0.8B +9.44/+11.54%
+  single pairs. Same dispatch counts and admitted bytes. Source/GPU
+  checks pass. Final Long->Short reuse exact and all3 original27B
+  state witnesses exact. Actual C8/context18432 ABBA all64 exact:
+  Micro184.702->222.637tok/s (+20.5%), Short127.441->151.152
+  (+18.6%), p95 Short541.092->496.504ms; same widths/dispatches.
+  All owned GPU work retired. Active prefix copies remain; existing CUDA page
+  gather/scatter bridge not a direct HIP performance path.
+  Next direct compact page-aware append/attention using existing
+  immutable page ownership and partial-page COW, no duplicate
+  canonical cache or capacity-wide staging. Then exact tiled
+  attention, independent GDN and shape-stable scheduling.
 
 
 

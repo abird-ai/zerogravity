@@ -1,5 +1,93 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — X2-07: skip certified zero KV suffix on reused backings
+
+Control d7c78192. Keep contiguous canonical compact BF16 roots and
+independent private candidates. Existing CUDA paged bridge gathers into
+contiguous staging, so selecting it on HIP would not remove prefix
+movement. First remove unnecessary full-capacity tail writes without
+changing canonical physical +0 tails.
+
+A whole pooled recurrent-state backing can retain the earliest byte
+of its known zero suffix (full extent = unknown). Original exclusive
+Write admission consumes this proof before enqueue. A status-validated
+completed private output, checked against its exact Ready lease, can
+renew it before exposure to any other writer. Fresh/unpooled/unknown
+backings use full writes; abandoned/failed/uncertain writes do not
+renew it. No transfer of initialized flag, logical generation, lease,
+root or publication authority. Initial complete root clear also
+certifies zero. No new cache, allocation class, wait, kernel or
+device scratch. Existing shared compact append writes through the
+maximum of actual frontier and candidate's dirty extent. Each cohort
+member has its own checked extent, grid covers largest needed extent;
+inactive suffix is already physically zero. Other F32 paths unchanged.
+Active prefix is still copied/validated; no COW/page or root-clear
+speed claim. Keep existing independent retirement/withheld semantics.
+
+Existing actual 2B R256 and0.8B R128 full-state/logit/following-decode
+witnesses all7 exact, same native capacities and admitted bytes.
+2B C2/4/8 plus singleton and0.8B C32 existing actual ragged oracle
+pass, full/compact and withheld. Initial Clippy nested-if lint fixed;
+final source/GPU gates pass. No new permanent fixture; reuse existing
+witness and runner. Final source differs from first physical candidate
+only equivalent guard syntax. Retained direct prefill diagnostic
+2B Long6.536123->6.450409s, Everyday.213217->.209590;
+0.8B Everyday.208395->.195195, Standard.427879->.403835.
+Single direct observations, not matched end-to-end speed claims.
+
+Fresh native serving24GiB/context18432,2B R256 ABBA (two/arm),
+0.8B R128 A/B (one/arm). All24 timed requests exact complete
+IDs/prompt/output/usage/finish, no errors/refusals. TTFT seconds
+and effective delivered rate:
+
+|Model/profile|TTFT A->B|tok/s A->B|
+|---|---:|---:|
+|2B Micro|.035691->.034293|39.95775->42.8527|
+|2B Short|.045079->.044473|41.15635->43.93925|
+|2B Everyday|.218534->.213079|33.44265->36.211|
+|2B Long|6.637236->6.592696|8.56225->8.6456|
+|0.8B Micro|.024426->.022721|54.579->60.4033|
+|0.8B Short|.031459->.029393|56.7728->62.133|
+|0.8B Everyday|.212004->.199389|45.5927->50.8542|
+|0.8B Long|6.557370->6.411322|11.5795->11.7457|
+
+Dispatch counts unchanged; no extra device allocation. 2B Short
++6.76%, Everyday+8.28% rate. 0.8B Short+9.44%, Everyday+11.54%
+(single pairs). Long smaller gain as most of the capacity is active.
+All6 serving processes retire. Actual 2B model7199914676B,0.8B
+4825074356B, same root/reserve/host/weight charges as control.
+Final same-pool 2B Long16386 then Short122 replay: both
+complete state/logits/following decode exact, physical +0 tail
+retained across backing reuse; direct6.441564s/.043693s. Final
+27B R128/context2560/75GiB all3 original full-state witnesses
+exact, model58015994548B, root326631424B, host15592868636B,
+same resident weights and original admission. Direct Short
+.431081s, Everyday3.214434, Standard6.694492; no new serving
+comparison. Run-local dynamic budget type fixed (u64) after
+diagnostic compile error; no production change. Both tests retire.
+Actual native2B C8/active8/context18432/24GiB warmed ABBA,
+Micro and heterogeneous Short, one wave per profile per arm.
+All64 timed requests exact complete IDs/prompt/text/usage/finish.
+Pooled Micro184.702->222.637tok/s (+20.54%), median p95
+TTFT97.387->96.463ms; Short127.441->151.152tok/s (+18.61%),
+p95 TTFT541.092->496.504ms (-8.24%). Dispatches3426/54679
+unchanged. Actual Micro8 width8 steps in every wave; Short
+width8:41,width4:29,width2:35 in every wave (singleton remainder
+also unchanged). Both B faster than both A for each profile.
+All4 servers retire. This is long-configured short-workload
+native A/B, not the earlier context512 vLLM comparison. No
+higher-width performance or full matrix claim. All owned
+GPU work complete, X2 idle.
+
+Next direct compact page-aware append and attention without the
+existing full-capacity staging bridge: existing immutable page table,
+private partial-page COW, bounded actual page lease/access bindings
+and original completion. Then tiled attention, independently batched
+GDN and shape-stable scheduling. Do not introduce another canonical
+cache or enable gather/scatter solely to label it paged. No fresh
+vLLM, full workspace rerun, new tight-capacity or27B Long fit claim.
+Run-local artifacts tmp/zg-kv-zero-suffix.
+
 ## 9 Dec — X2-07: canonical compact BF16 KV, direct attention
 
 Control7c3aa372. Native V2 original8Q/2KV and24Q/4KV select the

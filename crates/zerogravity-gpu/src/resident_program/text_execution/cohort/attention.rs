@@ -78,6 +78,25 @@ impl Cold {
                     .iter()
                     .map(|c| [c.keys, c.values])
                     .collect::<Vec<_>>();
+                let compact = self.layout.compact_kv();
+                let write_tokens = if compact {
+                    Some(
+                        maps.iter()
+                            .zip(descriptors)
+                            .map(|(map, d)| {
+                                map[&StateSlot::Kv(domain)]
+                                    .candidate
+                                    .compact_kv_write_tokens(
+                                        capacity,
+                                        key_width,
+                                        d.invocation().tokens().frontier(),
+                                    )
+                            })
+                            .collect::<Result<Vec<_>>>()?,
+                    )
+                } else {
+                    None
+                };
                 members::launch_append_members(
                     launch,
                     capacity,
@@ -90,7 +109,8 @@ impl Cold {
                     &value(*key, rows * key_width)?,
                     &value(*packed, rows * packed_value.row_stride)?,
                     &status,
-                    self.layout.compact_kv(),
+                    compact,
+                    write_tokens.as_deref(),
                 )
             }
             SourceOperatorKind::Attention { geometry: g, .. } => {

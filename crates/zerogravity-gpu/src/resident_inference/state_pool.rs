@@ -740,7 +740,11 @@ where
         let mut init = model.service.begin_initialization(0)?;
         retain(&mut init)?;
         init.zero_root_planes(&leases)?;
-        drop(init.complete_sync().await?);
+        let ready = init.complete_sync().await?;
+        for (index, lease) in leases.iter().enumerate() {
+            ready.record_zero_suffix(index, lease, 0)?;
+        }
+        drop(ready);
         slot.finish()?;
     }
     check_cancel(cancelled)?;

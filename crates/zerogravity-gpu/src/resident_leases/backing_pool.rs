@@ -87,6 +87,9 @@ pub(super) struct BackingPlane {
     handle: Option<Handle>,
     id: DeviceBackingId,
     layout: ResidentPlaneLayout,
+    // Unknown == full extent. This is a physical fact, not a logical root,
+    // readiness flag or permission to access a retired generation.
+    zero_suffix: AtomicUsize,
     _metadata: Arc<HostWorkspace>,
     service: Arc<ResidentService>,
 }
@@ -141,6 +144,7 @@ impl BackingPlane {
             handle: Some(handle),
             id,
             layout,
+            zero_suffix: AtomicUsize::new(layout.bytes),
             _metadata: metadata.clone(),
             service: service.clone(),
         });
@@ -197,6 +201,7 @@ impl BackingPlane {
             role: view.role,
             allocation_generation,
             initialized: AtomicBool::new(false),
+            write_zero_suffix: AtomicUsize::new(view.bytes),
             workspace_written_epoch: AtomicU64::new(0),
             quarantined: AtomicBool::new(false),
             service: self.service.clone(),
@@ -778,6 +783,31 @@ pub(crate) use mapped_qualification::qualify_host_visible;
 mod tests;
 
 impl ResidentLease {
+    fn pooled_root_backing(&self) -> Option<&BackingPlane> {
+        self.0._backing.as_deref().filter(|plane| {
+            self.0.pool_use.is_some()
+                && self.0.workspace.is_none()
+                && self.role() == BufferRole::RecurrentState
+                && self.bytes() == plane.layout.bytes
+        })
+    }
+
+    /// Called only after the original ledger accepts an exclusive write.
+    pub(super) fn begin_zero_suffix_write(&self) {
+        let from = if let Some(plane) = self.pooled_root_backing() {
+            plane.zero_suffix.swap(plane.layout.bytes, Ordering::AcqRel)
+        } else {
+            self.bytes()
+        };
+        self.0.write_zero_suffix.store(from, Ordering::Release);
+    }
+
+    /// Only a prepared full-root writer may use this bound on its own flight.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn zero_suffix_at_write_start(&self) -> usize {
+        self.0.write_zero_suffix.load(Ordering::Acquire)
+    }
+
     /// Actual enqueue-time bridge; inactive cold views cannot mint a binding.
     /// Old whole allocations keep the original canonical native handle contract.
     #[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
@@ -814,5 +844,35 @@ impl ResidentLease {
             )
         }
         .map_err(|e| Error::State(format!("resident native workspace binding: {e}")))
+    }
+}
+
+impl ResidentReady {
+    /// The caller's just-completed writer guarantees [from, bytes) is +0.
+    /// Check original output identity; no new lease or initialization permit.
+    /// Call before exposing this private output to any other writer.
+    pub(crate) fn record_zero_suffix(
+        &self,
+        index: usize,
+        expected: &ResidentLease,
+        from: usize,
+    ) -> Result<()> {
+        let output = self
+            .outputs
+            .get(index)
+            .ok_or_else(|| Error::State("zero suffix output absent".into()))?;
+        if !Arc::ptr_eq(&output.0, &expected.0)
+            || !output.is_initialized()
+            || output.role() != BufferRole::RecurrentState
+            || from > output.bytes()
+        {
+            return Err(Error::State(
+                "zero suffix completed root output differs".into(),
+            ));
+        }
+        if let Some(plane) = output.pooled_root_backing() {
+            plane.zero_suffix.store(from, Ordering::Release);
+        }
+        Ok(())
     }
 }

@@ -7,7 +7,7 @@ use cubecl::{Device, bytes::Bytes, client::Client, server::Handle};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 use zerogravity_core::Error;
 use zerogravity_core::Result;
@@ -640,6 +640,7 @@ impl ResidentService {
             role,
             allocation_generation,
             initialized: AtomicBool::new(false),
+            write_zero_suffix: AtomicUsize::new(bytes),
             workspace_written_epoch: AtomicU64::new(0),
             quarantined: AtomicBool::new(false),
         }));
@@ -813,6 +814,12 @@ impl ResidentService {
                     .map(|(l, a)| (l.id(), *a))
                     .collect::<Vec<_>>(),
             )?;
+        // A write consumes any previous backing certificate before enqueue.
+        for (lease, access) in accesses {
+            if *access == DeviceAccess::Write {
+                lease.begin_zero_suffix_write();
+            }
+        }
         let work = match self.budget.begin(&self.client) {
             Ok(work) => work,
             Err(error) => {
@@ -909,6 +916,8 @@ struct LeaseInner {
     role: BufferRole,
     allocation_generation: u64,
     initialized: AtomicBool,
+    // Physical suffix known zero before the current exclusive write.
+    write_zero_suffix: AtomicUsize,
     workspace_written_epoch: AtomicU64,
     quarantined: AtomicBool,
     service: Arc<ResidentService>,
@@ -1756,6 +1765,7 @@ impl ResidentInitialization<'_> {
             role,
             allocation_generation,
             initialized: AtomicBool::new(false),
+            write_zero_suffix: AtomicUsize::new(bytes),
             workspace_written_epoch: AtomicU64::new(0),
             quarantined: AtomicBool::new(false),
             service: self.service.clone(),
@@ -1909,6 +1919,7 @@ impl ResidentInitialization<'_> {
             self.events.push(event);
             self.leases.push(lease.clone());
         }
+        lease.begin_zero_suffix_write();
         Ok(())
     }
     pub fn upload_bytes(&mut self, bytes: &[u8], role: BufferRole) -> Result<ResidentLease> {

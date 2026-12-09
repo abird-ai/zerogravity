@@ -38,7 +38,9 @@ pub(crate) fn append_row(
 ) {
     if comptime!(compact) {
         let words = width / 2usize;
-        if i < capacity * words {
+        // A complete cold/fresh candidate binds its whole plane. A
+        // recycled one can omit the suffix certified on its previous use.
+        if i < next_key.len() {
             let t = i / words;
             let c = i % words * 2usize;
             let mut k = 0u32;

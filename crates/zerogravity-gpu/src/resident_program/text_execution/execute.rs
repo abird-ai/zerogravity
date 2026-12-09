@@ -989,18 +989,30 @@ impl Cold {
                 let next = b.candidate.handles();
                 let cap = d.invocation().tokens().capacity();
                 let compact = self.layout.compact_kv();
-                let words = cap * key_width / if compact { 2 } else { 1 };
+                let state_width = key_width / if compact { 2 } else { 1 };
+                let words = cap * state_width;
+                let write_tokens = if compact {
+                    b.candidate
+                        .compact_kv_write_tokens(cap, key_width, base + rows)?
+                } else {
+                    cap
+                };
+                let write_words = write_tokens * state_width;
+                let next = [
+                    subview(&next[0], 0, write_words * 4)?,
+                    subview(&next[1], 0, write_words * 4)?,
+                ];
                 unsafe {
                     kernels::append_kv::launch_unchecked(
                         client,
-                        grid(words),
+                        grid(write_words),
                         dim(),
                         arg(&prior[0], words),
                         arg(&prior[1], words),
                         arg(&inputs[0], rows * key_width),
                         arg(&inputs[1], input_lengths[1]),
-                        arg(&next[0], words),
-                        arg(&next[1], words),
+                        arg(&next[0], write_words),
+                        arg(&next[1], write_words),
                         arg(&status, 1),
                         base as u32,
                         rows as u32,

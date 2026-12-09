@@ -2395,6 +2395,31 @@ impl ResidentModel {
         }
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    fn record_compact_kv_suffix(
+        &self,
+        ready: &ResidentReady,
+        domains: &[Domain],
+        frontier: usize,
+    ) -> Result<()> {
+        let mut output = 0;
+        for (requirement, domain) in self.states.iter().zip(domains) {
+            if let StateLayout::Kv { slab, capacity } = requirement.layout
+                && requirement.physical == ResidentPhysicalType::Bf16
+            {
+                if frontier > capacity || !matches!(domain.buffers, StateBuffers::Kv { .. }) {
+                    return Err(Error::State("compact KV completed suffix geometry".into()));
+                }
+                let from = frontier * slab * 2;
+                for (plane, lease) in domain.leases.iter().enumerate() {
+                    ready.record_zero_suffix(output + plane, lease, from)?;
+                }
+            }
+            output += domain.leases.len();
+        }
+        Ok(())
+    }
+
     async fn execute_forward_source(
         &self,
         base: RootBinding,
@@ -2669,6 +2694,12 @@ impl ResidentModel {
         }
         let candidate = candidate.into_domains()?;
         self.validate_domains(&candidate, true)?;
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if request.numerical_profile()
+            == zerogravity_core::accelerator::program::NumericalProfile::HipRocBlasBf16MixedV2
+        {
+            self.record_compact_kv_suffix(&ready, &candidate, call.tokens().frontier())?;
+        }
 
         let device_token = if matches!(readout, Readout::Greedy) {
             Some(ResidentToken {

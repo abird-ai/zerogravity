@@ -124,7 +124,8 @@ fn cached_members_match_private_histories() {
                 &key,
                 &packed_input,
                 &append_status,
-                false
+                false,
+                None
             )
             .unwrap(),
             Some(1)

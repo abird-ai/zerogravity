@@ -436,6 +436,35 @@ impl StateBuffers {
             Self::PagedKv => Vec::new(),
         }
     }
+    /// Bound of the private compact KV write, including a reused dirty tail.
+    /// Both physical planes remain full-size, and this only consumes the
+    /// original exclusive write's certified zero suffix.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn compact_kv_write_tokens(
+        &self,
+        capacity: usize,
+        width: usize,
+        frontier: usize,
+    ) -> Result<usize> {
+        let Self::Kv { keys, values } = self else {
+            return Err(Error::State(
+                "compact KV write requires contiguous planes".into(),
+            ));
+        };
+        let row_bytes = width * 2;
+        let layout = ResidentBufferLayout::new(ResidentPhysicalType::Bf16, capacity * width)?;
+        keys.require_layout(layout)?;
+        values.require_layout(layout)?;
+        let dirty = keys
+            .original_lease()?
+            .zero_suffix_at_write_start()
+            .max(values.original_lease()?.zero_suffix_at_write_start());
+        if frontier > capacity || dirty > capacity * row_bytes {
+            return Err(Error::State("compact KV write frontier differs".into()));
+        }
+        Ok(frontier.max(dirty.div_ceil(row_bytes)))
+    }
+
     pub fn handles(&self) -> Vec<Handle> {
         match self {
             Self::Vector(v) => vec![v.handle.clone()],

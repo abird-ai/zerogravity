@@ -418,6 +418,11 @@ impl ResidentModel {
         {
             let domains = candidate.into_domains()?;
             self.validate_domains(&domains, true)?;
+            if requests[row].numerical_profile()
+                == zerogravity_core::accelerator::program::NumericalProfile::HipRocBlasBf16MixedV2
+            {
+                self.record_compact_kv_suffix(&ready, &domains, calls[row].tokens().frontier())?;
+            }
             let device_token = packets.next().map(|lease| ResidentToken {
                 lease,
                 producer: None,
