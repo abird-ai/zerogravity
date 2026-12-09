@@ -1,5 +1,13 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+[Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) ·
+[Full new history and owning work](ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md) ·
+[Next-agent prompt](NEXT_AGENT_2026-12-09_KV_STORAGE.md).
+Runtime35c8d9d6; final zero-suffix recovery verified from actual retained
+state/tests and all88 exact serving requests; L5/X2 synchronized, idle.
+No new measurement or runtime change in handoff.
+
+
 ## 9 Dec — X2-07: skip certified zero KV suffix on reused backings
 
 Control d7c78192. Keep contiguous canonical compact BF16 roots and

@@ -1501,7 +1501,12 @@ weights, trust or device-configuration changes implied.
   independent GDN chunk preparation from exact recurrent carry;
   wide vocabulary producer-local reduction and graph replay. No
   silent numerical contract changes.
-  [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
+  [Current compact KV handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
+  and [detailed history](../../docs/ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md).
+  Final35c8d9d6 recovery revalidated: all88 exact, state and scoped
+  gates pass; synchronized, idle. No repeated recovery required.
+  [Previous packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md)
+  is historical; old overlays not current work.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

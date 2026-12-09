@@ -8,27 +8,22 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [9 Dec comprehensive handoff — widened exact prefill and interrupted packed QK](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_PACKED_ATTENTION.md) · [complete earlier history/specifications/open-work concordance](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md).
-Accepted runtime6ca3a65d. Original2B long-context singleton R256,
-packed temporal V and compact FFN selected; original0.8B/27B
-singleton R128, pre-physical R128/R64 fallback. Long11.947s
-vs last vLLM5.443s. All13 accepted workspace phases pass after
-resuming the three interrupted checks.
-**Current interrupted work:** uncommitted packed-QK/parallel-max
-candidate on L5, isolated exact tests and assembled13/13 gate pass;
-actual model/serving replay did not start. Preserve dirty source,
-complete existing Long state witness and R256 Micro/Short/Long ABBA
-before new optimization. X2-01–06 core complete; X2-07 active.
-[Current baseline](../docs/CURRENT_BASELINE.md) · [live X2-first queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
-The [previous admitted-prefill handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md)
-and its complete companion remain required historical context through
-ed7d4854; their immediate recovery instructions are superseded.
-Prior [provider-workspace pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
-and [history](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
-remain integral historical records through a2a0a027. The
-[resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
-and [history](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
-remain historical; do not reapply its old recovery patch.
+New agent: [9 Dec comprehensive handoff — compact KV and certified zero suffix](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_KV_STORAGE.md) · [complete new history and preserved-record concordance](../docs/ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md).
+Accepted runtime35c8d9d6, recovered interrupted zero-suffix phase complete.
+L5/X2 synchronized; actual state/ragged/Long-to-Short/27B witnesses,
+source/GPU gates and all88 timed requests exact. Original2B C1 Long6.593s,
+0.8B6.411s; historical vLLM5.292/4.338s, not a new comparator.
+Compact BF16 KV saves900/900/650MiB at actual measured contexts.
+X2-07 remains active: next direct compact page-aware append/attention,
+then exact tiled attention, independent GDN preparation and shape-stable
+refill; no capacity-wide gather/scatter bridge or duplicate KV cache.
+See [current baseline](../docs/CURRENT_BASELINE.md) and [live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+The [packed-attention predecessor](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md),
+[admitted-prefill handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md)
+and [earlier complete history](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md)
+remain integral history; their recovery instructions are superseded.
+The full historical chain and original design/specification/decision map
+are in the new master and companion. All existing owning plans remain.
 
 Earlier measured progression (individual historical scopes, not new
 matched results or current next-step instructions):
@@ -98,9 +93,9 @@ See [workload usage](../../tools/serve-workloads/README.md). Defer only hardware
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
-The earlier admitted-prefill handoff started from ed7d4854;
-the current handoff starts from6ca3a65d plus the interrupted
-packed-QK source. Do not reapply older recovery overlays.
+The earlier admitted-prefill handoff started from ed7d4854; the packed-QK
+recovery at6ca3a65d/45f7933e and zero-suffix recovery are now closed.
+Current runtime35c8d9d6. Do not reapply older recovery overlays.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
