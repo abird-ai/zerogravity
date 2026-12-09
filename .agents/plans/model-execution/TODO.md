@@ -1255,6 +1255,24 @@ weights, trust or device-configuration changes implied.
   portable-release/tooling resume. No fresh vLLM comparison;
   historical5.380s Long remains far ahead. Next cross-query tile
   reuse and softmax/PV traffic; wider region/cohort after that.
+  9 Dec cross-query reuse: independently parameterized shared QK/PV
+  row tiles and packed BF16 probability layout. Existing scratch
+  only; source accumulation/tree/exception path preserved.
+  In-place packed overwrite race corrected with uniform tile
+  read barrier. Existing differential exact. Synthetic128-query
+  8/2 heads: 16K grouped QK1/PV1 58.933ms -> QK4 54.102,
+  QK8 52.279, QK16 51.450ms. QK16/PV1 selected for
+  capacity>=8192; cold prepare tile16 and original row remainder.
+  PV2/4 and packed layout exact but not selected at16K;
+  retained reusable variants. Actual2B Long16386 R128 direct
+  prefill30.044->27.726s, complete state/logits/next decode
+  exact, unchanged model bytes. Matched singleton ABBA all12 exact,
+  four retirements, Long TTFT30.146->28.003s (-7.11%),
+  effective3.162->3.351tok/s, Micro/Short unchanged route.
+  All13 workspace phases pass after lint-only correction.
+  Next: reduce repeated arithmetic certification and actual
+  long-row softmax/PV cost before further outer-region/cohort
+  widening. Historical vLLM5.380s; no fresh matched vLLM arm.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

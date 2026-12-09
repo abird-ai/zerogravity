@@ -89,9 +89,39 @@ pub(crate) fn kernels(
             g.kv_heads
         );
         if g.prefers_grouped_prefill() {
+            let selected = g.grouped_tiles();
+            let widths = |tile| std::iter::once(1).chain((tile != 1).then_some(tile));
             if g.shared_head_tile() > 1 {
+                for tile_rows in widths(selected.score_rows) {
+                    add!(
+                        active::grouped_scores::GroupedScores,
+                        128,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        (),
+                        (),
+                        g.heads,
+                        g.kv_heads,
+                        g.shared_head_tile(),
+                        tile_rows
+                    );
+                }
+            }
+            add!(
+                grouped_values::probability_rows::ProbabilityRows,
+                256,
+                b(),
+                b(),
+                (),
+                selected.packed_probabilities
+            );
+            for tile_rows in widths(selected.value_rows) {
                 add!(
-                    active::grouped_scores::GroupedScores,
+                    grouped_values::grouped_pv::GroupedPv,
                     128,
                     b(),
                     b(),
@@ -100,33 +130,13 @@ pub(crate) fn kernels(
                     b(),
                     (),
                     (),
-                    (),
                     g.heads,
                     g.kv_heads,
-                    g.shared_head_tile()
+                    g.shared_head_tile(),
+                    tile_rows,
+                    selected.packed_probabilities
                 );
             }
-            add!(
-                grouped_values::probability_rows::ProbabilityRows,
-                256,
-                b(),
-                b(),
-                ()
-            );
-            add!(
-                grouped_values::grouped_pv::GroupedPv,
-                128,
-                b(),
-                b(),
-                b(),
-                b(),
-                b(),
-                (),
-                (),
-                g.heads,
-                g.kv_heads,
-                g.shared_head_tile()
-            );
         }
         for m in widths(client, member_limit, members::Operation::Attention) {
             let more = || (1..m).map(|_| b()).collect();

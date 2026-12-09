@@ -1,5 +1,43 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — cross-query attention tiles
+
+Shared grouped QK/PV now independently tile query rows and KV-sharing
+heads. Reuse K registers across query rows, retain the original per-dot
+tree and guarded exceptional path. Independent PV tile carries retain
+the source four-stripe contraction. Packed BF16 probabilities are an
+optional in-place representation of the existing score plane; uniform
+read-before-write barrier per tile protects the alias. No new scratch
+lease or KV/root format. Cold prepare selected QK tile and original
+single-row remainder, no runtime compile or selector knob.
+
+Actual X2 synthetic128-query attention,8 heads/2 KV heads,
+capacity18432, original grouped lowering as control. All screened
+QK1/2/4/8/16, PV1/2/4 and packed/unpacked combinations exact in
+their tested cells, not the full Cartesian product. Existing fault
+differential passes. Initial packed overwrite race fixed with the
+per-tile barrier before accepted screen.
+At16K median ms QK1/PV1 58.933; QK4/PV1 54.102;
+QK8/PV1 52.279; QK16/PV1 51.450 (-12.7%).
+At8K QK16 24.389->23.276ms; at1K 2.615->2.526ms.
+Larger PV tiles lose long-context performance (PV2 68.228ms,
+PV4 90.652ms vs58.620ms in first screen). Packed QK16/PV1
+51.825ms at16K; no material win. Retain alternatives, keep PV1
+and unpacked default. Select QK16 only for8/2 heads/capacity>=8192
+within existing grouped-prefill eligibility; other shapes use QK1.
+Actual Long16386 R128 direct prefill30.044->27.726s, exact
+terminal logits, all state domains and next decode. Required
+model bytes unchanged8052825012.
+Matched uninstrumented ABBA R128/context18432/24GiB, all12 exact,
+four retirements: Micro TTFT43.939->43.697ms, Short67.789->67.705ms,
+Long30.146->28.003s (-7.11%); Long effective tok/s3.162->3.351,
+dispatches228307->230143. Extra launches from aligning the
+existing scratch batch to full query tiles, not extra model memory.
+All13 workspace phases passed (source, remaining12 after lint-only
+correction). No new matched vLLM result. Next: reduce repeated arithmetic
+certification and actual long-row softmax/PV cost before further
+outer-region/cohort widening.
+
 ## 9 Dec X2-07 — long-context attention
 
 On original2B R128/context18432, actual Long16386 prefill,

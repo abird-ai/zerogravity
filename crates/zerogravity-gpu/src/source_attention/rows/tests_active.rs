@@ -138,10 +138,25 @@ fn compact_attention_matches_capacity_calls() {
             &scratch,
             &flags[2],
             &zero,
-            true,
+            Some(GroupedTiles {
+                score_rows: 2,
+                value_rows: 2,
+                packed_probabilities: true,
+            }),
         )
         .unwrap();
-        assert_eq!(n, 3 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
+        let batch = (g.active_words() / (tokens * g.heads)).min(rows);
+        assert_eq!(
+            n,
+            3 * rows.div_ceil(
+                GroupedTiles {
+                    score_rows: 2,
+                    value_rows: 2,
+                    packed_probabilities: true
+                }
+                .align(batch)
+            )
+        );
         let [expected, actual, grouped] = outs.map(read);
         if fault == 0 {
             assert_eq!(actual, expected, "base={base} rows={rows}");

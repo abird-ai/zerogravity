@@ -213,8 +213,8 @@ fn cached_partial(
     (sum, bounded)
 }
 
-/// One key per wave, multiple queries sharing that KV head. Preserve every
-/// masked dot's validation, including future entries.
+/// One key per wave, multiple heads and query rows sharing that KV head.
+/// Preserve every masked dot's validation, including future entries.
 #[cube(launch_unchecked)]
 pub(super) fn grouped_scores(
     query: &[f32],
@@ -228,8 +228,14 @@ pub(super) fn grouped_scores(
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
     #[comptime] tile_heads: usize,
+    #[comptime] tile_rows: usize,
 ) {
-    let group = usize::cast_from(CUBE_POS_Y) * tile_heads;
+    let group = crate::source_attention::rows::first_group(
+        usize::cast_from(CUBE_POS_Y),
+        heads,
+        tile_heads,
+        tile_rows,
+    );
     let lane = usize::cast_from(UNIT_POS);
     let token = usize::cast_from(CUBE_POS_X) * 4usize + lane / 32usize;
     let tokens = usize::cast_from(tokens);
@@ -250,22 +256,27 @@ pub(super) fn grouped_scores(
             low &= ordinary(a);
             high &= ordinary(b);
         }
-        #[unroll]
-        for h in 0..tile_heads {
-            let qi = q_base + h * 256usize;
-            let (a, a_ok) = cached_partial(query, &cache, qi, z, status, low, 0usize);
-            let (b, b_ok) = cached_partial(query, &cache, qi + 32usize, z, status, high, 1usize);
-            let dot = score_dot(a, b, plane_all(a_ok & b_ok));
-            store_score(
-                dot,
-                z,
-                scores,
-                status,
-                group + h,
-                token,
-                tokens,
-                usize::cast_from(visible) + group / heads,
-            );
+        // Reuse the loaded K lane across successive queries without
+        // duplicating the entire exceptional reduction body for each row.
+        for r in 0..tile_rows {
+            #[unroll]
+            for h in 0..tile_heads {
+                let qi = q_base + (r * heads + h) * 256usize;
+                let (a, a_ok) = cached_partial(query, &cache, qi, z, status, low, 0usize);
+                let (b, b_ok) =
+                    cached_partial(query, &cache, qi + 32usize, z, status, high, 1usize);
+                let dot = score_dot(a, b, plane_all(a_ok & b_ok));
+                store_score(
+                    dot,
+                    z,
+                    scores,
+                    status,
+                    group + r * heads + h,
+                    token,
+                    tokens,
+                    usize::cast_from(visible) + group / heads + r,
+                );
+            }
         }
     }
 }

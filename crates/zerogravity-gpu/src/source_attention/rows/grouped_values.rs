@@ -9,7 +9,12 @@ use cubecl::prelude::*;
 
 /// In-place BF16 probabilities in the existing compact score plane.
 #[cube(launch_unchecked)]
-pub(super) fn probability_rows(scores: &mut [f32], status: &[Atomic<u32>], tokens: u32) {
+pub(super) fn probability_rows(
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    tokens: u32,
+    #[comptime] packed: bool,
+) {
     let tokens = usize::cast_from(tokens);
     let start = usize::cast_from(CUBE_POS_X) * tokens;
     let lane = usize::cast_from(UNIT_POS);
@@ -18,13 +23,50 @@ pub(super) fn probability_rows(scores: &mut [f32], status: &[Atomic<u32>], token
     let blocks = tokens.div_ceil(256usize);
     for block in 0..blocks {
         let first = block * 256usize;
+        let mut probability = 0.0f32;
         if first + lane < tokens {
             let mut x = e;
             if block + 1usize < blocks {
                 x = scores[start + first + lane];
             }
-            scores[start + first + lane] = rounded_probability(x, inv, status);
+            probability = rounded_probability(x, inv, status);
         }
+        if comptime!(packed) {
+            // Keep the original pitch; pack pairs into each group's first half.
+            // Complete every tile's reads before stores: later waves can
+            // otherwise overtake reads of the earlier exponent tiles.
+            let other = plane_shuffle_xor(probability, 1u32);
+            sync_cube();
+            if lane % 2usize == 0usize && first + lane < tokens {
+                let word = (u32::reinterpret(probability) >> 16u32)
+                    | (u32::reinterpret(other) & 0xffff0000u32);
+                scores[start + (first + lane) / 2usize] = f32::reinterpret(word);
+            }
+        } else if first + lane < tokens {
+            scores[start + first + lane] = probability;
+        }
+    }
+}
+
+#[allow(clippy::manual_is_multiple_of)] // CubeCL expands scalar modulo.
+#[cube]
+fn probability_at(
+    probabilities: &[f32],
+    group: usize,
+    tokens: usize,
+    token: usize,
+    #[comptime] packed: bool,
+) -> f32 {
+    if comptime!(packed) {
+        let word = u32::reinterpret(probabilities[group * tokens + token / 2usize]);
+        let bits = if token % 2usize == 0usize {
+            word << 16u32
+        } else {
+            word & 0xffff0000u32
+        };
+        f32::reinterpret(bits)
+    } else {
+        probabilities[group * tokens + token]
     }
 }
 
@@ -43,27 +85,40 @@ pub(super) fn grouped_pv(
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
     #[comptime] tile_heads: usize,
+    #[comptime] tile_rows: usize,
+    #[comptime] packed: bool,
 ) {
     let tokens = usize::cast_from(tokens);
     let lane = usize::cast_from(UNIT_POS);
     let stripe = lane / 32usize;
     let dimension = usize::cast_from(CUBE_POS_Y) * 32usize + lane % 32usize;
-    let group = usize::cast_from(CUBE_POS_X) * tile_heads;
+    let group = crate::source_attention::rows::first_group(
+        usize::cast_from(CUBE_POS_X),
+        heads,
+        tile_heads,
+        tile_rows,
+    );
     let kv = group % heads / (heads / kv_heads);
     let stride = kv_heads * 256usize;
     let index = kv * 256usize + dimension;
     let z = zero[0];
-    let mut carry = Array::<f32>::new(tile_heads);
+    let mut carry = Array::<f32>::new(tile_heads * tile_rows);
     #[unroll]
-    for h in 0..tile_heads {
+    for h in 0..tile_heads * tile_rows {
         carry[h] = z;
     }
     for block in 0..tokens / 4usize {
         let t = block * 4usize + stripe;
         let v = values[t * stride + index];
         #[unroll]
-        for h in 0..tile_heads {
-            let p = probabilities[(group + h) * tokens + t];
+        for h in 0..tile_heads * tile_rows {
+            let p = probability_at(
+                probabilities,
+                group + h / tile_heads * heads + h % tile_heads,
+                tokens,
+                t,
+                packed,
+            );
             carry[h] = accumulate_value(v, p, carry[h], status);
         }
     }
@@ -71,21 +126,27 @@ pub(super) fn grouped_pv(
         for t in tokens / 4usize * 4usize..tokens {
             let v = values[t * stride + index];
             #[unroll]
-            for h in 0..tile_heads {
-                let p = probabilities[(group + h) * tokens + t];
+            for h in 0..tile_heads * tile_rows {
+                let p = probability_at(
+                    probabilities,
+                    group + h / tile_heads * heads + h % tile_heads,
+                    tokens,
+                    t,
+                    packed,
+                );
                 carry[h] = accumulate_value(v, p, carry[h], status);
             }
         }
     }
-    let mut partial = Shared::<[f32]>::new_slice(tile_heads * 128usize);
+    let mut partial = Shared::<[f32]>::new_slice(tile_heads * tile_rows * 128usize);
     #[unroll]
-    for h in 0..tile_heads {
+    for h in 0..tile_heads * tile_rows {
         partial[h * 128usize + lane] = carry[h];
     }
     sync_cube();
     if stripe == 0usize {
         #[unroll]
-        for h in 0..tile_heads {
+        for h in 0..tile_heads * tile_rows {
             let at = h * 128usize + lane;
             let mut x = partial[at];
             if tokens != 1usize {
@@ -95,7 +156,12 @@ pub(super) fn grouped_pv(
                 );
             }
             let y = bf16(x);
-            output[(usize::cast_from(row) * heads + group + h) * 256usize + dimension] = y;
+            output[(usize::cast_from(row) * heads
+                + group
+                + h / tile_heads * heads
+                + h % tile_heads)
+                * 256usize
+                + dimension] = y;
             if !finite(y) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }

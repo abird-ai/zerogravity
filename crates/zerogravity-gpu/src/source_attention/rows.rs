@@ -16,6 +16,60 @@ mod tests_active;
 
 const QUERY_TILE_ROWS: usize = 16;
 
+/// Physical grouped-attention lowering; numerical order is independent of tiles.
+#[derive(Clone, Copy)]
+struct GroupedTiles {
+    score_rows: usize,
+    value_rows: usize,
+    packed_probabilities: bool,
+}
+impl GroupedTiles {
+    const SINGLE: Self = Self {
+        score_rows: 1,
+        value_rows: 1,
+        packed_probabilities: false,
+    };
+    fn align(self, rows: usize) -> usize {
+        let tile = self.score_rows.max(self.value_rows);
+        if rows >= tile {
+            rows / tile * tile
+        } else {
+            rows
+        }
+    }
+    fn fit(self, rows: usize) -> Self {
+        Self {
+            score_rows: if rows.is_multiple_of(self.score_rows) {
+                self.score_rows
+            } else {
+                1
+            },
+            value_rows: if rows.is_multiple_of(self.value_rows) {
+                self.value_rows
+            } else {
+                1
+            },
+            ..self
+        }
+    }
+}
+
+/// Each tile spans query rows at a fixed group of heads within one KV head.
+#[cube]
+fn first_group(
+    tile: usize,
+    #[comptime] heads: usize,
+    #[comptime] tile_heads: usize,
+    #[comptime] tile_rows: usize,
+) -> usize {
+    if comptime!(tile_rows == 1) {
+        tile * tile_heads
+    } else {
+        let head_tiles = heads / tile_heads;
+        (tile / head_tiles) * tile_rows * heads + (tile % head_tiles) * tile_heads
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Geometry {
     heads: usize,
@@ -62,6 +116,18 @@ impl Geometry {
     /// retain the original fused kernels; other head tiles remain reusable.
     fn prefers_grouped_prefill(self) -> bool {
         self.capacity >= 1024 && self.shared_head_tile() == 4
+    }
+    fn grouped_tiles(self) -> GroupedTiles {
+        // Larger score tiles amortize K loads at long frontiers. Keep the
+        // previously selected lowering for shorter capacities/other heads.
+        if self.heads == 8 && self.kv_heads == 2 && self.capacity >= 8192 {
+            GroupedTiles {
+                score_rows: 16,
+                ..GroupedTiles::SINGLE
+            }
+        } else {
+            GroupedTiles::SINGLE
+        }
     }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
         if !(1..=128).contains(&rows) {
@@ -171,7 +237,8 @@ pub(crate) fn launch_active(
         scores,
         status,
         zero,
-        g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024,
+        (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
+            .then(|| g.grouped_tiles()),
     )
 }
 
@@ -188,7 +255,7 @@ fn launch_active_ordered(
     scores: &Handle,
     status: &Handle,
     zero: &Handle,
-    grouped: bool,
+    grouped: Option<GroupedTiles>,
 ) -> Result<usize> {
     let words = g.active_words();
     let tokens = validate(
@@ -206,17 +273,24 @@ fn launch_active_ordered(
         zero,
     )?;
     let batch_rows = (words / (tokens * g.heads)).min(rows);
+    let batch_rows = grouped.map_or(batch_rows, |tile| tile.align(batch_rows));
     let q = rows * g.heads * 256;
     let kv = tokens * g.kv_heads * 256;
     let arg = |handle: &Handle, words| unsafe { BufferArg::from_raw_parts(handle.clone(), words) };
     for row in (0..rows).step_by(batch_rows) {
-        let groups = (rows - row).min(batch_rows) * g.heads;
+        let batch = (rows - row).min(batch_rows);
+        let groups = batch * g.heads;
+        let lowering = grouped.map(|tiles| tiles.fit(batch));
         unsafe {
             let tile = g.shared_head_tile();
-            if grouped && tile > 1 {
+            if let Some(lowering) = lowering.filter(|_| tile > 1) {
                 active::grouped_scores::launch_unchecked(
                     client,
-                    CubeCount::Static(tokens.div_ceil(4) as u32, (groups / tile) as u32, 1),
+                    CubeCount::Static(
+                        tokens.div_ceil(4) as u32,
+                        (groups / (tile * lowering.score_rows)) as u32,
+                        1,
+                    ),
                     CubeDim::new_1d(128),
                     arg(query, q),
                     arg(keys, kv),
@@ -229,6 +303,7 @@ fn launch_active_ordered(
                     g.heads,
                     g.kv_heads,
                     tile,
+                    lowering.score_rows,
                 );
             } else {
                 active::active_scores::launch_unchecked(
@@ -247,7 +322,7 @@ fn launch_active_ordered(
                     g.kv_heads,
                 );
             }
-            if grouped {
+            if let Some(lowering) = lowering {
                 grouped_values::probability_rows::launch_unchecked(
                     client,
                     CubeCount::Static(groups as u32, 1, 1),
@@ -255,10 +330,11 @@ fn launch_active_ordered(
                     arg(scores, words),
                     arg(status, 1),
                     tokens as u32,
+                    lowering.packed_probabilities,
                 );
                 grouped_values::grouped_pv::launch_unchecked(
                     client,
-                    CubeCount::Static((groups / tile) as u32, 8, 1),
+                    CubeCount::Static((groups / (tile * lowering.value_rows)) as u32, 8, 1),
                     CubeDim::new_1d(128),
                     arg(scores, words),
                     arg(values, kv),
@@ -270,6 +346,8 @@ fn launch_active_ordered(
                     g.heads,
                     g.kv_heads,
                     tile,
+                    lowering.value_rows,
+                    lowering.packed_probabilities,
                 );
             } else {
                 active::normalized_values::launch_unchecked(
@@ -289,7 +367,7 @@ fn launch_active_ordered(
             }
         }
     }
-    Ok(rows.div_ceil(batch_rows) * if grouped { 3 } else { 2 })
+    Ok(rows.div_ceil(batch_rows) * if grouped.is_some() { 3 } else { 2 })
 }
 
 #[allow(clippy::too_many_arguments)]
