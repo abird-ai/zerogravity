@@ -31,8 +31,40 @@ All5 native serving processes exit0, retire to idle GPU; replay
 overlay reversed exactly. Accepted packed4-key score and parallel
 ordered maximum preserve original arithmetic and prepared views.
 Prior vLLM5.443s remains historical (1.93x current Long TTFT).
-Next: actual stage reattribution after the material attention gain;
-target largest absolute time rather than dispatch count.
+Post-selection actual Long stage replay exact to the same complete
+witness; direct10.434289s. Ten region event spans, linearly interpolated
+over 64 full R256 calls (terminal2 excluded); same method on prior
+profile: attention5.829281->4.436810s, compactFFN2.109081->2.132899,
+GDN1.627142->1.647200, conv.868907->.882049, projection.750405->.697772,
+remaining.490514->.478201; total11.675332->10.274930s. Estimate, not
+exhaustive kernel busy time. Attention still largest (43.2%); non-attention
+alone ~5.84s, so substantial FFN/GDN/conv gains also necessary.
+Two run-local arithmetic scheduling variants screened on X2 against
+selected packed QK/PV, original fold and rounding preserved. Existing
+fault differential and 256-query1K/8K/16K complete output checks pass.
+PV compiler-visible separate RN multiply/add: at1K1.2845->1.2685ms,
+8K10.594->10.133,16K23.507->22.932; QK builtin fmaf:
+1K1.3925->1.479,8K10.258->9.9725,16K23.331->22.924ms.
+ABBA medians per screen (including packing, with event instrumentation);
+not assembled model speed claims. Both small gains, not selected,
+not discarded or marked incorrect. Reproducible source overlays and
+scripts retained on L5 in tmp/zg-pv-schedule and tmp/zg-qk-schedule,
+X2 corresponding fault.log and screen.log. No new runtime knobs or
+permanent fixtures. Next prioritize material FFN/GDN/conv improvements
+and algorithmic attention bandwidth/reuse, not marginal dispatch work.
+Actual compact FFN substage replay on same Long/R256, split event spans
+without per-op synchronization: direct10.526678s, exact full witness.
+Integrated FFN2.148778s: activation1.156755 (53.8%), gate/up.666010,
+down+widen.311807, pack.014205. Attention4.438168, GDN1.643430,
+total10.281643s by same ten-region integration. The surprising
+activation cost is the next substantial reusable target: determine
+actual lookup/source rounding and generated scalar arithmetic costs;
+screen exact native/vectorized packed SiLU*up and table path, preserve
+sticky status and both BF16 rounding boundaries. Do not assume a faster
+approximate multiply or change provider traversal. Existing FFN fault
+differential, actual Long witness and matched serving are sufficient
+qualification if promising. Run-local L5 tmp/zg-ffn-stages
+profile.patch/replay.sh/witness.patch; X2 profile.log, no product change.
 Run-local X2 tmp/zg-qk-vector/state.log, abba.log, tight.log and
 per-request JSON; unchanged L5 gate.log. No new evidence pinning.
 

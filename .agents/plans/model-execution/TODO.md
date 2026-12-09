@@ -1381,8 +1381,34 @@ weights, trust or device-configuration changes implied.
   model8052825012B and all3 outputs/dispatches exact to retained
   tight control; all5 processes clean retirement. Exact nine
   source bytes match recovery patch, full13 gate reused. Prior
-  vLLM5.443s remains historical, ratio1.93x. Reattribute actual
-  largest stage costs next; no duplicate completed gates.
+  vLLM5.443s remains historical, ratio1.93x. Signed runtime
+  3d783c0f; X2 synced by verified bundle. Actual Long profile
+  direct10.434289s, exact full-state/logits/next-decode. Same
+  ten-region interpolation over64 full calls (terminal2 excluded):
+  attention5.829->4.437s, compactFFN2.109->2.133, GDN1.627->1.647,
+  conv.869->.882, projection.750->.698, rest.491->.478;
+  total11.675->10.275s. Attention still43.2%, nonattention5.838s.
+  Compiler scheduling screens: separate RN mul/add packedPV
+  and builtin fused packedQK; both existing physical fault
+  differential and exact1K/8K/16K outputs pass. ABBA medians of
+  whole256-query16K attention23.507->22.932ms (PV) and
+  23.331->22.924ms (QK); small gains only, not selected, no
+  actual-model comparison for these alternatives. Retain L5
+  tmp/zg-pv-schedule and tmp/zg-qk-schedule screen.patch/replay.sh;
+  X2 corresponding logs. No new production wiring/fixtures.
+  Prioritize significant exact FFN/GDN/conv and attention data
+  reuse improvements; do not repeat completed gates for unchanged
+  runtime. Actual Long compact FFN split replay exact, direct
+  10.526678s; integrated2.148778s: activation1.156755s (53.8%),
+  gate/up.666010, down+widen.311807, input pack.014205.
+  Attention4.438168, GDN1.643430, all stages10.281643.
+  Next inspect real activation lookup/source mode and generated
+  arithmetic; screen exact native/vectorized packed SiLU*up and
+  table path using existing FFN differential, then real state
+  and serving if substantial. Preserve both BF16 rounding
+  boundaries, sticky faults and physical ownership. Diagnostic
+  overlays in L5 tmp/zg-ffn-stages, X2 profile.log, no runtime
+  selection. No marginal scheduling replays without a new reason.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
