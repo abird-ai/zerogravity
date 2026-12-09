@@ -91,24 +91,29 @@ pub(crate) fn kernels(
         if g.prefers_grouped_prefill() {
             let selected = g.grouped_tiles();
             let widths = |tile| std::iter::once(1).chain((tile != 1).then_some(tile));
-            if g.shared_head_tile() > 1 {
-                for tile_rows in widths(selected.score_rows) {
-                    add!(
-                        active::grouped_scores::GroupedScores,
-                        128,
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        b(),
-                        (),
-                        (),
-                        (),
-                        g.heads,
-                        g.kv_heads,
-                        g.shared_head_tile(),
-                        tile_rows
-                    );
+            use crate::hip::ordered_attention::OrderedAttention;
+            if let Some(keys) = selected.native_score_keys {
+                kernels.push(Box::new(OrderedAttention::Scores { keys }));
+            } else {
+                if g.shared_head_tile() > 1 {
+                    for tile_rows in widths(selected.score_rows) {
+                        add!(
+                            active::grouped_scores::GroupedScores,
+                            128,
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            b(),
+                            (),
+                            (),
+                            (),
+                            g.heads,
+                            g.kv_heads,
+                            g.shared_head_tile(),
+                            tile_rows
+                        );
+                    }
                 }
             }
             add!(
@@ -117,25 +122,36 @@ pub(crate) fn kernels(
                 b(),
                 b(),
                 (),
-                selected.packed_probabilities
+                selected.packed_probabilities,
+                selected.native_probabilities
             );
-            for tile_rows in widths(selected.value_rows) {
-                add!(
-                    grouped_values::grouped_pv::GroupedPv,
-                    128,
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    b(),
-                    (),
-                    (),
-                    g.heads,
-                    g.kv_heads,
-                    g.shared_head_tile(),
-                    tile_rows,
-                    selected.packed_probabilities
-                );
+            if let Some(dimensions) = selected.native_value_dimensions {
+                for rows in widths(selected.value_rows) {
+                    kernels.push(Box::new(OrderedAttention::Values {
+                        heads: g.shared_head_tile(),
+                        rows,
+                        dimensions,
+                    }));
+                }
+            } else {
+                for tile_rows in widths(selected.value_rows) {
+                    add!(
+                        grouped_values::grouped_pv::GroupedPv,
+                        128,
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        b(),
+                        (),
+                        (),
+                        g.heads,
+                        g.kv_heads,
+                        g.shared_head_tile(),
+                        tile_rows,
+                        selected.packed_probabilities
+                    );
+                }
             }
         }
         for m in widths(client, member_limit, members::Operation::Attention) {

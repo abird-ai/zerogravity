@@ -1,0 +1,267 @@
+//! Exact native QK/PV over admitted compact attention views.
+use super::raw::{check_launch, source_hash};
+use cubecl::{
+    client::Client,
+    prelude::{CubeCount, ElemType, KernelId, Scope},
+    server::{Handle, KernelArguments, MetadataBindingInfo},
+};
+use cubecl_core::ir::{
+    AddressType, UIntKind,
+    metadata::Info,
+    settings::{Dim3, ExecutionMode, KernelSettings},
+};
+use cubecl_server::kernel::{
+    BufferIOAttr, CubeKernel, KernelDefinition, KernelMetadata, PrecompiledSource,
+};
+use zerogravity_core::{Error, Result};
+
+const SOURCE: &str = concat!(
+    include_str!("ordered.hip"),
+    include_str!("ordered_attention.hip")
+);
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+pub(crate) enum OrderedAttention {
+    Scores {
+        keys: usize,
+    },
+    Values {
+        heads: usize,
+        rows: usize,
+        dimensions: usize,
+    },
+}
+
+impl OrderedAttention {
+    fn entry(self) -> Option<&'static str> {
+        match self {
+            Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
+            Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
+            Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
+            Self::Values {
+                heads: 2,
+                rows: 1,
+                dimensions: 1,
+            } => Some("zg_ordered_pv_2_1_1"),
+            Self::Values {
+                heads: 4,
+                rows: 1,
+                dimensions: 1,
+            } => Some("zg_ordered_pv_4_1_1"),
+            Self::Values {
+                heads: 4,
+                rows: 2,
+                dimensions: 1,
+            } => Some("zg_ordered_pv_4_2_1"),
+            Self::Values {
+                heads: 4,
+                rows: 4,
+                dimensions: 1,
+            } => Some("zg_ordered_pv_4_4_1"),
+            Self::Values {
+                heads: 4,
+                rows: 1,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_4_1_2"),
+            Self::Values {
+                heads: 4,
+                rows: 2,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_4_2_2"),
+            Self::Values {
+                heads: 4,
+                rows: 4,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_4_4_2"),
+            Self::Values {
+                heads: 4,
+                rows: 1,
+                dimensions: 4,
+            } => Some("zg_ordered_pv_4_1_4"),
+            Self::Values {
+                heads: 4,
+                rows: 2,
+                dimensions: 4,
+            } => Some("zg_ordered_pv_4_2_4"),
+            Self::Values {
+                heads: 4,
+                rows: 1,
+                dimensions: 8,
+            } => Some("zg_ordered_pv_4_1_8"),
+            _ => None,
+        }
+    }
+
+    fn enqueue(
+        self,
+        client: &Client,
+        grid: [usize; 2],
+        bindings: &[(&Handle, usize, BufferIOAttr)],
+        info: &[usize],
+    ) -> Result<()> {
+        if self.entry().is_none() || grid.contains(&0) {
+            return Err(Error::Unsupported("native ordered attention tile".into()));
+        }
+        check_launch(
+            client,
+            grid,
+            bindings.iter().map(|&(h, n, _)| (h, n * 4, 4)),
+        )?;
+        let mut args = KernelArguments::new();
+        for &(h, _, access) in bindings {
+            args = args.with_buffer_io(h.clone().binding(), access);
+        }
+        client.launch(
+            Box::new(self),
+            CubeCount::Static(grid[0] as u32, grid[1] as u32, 1),
+            args.with_info(MetadataBindingInfo::custom(
+                info.iter().map(|&n| n as u64).collect(),
+            )),
+        );
+        Ok(())
+    }
+
+    /// Caller has already validated all complete-call views and the qualified
+    /// FP mode, and retains the same immutable inputs and private flight.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn scores(
+        self,
+        client: &Client,
+        heads: usize,
+        kv_heads: usize,
+        head_tile: usize,
+        row_tile: usize,
+        rows: usize,
+        batch: usize,
+        row: usize,
+        tokens: usize,
+        visible: usize,
+        [query, keys, scores, zero, status]: [&Handle; 5],
+    ) -> Result<()> {
+        let Self::Scores { keys: kt } = self else {
+            return Err(Error::State("native QK kind".into()));
+        };
+        if self.entry().is_none()
+            || !valid(
+                heads, kv_heads, head_tile, row_tile, rows, batch, row, tokens,
+            )
+            || visible == 0
+            || visible + batch - 1 > tokens
+            || scores.size_in_used() < (batch * heads * tokens * 4) as u64
+        {
+            return Err(Error::State("native attention score geometry".into()));
+        }
+        use BufferIOAttr::*;
+        self.enqueue(
+            client,
+            [
+                tokens.div_ceil(4 * kt),
+                batch / row_tile * (heads / head_tile),
+            ],
+            &[
+                (query, rows * heads * 256, ReadOnly),
+                (keys, tokens * kv_heads * 256, ReadOnly),
+                (scores, scores.size_in_used() as usize / 4, ReadWrite),
+                (zero, 1, ReadOnly),
+                (status, 1, ReadWrite),
+            ],
+            &[tokens, row, visible, heads, kv_heads, head_tile, row_tile],
+        )
+    }
+
+    /// The in-place probability plane is already certified by the original
+    /// softmax stage. Views are admitted and retained on the original flight.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn values(
+        self,
+        client: &Client,
+        heads: usize,
+        kv_heads: usize,
+        rows: usize,
+        batch: usize,
+        row: usize,
+        tokens: usize,
+        [p, v, y, zero, status]: [&Handle; 5],
+    ) -> Result<()> {
+        let Self::Values {
+            heads: ht,
+            rows: rt,
+            dimensions: d,
+        } = self
+        else {
+            return Err(Error::State("native PV kind".into()));
+        };
+        if self.entry().is_none()
+            || !valid(heads, kv_heads, ht, rt, rows, batch, row, tokens)
+            || p.size_in_used() < (batch * heads * tokens * 4) as u64
+        {
+            return Err(Error::State("native attention value geometry".into()));
+        }
+        use BufferIOAttr::*;
+        self.enqueue(
+            client,
+            [batch / rt * (heads / ht), 8 / d],
+            &[
+                (p, p.size_in_used() as usize / 4, ReadOnly),
+                (v, tokens * kv_heads * 256, ReadOnly),
+                (y, rows * heads * 256, ReadWrite),
+                (zero, 1, ReadOnly),
+                (status, 1, ReadWrite),
+            ],
+            &[tokens, row, heads, kv_heads],
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn valid(
+    heads: usize,
+    kv: usize,
+    ht: usize,
+    rt: usize,
+    rows: usize,
+    batch: usize,
+    row: usize,
+    tokens: usize,
+) -> bool {
+    (1..=24).contains(&heads)
+        && (1..=4).contains(&kv)
+        && heads.is_multiple_of(kv)
+        && matches!(ht, 2 | 4)
+        && (heads / kv).is_multiple_of(ht)
+        && matches!(rt, 1 | 2 | 4 | 8 | 16)
+        && (1..=128).contains(&rows)
+        && batch > 0
+        && batch.is_multiple_of(rt)
+        && row.checked_add(batch).is_some_and(|end| end <= rows)
+        && (rows..=32768).contains(&tokens)
+}
+
+impl KernelMetadata for OrderedAttention {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .cube_dim(Dim3::new_1d(128))
+            .info((*self, source_hash(SOURCE)))
+    }
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+impl CubeKernel for OrderedAttention {
+    fn define(&self) -> KernelDefinition {
+        let settings =
+            KernelSettings::new(Dim3::new_1d(128), ExecutionMode::Checked, AddressType::U32);
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: SOURCE.into(),
+            entrypoint_name: self.entry()?.into(),
+            lang: "hip",
+        })
+    }
+}

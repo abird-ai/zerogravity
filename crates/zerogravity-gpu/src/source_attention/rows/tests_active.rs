@@ -43,7 +43,7 @@ fn value(i: usize, sample: &mut impl FnMut() -> f32) -> f32 {
 #[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
 fn compact_attention_matches_capacity_calls() {
     let client = x2_client();
-    let g = Geometry::new(4, 2, 514).unwrap();
+    let g = Geometry::new(8, 2, 514).unwrap();
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
     let old = g.scratch_words().map(|n| client.empty(n * 4));
@@ -94,9 +94,9 @@ fn compact_attention_matches_capacity_calls() {
             h.clone()
                 .offset_end(((g.capacity - tokens) * kw * 4) as u64)
         });
-        let outs = [(); 3].map(|_| upload(&vec![poison; rows * qw + 32]));
+        let outs = [(); 4].map(|_| upload(&vec![poison; rows * qw + 32]));
         let outputs = outs.each_ref().map(|h| h.clone().offset_end(128));
-        let flags = [(); 3].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
+        let flags = [(); 4].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
         launch(
             &client,
             g,
@@ -142,6 +142,7 @@ fn compact_attention_matches_capacity_calls() {
                 score_rows: 2,
                 value_rows: 2,
                 packed_probabilities: true,
+                ..GroupedTiles::SINGLE
             }),
         )
         .unwrap();
@@ -152,21 +153,47 @@ fn compact_attention_matches_capacity_calls() {
                 GroupedTiles {
                     score_rows: 2,
                     value_rows: 2,
-                    packed_probabilities: true
+                    packed_probabilities: true,
+                    ..GroupedTiles::SINGLE
                 }
                 .align(batch)
             )
         );
-        let [expected, actual, grouped] = outs.map(read);
+        launch_active_ordered(
+            &client,
+            g,
+            base,
+            rows,
+            &query,
+            &keys,
+            &values,
+            &outputs[3],
+            &scratch,
+            &flags[3],
+            &zero,
+            Some(GroupedTiles {
+                score_rows: 2,
+                native_score_keys: Some(4),
+                native_probabilities: true,
+                native_value_dimensions: Some(2),
+                ..GroupedTiles::SINGLE
+            }),
+        )
+        .unwrap();
+        let [expected, actual, grouped, native] = outs.map(read);
         if fault == 0 {
             assert_eq!(actual, expected, "base={base} rows={rows}");
             assert_eq!(grouped, expected, "grouped base={base} rows={rows}");
+            assert_eq!(native, expected, "native base={base} rows={rows}");
         }
-        for output in [&actual, &expected, &grouped] {
+        for output in [&actual, &expected, &grouped, &native] {
             assert!(output[rows * qw..].iter().all(|&w| w == poison.to_bits()));
         }
         let flag = 64 | if fault == 0 { 0 } else { NONFINITE_VALUE };
-        assert_eq!(flags.map(read), [vec![flag], vec![flag], vec![flag]]);
+        assert_eq!(
+            flags.map(read),
+            [vec![flag], vec![flag], vec![flag], vec![flag]]
+        );
         for (handle, original) in backing.into_iter().zip([k, v]) {
             assert!(
                 read(handle)

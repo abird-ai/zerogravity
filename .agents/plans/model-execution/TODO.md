@@ -1273,6 +1273,29 @@ weights, trust or device-configuration changes implied.
   Next: reduce repeated arithmetic certification and actual
   long-row softmax/PV cost before further outer-region/cohort
   widening. Historical vLLM5.380s; no fresh matched vLLM arm.
+  9 Dec largest-stage native attention screen: selected previous
+  QK16/PV1 at16K QK11.185, softmax8.926, PV30.903ms; target PV.
+  Qualified IEEE mode: native exact four-stripe PV, original
+  source BF16 certification at producer/load, native QK tree,
+  shared SLEEF exp polynomial and ordered normalization. No new
+  scratch/root, numerical contract or provider. Existing physical
+  fault differential and isolated128-query screens exact. Native
+  QK/PV51.258->30.444ms; native softmax30.351->24.377ms;
+  4-key Q reuse24.324->21.596ms (QK7.597/softmax2.932/
+  PV10.824ms). 1/2/4-key and multiple PV row/dimension variants
+  retained; larger PV tiles lose vs simple64-dim. Selected route uses
+  native4-key/16-query QK, native softmax, nativePV1-row/64-dim
+  on existing8/2 long-capacity grouped eligibility. Actual
+  Long16386 R128 direct27.726->15.582s, full state/logits/next
+  decode exact. Matched native ABBA all12 exact, four retirements;
+  Long TTFT27.921->15.489s (-44.53%), effective3.357->5.125tok/s,
+  unchanged model bytes/dispatches; Micro/Short prior route.
+  Reattribute real whole-model stages after this large change;
+  focus largest remaining costs, not small tile/dispatch wins.
+  Fresh optimized vLLM single arm: Micro38.548ms, Short53.055ms,
+  Long5.443s (native2.85x TTFT), same prompt lengths/BF16/context/C1;
+  differing warmup and numerical policies, outputs8/44/142 vs
+  native8/43/121. All13 workspace gates pass.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

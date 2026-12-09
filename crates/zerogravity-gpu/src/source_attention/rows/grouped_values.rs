@@ -14,12 +14,13 @@ pub(super) fn probability_rows(
     status: &[Atomic<u32>],
     tokens: u32,
     #[comptime] packed: bool,
+    #[comptime] ieee: bool,
 ) {
     let tokens = usize::cast_from(tokens);
     let start = usize::cast_from(CUBE_POS_X) * tokens;
     let lane = usize::cast_from(UNIT_POS);
     let mut tile = Shared::<[f32]>::new_slice(256usize);
-    let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile);
+    let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile, ieee);
     let blocks = tokens.div_ceil(256usize);
     for block in 0..blocks {
         let first = block * 256usize;
@@ -29,7 +30,7 @@ pub(super) fn probability_rows(
             if block + 1usize < blocks {
                 x = scores[start + first + lane];
             }
-            probability = rounded_probability(x, inv, status);
+            probability = rounded_probability(x, inv, status, ieee);
         }
         if comptime!(packed) {
             // Keep the original pitch; pack pairs into each group's first half.

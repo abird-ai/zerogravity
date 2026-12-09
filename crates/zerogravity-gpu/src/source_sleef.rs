@@ -26,7 +26,7 @@ FOR ANY DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 */
-use crate::source_arithmetic::{add, bf16, div, fused, mul, neg, sub};
+use crate::source_arithmetic::{add, add_ieee, bf16, div, fused, mul, mul_ieee, neg, sub};
 use cubecl::prelude::*;
 
 #[cube]
@@ -79,12 +79,29 @@ fn pair_div(h: f32, l: f32, x: f32, y: f32) -> (f32, f32) {
     let correction = fused(neg(y), r, fused(neg(x), r, 1.0f32));
     (high, fused(high, correction, fused(l, r, residual)))
 }
+// Both lowerings use the same source polynomial and exact rounding
+// schedule. Only the already-qualified IEEE FP32 mode may pass true.
+// Literal mode arguments specialize away the inactive scalar operations.
 #[cube]
-fn nearest_even(x: f32) -> i32 {
-    // Inputs here are bounded to [-151,145]. No implementation-defined
-    // float round intrinsic or source magic-bias rounding is substituted.
+fn exp_add(a: f32, b: f32, ieee: bool) -> f32 {
+    if ieee { add_ieee(a, b) } else { add(a, b) }
+}
+
+#[cube]
+fn exp_mul(a: f32, b: f32, ieee: bool) -> f32 {
+    if ieee { mul_ieee(a, b) } else { mul(a, b) }
+}
+
+#[cube]
+fn exp_fused(a: f32, b: f32, c: f32, ieee: bool) -> f32 {
+    if ieee { fma(a, b, c) } else { fused(a, b, c) }
+}
+
+#[cube]
+fn nearest_even_mode(x: f32, ieee: bool) -> i32 {
+    // Inputs here are bounded to [-151,145]. Keep original nearest-even.
     let mut integer = i32::cast_from(x);
-    let fraction = sub(x, f32::cast_from(integer));
+    let fraction = exp_add(x, neg(f32::cast_from(integer)), ieee);
     if fraction > 0.5f32 || (fraction == 0.5f32 && (integer & 1i32) != 0i32) {
         integer += 1i32;
     }
@@ -93,6 +110,12 @@ fn nearest_even(x: f32) -> i32 {
     }
     integer
 }
+
+#[cube]
+fn nearest_even(x: f32) -> i32 {
+    nearest_even_mode(x, false)
+}
+
 #[cube]
 pub(crate) fn tanh(input: f32) -> f32 {
     let magnitude = f32::reinterpret(u32::reinterpret(input) & 0x7fffffffu32);
@@ -147,30 +170,38 @@ pub(crate) fn gelu(x: f32) -> f32 {
 }
 #[cube]
 pub(crate) fn exp(input: f32) -> f32 {
+    exp_with_mode(input, false)
+}
+
+/// Source SLEEF exponent, using IEEE hardware operations only when admitted.
+#[cube]
+pub(crate) fn exp_with_mode(input: f32, ieee: bool) -> f32 {
     let mut output = 0.0f32;
     if input >= -104.0f32 {
         if input > 100.0f32 {
             output = f32::reinterpret(0x7f800000u32);
         } else {
-            let quotient = nearest_even(mul(input, f32::reinterpret(0x3fb8aa3bu32)));
+            let quotient =
+                nearest_even_mode(exp_mul(input, f32::reinterpret(0x3fb8aa3bu32), ieee), ieee);
             let q = f32::cast_from(quotient);
-            let r = fused(q, neg(f32::reinterpret(0x3f317200u32)), input);
-            let r = fused(q, neg(f32::reinterpret(0x35bfbe8eu32)), r);
-            let p = fused(
+            let r = exp_fused(q, neg(f32::reinterpret(0x3f317200u32)), input, ieee);
+            let r = exp_fused(q, neg(f32::reinterpret(0x35bfbe8eu32)), r, ieee);
+            let p = exp_fused(
                 f32::reinterpret(0x39502bdau32),
                 r,
                 f32::reinterpret(0x3ab696c9u32),
+                ieee,
             );
-            let p = fused(p, r, f32::reinterpret(0x3c0888a6u32));
-            let p = fused(p, r, f32::reinterpret(0x3d2aaa7au32));
-            let p = fused(p, r, f32::reinterpret(0x3e2aaaabu32));
-            let p = fused(p, r, f32::reinterpret(0x3f000000u32));
-            let unscaled = add(1.0f32, fused(mul(r, r), p, r));
+            let p = exp_fused(p, r, f32::reinterpret(0x3c0888a6u32), ieee);
+            let p = exp_fused(p, r, f32::reinterpret(0x3d2aaa7au32), ieee);
+            let p = exp_fused(p, r, f32::reinterpret(0x3e2aaaabu32), ieee);
+            let p = exp_fused(p, r, f32::reinterpret(0x3f000000u32), ieee);
+            let unscaled = exp_add(1.0f32, exp_fused(exp_mul(r, r, ieee), p, r, ieee), ieee);
             let first = quotient >> 1i32;
             let second = quotient - first;
             let a = f32::reinterpret(u32::cast_from(first + 127i32) << 23u32);
             let b = f32::reinterpret(u32::cast_from(second + 127i32) << 23u32);
-            output = mul(mul(unscaled, a), b);
+            output = exp_mul(exp_mul(unscaled, a, ieee), b, ieee);
         }
     }
     output

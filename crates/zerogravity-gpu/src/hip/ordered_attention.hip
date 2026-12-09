@@ -1,0 +1,165 @@
+// Native exact-order grouped attention on the qualified IEEE FP32 mode.
+// All source BF16 operands remain widened; no online rescaling or new KV format.
+__device__ __forceinline__ bool attention_word(float x) {
+    return finite_word(x) && (__float_as_uint(x) & 0xffffu) == 0;
+}
+__device__ __forceinline__ float attention_fma(float a,float b,float c) {
+    float r;
+    asm("v_fma_f32 %0, %1, %2, %3" : "=v"(r) : "v"(a), "v"(b), "v"(c));
+    return r;
+}
+__device__ __forceinline__ unsigned attention_group(unsigned tile,unsigned heads,unsigned ht,unsigned rt) {
+    const unsigned groups=heads/ht;
+    return (tile/groups)*rt*heads+(tile%groups)*ht;
+}
+
+// Source's two four-term partials and original 64-lane tree. K registers
+// are shared across the selected heads and consecutive query rows.
+template<unsigned KT>
+__device__ __forceinline__ void ordered_scores(const float* query,const float* keys,float* scores,
+    const float* zero,unsigned* status,const unsigned long long* info) {
+    const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
+        kh=info[4], ht=info[5], rt=info[6];
+    const unsigned token=(blockIdx.x*4+threadIdx.x/32)*KT, lane=threadIdx.x&31;
+    if(token>=tokens)return;
+    const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
+    const unsigned ki=(token*kh+(group%heads)/(heads/kh))*256+lane;
+    float k[KT][8]; bool invalid=false;
+    #pragma unroll
+    for(unsigned t=0;t<KT;++t) {
+        #pragma unroll
+        for(unsigned i=0;i<8;++i) {
+            float v=0.0f;
+            if(token+t<tokens) v=keys[ki+t*kh*256+i*32];
+            k[t][i]=v;
+            invalid |= !attention_word(v);
+        }
+    }
+    const float z=zero[0];
+    for(unsigned r=0;r<rt;++r) {
+        for(unsigned h=0;h<ht;++h) {
+            const unsigned g=group+r*heads+h;
+            const unsigned qi=((row*heads)+g)*256+lane;
+            float a[KT],b[KT];
+            #pragma unroll
+            for(unsigned t=0;t<KT;++t)a[t]=b[t]=z;
+            #pragma unroll
+            for(unsigned i=0;i<4;++i) {
+                const float qa=query[qi+i*64], qb=query[qi+i*64+32];
+                invalid |= !attention_word(qa) | !attention_word(qb);
+                #pragma unroll
+                for(unsigned t=0;t<KT;++t) {
+                    a[t]=attention_fma(qa,k[t][2*i],a[t]);
+                    b[t]=attention_fma(qb,k[t][2*i+1],b[t]);
+                }
+            }
+            #pragma unroll
+            for(unsigned t=0;t<KT;++t) {
+                float dot=ordered_add(a[t],b[t]);
+                #pragma unroll
+                for(unsigned stride=16;stride;stride>>=1)
+                    dot=ordered_add(dot,__shfl_xor(dot,stride,32));
+                if(lane==0 && token+t<tokens) {
+                    dot=bf16_round(ordered_add(dot,z));
+                    invalid |= !finite_word(dot);
+                    float y=__uint_as_float(0xff800000u);
+                    if(token+t<visible+g/heads) {
+                        y=bf16_round(ordered_mul(dot,0.0625f));
+                        invalid |= !finite_word(y);
+                    }
+                    scores[g*tokens+token+t]=y;
+                }
+            }
+        }
+    }
+    if(invalid)atomicOr(status,2u);
+}
+#define SCORE_KERNEL(K) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_ordered_scores_##K(const float* q,const float* k,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    ordered_scores<K>(q,k,y,z,status,info); \
+}
+SCORE_KERNEL(1)
+SCORE_KERNEL(2)
+SCORE_KERNEL(4)
+
+// Four source PV stripes. V is checked once per loaded word, not once per
+// head/row/product; probabilities have already been certified by softmax.
+// The native mode preserves separate RN multiply and add, even for tiny BF16.
+template<unsigned HT,unsigned RT,unsigned D>
+__device__ __forceinline__ void ordered_values(const float* p,const float* values,float* output,
+    const float* zero,unsigned* status,const unsigned long long* info) {
+    const unsigned tokens=info[0],row=info[1],heads=info[2],kh=info[3];
+    const unsigned lane=threadIdx.x&31,stripe=threadIdx.x/32;
+    const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
+    const unsigned dim=blockIdx.y*D*32+lane;
+    const unsigned index=(group%heads)/(heads/kh)*256+dim;
+    const unsigned stride=kh*256;
+    const float z=zero[0];
+    float carry[RT*HT][D];
+    #pragma unroll
+    for(unsigned h=0;h<RT*HT;++h)
+        #pragma unroll
+        for(unsigned j=0;j<D;++j)carry[h][j]=z;
+    bool invalid=false;
+    auto step=[&](unsigned t) {
+        float v[D];
+        #pragma unroll
+        for(unsigned j=0;j<D;++j) {
+            v[j]=values[t*stride+index+32*j];
+            invalid |= !attention_word(v[j]);
+        }
+        #pragma unroll
+        for(unsigned h=0;h<RT*HT;++h) {
+            const unsigned g=group+(h/HT)*heads+h%HT;
+            const float probability=p[g*tokens+t];
+            #pragma unroll
+            for(unsigned j=0;j<D;++j)
+                carry[h][j]=ordered_add(carry[h][j],ordered_mul(v[j],probability));
+        }
+    };
+    for(unsigned b=0;b<tokens/4;++b)step(4*b+stripe);
+    if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)step(t);
+    __shared__ float partial[RT*HT][D][128];
+    #pragma unroll
+    for(unsigned h=0;h<RT*HT;++h)
+        #pragma unroll
+        for(unsigned j=0;j<D;++j)partial[h][j][threadIdx.x]=carry[h][j];
+    __syncthreads();
+    if(stripe==0) {
+        #pragma unroll
+        for(unsigned h=0;h<RT*HT;++h) {
+            const unsigned g=group+(h/HT)*heads+h%HT;
+            #pragma unroll
+            for(unsigned j=0;j<D;++j) {
+                float x=partial[h][j][lane];
+                if(tokens!=1) {
+                    x=ordered_add(x,partial[h][j][lane+32]);
+                    x=ordered_add(x,partial[h][j][lane+64]);
+                    x=ordered_add(x,partial[h][j][lane+96]);
+                }
+                float y=bf16_round(x);
+                invalid |= !finite_word(y);
+                output[(row*heads+g)*256+dim+j*32]=y;
+            }
+        }
+    }
+    if(invalid)atomicOr(status,2u);
+}
+#define VALUE_KERNEL(H,R,D) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_ordered_pv_##H##_##R##_##D(const float* p,const float* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    ordered_values<H,R,D>(p,v,y,z,status,info); \
+}
+VALUE_KERNEL(2,1,1)
+VALUE_KERNEL(4,1,1)
+VALUE_KERNEL(4,2,1)
+VALUE_KERNEL(4,4,1)
+VALUE_KERNEL(4,1,2)
+VALUE_KERNEL(4,2,2)
+VALUE_KERNEL(4,4,2)
+VALUE_KERNEL(4,1,4)
+VALUE_KERNEL(4,2,4)
+VALUE_KERNEL(4,1,8)

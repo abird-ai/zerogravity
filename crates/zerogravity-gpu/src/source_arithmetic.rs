@@ -24,6 +24,20 @@ pub(crate) fn mul(a: f32, b: f32) -> f32 {
         (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32,
     )
 }
+/// IEEE/RNE physical mode only. A fused add with multiplier one retains
+/// every source add rounding boundary; a matching signed-zero addend
+/// preserves the multiply's IEEE zero sign.
+#[cube]
+pub(crate) fn add_ieee(a: f32, b: f32) -> f32 {
+    fma(a, 1.0f32, b)
+}
+
+#[cube]
+pub(crate) fn mul_ieee(a: f32, b: f32) -> f32 {
+    let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;
+    fma(a, b, f32::reinterpret(sign))
+}
+
 #[cube]
 pub(crate) fn div(a: f32, b: f32) -> f32 {
     let sign = (u32::reinterpret(a) ^ u32::reinterpret(b)) & 0x80000000u32;

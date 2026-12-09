@@ -22,12 +22,18 @@ struct GroupedTiles {
     score_rows: usize,
     value_rows: usize,
     packed_probabilities: bool,
+    native_score_keys: Option<usize>,
+    native_probabilities: bool,
+    native_value_dimensions: Option<usize>,
 }
 impl GroupedTiles {
     const SINGLE: Self = Self {
         score_rows: 1,
         value_rows: 1,
         packed_probabilities: false,
+        native_score_keys: None,
+        native_probabilities: false,
+        native_value_dimensions: None,
     };
     fn align(self, rows: usize) -> usize {
         let tile = self.score_rows.max(self.value_rows);
@@ -118,11 +124,14 @@ impl Geometry {
         self.capacity >= 1024 && self.shared_head_tile() == 4
     }
     fn grouped_tiles(self) -> GroupedTiles {
-        // Larger score tiles amortize K loads at long frontiers. Keep the
-        // previously selected lowering for shorter capacities/other heads.
+        // HIP V2 admits the IEEE FP32 native mode before preparation.
+        // Select measured long tiles; other geometries keep portable order.
         if self.heads == 8 && self.kv_heads == 2 && self.capacity >= 8192 {
             GroupedTiles {
                 score_rows: 16,
+                native_score_keys: Some(4),
+                native_probabilities: true,
+                native_value_dimensions: Some(2),
                 ..GroupedTiles::SINGLE
             }
         } else {
@@ -272,6 +281,13 @@ fn launch_active_ordered(
         status,
         zero,
     )?;
+    if grouped
+        .is_some_and(|tile| tile.native_value_dimensions.is_some() && tile.packed_probabilities)
+    {
+        return Err(Error::Unsupported(
+            "native PV requires widened probabilities".into(),
+        ));
+    }
     let batch_rows = (words / (tokens * g.heads)).min(rows);
     let batch_rows = grouped.map_or(batch_rows, |tile| tile.align(batch_rows));
     let q = rows * g.heads * 256;
@@ -284,27 +300,46 @@ fn launch_active_ordered(
         unsafe {
             let tile = g.shared_head_tile();
             if let Some(lowering) = lowering.filter(|_| tile > 1) {
-                active::grouped_scores::launch_unchecked(
-                    client,
-                    CubeCount::Static(
-                        tokens.div_ceil(4) as u32,
-                        (groups / (tile * lowering.score_rows)) as u32,
-                        1,
-                    ),
-                    CubeDim::new_1d(128),
-                    arg(query, q),
-                    arg(keys, kv),
-                    arg(scores, words),
-                    arg(status, 1),
-                    arg(zero, 1),
-                    tokens as u32,
-                    row as u32,
-                    (base + row + 1) as u32,
-                    g.heads,
-                    g.kv_heads,
-                    tile,
-                    lowering.score_rows,
-                );
+                if let Some(keys_per_wave) = lowering.native_score_keys {
+                    crate::hip::ordered_attention::OrderedAttention::Scores {
+                        keys: keys_per_wave,
+                    }
+                    .scores(
+                        client,
+                        g.heads,
+                        g.kv_heads,
+                        tile,
+                        lowering.score_rows,
+                        rows,
+                        batch,
+                        row,
+                        tokens,
+                        base + row + 1,
+                        [query, keys, scores, zero, status],
+                    )?;
+                } else {
+                    active::grouped_scores::launch_unchecked(
+                        client,
+                        CubeCount::Static(
+                            tokens.div_ceil(4) as u32,
+                            (groups / (tile * lowering.score_rows)) as u32,
+                            1,
+                        ),
+                        CubeDim::new_1d(128),
+                        arg(query, q),
+                        arg(keys, kv),
+                        arg(scores, words),
+                        arg(status, 1),
+                        arg(zero, 1),
+                        tokens as u32,
+                        row as u32,
+                        (base + row + 1) as u32,
+                        g.heads,
+                        g.kv_heads,
+                        tile,
+                        lowering.score_rows,
+                    );
+                }
             } else {
                 active::active_scores::launch_unchecked(
                     client,
@@ -331,24 +366,44 @@ fn launch_active_ordered(
                     arg(status, 1),
                     tokens as u32,
                     lowering.packed_probabilities,
+                    lowering.native_probabilities,
                 );
-                grouped_values::grouped_pv::launch_unchecked(
-                    client,
-                    CubeCount::Static((groups / (tile * lowering.value_rows)) as u32, 8, 1),
-                    CubeDim::new_1d(128),
-                    arg(scores, words),
-                    arg(values, kv),
-                    arg(output, q),
-                    arg(status, 1),
-                    arg(zero, 1),
-                    tokens as u32,
-                    row as u32,
-                    g.heads,
-                    g.kv_heads,
-                    tile,
-                    lowering.value_rows,
-                    lowering.packed_probabilities,
-                );
+                if let Some(dimensions) = lowering.native_value_dimensions {
+                    use crate::hip::ordered_attention::OrderedAttention;
+                    OrderedAttention::Values {
+                        heads: tile,
+                        rows: lowering.value_rows,
+                        dimensions,
+                    }
+                    .values(
+                        client,
+                        g.heads,
+                        g.kv_heads,
+                        rows,
+                        batch,
+                        row,
+                        tokens,
+                        [scores, values, output, zero, status],
+                    )?;
+                } else {
+                    grouped_values::grouped_pv::launch_unchecked(
+                        client,
+                        CubeCount::Static((groups / (tile * lowering.value_rows)) as u32, 8, 1),
+                        CubeDim::new_1d(128),
+                        arg(scores, words),
+                        arg(values, kv),
+                        arg(output, q),
+                        arg(status, 1),
+                        arg(zero, 1),
+                        tokens as u32,
+                        row as u32,
+                        g.heads,
+                        g.kv_heads,
+                        tile,
+                        lowering.value_rows,
+                        lowering.packed_probabilities,
+                    );
+                }
             } else {
                 active::normalized_values::launch_unchecked(
                     client,

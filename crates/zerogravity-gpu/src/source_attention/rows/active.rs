@@ -5,10 +5,10 @@ use crate::program_kernels::private_members::private_load;
 use crate::{
     program_kernels::NONFINITE_VALUE,
     source_arithmetic::{
-        add_normal as add, bf16, div, finite, fused, mul_normal, mul_then_add_normal, source_bf16,
-        sub,
+        add_ieee, add_normal as add, bf16, div, finite, fused, mul_ieee, mul_normal,
+        mul_then_add_normal, source_bf16, sub,
     },
-    source_sleef::exp,
+    source_sleef::exp_with_mode,
 };
 use cubecl::prelude::*;
 
@@ -322,6 +322,7 @@ pub(super) fn normalize_scores(
     tokens: usize,
     lane: usize,
     tile: &mut Shared<[f32]>,
+    #[comptime] ieee: bool,
 ) -> (f32, f32) {
     let mut lanes = Shared::<[f32]>::new_slice(8usize);
     let mut scalar = Shared::<[f32]>::new_slice(1usize);
@@ -349,10 +350,17 @@ pub(super) fn normalize_scores(
         let first = block * 256usize;
         let n = usize::min(256usize, tokens - first);
         if lane < n {
-            let x = sub(scores[start + first + lane], m);
+            let x = if comptime!(ieee) {
+                add_ieee(
+                    scores[start + first + lane],
+                    crate::source_arithmetic::neg(m),
+                )
+            } else {
+                sub(scores[start + first + lane], m)
+            };
             e = 0.0f32;
             if u32::reinterpret(x) != 0xff800000u32 {
-                e = exp(x);
+                e = exp_with_mode(x, ieee);
             }
             if !finite(e) || e < 0.0f32 || e > 1.0f32 {
                 status[0].fetch_or(NONFINITE_VALUE);
@@ -370,7 +378,11 @@ pub(super) fn normalize_scores(
                 at += 8usize;
             }
             while at < n {
-                sum = add(sum, tile[at]);
+                sum = if comptime!(ieee) {
+                    add_ieee(sum, tile[at])
+                } else {
+                    add(sum, tile[at])
+                };
                 at += 8usize;
             }
         }
@@ -395,8 +407,17 @@ pub(super) fn normalize_scores(
 
 #[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
 #[cube]
-pub(super) fn rounded_probability(x: f32, inv: f32, status: &[Atomic<u32>]) -> f32 {
-    let p = bf16(mul_normal(x, inv));
+pub(super) fn rounded_probability(
+    x: f32,
+    inv: f32,
+    status: &[Atomic<u32>],
+    #[comptime] ieee: bool,
+) -> f32 {
+    let p = bf16(if comptime!(ieee) {
+        mul_ieee(x, inv)
+    } else {
+        mul_normal(x, inv)
+    });
     if !source_bf16(p) || p < 0.0f32 || p > 1.0f32 {
         status[0].fetch_or(NONFINITE_VALUE);
     }
@@ -446,7 +467,7 @@ pub(super) fn value_body(
     let lane = usize::cast_from(UNIT_POS);
     let start = group * tokens;
     let mut tile = Shared::<[f32]>::new_slice(256usize);
-    let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile);
+    let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile, false);
     let tiles = tokens.div_ceil(256usize);
     let stride = kv_heads * 256usize;
     let index = (group % heads / (heads / kv_heads)) * 256usize + lane;
@@ -463,7 +484,7 @@ pub(super) fn value_body(
             if block + 1usize < tiles {
                 x = scores[start + first + lane];
             }
-            tile[lane] = rounded_probability(x, inv, status);
+            tile[lane] = rounded_probability(x, inv, status, false);
         }
         sync_cube();
         for k in 0..n / 4usize {

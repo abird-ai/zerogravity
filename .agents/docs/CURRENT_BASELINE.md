@@ -1,5 +1,55 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — ordered native long attention
+
+Target the largest measured stages instead of further dispatch-only
+tiling. Original2B grouped QK16/PV1, 128 query rows at16K,
+actual device event spans (ms): QK11.185, softmax8.926, PV30.903,
+whole51.258. Native ordered PV removes repeated portable
+denormal/FP64 fallback arithmetic using the same qualified gfx1151
+IEEE/RNE mode, exact separately rounded mul/add, original four
+stripes/remainder/fold and BF16 output. Certify V per load, P at
+original probability producer. Native QK uses explicit FMA and
+original tree, checks every BF16 word and masked dot. Preserve
+original root, score plane, status, scratch and flight.
+
+Shared SLEEF exp polynomial and nearest-even schedule use the
+admitted IEEE mode without copying coefficients or changing source
+rounding. Original portable lowering remains. Cross-key register
+reuse shares Q loads for independent dots. Existing differential
+including exceptional values/masked faults, actual synthetic
+128-query 1K/8K/16K screens all exact. No new permanent suite.
+Separate successive screens:
+- Native QK1/PV2-dimension-stripes:51.258->30.444ms.
+  QK10.256/softmax9.016/PV10.861ms (PV2.85x).
+- Same native QK/PV + native softmax:30.351->24.377ms,
+  softmax9.030->2.997ms.
+- Native4-key QK/PV2-dimension-stripes:24.324->21.596ms,
+  QK7.597/softmax2.932/PV10.824ms. At1K1.027ms,8K7.738ms.
+  Wider PV tiles do not beat selected PV1 row/64 dimensions;
+  native2/4-row and wider dimension alternatives retained.
+All numerics use original order; no online softmax reassociation,
+new numerical profile, global solver/compiler override or extra
+buffer. Select native QK4-key/16-query, native softmax,
+PV1-row/64-dimension tiles for existing 8/2 heads, capacity>=8192
+and grouped-prefill eligibility. Other geometries and Micro/Short/
+decode keep their prior route. Final physical differential uses
+selected four-key/64-dimension variants with real fault cases.
+Actual Long16386 R128 direct prefill27.726->15.582s, exact
+terminal logits, all state domains and next decode. Model-required
+bytes unchanged8052825012, context4GiB and original roots unchanged.
+Matched native ABBA R128/context18432/24GiB, all12 exact and
+four retirements. Micro TTFT43.686->43.718ms, Short67.939->67.853ms,
+Long27.921->15.489s (-44.53%); effective tok/s3.357->5.125
+(+52.6%), dispatches230143 unchanged. Fresh optimized vLLM
+single arm (same inputs/BF16/context/C1, distinct Long warmup):
+Micro38.548ms, Short53.055ms, Long5.443s; output lengths8/44/142
+vs native8/43/121, numerical policies differ. Remaining Long
+TTFT ratio2.85x; no cross-provider exactness claim.
+All13 workspace gates pass. Next reattribute whole-model stage
+costs after this large change, then attack the largest measured
+PV/projection/GDN/FFN or other stage; do not assume old rankings.
+
 ## 9 Dec X2-07 — cross-query attention tiles
 
 Shared grouped QK/PV now independently tile query rows and KV-sharing
