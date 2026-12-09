@@ -13,52 +13,109 @@ __device__ __forceinline__ unsigned attention_group(unsigned tile,unsigned heads
     return (tile/groups)*rt*heads+(tile%groups)*ht;
 }
 
-// Source's two four-term partials and original 64-lane tree. K registers
-// are shared across the selected heads and consecutive query rows.
-template<unsigned KT>
-__device__ __forceinline__ void ordered_scores(const float* query,const float* keys,float* scores,
+// Pair the two original 32-lane halves; one aligned uint4 per
+// lane contains all four consecutive source reduction terms.
+extern "C" __global__ __launch_bounds__(128)
+void zg_pack_score_vectors(const float* input,unsigned* packed,unsigned* status,
+    const unsigned long long* info) {
+    const unsigned i=blockIdx.x*128+threadIdx.x;
+    const unsigned vectors=info[0];
+    if(i>=vectors*32)return;
+    const unsigned lane=i%32, head=i/32, at=head*256+lane;
+    unsigned words[4];
+    bool invalid=false;
+    #pragma unroll
+    for(unsigned j=0;j<4;++j) {
+        const float a=input[at+j*64],b=input[at+j*64+32];
+        invalid |= !attention_word(a) | !attention_word(b);
+        words[j]=(__float_as_uint(a)>>16)|(__float_as_uint(b)&0xffff0000u);
+    }
+    reinterpret_cast<uint4*>(packed)[i]=make_uint4(words[0],words[1],words[2],words[3]);
+    if(invalid)atomicOr(status,2u);
+}
+
+// Share one arithmetic body. Packing changes only the physical loads and
+// moves input validation to the producer, not the dot's rounding boundaries.
+template<bool Packed>
+__device__ __forceinline__ void score_vector(const void* input,unsigned vector,
+    unsigned lane,float (&out)[8],bool& invalid) {
+    if constexpr(Packed) {
+        const uint4 w=reinterpret_cast<const uint4*>(input)[vector*32+lane];
+        const unsigned words[4]={w.x,w.y,w.z,w.w};
+        #pragma unroll
+        for(unsigned i=0;i<4;++i) {
+            out[2*i]=__uint_as_float(words[i]<<16);
+            out[2*i+1]=__uint_as_float(words[i]&0xffff0000u);
+        }
+    } else {
+        #pragma unroll
+        for(unsigned i=0;i<8;++i) {
+            const float x=reinterpret_cast<const float*>(input)[vector*256+lane+i*32];
+            out[i]=x;
+            invalid |= !attention_word(x);
+        }
+    }
+}
+
+// The original XOR16,8,4,2,1 tree. DPP folds each in-row exchange
+// into its FP32 add without changing the tree or the rounding mode.
+template<bool Dpp>
+__device__ __forceinline__ float score_reduce(float dot) {
+#if defined(__gfx1151__)
+    if constexpr(Dpp) {
+    dot=ordered_add(dot,__shfl_xor(dot,16,32));
+    float r;
+    asm("v_add_f32_dpp %0, %1, %1 row_xmask:8 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
+    asm("v_add_f32_dpp %0, %1, %1 row_xmask:4 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
+    asm("v_add_f32_dpp %0, %1, %1 row_xmask:2 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
+    asm("v_add_f32_dpp %0, %1, %1 row_xmask:1 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
+        return dot;
+    }
+#endif
+    #pragma unroll
+    for(unsigned stride=16;stride;stride>>=1)
+        dot=ordered_add(dot,__shfl_xor(dot,stride,32));
+    return dot;
+}
+
+template<unsigned KT,bool Packed>
+__device__ __forceinline__ void ordered_scores(const void* query,const void* keys,float* scores,
     const float* zero,unsigned* status,const unsigned long long* info) {
     const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
         kh=info[4], ht=info[5], rt=info[6];
     const unsigned token=(blockIdx.x*4+threadIdx.x/32)*KT, lane=threadIdx.x&31;
     if(token>=tokens)return;
     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
-    const unsigned ki=(token*kh+(group%heads)/(heads/kh))*256+lane;
+    const unsigned head=(group%heads)/(heads/kh);
     float k[KT][8]; bool invalid=false;
     #pragma unroll
     for(unsigned t=0;t<KT;++t) {
-        #pragma unroll
-        for(unsigned i=0;i<8;++i) {
-            float v=0.0f;
-            if(token+t<tokens) v=keys[ki+t*kh*256+i*32];
-            k[t][i]=v;
-            invalid |= !attention_word(v);
+        if(token+t<tokens)score_vector<Packed>(keys,(token+t)*kh+head,lane,k[t],invalid);
+        else {
+            #pragma unroll
+            for(unsigned i=0;i<8;++i)k[t][i]=0.0f;
         }
     }
     const float z=zero[0];
     for(unsigned r=0;r<rt;++r) {
         for(unsigned h=0;h<ht;++h) {
             const unsigned g=group+r*heads+h;
-            const unsigned qi=((row*heads)+g)*256+lane;
+            float q[8];
+            score_vector<Packed>(query,row*heads+g,lane,q,invalid);
             float a[KT],b[KT];
             #pragma unroll
             for(unsigned t=0;t<KT;++t)a[t]=b[t]=z;
             #pragma unroll
             for(unsigned i=0;i<4;++i) {
-                const float qa=query[qi+i*64], qb=query[qi+i*64+32];
-                invalid |= !attention_word(qa) | !attention_word(qb);
                 #pragma unroll
                 for(unsigned t=0;t<KT;++t) {
-                    a[t]=attention_fma(qa,k[t][2*i],a[t]);
-                    b[t]=attention_fma(qb,k[t][2*i+1],b[t]);
+                    a[t]=attention_fma(q[2*i],k[t][2*i],a[t]);
+                    b[t]=attention_fma(q[2*i+1],k[t][2*i+1],b[t]);
                 }
             }
             #pragma unroll
             for(unsigned t=0;t<KT;++t) {
-                float dot=ordered_add(a[t],b[t]);
-                #pragma unroll
-                for(unsigned stride=16;stride;stride>>=1)
-                    dot=ordered_add(dot,__shfl_xor(dot,stride,32));
+                float dot=score_reduce<Packed>(ordered_add(a[t],b[t]));
                 if(lane==0 && token+t<tokens) {
                     dot=bf16_round(ordered_add(dot,z));
                     invalid |= !finite_word(dot);
@@ -74,15 +131,18 @@ __device__ __forceinline__ void ordered_scores(const float* query,const float* k
     }
     if(invalid)atomicOr(status,2u);
 }
-#define SCORE_KERNEL(K) \
+#define SCORE_KERNEL(K,P,N) \
 extern "C" __global__ __launch_bounds__(128) \
-void zg_ordered_scores_##K(const float* q,const float* k,float* y, \
+void zg_##N##_##K(const void* q,const void* k,float* y, \
     const float* z,unsigned* status,const unsigned long long* info) { \
-    ordered_scores<K>(q,k,y,z,status,info); \
+    ordered_scores<K,P>(q,k,y,z,status,info); \
 }
-SCORE_KERNEL(1)
-SCORE_KERNEL(2)
-SCORE_KERNEL(4)
+SCORE_KERNEL(1,false,ordered_scores)
+SCORE_KERNEL(2,false,ordered_scores)
+SCORE_KERNEL(4,false,ordered_scores)
+SCORE_KERNEL(2,true,packed_scores)
+SCORE_KERNEL(4,true,packed_scores)
+SCORE_KERNEL(8,true,packed_scores)
 
 // Common ordered stripe fold and BF16 store for both physical V layouts.
 template<unsigned HT,unsigned RT,unsigned D,bool Adjacent>

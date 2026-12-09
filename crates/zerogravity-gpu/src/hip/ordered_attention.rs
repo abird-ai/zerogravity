@@ -25,6 +25,10 @@ pub(crate) enum OrderedAttention {
     Scores {
         keys: usize,
     },
+    PackScores,
+    PackedScores {
+        keys: usize,
+    },
     PackValues,
     PackedValues {
         rows: usize,
@@ -43,6 +47,10 @@ impl OrderedAttention {
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
+            Self::PackScores => Some("zg_pack_score_vectors"),
+            Self::PackedScores { keys: 2 } => Some("zg_packed_scores_2"),
+            Self::PackedScores { keys: 4 } => Some("zg_packed_scores_4"),
+            Self::PackedScores { keys: 8 } => Some("zg_packed_scores_8"),
             Self::PackValues => Some("zg_pack_pv_values"),
             Self::PackedValues {
                 rows: 1,
@@ -168,8 +176,10 @@ impl OrderedAttention {
         visible: usize,
         [query, keys, scores, zero, status]: [&Handle; 5],
     ) -> Result<()> {
-        let Self::Scores { keys: kt } = self else {
-            return Err(Error::State("native QK kind".into()));
+        let (kt, packed) = match self {
+            Self::Scores { keys } => (keys, false),
+            Self::PackedScores { keys } => (keys, true),
+            _ => return Err(Error::State("native QK kind".into())),
         };
         if self.entry().is_none()
             || !valid(
@@ -181,21 +191,57 @@ impl OrderedAttention {
         {
             return Err(Error::State("native attention score geometry".into()));
         }
+        let grid = [
+            tokens.div_ceil(4 * kt),
+            batch / row_tile * (heads / head_tile),
+        ];
+        let width = if packed { 128 } else { 256 };
+        let q_words = rows * heads * width;
+        let k_words = tokens * kv_heads * width;
+        if packed {
+            check_launch(
+                client,
+                grid,
+                [(query, q_words * 4, 16), (keys, k_words * 4, 16)],
+            )?;
+        }
         use BufferIOAttr::*;
         self.enqueue(
             client,
-            [
-                tokens.div_ceil(4 * kt),
-                batch / row_tile * (heads / head_tile),
-            ],
+            grid,
             &[
-                (query, rows * heads * 256, ReadOnly),
-                (keys, tokens * kv_heads * 256, ReadOnly),
+                (query, q_words, ReadOnly),
+                (keys, k_words, ReadOnly),
                 (scores, scores.size_in_used() as usize / 4, ReadWrite),
                 (zero, 1, ReadOnly),
                 (status, 1, ReadWrite),
             ],
             &[tokens, row, visible, heads, kv_heads, head_tile, row_tile],
+        )
+    }
+
+    /// One complete head vector is 256 widened BF16 words or 128 packed words.
+    /// Caller retains and validates the original private flight and disjoint IO.
+    pub(crate) unsafe fn pack_scores(
+        client: &Client,
+        vectors: usize,
+        [source, packed, status]: [&Handle; 3],
+    ) -> Result<()> {
+        if !(1..=32768 * 24).contains(&vectors) {
+            return Err(Error::Limit("packed attention score vectors".into()));
+        }
+        let grid = [(vectors * 32).div_ceil(128), 1];
+        check_launch(client, grid, [(packed, vectors * 128 * 4, 16)])?;
+        use BufferIOAttr::*;
+        Self::PackScores.enqueue(
+            client,
+            grid,
+            &[
+                (source, vectors * 256, ReadOnly),
+                (packed, vectors * 128, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &[vectors],
         )
     }
 

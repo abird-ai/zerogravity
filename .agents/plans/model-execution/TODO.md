@@ -1368,11 +1368,21 @@ weights, trust or device-configuration changes implied.
   6ca3a65d. Final candidate model build/state/HTTP never started:
   malformed tool call, not a runtime failure. Preserve uncommitted
   source and recovery patch. No new TTFT baseline or actual fit.
-  NEXT: complete actual Long state/logits/next-decode, matched
-  native Micro/Short/Long R256 ABBA, cold fit/fallback if affected.
-  Use existing witness/bench and accepted control; no repeat of
-  completed gates/screens on unchanged source. New handoff §6/9
-  gives precise recovery. Then reattribute largest real costs.
+  Recovered and selected: assembled original2B Long16386 R256
+  terminal logits, all state domains and next decode exact,
+  direct10.422544s vs previous11.963995s. Matched warmed native
+  ABBA context18432/24GiB/C1, all12 exact IDs/text/usage/finish;
+  Micro43.170->44.708ms, Short67.225->67.680ms, Long11.906744
+  ->10.511556s (-11.72%); effective Long6.042->6.491tok/s,
+  both candidate samples faster than both controls. Dispatches
+  186503->187235; real time win, not a dispatch-only change.
+  Actual model bytes8123382708->8143305652 (+19MiB), roots,
+  host/context unchanged. Actual11800MiB fallback R128
+  model8052825012B and all3 outputs/dispatches exact to retained
+  tight control; all5 processes clean retirement. Exact nine
+  source bytes match recovery patch, full13 gate reused. Prior
+  vLLM5.443s remains historical, ratio1.93x. Reattribute actual
+  largest stage costs next; no duplicate completed gates.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.

@@ -103,6 +103,7 @@ pub(super) struct Layout {
     pub silu_lookup: bool,
     pub ordered_f32_products: bool,
     pub packed_attention_values: Option<usize>,
+    pub packed_attention_scores: Option<[usize; 2]>,
     pub preflight: ResidentPreflight,
 }
 
@@ -573,6 +574,14 @@ impl Layout {
         } else {
             None
         };
+        let packed_attention_scores = if packed_attention_values.is_some() {
+            let [q, k] = attention.packed_score_words(region_rows, plan.prefix_capacity())?;
+            let slot = scratch.len();
+            scratch.extend([q, k]);
+            Some([slot, slot + 1])
+        } else {
+            None
+        };
         let scratch = scratch
             .into_iter()
             .map(|n| aligned(n * 4))
@@ -643,6 +652,7 @@ impl Layout {
             silu_lookup: false,
             ordered_f32_products: false,
             packed_attention_values,
+            packed_attention_scores,
             preflight,
         })
     }

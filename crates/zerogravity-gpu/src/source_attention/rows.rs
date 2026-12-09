@@ -151,6 +151,14 @@ impl Geometry {
         }
         crate::hip::ordered_attention::OrderedAttention::packed_value_words(tokens, self.kv_heads)
     }
+    /// Independent packed Q/K views of complete head vectors.
+    pub(crate) fn packed_score_words(self, rows: usize, tokens: usize) -> Result<[usize; 2]> {
+        if tokens < rows {
+            return Err(Error::Limit("packed attention score frontier".into()));
+        }
+        self.tokens(tokens - rows, rows)?;
+        Ok([rows * self.heads * 128, tokens * self.kv_heads * 128])
+    }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
         if !(1..=zerogravity_core::accelerator::program::SourcePlanGeometry::MAX_ROWS)
             .contains(&rows)
@@ -249,11 +257,14 @@ pub(crate) fn launch_active(
     status: &Handle,
     zero: &Handle,
     packed_values: Option<&Handle>,
+    packed_scores: Option<[&Handle; 2]>,
 ) -> Result<usize> {
     let grouped = (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
         .then(|| g.grouped_tiles());
     let packed_values =
         packed_values.filter(|_| grouped.is_some_and(|t| t.native_value_dimensions.is_some()));
+    let packed_scores =
+        packed_scores.filter(|_| grouped.is_some_and(|t| t.native_score_keys.is_some()));
     launch_active_ordered(
         client,
         g,
@@ -268,6 +279,7 @@ pub(crate) fn launch_active(
         zero,
         grouped,
         packed_values,
+        packed_scores,
     )
 }
 
@@ -286,6 +298,7 @@ fn launch_active_ordered(
     zero: &Handle,
     grouped: Option<GroupedTiles>,
     packed_values: Option<&Handle>,
+    packed_scores: Option<[&Handle; 2]>,
 ) -> Result<usize> {
     let words = g.active_words();
     let tokens = validate(
@@ -310,14 +323,16 @@ fn launch_active_ordered(
             "native PV requires widened probabilities".into(),
         ));
     }
-    if let Some(packed_values) = packed_values {
+    if packed_values.is_some() || packed_scores.is_some() {
         use crate::hip::ordered_attention::OrderedAttention;
+        let pv = packed_values
+            .map(|h| Ok::<_, Error>((h, g.packed_value_words(tokens)?)))
+            .transpose()?;
+        let qk =
+            packed_scores.map(|[q, k]| [(q, rows * g.heads * 128), (k, tokens * g.kv_heads * 128)]);
         validate_ranges(
             client,
-            [(
-                packed_values,
-                OrderedAttention::packed_value_words(tokens, g.kv_heads)?,
-            )],
+            pv.into_iter().chain(qk.into_iter().flatten()),
             [
                 (query, rows * g.heads * 256),
                 (keys, tokens * g.kv_heads * 256),
@@ -329,12 +344,13 @@ fn launch_active_ordered(
             ],
         )?;
         unsafe {
-            OrderedAttention::pack_values(
-                client,
-                tokens,
-                g.kv_heads,
-                [values, packed_values, status],
-            )?;
+            if let Some(v) = packed_values {
+                OrderedAttention::pack_values(client, tokens, g.kv_heads, [values, v, status])?;
+            }
+            if let Some([q, k]) = packed_scores {
+                OrderedAttention::pack_scores(client, rows * g.heads, [query, q, status])?;
+                OrderedAttention::pack_scores(client, tokens * g.kv_heads, [keys, k, status])?;
+            }
         }
     }
     let batch_rows = (words / (tokens * g.heads)).min(rows);
@@ -350,10 +366,23 @@ fn launch_active_ordered(
             let tile = g.shared_head_tile();
             if let Some(lowering) = lowering.filter(|_| tile > 1) {
                 if let Some(keys_per_wave) = lowering.native_score_keys {
-                    crate::hip::ordered_attention::OrderedAttention::Scores {
-                        keys: keys_per_wave,
-                    }
-                    .scores(
+                    use crate::hip::ordered_attention::OrderedAttention;
+                    let (kernel, [q, k]) = if let Some(views) = packed_scores {
+                        (
+                            OrderedAttention::PackedScores {
+                                keys: keys_per_wave,
+                            },
+                            views,
+                        )
+                    } else {
+                        (
+                            OrderedAttention::Scores {
+                                keys: keys_per_wave,
+                            },
+                            [query, keys],
+                        )
+                    };
+                    kernel.scores(
                         client,
                         g.heads,
                         g.kv_heads,
@@ -364,7 +393,7 @@ fn launch_active_ordered(
                         row,
                         tokens,
                         base + row + 1,
-                        [query, keys, scores, zero, status],
+                        [q, k, scores, zero, status],
                     )?;
                 } else {
                     active::grouped_scores::launch_unchecked(
@@ -487,7 +516,8 @@ fn launch_active_ordered(
             }
         }
     }
-    Ok(usize::from(packed_values.is_some())
+    Ok(2 * usize::from(packed_scores.is_some())
+        + usize::from(packed_values.is_some())
         + rows.div_ceil(batch_rows) * if grouped.is_some() { 3 } else { 2 })
 }
 

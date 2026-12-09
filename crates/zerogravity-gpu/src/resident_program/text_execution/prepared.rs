@@ -772,6 +772,7 @@ pub(super) fn kernels(
                     )?,
                     l.native_row_regions(),
                     l.packed_attention_values.is_some(),
+                    l.packed_attention_scores.is_some(),
                     greedy_width.unwrap_or(0),
                 ));
             }

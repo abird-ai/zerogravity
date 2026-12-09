@@ -51,6 +51,7 @@ pub(crate) fn kernels(
     g: Geometry,
     compact: bool,
     packed_values: bool,
+    packed_scores: bool,
     member_limit: usize,
 ) -> Vec<Box<dyn CubeKernel>> {
     let mut kernels: Vec<Box<dyn CubeKernel>> = Vec::with_capacity(8);
@@ -94,7 +95,12 @@ pub(crate) fn kernels(
             let widths = |tile| std::iter::once(1).chain((tile != 1).then_some(tile));
             use crate::hip::ordered_attention::OrderedAttention;
             if let Some(keys) = selected.native_score_keys {
-                kernels.push(Box::new(OrderedAttention::Scores { keys }));
+                if packed_scores {
+                    kernels.push(Box::new(OrderedAttention::PackScores));
+                    kernels.push(Box::new(OrderedAttention::PackedScores { keys }));
+                } else {
+                    kernels.push(Box::new(OrderedAttention::Scores { keys }));
+                }
             } else {
                 if g.shared_head_tile() > 1 {
                     for tile_rows in widths(selected.score_rows) {

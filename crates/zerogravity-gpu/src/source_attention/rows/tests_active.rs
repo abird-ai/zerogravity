@@ -43,7 +43,7 @@ fn value(i: usize, sample: &mut impl FnMut() -> f32) -> f32 {
 #[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
 fn compact_attention_matches_capacity_calls() {
     let client = x2_client();
-    let g = Geometry::new(8, 2, 514).unwrap();
+    let g = Geometry::new(8, 2, 2050).unwrap();
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
     let old = g.scratch_words().map(|n| client.empty(n * 4));
@@ -62,6 +62,7 @@ fn compact_attention_matches_capacity_calls() {
         (513, 1, 0),
         (247, 9, 0),
         (457, 49, 0),
+        (1023, 9, 0),
         (0, 2, 1),
         (1, 7, 2),
     ] {
@@ -124,6 +125,7 @@ fn compact_attention_matches_capacity_calls() {
             &flags[1],
             &zero,
             None,
+            None,
         )
         .unwrap();
         assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
@@ -145,6 +147,7 @@ fn compact_attention_matches_capacity_calls() {
                 packed_probabilities: true,
                 ..GroupedTiles::SINGLE
             }),
+            None,
             None,
         )
         .unwrap();
@@ -181,6 +184,7 @@ fn compact_attention_matches_capacity_calls() {
                 ..GroupedTiles::SINGLE
             }),
             None,
+            None,
         )
         .unwrap();
         let pv = client.empty(
@@ -188,6 +192,8 @@ fn compact_attention_matches_capacity_calls() {
                 .unwrap()
                 * 4,
         );
+        let pq = client.empty(rows * g.heads * 128 * 4);
+        let pk = client.empty(tokens * g.kv_heads * 128 * 4);
         launch_active_ordered(
             &client,
             g,
@@ -209,6 +215,7 @@ fn compact_attention_matches_capacity_calls() {
                 ..GroupedTiles::SINGLE
             }),
             Some(&pv),
+            Some([&pq, &pk]),
         )
         .unwrap();
         let [expected, actual, grouped, native, packed] = outs.map(read);

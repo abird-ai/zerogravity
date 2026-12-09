@@ -326,7 +326,32 @@ pub(super) fn normalize_scores(
 ) -> (f32, f32) {
     let mut lanes = Shared::<[f32]>::new_slice(8usize);
     let mut scalar = Shared::<[f32]>::new_slice(1usize);
-    if lane < 8usize && lane < tokens {
+    // Divide each original stripe into consecutive segments. A right-biased
+    // maximum of finite scores (including masked -inf) is associative;
+    // combining the segments in order preserves the last equal value,
+    // including signed zero. QK has already certified the score plane.
+    if ieee && tokens >= 1024usize {
+        let segment = tokens.div_ceil(256usize);
+        let stripe = lane % 8usize;
+        let first = (lane / 8usize) * segment * 8usize + stripe;
+        let end = usize::min(first + segment * 8usize, tokens);
+        let mut m = f32::reinterpret(0xff800000u32);
+        if first < tokens {
+            m = scores[start + first];
+            for t in range_stepped(first + 8usize, end, 8usize) {
+                m = combine(m, scores[start + t], true);
+            }
+        }
+        tile[lane] = m;
+        sync_cube();
+        if lane < 8usize {
+            let mut m = tile[lane];
+            for part in 1..32usize {
+                m = combine(m, tile[part * 8usize + lane], true);
+            }
+            lanes[lane] = m;
+        }
+    } else if lane < 8usize && lane < tokens {
         let mut m = scores[start + lane];
         for t in range_stepped(lane + 8usize, tokens, 8usize) {
             m = combine(m, scores[start + t], true);

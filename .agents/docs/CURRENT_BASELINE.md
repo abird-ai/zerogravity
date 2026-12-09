@@ -1,6 +1,42 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
-## 9 Dec X2-07 — packed QK recovery (uncommitted, not selected)
+## 9 Dec X2-07 — selected packed QK and parallel maximum
+
+Recovered exact nine-file candidate from the 45f7933e handoff;
+no reapplication on L5. Existing 13/13 gate and physical attention
+screens reused unchanged. Release-built actual original2B R256
+Long16386/context18432 witness passes: direct prefill10.422544s
+(previous direct11.963995s), complete terminal logits, all state
+domains and next decode exact to the accepted witness.
+Matched warmed native ABBA, same original BF16/tokenizer/raw prompts,
+C1, 24GiB, actual R256, one measured request/profile/arm, natural EOS:
+
+| Actual input/output | TTFT control -> candidate | Effective tok/s |
+|---|---:|---:|
+|Micro32/8|43.170 -> 44.708ms|35.972 -> 36.253|
+|Short122/43|67.225 -> 67.680ms|37.263 -> 37.338|
+|Long16386/121|11.906744 -> 10.511556s|6.042 -> 6.491|
+
+Long -11.72% TTFT, +7.44% effective tok/s; both candidate samples
+beat both controls. All12 requests exact input and output token IDs,
+text hash, usage and finish; zero request errors/refusals. Micro
+TTFT +3.56% with near-identical latency/rate; Short +0.68%.
+Long dispatches186503->187235, not a dispatch-count win.
+Model required bytes8123382708->8143305652 (+19MiB transient Q/K);
+root, resident weights, host upper and 4GiB context unchanged.
+Actual11800MiB cold fallback R128, model8052825012B, matches
+prior tight inventory, outputs and dispatches on all3 profiles;
+Long14.765s single sample, not a new matched comparison.
+All5 native serving processes exit0, retire to idle GPU; replay
+overlay reversed exactly. Accepted packed4-key score and parallel
+ordered maximum preserve original arithmetic and prepared views.
+Prior vLLM5.443s remains historical (1.93x current Long TTFT).
+Next: actual stage reattribution after the material attention gain;
+target largest absolute time rather than dispatch count.
+Run-local X2 tmp/zg-qk-vector/state.log, abba.log, tight.log and
+per-request JSON; unchanged L5 gate.log. No new evidence pinning.
+
+## 9 Dec X2-07 — historical interrupted packed QK checkpoint (recovered above)
 
 Accepted runtime remains6ca3a65d, Long TTFT11.947s. Recovery
 confirmed its deferred acquisition/portable-release/tooling phases

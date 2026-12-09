@@ -1016,6 +1016,14 @@ impl Cold {
                         .packed_attention_values
                         .map(|slot| self.s(slot, geometry.packed_value_words(tokens)?))
                         .transpose()?;
+                    let packed_scores = self
+                        .layout
+                        .packed_attention_scores
+                        .map(|[q, k]| -> Result<[Handle; 2]> {
+                            let [qw, kw] = geometry.packed_score_words(rows, tokens)?;
+                            Ok([self.s(q, qw)?, self.s(k, kw)?])
+                        })
+                        .transpose()?;
                     return crate::source_attention::rows::launch_active(
                         client,
                         geometry,
@@ -1029,6 +1037,7 @@ impl Cold {
                         &status,
                         &self.zero_view()?,
                         packed_values.as_ref(),
+                        packed_scores.as_ref().map(|[q, k]| [q, k]),
                     );
                 }
                 let scratch = geometry
