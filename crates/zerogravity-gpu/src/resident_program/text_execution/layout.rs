@@ -540,7 +540,14 @@ impl Layout {
             heads * 128,
             heads,
             32,
-            64,
+            // Position-only trig is shared by every attention layer in one
+            // original forward. Native cohorts have at most64 private
+            // positions, aligned prefill broadcasts its original row span.
+            if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
+                region_rows * 64
+            } else {
+                64
+            },
         ];
         // Shift words are F64, all other scratch words are F32.
         scratch.push(region_rows * sigmoid_width.max(heads) * 2);

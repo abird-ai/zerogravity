@@ -79,6 +79,32 @@ Those gains are superseded, not further opportunities to stack unchanged.
 Remaining surviving duplicate head preparation, narrow stock pair and
 CUDA-dependent work stay scoped. No broad matrix restart.
 
+## Follow-up: second compound recovery
+
+Old packed Q/gate/K/V head prep is already superseded by native
+two-launch trig+head preparation. Recovered the remaining duplicate
+trig producer once per validated original invocation/member span,
+using the existing TRIG scratch slot expanded by at most region_rows*64
+FP32 words. Seven small-model cross-binary state witnesses exact,
+actual2B C2/4/8 and0.8B C32 ragged qualification pass.
+
+Stock pairing: current native vector pair already beats the recovered
+stock small-geometry gain by large multiples. 0.8B3584x1024 stock
+pair still slower including pointer-table init. Actual isolated
+27B M48/1024 K5120 native pair exact for every N1..64; recover
+qualified selector up to original64-row partition (was decode<=8).
+C16 actual27B aligned/ragged full+compact state oracle passes.
+Fresh native ABBA27B C32 pooled43.437->43.847tok/s (+0.94%),
+p95 TTFT2.954->2.964s, all128 exact; 2B C8 232.418->228.255
+(-1.79%), TTFT81.065->85.750ms, all32 exact. Keep explicit small
+negative cell; select simpler invocation-level trig reuse and
+qualified wider native pair, not a universal speedup claim.
+See baseline. No additional producer/
+address-guard mechanism. Retain positive isolated large27B FFN
+stock-pair signal for actual wider projection architecture work,
+not a reason to restore slower small paths. CUDA-specific
+candidates remain separate. Return to main plan after this slice.
+
 ## 2. Reopen low-cost positives with scoped selection
 
 These are actual earlier measurements, not additive projected speedups.

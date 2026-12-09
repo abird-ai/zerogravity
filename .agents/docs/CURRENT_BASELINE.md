@@ -1,5 +1,110 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — compound recovery: share rotary preparation and widen 27B small projections
+
+Control bce5456d. The old packed Q/gate/K/V head-local consumer has
+been superseded by native OrderedRows::attention_qk (already two
+launches including trig). Recover the surviving duplication instead:
+same positions, original immutable frequency/table and 64 rotary
+dimensions across all attention layers. Native V2 reserves its
+existing TRIG scratch slot for region_rows*64 FP32 words (at least64
+rows, also covers up to64 ragged members). Invocation-local readiness,
+never persistent cache, reuse only across the validated same call/
+member span; aligned prefill broadcasts its original span. The old
+portable route unchanged. No new root, allocation owner or arithmetic;
+first trig launch performs original sticky fault checks. Planned
+trig launches per forward6->1 for0.8B/2B,16->1 for27B.
+Actual 2B R256 model8143567796->8143633076B (+65280);
+0.8B R128 5730487220->5730519732B (+32512). Host upper/roots/
+resident weights unchanged. All7 direct original state/logit/next
+decode witnesses match previous accepted control exactly (2B
+Short/Everyday/Standard/Long,0.8B Short/Everyday/Standard).
+Direct 2B Long6.946787->6.855015s, Everyday.327999->.345874s;
+0.8B Everyday.317114->.331183s, Standard.550341->.550209s.
+Single sequential samples; not reliable per-profile performance claims.
+Existing actual native ragged differential passed2B C2/4/8 and
+singleton,0.8B C32 (31/47 original prefixes,two steps,all domains,
+full logits and compact packet, withheld work). Relevant source/GPU
+gates passed. Transfer of the planned new benchmark Python runner
+was blocked by a tool safety check; did not retry the blocked transfer.
+Existing state test and existing comparison CLI used instead.
+
+Stock pointer-array BF16 pair recovery: run-local isolated native HIP
+operator screen (same original pitches, independent equal matrices,
+no trained weights or address readback). Each mode compared complete
+compact output planes to separate stock TN. Mode1 includes one
+device pointer-table init, excludes actual flight PageGuard/setup
+overhead. Mode2 is original native vector pair, already selected for
+small2B/0.8B and tiny27B. Warm repeated device-event medians, us:
+
+| M x K, input rows | Separate stock | Stock pair + table | Native pair |
+|---|---:|---:|---:|
+|16x1024,N8|47.286|26.552|4.690|
+|16x2048,N8|78.115|40.596|6.850|
+|48x5120,N8|190.688|98.755|13.202|
+|48x5120,N32|192.700|94.875|13.467|
+|48x5120,N64|182.745|94.329|13.542|
+|512x1024,N32|48.409|27.954|6.790|
+|1024x5120,N32|202.157|104.917|42.866|
+|1024x5120,N64|204.720|105.872|79.105|
+|3584x1024,N8|70.571|75.288|--|
+|3584x1024,N32|70.516|75.618|--|
+|3584x1024,N64|70.798|75.616|--|
+|17408x5120,N32|1801.319|1693.330|--|
+|17408x5120,N64|1824.491|1704.834|--|
+
+All19 measured shape/width stock pairs exact, native alternatives
+exact when exercised. Additional 27B M48 and1024,K5120,lda5184,
+N1..64 each (128 geometry cells), mixed exponent/signed-zero/
+subnormal finite input set: both native output planes exact to
+stock for every cell. No claim for N>64 or arbitrary providers.
+Recover existing VectorizedK128 route for these two authenticated
+27B geometries up to64 rows (original 64-row reference partitions
+remain respected; >64 stays provider). No new kernel/catalogue/
+allocation. Actual original Qwen3.8-27B C16 at context512,86GiB:
+ragged31/47 two decode steps, aligned reference controls, full
+logits and compact packet, withheld state all pass, model charge
+64797760576B; clean retirement. This is intra-candidate ragged
+equivalence plus isolated cross-implementation arithmetic,
+not a cross-binary complete27B state digest. Combined source/GPU
+gates pass. Small-model scopes unchanged from trig-only selection.
+
+Actual native-to-native ABBA Qwen3.8-27B C32,active32,
+context512/86GiB,8 repeated real corpus prompts per32-request
+wave, cap8, distinct warmup, exact inputs and complete provider IDs.
+All128 timed requests agree in raw prompt/text/IDs/usage/finish;
+all4 waves produce8 complete width32 groups and256 output tokens.
+Pooled effective rate43.437066->43.846895tok/s (+0.94%);
+median p95 TTFT2.953511->2.964393s (+10.88ms/+0.37%).
+A rates43.7659/43.1131; B44.1263/43.5710: overlapping samples,
+small positive observed pooled change, not a robust isolated speedup.
+All4 providers retire. Both are native; existing compare CLI's
+second slot named vllm is only the candidate label, not a vLLM run.
+No new current comparator claim. Small2B C8/active8/context512/24GiB native Micro ABBA,
+same real corpus and cap8, all32 measured requests exact across
+four fully aligned8-step waves and all4 retire. Pooled rate
+232.418073->228.255207tok/s (-1.79%); median p95 TTFT
+81.064675->85.750364ms (+4.69ms/+5.78%). A rates231.4101/
+233.4349; B225.5412/231.0353. Keep the negative cell. Select
+the small architecture improvement (same trig work once per
+invocation and fewer dispatches; no arbitrary shape-dependent
+regeneration) under the user compounding rule, not a claim of
+small-model speedup. Reassess if a sustained relevant regression
+appears in subsequent actual main-plan benchmarks. All8 serving
+processes and earlier physical tests retired, X2 idle. Source/GPU
+gates passed on final combined batch; full13 not rerun this slice.
+
+Do not restore stock pointer-array path for already faster native
+small matrices or slower0.8B FFN. For remaining27B large FFN pair
+N32/64 signal -6.0/-6.6% operator time incl table; recheck against
+native cyclic full-K widening and actual original flight guards,
+not a full-model gain. Prior complete-head GDN fusion still
+superseded/lost wide occupancy; no new consumer. Resume main
+attention/general producer-reuse and arbitrary-width decode plan;
+keep CUDA-specific recovery and deferred stock large-pair signal
+in owning plan. Raw X2 logs, L5 scripts/patches under
+tmp/zg-compound-head. No new permanent fixture.
+
 ## 9 Dec — compound recovery of exact attention and projection primitives
 
 Control c97864be (selected idle fill in both arms). Restored compiler-

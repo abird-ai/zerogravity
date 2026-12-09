@@ -409,6 +409,7 @@ impl Cold {
         let mut pending = nodes.iter().enumerate();
         // A single-use adjacent edge, never persistent scratch/cache state.
         let mut packed_at = None;
+        let mut trig_ready = false;
         while let Some((index, node)) = pending.next() {
             let pack_input = packed_at.take() != Some(index);
             let descriptors = cohort_descriptors(&node_lists, index)?;
@@ -614,6 +615,7 @@ impl Cold {
                             None,
                             true,
                             None,
+                            &mut trig_ready,
                         )
                         .await?,
                     )
@@ -693,6 +695,7 @@ impl Cold {
                             device_tokens.map(|tokens| &tokens[row]),
                             true,
                             None,
+                            &mut false,
                         )
                         .await?,
                     )

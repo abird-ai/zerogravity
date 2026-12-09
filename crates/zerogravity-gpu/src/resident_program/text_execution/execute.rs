@@ -233,6 +233,8 @@ impl Cold {
         let compact_decode = compact_regions && call.phase() == InvocationPhase::Decode;
         let mut pending = nodes.iter().enumerate();
         let mut packed_at = None;
+        // Invocation-local readiness, never retained across flights.
+        let mut trig_ready = false;
         while let Some((node_index, node)) = pending.next() {
             let PlanOperation::SourceOperator { descriptor, .. } = &node.operation else {
                 unreachable!("validated original materialization")
@@ -300,6 +302,7 @@ impl Cold {
                         device_token,
                         pack_input,
                         packed_output.as_ref(),
+                        &mut trig_ready,
                     )
                     .await?,
                 )
@@ -376,6 +379,7 @@ impl Cold {
         device_token: Option<&Handle>,
         pack_input: bool,
         packed_output: Option<&Handle>,
+        trig_ready: &mut bool,
     ) -> Result<usize> {
         let rows = d.invocation().tokens().len();
         let input_lengths = d.input_elements()?;
@@ -408,6 +412,7 @@ impl Cold {
             device_token,
             pack_input,
             packed_output,
+            trig_ready,
         )
         .await
     }
@@ -427,6 +432,7 @@ impl Cold {
         device_token: Option<&Handle>,
         pack_input: bool,
         packed_output: Option<&Handle>,
+        trig_ready: &mut bool,
     ) -> Result<usize> {
         // Private operations bind position and roots from the same member.
         let base = d.invocation().tokens().base();
@@ -733,63 +739,73 @@ impl Cold {
                     } else {
                         span_rows
                     };
-                    let trig = self.s(layout::NORMAL, trig_rows * 64)?;
+                    let trig = self.s(layout::TRIG, trig_rows * 64)?;
                     let gammaq = self.parameter(&d.parameters()[0])?;
                     let gammak = self.parameter(&d.parameters()[1])?;
-                    let freq = self.table(3, 32 * 4)?;
-                    let table = self.trig_table()?;
                     let zero = self.zero_view()?;
-                    use crate::source_rotary::kernels as rotary;
-                    unsafe {
-                        if ragged_decode.is_some() && spans.len() > 8 {
-                            rotary::decode_trig_members::launch_unchecked(
-                                client,
-                                grid(trig_rows * 32),
-                                dim(),
-                                arg(&freq, 32),
-                                arg(&table, crate::source_trig::cpu::TABLES.len()),
-                                arg(&trig, trig_rows * 64),
-                                arg(&status, 1),
-                                spans
-                                    .iter()
-                                    .map(|span| span.tokens().base() as u32)
-                                    .collect(),
-                                32,
-                            );
-                        } else if ragged_decode.is_some() {
-                            let position =
-                                |i: usize| spans.get(i).unwrap_or(&spans[0]).tokens().base() as u32;
-                            rotary::decode_trig::launch_unchecked(
-                                client,
-                                grid(trig_rows * 32),
-                                dim(),
-                                arg(&freq, 32),
-                                arg(&table, crate::source_trig::cpu::TABLES.len()),
-                                arg(&trig, trig_rows * 64),
-                                arg(&status, 1),
-                                position(0),
-                                position(1),
-                                position(2),
-                                position(3),
-                                position(4),
-                                position(5),
-                                position(6),
-                                position(7),
-                                32,
-                            );
-                        } else {
-                            rotary::prefill_trig::launch_unchecked(
-                                client,
-                                grid(trig_rows * 32),
-                                dim(),
-                                arg(&freq, 32),
-                                arg(&table, crate::source_trig::cpu::TABLES.len()),
-                                arg(&trig, trig_rows * 64),
-                                arg(&status, 1),
-                                call.tokens().base() as u32,
-                                32,
-                            );
+                    let prepare_trig = !*trig_ready;
+                    // Every node was materialized from the same invocation;
+                    // the cohort caller likewise retains one fixed member span.
+                    // Only this scratch slot survives unrelated layer kernels.
+                    if prepare_trig {
+                        let freq = self.table(3, 32 * 4)?;
+                        let table = self.trig_table()?;
+                        use crate::source_rotary::kernels as rotary;
+                        unsafe {
+                            if ragged_decode.is_some() && spans.len() > 8 {
+                                rotary::decode_trig_members::launch_unchecked(
+                                    client,
+                                    grid(trig_rows * 32),
+                                    dim(),
+                                    arg(&freq, 32),
+                                    arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                    arg(&trig, trig_rows * 64),
+                                    arg(&status, 1),
+                                    spans
+                                        .iter()
+                                        .map(|span| span.tokens().base() as u32)
+                                        .collect(),
+                                    32,
+                                );
+                            } else if ragged_decode.is_some() {
+                                let position = |i: usize| {
+                                    spans.get(i).unwrap_or(&spans[0]).tokens().base() as u32
+                                };
+                                rotary::decode_trig::launch_unchecked(
+                                    client,
+                                    grid(trig_rows * 32),
+                                    dim(),
+                                    arg(&freq, 32),
+                                    arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                    arg(&trig, trig_rows * 64),
+                                    arg(&status, 1),
+                                    position(0),
+                                    position(1),
+                                    position(2),
+                                    position(3),
+                                    position(4),
+                                    position(5),
+                                    position(6),
+                                    position(7),
+                                    32,
+                                );
+                            } else {
+                                rotary::prefill_trig::launch_unchecked(
+                                    client,
+                                    grid(trig_rows * 32),
+                                    dim(),
+                                    arg(&freq, 32),
+                                    arg(&table, crate::source_trig::cpu::TABLES.len()),
+                                    arg(&trig, trig_rows * 64),
+                                    arg(&status, 1),
+                                    call.tokens().base() as u32,
+                                    32,
+                                );
+                            }
                         }
+                        *trig_ready = true;
+                    }
+                    unsafe {
                         crate::hip::ordered_rows::OrderedRows::attention_qk(
                             client,
                             rows,
@@ -800,7 +816,7 @@ impl Cold {
                             &status,
                         )?;
                     }
-                    return Ok(2);
+                    return Ok(1 + usize::from(prepare_trig));
                 }
                 let rawq = self.s(layout::QUERY, rows * q)?;
                 let rawk = self.s(layout::KEY, rows * k)?;

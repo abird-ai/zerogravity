@@ -1544,8 +1544,22 @@ weights, trust or device-configuration changes implied.
   Old fused gate/up, two-pass RMS and bounded portable Gram all
   exact but now substantially slower than current native operator;
   keep primitives, don't restore superseded consumers. See baseline.
-  Remaining cheap head-prep/stock pair and CUDA screens stay scoped;
-  return to medium attention/producer reuse and architecture plan.
+  Second compound recovery: once-per-invocation rotary trig across
+  attention layers, dedicated existing scratch extent (small increase
+  explicitly admitted). Seven actual cross-binary small-model
+  witnesses and ragged2B C2/4/8,0.8B C32 exact. Native stock-order
+  27B M48/1024 K5120 N1..64 exact128 cells; widen selected native
+  pair rather than pointer-array stock. Actual27B C16 full/compact
+  ragged oracle passes. Actual native ABBA27B C32 +0.94% pooled
+  rate, TTFT +10.9ms;2B C8 -1.79% rate,+4.69ms TTFT.
+  All160 exact outputs and all8 clean retirements. Retain small
+  trade-off for simpler reuse; no universal speedup claim.
+  Large27B stock FFN pair has isolated6%
+  signal; revisit with native wider cyclic projection work and
+  actual guard economics. Small stock pairs superseded;0.8B FFN
+  pair slower. CUDA screens separate. Resume main medium attention/
+  producer reuse and architecture plan; no broad matrix restart.
+
 
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
