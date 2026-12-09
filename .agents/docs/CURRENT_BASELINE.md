@@ -1,5 +1,90 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — X2-07: medium-context native attention and optional packed scratch
+
+Control44199196. Existing native grouped QK/PV/softmax on measured
+8Q/2KV geometry: rows>=32, actual frontier>=64; native widened
+for frontier<128 or no admitted packing, packed at >=128.
+Medium score reuse4 rows widened/8 packed; original16 for frontier
+>=4096. Other geometries and cached decode unchanged. No new
+kernel; prepare widened and packed alternatives once. Reuse
+original disjoint scratch and sticky fault checks. Private packed
+Q/K/V scratch grouped in one capacity descriptor. Preserve
+existing R256/large-context allocation; for other regions fit
+largest complete16-token frontier into remaining device room
+after existing root/cohort/weight/padding/SiLU reservations.
+Full capacity if it fits, no extra quota or lost ordinary fit;
+larger frontier uses existing widened path. No new root format.
+
+Physical existing fault differential and one medium operator
+screen (17 capacity/region/frontier cells, 12 existing lowerings,
+all exact). Complete operator medians including packing, us:
+128/128 at capacity2560: old484.9->packed8-row102.5;
+256/1024 at18432: old7180.3->872.2;
+248/1016 terminal:6887.2->1140.2;
+128/2048 at18432: old grouped5440.7->884.9.
+Short native widened64/64 at512:178.0->50.1us.
+Seven actual full-state/logits/next-decode witnesses exact (2B
+Short/Everyday/Standard/Long,0.8B Short/Everyday/Standard).
+Direct2B Everyday.345874->.235853,Standard.510089->.446530,
+Long6.855015->6.757093s. 0.8B Everyday.331183->.285101,
+Standard.550209->.461409. Single diagnostics.
+
+Native singleton ABBA,24GiB/context18432,2B R256/0.8B R128.
+All40 timed requests complete, exact prompt/text/IDs/usage/finish,
+no refusal/error. Median TTFT seconds, delivered effective rate:
+
+| Model/profile | TTFT A->B | tok/s A->B |
+|---|---:|---:|
+|2B Micro|.038333->.037989|37.671->38.618|
+|2B Short|.050238->.047916|39.173->39.230|
+|2B Everyday|.329813->.223620|29.771->31.872|
+|2B Standard|.518762->.455310|29.742->30.183|
+|2B Long|6.989025->6.895840|8.065->8.110|
+|0.8B Micro|.026709->.026414|50.930->52.487|
+|0.8B Short|.035912->.033192|53.453->53.493|
+|0.8B Everyday|.320954->.222821|40.574->42.710|
+|0.8B Standard|.557413->.455880|39.019->39.469|
+|0.8B Long|10.870327->7.188441|9.013->10.669|
+
+2B Everyday -32.2%, Standard -12.2%;0.8B Long -33.9% TTFT,
++18.4% effective rate. Micro commands unchanged. New separated
+probability and packing increase forward commands:2B Everyday
+25736->25832, Long176171->176225;0.8B Long273976->276322.
+Measured latency wins, not dispatch-count wins. Model2B8143633076B
+unchanged;0.8B5730519732->5768792756B (+36.5MiB); host/root/
+weights unchanged. All8 retire. Historical (not rerun) vLLM2B
+Everyday.150225/Standard.371530/Long5.291991s;0.8B
+.089684/.249763/4.337919s. Remaining gaps; no parity claim.
+
+Actual11800MiB R128 2B scratch fits partial capacity:
+model8078219956B vs total model budget8078229504B (original
+8053119668B with rotary). Initial Long10.669169s vs retained
+12.307144s (different checkpoint/single sample). Short.047228s,
+Everyday.322445,Standard.655862. Keep original16-row reuse
+also for long widened fallback; final only affects beyond packed
+capacity, not normal ABBA routes. Final10.497003s/6.5368tok/s,
+exact complete token IDs/text/usage/finish; all5 initial tight
+profiles and final Long match roomy control. Partial packed
+frontier12000 tokens, actual beyond-frontier widened fallback.
+Both tight processes retire. Single samples, not matched speedup.
+Actual2B C8/active8/context512/24GiB native Short ABBA:
+all32 timed requests exact across all4 waves (530 outputs/wave),
+pooled148.390->148.854tok/s, median p95 TTFT504.976->504.899ms;
+near-flat. All4 retire. The existing compare CLI's second slot
+named vllm was the native candidate, not a comparator run.
+Source/GPU gates passed on assembled candidate; passed again
+on final long fallback. No full13 rerun; no new27B physical
+scope or complete0.8B Long state witness (complete serving IDs
+are exact).
+One existing physical differential, one run-local screen, reused
+state test and serving runner; no new permanent fixtures. Actual
+run logs tmp/zg-medium-attention; not a new evidence framework.
+Next 27B 24Q/4KV group geometry, producer-side packed KV and
+tiled attention, independent GDN preparation, arbitrary-width
+scheduler. Keep main plan and small-gain policy; no broad matrix
+restart or silent numerical reassociation.
+
 ## 9 Dec — compound recovery: share rotary preparation and widen 27B small projections
 
 Control bce5456d. The old packed Q/gate/K/V head-local consumer has

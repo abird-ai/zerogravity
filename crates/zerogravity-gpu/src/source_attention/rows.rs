@@ -118,17 +118,17 @@ impl Geometry {
             1
         }
     }
-    /// Select only the measured four-head reuse regime. Short/cached rows
-    /// retain the original fused kernels; other head tiles remain reusable.
+    /// Original measured four-head geometry on the qualified native mode.
+    pub(crate) fn native_grouped(self) -> bool {
+        self.heads == 8 && self.kv_heads == 2 && self.capacity >= 64
+    }
     fn prefers_grouped_prefill(self) -> bool {
-        self.capacity >= 1024 && self.shared_head_tile() == 4
+        self.native_grouped() || (self.capacity >= 1024 && self.shared_head_tile() == 4)
     }
     fn grouped_tiles(self) -> GroupedTiles {
-        // HIP V2 admits the IEEE FP32 native mode before preparation.
-        // Select measured long tiles; other geometries keep portable order.
-        if self.heads == 8 && self.kv_heads == 2 && self.capacity >= 8192 {
+        if self.native_grouped() {
             GroupedTiles {
-                score_rows: 16,
+                score_rows: 8,
                 native_score_keys: Some(4),
                 native_probabilities: true,
                 native_value_dimensions: Some(2),
@@ -138,12 +138,44 @@ impl Geometry {
             GroupedTiles::SINGLE
         }
     }
-    /// The packed V plane is private, transient and priced by the cold plan.
-    pub(crate) fn packed_value_capacity(self) -> Result<Option<usize>> {
-        if self.grouped_tiles().native_value_dimensions.is_none() {
+
+    /// Fit the existing private Q/K/V representation within spare scratch
+    /// bytes, independently of the execution region and context capacity.
+    /// Every extent is aligned to the packed vector/tile (and allocator)
+    /// boundary. The owner reserves the returned full spans at cold prepare.
+    pub(crate) fn packed_scratch(
+        self,
+        rows: usize,
+        room: usize,
+    ) -> Result<Option<(usize, [usize; 3])>> {
+        if !self.native_grouped() || self.capacity < 128 {
             return Ok(None);
         }
-        self.packed_value_words(self.capacity).map(Some)
+        let query = rows * self.heads * 128;
+        let per_token = self.kv_heads * 128;
+        // V's final tile includes up to15 padded tokens. Prefer the complete
+        // capacity if it fits, otherwise use the largest complete 16 tile.
+        let full = [
+            self.packed_value_words(self.capacity)?,
+            query,
+            self.capacity * per_token,
+        ];
+        let frontier = if full.iter().sum::<usize>() <= room / 4 {
+            self.capacity
+        } else {
+            (room / 4).saturating_sub(query) / (2 * per_token * 16) * 16
+        };
+        if frontier < 128 {
+            return Ok(None);
+        }
+        Ok(Some((
+            frontier,
+            [
+                self.packed_value_words(frontier)?,
+                query,
+                frontier * per_token,
+            ],
+        )))
     }
     pub(crate) fn packed_value_words(self, tokens: usize) -> Result<usize> {
         if tokens > self.capacity {
@@ -259,12 +291,28 @@ pub(crate) fn launch_active(
     packed_values: Option<&Handle>,
     packed_scores: Option<[&Handle; 2]>,
 ) -> Result<usize> {
-    let grouped = (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
-        .then(|| g.grouped_tiles());
-    let packed_values =
-        packed_values.filter(|_| grouped.is_some_and(|t| t.native_value_dimensions.is_some()));
+    let tokens = g.tokens(base, rows)?;
+    let packed = tokens >= 128 && packed_values.is_some() && packed_scores.is_some();
+    let grouped = if g.native_grouped() && rows >= 32 && tokens >= 64 {
+        Some(GroupedTiles {
+            score_rows: if tokens >= 4096 {
+                16
+            } else if packed {
+                8
+            } else {
+                4
+            },
+            ..g.grouped_tiles()
+        })
+    } else if !g.native_grouped() && g.prefers_grouped_prefill() && rows >= 16 && tokens >= 1024 {
+        Some(g.grouped_tiles())
+    } else {
+        None
+    };
+    let packed_values = packed_values
+        .filter(|_| packed && grouped.is_some_and(|t| t.native_value_dimensions.is_some()));
     let packed_scores =
-        packed_scores.filter(|_| grouped.is_some_and(|t| t.native_score_keys.is_some()));
+        packed_scores.filter(|_| packed && grouped.is_some_and(|t| t.native_score_keys.is_some()));
     launch_active_ordered(
         client,
         g,

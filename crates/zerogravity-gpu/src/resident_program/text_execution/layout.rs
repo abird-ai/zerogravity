@@ -86,6 +86,15 @@ impl PackedGdn {
     }
 }
 
+/// One cold-admitted private packed attention scratch region. The
+/// original widened KV roots and complete score plane remain authoritative.
+#[derive(Clone, Copy)]
+pub(super) struct PackedAttention {
+    pub frontier: usize,
+    pub values: usize,
+    pub scores: [usize; 2],
+}
+
 pub(super) struct Layout {
     pub plan: Arc<ForwardPlan>,
     pub region_rows: usize,
@@ -102,8 +111,8 @@ pub(super) struct Layout {
     pub packed_gdn: Option<PackedGdn>,
     pub silu_lookup: bool,
     pub ordered_f32_products: bool,
-    pub packed_attention_values: Option<usize>,
-    pub packed_attention_scores: Option<[usize; 2]>,
+    attention: crate::source_attention::rows::Geometry,
+    pub packed_attention: Option<PackedAttention>,
     pub preflight: ResidentPreflight,
 }
 
@@ -203,6 +212,10 @@ impl Layout {
         if !self.native_row_regions() {
             return Ok(false);
         }
+        Ok(bytes <= self.optional_room(width, max_sessions, headroom)?)
+    }
+
+    fn optional_room(&self, width: usize, max_sessions: usize, headroom: usize) -> Result<usize> {
         let extensions = if width == 0 {
             0 // singleton uses the cold slots, logits and projection buffers
         } else {
@@ -218,7 +231,36 @@ impl Layout {
                 .ok_or_else(|| Error::Limit("text cohort extension bound".into()))?
         };
         let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
-        Ok(bytes <= immutable_room(headroom, extensions, arena, max_sessions)?)
+        immutable_room(headroom, extensions, arena, max_sessions)
+    }
+
+    /// Keep the original mandatory long-region scratch, and fill additional
+    /// packed scratch only out of spare room after prior optional selections.
+    pub(super) fn prepare_packed_attention(
+        &mut self,
+        width: usize,
+        max_sessions: usize,
+        headroom: usize,
+    ) -> Result<usize> {
+        if !self.native_row_regions() || self.packed_attention.is_some() {
+            return Ok(0);
+        }
+        let room = self.optional_room(width, max_sessions, headroom)?;
+        let Some((frontier, words)) = self.attention.packed_scratch(self.region_rows, room)? else {
+            return Ok(0);
+        };
+        let bytes = words.map(|n| n * 4);
+        let size = sum(bytes)?;
+        let slot = self.scratch.len();
+        self.scratch.extend(bytes);
+        self.packed_attention = Some(PackedAttention {
+            frontier,
+            values: slot,
+            scores: [slot + 1, slot + 2],
+        });
+        self.preflight.workspace_bytes = sum([self.preflight.workspace_bytes, size])?;
+        self.consume_headroom(size);
+        Ok(size)
     }
 
     pub(super) fn enable_silu_lookup(&mut self) -> Result<()> {
@@ -570,22 +612,21 @@ impl Layout {
         } else {
             scratch.extend(attention.scratch_words());
         }
-        let packed_attention_values = if region_rows >= 256
+        let packed_attention = if region_rows >= 256
             && plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
+            && plan.prefix_capacity() >= 8192
         {
-            attention.packed_value_capacity()?.map(|words| {
-                let slot = scratch.len();
-                scratch.push(words);
-                slot
-            })
-        } else {
-            None
-        };
-        let packed_attention_scores = if packed_attention_values.is_some() {
-            let [q, k] = attention.packed_score_words(region_rows, plan.prefix_capacity())?;
-            let slot = scratch.len();
-            scratch.extend([q, k]);
-            Some([slot, slot + 1])
+            attention
+                .packed_scratch(region_rows, usize::MAX)?
+                .map(|(frontier, words)| {
+                    let slot = scratch.len();
+                    scratch.extend(words);
+                    PackedAttention {
+                        frontier,
+                        values: slot,
+                        scores: [slot + 1, slot + 2],
+                    }
+                })
         } else {
             None
         };
@@ -658,8 +699,8 @@ impl Layout {
             packed_gdn: None,
             silu_lookup: false,
             ordered_f32_products: false,
-            packed_attention_values,
-            packed_attention_scores,
+            attention,
+            packed_attention,
             preflight,
         })
     }

@@ -487,6 +487,11 @@ impl Admission {
         let resident_weight_bytes = layout.preflight.source_bytes;
         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
         layout.consume_headroom(weight_padding_bytes);
+        let packed_attention_bytes = layout.prepare_packed_attention(
+            cohort_width,
+            max_sessions,
+            available - weight_padding_bytes,
+        )?;
         use crate::resident_leases::resident_matrix::UploadWindow;
         let weight_upload_window = if native_gemm {
             UploadWindow::new(24 * 1024 * 1024)?.fit(
@@ -509,6 +514,7 @@ impl Admission {
             weight_padding_bytes,
             cohort_gdn_scratch_bytes,
             lookup * SILU_TABLE_BYTES,
+            packed_attention_bytes,
         ])?;
         let layout = Arc::new(layout);
         let (context_device_bytes, physical_device_upper_bytes) =

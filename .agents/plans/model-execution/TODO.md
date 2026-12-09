@@ -1559,6 +1559,21 @@ weights, trust or device-configuration changes implied.
   actual guard economics. Small stock pairs superseded;0.8B FFN
   pair slower. CUDA screens separate. Resume main medium attention/
   producer reuse and architecture plan; no broad matrix restart.
+  Medium native attention recovered for measured8Q/2KV: actual
+  frontier64+ and rows32+, packed scratch independent of region
+  and optional within remaining real budget; original widened
+  fallback. No new kernel. Existing fault/operator screen exact;
+  seven actual full-state witnesses,40 singleton ABBA exact.
+  2B Everyday.329813->.223620s/Standard.518762->.455310;
+  0.8B Long10.870327->7.188441s (+18.4% rate).
+  0.8B scratch+36.5MiB,2B R256 unchanged; tight R128 partial
+  capacity12000 fits. Final long widened tile retains old16-row
+  reuse; actual tight Long10.497s and all tight outputs exact.
+  C8 Short ABBA32 requests exact,148.39->148.85tok/s near-flat.
+  Source/GPU checks pass. See baseline. Next generalize to actual27B 24Q/4KV,
+  producer-side packed KV and exact tiled attention, wider
+  GDN preparation and work-conserving shape-stable scheduling.
+
 
 
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture

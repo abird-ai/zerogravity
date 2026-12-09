@@ -1027,16 +1027,18 @@ impl Cold {
                 let keys = subview(&next[0], 0, tokens * kv * 4)?;
                 let values = subview(&next[1], 0, tokens * kv * 4)?;
                 if self.layout.native_row_regions() {
-                    let packed_values = self
-                        .layout
-                        .packed_attention_values
-                        .map(|slot| self.s(slot, geometry.packed_value_words(tokens)?))
+                    let packed = self.layout.packed_attention.filter(|p| {
+                        geometry.native_grouped()
+                            && rows >= 32
+                            && (128..=p.frontier).contains(&tokens)
+                    });
+                    let packed_values = packed
+                        .map(|p| self.s(p.values, geometry.packed_value_words(tokens)?))
                         .transpose()?;
-                    let packed_scores = self
-                        .layout
-                        .packed_attention_scores
-                        .map(|[q, k]| -> Result<[Handle; 2]> {
+                    let packed_scores = packed
+                        .map(|p| -> Result<[Handle; 2]> {
                             let [qw, kw] = geometry.packed_score_words(rows, tokens)?;
+                            let [q, k] = p.scores;
                             Ok([self.s(q, qw)?, self.s(k, kw)?])
                         })
                         .transpose()?;

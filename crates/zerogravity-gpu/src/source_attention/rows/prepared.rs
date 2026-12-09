@@ -98,9 +98,8 @@ pub(crate) fn kernels(
                 if packed_scores {
                     kernels.push(Box::new(OrderedAttention::PackScores));
                     kernels.push(Box::new(OrderedAttention::PackedScores { keys }));
-                } else {
-                    kernels.push(Box::new(OrderedAttention::Scores { keys }));
                 }
+                kernels.push(Box::new(OrderedAttention::Scores { keys }));
             } else {
                 if g.shared_head_tile() > 1 {
                     for tile_rows in widths(selected.score_rows) {
@@ -147,7 +146,8 @@ pub(crate) fn kernels(
                         }));
                     }
                 }
-            } else if let Some(dimensions) = selected.native_value_dimensions {
+            }
+            if let Some(dimensions) = selected.native_value_dimensions {
                 for rows in widths(selected.value_rows) {
                     kernels.push(Box::new(OrderedAttention::Values {
                         heads: g.shared_head_tile(),
