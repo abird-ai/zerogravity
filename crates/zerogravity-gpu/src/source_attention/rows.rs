@@ -110,7 +110,9 @@ impl Geometry {
     }
     fn shared_head_tile(self) -> usize {
         let shared = self.heads / self.kv_heads;
-        if shared.is_multiple_of(4) {
+        if shared == 6 && self.native_grouped() {
+            6
+        } else if shared.is_multiple_of(4) {
             4
         } else if shared.is_multiple_of(2) {
             2
@@ -118,9 +120,9 @@ impl Geometry {
             1
         }
     }
-    /// Original measured four-head geometry on the qualified native mode.
+    /// Measured grouped geometries on the qualified native mode.
     pub(crate) fn native_grouped(self) -> bool {
-        self.heads == 8 && self.kv_heads == 2 && self.capacity >= 64
+        matches!((self.heads, self.kv_heads), (8, 2) | (24, 4)) && self.capacity >= 64
     }
     fn prefers_grouped_prefill(self) -> bool {
         self.native_grouped() || (self.capacity >= 1024 && self.shared_head_tile() == 4)
@@ -501,6 +503,7 @@ fn launch_active_ordered(
                 if let Some(v) = packed_values {
                     use crate::hip::ordered_attention::OrderedAttention;
                     OrderedAttention::PackedValues {
+                        heads: tile,
                         rows: lowering.value_rows,
                         packed_probabilities: lowering.packed_probabilities,
                         temporal,

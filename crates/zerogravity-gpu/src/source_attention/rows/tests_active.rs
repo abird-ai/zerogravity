@@ -43,7 +43,12 @@ fn value(i: usize, sample: &mut impl FnMut() -> f32) -> f32 {
 #[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
 fn compact_attention_matches_capacity_calls() {
     let client = x2_client();
-    let g = Geometry::new(8, 2, 2050).unwrap();
+    for (heads, kv_heads) in [(8, 2), (24, 4)] {
+        compact_attention_case(&client, Geometry::new(heads, kv_heads, 2050).unwrap());
+    }
+}
+
+fn compact_attention_case(client: &Client, g: Geometry) {
     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
     let old = g.scratch_words().map(|n| client.empty(n * 4));
@@ -101,7 +106,7 @@ fn compact_attention_matches_capacity_calls() {
         let outputs = outs.each_ref().map(|h| h.clone().offset_end(128));
         let flags = [(); 5].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
         launch(
-            &client,
+            client,
             g,
             base,
             rows,
@@ -114,8 +119,8 @@ fn compact_attention_matches_capacity_calls() {
             &zero,
         )
         .unwrap();
-        let n = launch_active(
-            &client,
+        launch_active(
+            client,
             g,
             base,
             rows,
@@ -130,9 +135,8 @@ fn compact_attention_matches_capacity_calls() {
             None,
         )
         .unwrap();
-        assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
         let n = launch_active_ordered(
-            &client,
+            client,
             g,
             base,
             rows,
@@ -167,7 +171,7 @@ fn compact_attention_matches_capacity_calls() {
             )
         );
         launch_active_ordered(
-            &client,
+            client,
             g,
             base,
             rows,
@@ -197,7 +201,7 @@ fn compact_attention_matches_capacity_calls() {
         let pq = client.empty(rows * g.heads * 128 * 4);
         let pk = client.empty(tokens * g.kv_heads * 128 * 4);
         launch_active_ordered(
-            &client,
+            client,
             g,
             base,
             rows,

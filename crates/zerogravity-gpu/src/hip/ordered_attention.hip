@@ -235,6 +235,9 @@ void zg_ordered_pv_##H##_##R##_##D(const float* p,const float* v,float* y, \
     ordered_values<H,R,D>(p,v,y,z,status,info); \
 }
 VALUE_KERNEL(2,1,1)
+VALUE_KERNEL(6,1,2)
+VALUE_KERNEL(6,2,2)
+VALUE_KERNEL(6,4,2)
 VALUE_KERNEL(4,1,1)
 VALUE_KERNEL(4,2,1)
 VALUE_KERNEL(4,4,1)

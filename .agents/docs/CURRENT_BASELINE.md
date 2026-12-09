@@ -1,5 +1,58 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — X2-07: six-head native attention for 27B
+
+Control9df3402c. Extend the shared exact packed PV template and
+native QK geometry from four to six query heads per KV head for
+actual24Q/4KV. Same native/widened/packed paths and existing actual
+frontier/row tile selection, no new arithmetic, reduction order
+or authoritative KV representation. Static tile dispatch, same
+cold catalogue and capacity-aware optional scratch. The original
+mandatory R256/large-context reservation remains specific to8Q/2KV;
+all new24Q/4KV packed scratch is optional. Other geometries unchanged.
+
+Existing physical full-call differential extended to both geometries;
+remove stale exact launch-count assertion on the auto-selected path
+(the medium path uses three instead of two launches). Masked overflow,
+nonfinite, signed zero, output guards and original KV checks pass.
+One run-local operator screen, ten geometry/frontier cells and existing
+lowerings, all exact. Complete operator median old->selected:
+128 rows/128 tokens1.418->.262ms;128/1024 11.722->1.330ms;
+128/2048 26.783->2.700ms;128/8192 134.612->13.364ms.
+Last cell is isolated, not actual27B long-context fit.
+
+Actual original27B R128,context2560/75GiB, both arms all active
+state domains, terminal logits and next decode exact (same retained
+Short/Everyday/Standard digests). Direct prefill seconds:
+Short122 .444307->.435869, Everyday1016 4.015574->3.260399,
+Standard2042 10.063015->6.713660. Model58685510324->58697568948B
+(+11.5MiB transient), host16767273756B, root494403584B,
+resident weights53786705920B unchanged. Both retire.
+Initial stale test assertion corrected; final source/GPU gates pass
+after cold-only fit guard. Physical R128 and small-model paths are
+identical to the screened patch; final guard preserves existing
+admission on untested larger 27B regions.
+
+Fresh native A/B at same context/budget/region, one warmed
+natural-EOS observation per profile/arm. All8 prompt/text/IDs/
+usage/finish exact, no errors/refusals. TTFT seconds / tok/s:
+Micro .311947->.311792 /3.8059->3.8074;
+Short .421221->.403649 /3.8268->3.8277;
+Everyday4.123713->3.325908 /3.2293->3.3218;
+Standard10.165635->6.845532 /3.1567->3.3275.
+Everyday TTFT -19.35%, Standard -32.66%, rate +5.41%.
+Micro commands9281 unchanged; Standard263078->265174: latency
+win, not a dispatch reduction. Both serving processes retire.
+Retained historical vLLM Everyday1.953099s/Standard4.240320s;
+current ratios1.70x/1.61x. No fresh comparator or repeated
+serving medians. Full workspace not rerun.
+
+No fresh vLLM comparator, 27B long-context fit or wide-cohort
+qualification. Next producer-side packed KV and exact tiled
+attention, then GDN preparation/shape-stable scheduler. Keep
+existing shared primitives; no new benchmark fixture or full matrix.
+Run-local artifacts tmp/zg-six-head-attention.
+
 ## 9 Dec — X2-07: medium-context native attention and optional packed scratch
 
 Control44199196. Existing native grouped QK/PV/softmax on measured

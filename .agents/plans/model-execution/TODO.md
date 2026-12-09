@@ -1570,9 +1570,19 @@ weights, trust or device-configuration changes implied.
   capacity12000 fits. Final long widened tile retains old16-row
   reuse; actual tight Long10.497s and all tight outputs exact.
   C8 Short ABBA32 requests exact,148.39->148.85tok/s near-flat.
-  Source/GPU checks pass. See baseline. Next generalize to actual27B 24Q/4KV,
-  producer-side packed KV and exact tiled attention, wider
-  GDN preparation and work-conserving shape-stable scheduling.
+  Source/GPU checks pass. See baseline.
+  27B 24Q/4KV generalized via same static grouped QK/PV templates,
+  optional scratch, exact existing differential and all ten
+  physical operator geometries. Original27B R128/context2560/75GiB
+  three full-state/logits/next-decode witnesses exact; actual native
+  A/B all8 requests exact. Everyday4.124->3.326s, Standard
+  10.166->6.846s (-32.7%), effective rate +5.4%, scratch+11.5MiB.
+  Micro flat; source/GPU gates pass. No fresh wide/Long fit claim.
+  Next producer-side packed KV and exact tiled attention: current
+  append copies/validates complete capacity and attention repacks
+  visible history. Share physical storage/append/read primitives;
+  preserve logical state, private publication/fault and retirement
+  contracts. Then independent GDN and shape-stable scheduling.
 
 
 

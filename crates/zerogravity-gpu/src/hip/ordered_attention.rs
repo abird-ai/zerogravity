@@ -31,6 +31,7 @@ pub(crate) enum OrderedAttention {
     },
     PackValues,
     PackedValues {
+        heads: usize,
         rows: usize,
         packed_probabilities: bool,
         temporal: bool,
@@ -54,70 +55,51 @@ impl OrderedAttention {
             Self::PackedScores { keys: 8 } => Some("zg_packed_scores_8"),
             Self::PackValues => Some("zg_pack_pv_values"),
             Self::PackedValues {
-                rows: 1,
-                packed_probabilities: false,
-                temporal: false,
-            } => Some("zg_packed_pv_1_0"),
-            Self::PackedValues {
-                rows: 1,
-                packed_probabilities: false,
-                temporal: true,
-            } => Some("zg_temporal_pv_1_0"),
-            Self::PackedValues {
-                rows: 2,
-                packed_probabilities: false,
-                temporal: false,
-            } => Some("zg_packed_pv_2_0"),
-            Self::PackedValues {
-                rows: 2,
-                packed_probabilities: false,
-                temporal: true,
-            } => Some("zg_temporal_pv_2_0"),
-            Self::PackedValues {
-                rows: 4,
-                packed_probabilities: false,
-                temporal: false,
-            } => Some("zg_packed_pv_4_0"),
-            Self::PackedValues {
-                rows: 4,
-                packed_probabilities: false,
-                temporal: true,
-            } => Some("zg_temporal_pv_4_0"),
-            Self::PackedValues {
-                rows: 1,
-                packed_probabilities: true,
-                temporal: false,
-            } => Some("zg_packed_pv_1_1"),
-            Self::PackedValues {
-                rows: 1,
-                packed_probabilities: true,
-                temporal: true,
-            } => Some("zg_temporal_pv_1_1"),
-            Self::PackedValues {
-                rows: 2,
-                packed_probabilities: true,
-                temporal: false,
-            } => Some("zg_packed_pv_2_1"),
-            Self::PackedValues {
-                rows: 2,
-                packed_probabilities: true,
-                temporal: true,
-            } => Some("zg_temporal_pv_2_1"),
-            Self::PackedValues {
-                rows: 4,
-                packed_probabilities: true,
-                temporal: false,
-            } => Some("zg_packed_pv_4_1"),
-            Self::PackedValues {
-                rows: 4,
-                packed_probabilities: true,
-                temporal: true,
-            } => Some("zg_temporal_pv_4_1"),
+                heads,
+                rows,
+                packed_probabilities,
+                temporal,
+            } => {
+                macro_rules! entry {
+                    ($h:literal, $r:literal) => {
+                        match (packed_probabilities, temporal) {
+                            (false, false) => Some(concat!("zg_packed_pv_", $h, "_", $r, "_0")),
+                            (true, false) => Some(concat!("zg_packed_pv_", $h, "_", $r, "_1")),
+                            (false, true) => Some(concat!("zg_temporal_pv_", $h, "_", $r, "_0")),
+                            (true, true) => Some(concat!("zg_temporal_pv_", $h, "_", $r, "_1")),
+                        }
+                    };
+                }
+                match (heads, rows) {
+                    (4, 1) => entry!(4, 1),
+                    (4, 2) => entry!(4, 2),
+                    (4, 4) => entry!(4, 4),
+                    (6, 1) => entry!(6, 1),
+                    (6, 2) => entry!(6, 2),
+                    (6, 4) => entry!(6, 4),
+                    _ => None,
+                }
+            }
             Self::Values {
                 heads: 2,
                 rows: 1,
                 dimensions: 1,
             } => Some("zg_ordered_pv_2_1_1"),
+            Self::Values {
+                heads: 6,
+                rows: 1,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_6_1_2"),
+            Self::Values {
+                heads: 6,
+                rows: 2,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_6_2_2"),
+            Self::Values {
+                heads: 6,
+                rows: 4,
+                dimensions: 2,
+            } => Some("zg_ordered_pv_6_4_2"),
             Self::Values {
                 heads: 4,
                 rows: 1,
@@ -326,19 +308,22 @@ impl OrderedAttention {
         [p, v, y, zero, status]: [&Handle; 5],
     ) -> Result<()> {
         let Self::PackedValues {
-            rows: rt, temporal, ..
+            heads: ht,
+            rows: rt,
+            temporal,
+            ..
         } = self
         else {
             return Err(Error::State("packed attention PV kind".into()));
         };
         if self.entry().is_none()
-            || !valid(heads, kv_heads, 4, rt, rows, batch, row, tokens)
+            || !valid(heads, kv_heads, ht, rt, rows, batch, row, tokens)
             || p.size_in_used() < (batch * heads * tokens * 4) as u64
         {
             return Err(Error::State("packed attention PV geometry".into()));
         }
         let words = Self::packed_value_words(tokens, kv_heads)?;
-        let grid = [batch / rt * (heads / 4), 4];
+        let grid = [batch / rt * (heads / ht), 4];
         if temporal {
             if !tokens.is_multiple_of(16) {
                 return Err(Error::State("temporal probability tile extent".into()));
@@ -419,7 +404,7 @@ fn valid(
     (1..=24).contains(&heads)
         && (1..=4).contains(&kv)
         && heads.is_multiple_of(kv)
-        && matches!(ht, 2 | 4)
+        && matches!(ht, 2 | 4 | 6)
         && (heads / kv).is_multiple_of(ht)
         && matches!(rt, 1 | 2 | 4 | 8 | 16)
         && (1..=zerogravity_core::accelerator::program::SourcePlanGeometry::MAX_ROWS)

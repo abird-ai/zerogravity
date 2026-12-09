@@ -140,6 +140,7 @@ pub(crate) fn kernels(
                 for rows in widths(selected.value_rows) {
                     for temporal in [false, true] {
                         kernels.push(Box::new(OrderedAttention::PackedValues {
+                            heads: g.shared_head_tile(),
                             rows,
                             packed_probabilities: selected.packed_probabilities,
                             temporal,

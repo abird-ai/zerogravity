@@ -35,10 +35,10 @@ __device__ __forceinline__ void pv_accumulate(float (&carry)[2],float a,float b,
 // Four source stripes, each in original order. Adjacent dimension pairs
 // and four consecutive temporal steps arrive in one vector load. Each
 // query/head retains its own two independent FP32 carries.
-template<unsigned RT,bool PackedP,bool Temporal=false>
+template<unsigned HT,unsigned RT,bool PackedP,bool Temporal=false>
 __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float* output,
     const float* zero,unsigned* status,const unsigned long long* info) {
-    constexpr unsigned HT=4,D=2;
+    constexpr unsigned D=2;
     const unsigned tokens=info[0],row=info[1],heads=info[2],kh=info[3];
     const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31;
     const unsigned stripe=attention_wave();
@@ -104,29 +104,24 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
     }
     pv_store<HT,RT,D,true>(carry,output,status,tokens,row,heads,group,dim,false);
 }
-#define PACKED_PV(R,P) \
+// Same ordered stripe consumer for each qualified shared-head tile.
+#define PACKED_PV(H,R,P) \
 extern "C" __global__ __launch_bounds__(128) \
-void zg_packed_pv_##R##_##P(const float* p,const unsigned* v,float* y, \
+void zg_packed_pv_##H##_##R##_##P(const float* p,const unsigned* v,float* y, \
     const float* z,unsigned* status,const unsigned long long* info) { \
-    packed_pv<R,P>(p,v,y,z,status,info); \
-}
-PACKED_PV(1,0)
-PACKED_PV(2,0)
-PACKED_PV(4,0)
-PACKED_PV(1,1)
-PACKED_PV(2,1)
-PACKED_PV(4,1)
-
-// The original token-major route handles incomplete temporal tiles.
-#define TEMPORAL_PV(R,P) \
+    packed_pv<H,R,P>(p,v,y,z,status,info); \
+} \
 extern "C" __global__ __launch_bounds__(128) \
-void zg_temporal_pv_##R##_##P(const float* p,const unsigned* v,float* y, \
+void zg_temporal_pv_##H##_##R##_##P(const float* p,const unsigned* v,float* y, \
     const float* z,unsigned* status,const unsigned long long* info) { \
-    packed_pv<R,P,true>(p,v,y,z,status,info); \
+    packed_pv<H,R,P,true>(p,v,y,z,status,info); \
 }
-TEMPORAL_PV(1,0)
-TEMPORAL_PV(2,0)
-TEMPORAL_PV(4,0)
-TEMPORAL_PV(1,1)
-TEMPORAL_PV(2,1)
-TEMPORAL_PV(4,1)
+#define PV_HEAD_TILE(H) \
+PACKED_PV(H,1,0) \
+PACKED_PV(H,2,0) \
+PACKED_PV(H,4,0) \
+PACKED_PV(H,1,1) \
+PACKED_PV(H,2,1) \
+PACKED_PV(H,4,1)
+PV_HEAD_TILE(4)
+PV_HEAD_TILE(6)

@@ -612,7 +612,10 @@ impl Layout {
         } else {
             scratch.extend(attention.scratch_words());
         }
-        let packed_attention = if region_rows >= 256
+        // Preserve the existing mandatory roomy-plan charge; newly
+        // supported geometries use only the optional cold scratch room.
+        let packed_attention = if (qheads, kvheads) == (8, 2)
+            && region_rows >= 256
             && plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
             && plan.prefix_capacity() >= 8192
         {
