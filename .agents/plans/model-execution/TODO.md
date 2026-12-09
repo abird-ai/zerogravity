@@ -1349,10 +1349,31 @@ weights, trust or device-configuration changes implied.
   shared attention and dense/GDN/FFN savings. No automatic
   R512/1024 selection. Actual11800MiB budget selects original
   R128, all three prompts exact output/dispatches and retirement.
-  Workspace10/13 passed; deadline during acquisition, portable
-  release/tooling unrun. Resume those three phases before new
-  optimization. Projection screen all20 completed; immediate
-  idle check exited1, later idle verified before next job.
+  Workspace initially10/13; deferred acquisition, portable-release
+  and tooling all passed on resume, accepted6ca3a65d now13/13.
+  Projection screen all20 completed; immediate idle check exited1,
+  later idle verified before next job.
+  9 Dec interrupted packed-QK continuation (uncommitted L5):
+  actual R256 Long stage integral estimates attention5.917s,
+  compactFFN2.110, GDN1.623, conv.869, projection.725, remainder
+  .489; direct11.899174s, prior full-state/logit/next-decode exact.
+  Shared vector-packed Q/K, original two partials/XOR tree with
+  packed gfx1151 DPP, parallel ordered-stripe maximum using
+  existing shared tile; preserve existing widened/packedPV and
+  2/4/8-key alternatives. Existing fault differential and exact
+  256-query 1K/8K/16K screens pass. 16K whole29.384->25.8575->
+  22.9705ms with packing, successive isolated screens only.
+  Candidate L5 nine-file diff matches retained selected.patch;
+  all13 assembled workspace phases passed. X2 clean/idle at
+  6ca3a65d. Final candidate model build/state/HTTP never started:
+  malformed tool call, not a runtime failure. Preserve uncommitted
+  source and recovery patch. No new TTFT baseline or actual fit.
+  NEXT: complete actual Long state/logits/next-decode, matched
+  native Micro/Short/Long R256 ABBA, cold fit/fallback if affected.
+  Use existing witness/bench and accepted control; no repeat of
+  completed gates/screens on unchanged source. New handoff §6/9
+  gives precise recovery. Then reattribute largest real costs.
+  [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

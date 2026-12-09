@@ -1,0 +1,603 @@
+diff --git a/crates/zerogravity-gpu/src/hip/ordered_attention.hip b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+index 3618a3db..c8b26876 100644
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.hip
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+@@ -13,52 +13,109 @@ __device__ __forceinline__ unsigned attention_group(unsigned tile,unsigned heads
+     return (tile/groups)*rt*heads+(tile%groups)*ht;
+ }
+ 
+-// Source's two four-term partials and original 64-lane tree. K registers
+-// are shared across the selected heads and consecutive query rows.
+-template<unsigned KT>
+-__device__ __forceinline__ void ordered_scores(const float* query,const float* keys,float* scores,
++// Pair the two original 32-lane halves; one aligned uint4 per
++// lane contains all four consecutive source reduction terms.
++extern "C" __global__ __launch_bounds__(128)
++void zg_pack_score_vectors(const float* input,unsigned* packed,unsigned* status,
++    const unsigned long long* info) {
++    const unsigned i=blockIdx.x*128+threadIdx.x;
++    const unsigned vectors=info[0];
++    if(i>=vectors*32)return;
++    const unsigned lane=i%32, head=i/32, at=head*256+lane;
++    unsigned words[4];
++    bool invalid=false;
++    #pragma unroll
++    for(unsigned j=0;j<4;++j) {
++        const float a=input[at+j*64],b=input[at+j*64+32];
++        invalid |= !attention_word(a) | !attention_word(b);
++        words[j]=(__float_as_uint(a)>>16)|(__float_as_uint(b)&0xffff0000u);
++    }
++    reinterpret_cast<uint4*>(packed)[i]=make_uint4(words[0],words[1],words[2],words[3]);
++    if(invalid)atomicOr(status,2u);
++}
++
++// Share one arithmetic body. Packing changes only the physical loads and
++// moves input validation to the producer, not the dot's rounding boundaries.
++template<bool Packed>
++__device__ __forceinline__ void score_vector(const void* input,unsigned vector,
++    unsigned lane,float (&out)[8],bool& invalid) {
++    if constexpr(Packed) {
++        const uint4 w=reinterpret_cast<const uint4*>(input)[vector*32+lane];
++        const unsigned words[4]={w.x,w.y,w.z,w.w};
++        #pragma unroll
++        for(unsigned i=0;i<4;++i) {
++            out[2*i]=__uint_as_float(words[i]<<16);
++            out[2*i+1]=__uint_as_float(words[i]&0xffff0000u);
++        }
++    } else {
++        #pragma unroll
++        for(unsigned i=0;i<8;++i) {
++            const float x=reinterpret_cast<const float*>(input)[vector*256+lane+i*32];
++            out[i]=x;
++            invalid |= !attention_word(x);
++        }
++    }
++}
++
++// The original XOR16,8,4,2,1 tree. DPP folds each in-row exchange
++// into its FP32 add without changing the tree or the rounding mode.
++template<bool Dpp>
++__device__ __forceinline__ float score_reduce(float dot) {
++#if defined(__gfx1151__)
++    if constexpr(Dpp) {
++    dot=ordered_add(dot,__shfl_xor(dot,16,32));
++    float r;
++    asm("v_add_f32_dpp %0, %1, %1 row_xmask:8 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
++    asm("v_add_f32_dpp %0, %1, %1 row_xmask:4 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
++    asm("v_add_f32_dpp %0, %1, %1 row_xmask:2 row_mask:0xf bank_mask:0xf" : "=v"(r) : "v"(dot));
++    asm("v_add_f32_dpp %0, %1, %1 row_xmask:1 row_mask:0xf bank_mask:0xf" : "=v"(dot) : "v"(r));
++        return dot;
++    }
++#endif
++    #pragma unroll
++    for(unsigned stride=16;stride;stride>>=1)
++        dot=ordered_add(dot,__shfl_xor(dot,stride,32));
++    return dot;
++}
++
++template<unsigned KT,bool Packed>
++__device__ __forceinline__ void ordered_scores(const void* query,const void* keys,float* scores,
+     const float* zero,unsigned* status,const unsigned long long* info) {
+     const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
+         kh=info[4], ht=info[5], rt=info[6];
+     const unsigned token=(blockIdx.x*4+threadIdx.x/32)*KT, lane=threadIdx.x&31;
+     if(token>=tokens)return;
+     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
+-    const unsigned ki=(token*kh+(group%heads)/(heads/kh))*256+lane;
++    const unsigned head=(group%heads)/(heads/kh);
+     float k[KT][8]; bool invalid=false;
+     #pragma unroll
+     for(unsigned t=0;t<KT;++t) {
+-        #pragma unroll
+-        for(unsigned i=0;i<8;++i) {
+-            float v=0.0f;
+-            if(token+t<tokens) v=keys[ki+t*kh*256+i*32];
+-            k[t][i]=v;
+-            invalid |= !attention_word(v);
++        if(token+t<tokens)score_vector<Packed>(keys,(token+t)*kh+head,lane,k[t],invalid);
++        else {
++            #pragma unroll
++            for(unsigned i=0;i<8;++i)k[t][i]=0.0f;
+         }
+     }
+     const float z=zero[0];
+     for(unsigned r=0;r<rt;++r) {
+         for(unsigned h=0;h<ht;++h) {
+             const unsigned g=group+r*heads+h;
+-            const unsigned qi=((row*heads)+g)*256+lane;
++            float q[8];
++            score_vector<Packed>(query,row*heads+g,lane,q,invalid);
+             float a[KT],b[KT];
+             #pragma unroll
+             for(unsigned t=0;t<KT;++t)a[t]=b[t]=z;
+             #pragma unroll
+             for(unsigned i=0;i<4;++i) {
+-                const float qa=query[qi+i*64], qb=query[qi+i*64+32];
+-                invalid |= !attention_word(qa) | !attention_word(qb);
+                 #pragma unroll
+                 for(unsigned t=0;t<KT;++t) {
+-                    a[t]=attention_fma(qa,k[t][2*i],a[t]);
+-                    b[t]=attention_fma(qb,k[t][2*i+1],b[t]);
++                    a[t]=attention_fma(q[2*i],k[t][2*i],a[t]);
++                    b[t]=attention_fma(q[2*i+1],k[t][2*i+1],b[t]);
+                 }
+             }
+             #pragma unroll
+             for(unsigned t=0;t<KT;++t) {
+-                float dot=ordered_add(a[t],b[t]);
+-                #pragma unroll
+-                for(unsigned stride=16;stride;stride>>=1)
+-                    dot=ordered_add(dot,__shfl_xor(dot,stride,32));
++                float dot=score_reduce<Packed>(ordered_add(a[t],b[t]));
+                 if(lane==0 && token+t<tokens) {
+                     dot=bf16_round(ordered_add(dot,z));
+                     invalid |= !finite_word(dot);
+@@ -74,15 +131,18 @@ __device__ __forceinline__ void ordered_scores(const float* query,const float* k
+     }
+     if(invalid)atomicOr(status,2u);
+ }
+-#define SCORE_KERNEL(K) \
++#define SCORE_KERNEL(K,P,N) \
+ extern "C" __global__ __launch_bounds__(128) \
+-void zg_ordered_scores_##K(const float* q,const float* k,float* y, \
++void zg_##N##_##K(const void* q,const void* k,float* y, \
+     const float* z,unsigned* status,const unsigned long long* info) { \
+-    ordered_scores<K>(q,k,y,z,status,info); \
++    ordered_scores<K,P>(q,k,y,z,status,info); \
+ }
+-SCORE_KERNEL(1)
+-SCORE_KERNEL(2)
+-SCORE_KERNEL(4)
++SCORE_KERNEL(1,false,ordered_scores)
++SCORE_KERNEL(2,false,ordered_scores)
++SCORE_KERNEL(4,false,ordered_scores)
++SCORE_KERNEL(2,true,packed_scores)
++SCORE_KERNEL(4,true,packed_scores)
++SCORE_KERNEL(8,true,packed_scores)
+ 
+ // Common ordered stripe fold and BF16 store for both physical V layouts.
+ template<unsigned HT,unsigned RT,unsigned D,bool Adjacent>
+diff --git a/crates/zerogravity-gpu/src/hip/ordered_attention.rs b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+index 1b79d710..907923cd 100644
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.rs
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+@@ -25,6 +25,10 @@ pub(crate) enum OrderedAttention {
+     Scores {
+         keys: usize,
+     },
++    PackScores,
++    PackedScores {
++        keys: usize,
++    },
+     PackValues,
+     PackedValues {
+         rows: usize,
+@@ -43,6 +47,10 @@ impl OrderedAttention {
+             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
+             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
+             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
++            Self::PackScores => Some("zg_pack_score_vectors"),
++            Self::PackedScores { keys: 2 } => Some("zg_packed_scores_2"),
++            Self::PackedScores { keys: 4 } => Some("zg_packed_scores_4"),
++            Self::PackedScores { keys: 8 } => Some("zg_packed_scores_8"),
+             Self::PackValues => Some("zg_pack_pv_values"),
+             Self::PackedValues {
+                 rows: 1,
+@@ -168,8 +176,10 @@ impl OrderedAttention {
+         visible: usize,
+         [query, keys, scores, zero, status]: [&Handle; 5],
+     ) -> Result<()> {
+-        let Self::Scores { keys: kt } = self else {
+-            return Err(Error::State("native QK kind".into()));
++        let (kt, packed) = match self {
++            Self::Scores { keys } => (keys, false),
++            Self::PackedScores { keys } => (keys, true),
++            _ => return Err(Error::State("native QK kind".into())),
+         };
+         if self.entry().is_none()
+             || !valid(
+@@ -181,16 +191,27 @@ impl OrderedAttention {
+         {
+             return Err(Error::State("native attention score geometry".into()));
+         }
++        let grid = [
++            tokens.div_ceil(4 * kt),
++            batch / row_tile * (heads / head_tile),
++        ];
++        let width = if packed { 128 } else { 256 };
++        let q_words = rows * heads * width;
++        let k_words = tokens * kv_heads * width;
++        if packed {
++            check_launch(
++                client,
++                grid,
++                [(query, q_words * 4, 16), (keys, k_words * 4, 16)],
++            )?;
++        }
+         use BufferIOAttr::*;
+         self.enqueue(
+             client,
+-            [
+-                tokens.div_ceil(4 * kt),
+-                batch / row_tile * (heads / head_tile),
+-            ],
++            grid,
+             &[
+-                (query, rows * heads * 256, ReadOnly),
+-                (keys, tokens * kv_heads * 256, ReadOnly),
++                (query, q_words, ReadOnly),
++                (keys, k_words, ReadOnly),
+                 (scores, scores.size_in_used() as usize / 4, ReadWrite),
+                 (zero, 1, ReadOnly),
+                 (status, 1, ReadWrite),
+@@ -199,6 +220,31 @@ impl OrderedAttention {
+         )
+     }
+ 
++    /// One complete head vector is 256 widened BF16 words or 128 packed words.
++    /// Caller retains and validates the original private flight and disjoint IO.
++    pub(crate) unsafe fn pack_scores(
++        client: &Client,
++        vectors: usize,
++        [source, packed, status]: [&Handle; 3],
++    ) -> Result<()> {
++        if !(1..=32768 * 24).contains(&vectors) {
++            return Err(Error::Limit("packed attention score vectors".into()));
++        }
++        let grid = [(vectors * 32).div_ceil(128), 1];
++        check_launch(client, grid, [(packed, vectors * 128 * 4, 16)])?;
++        use BufferIOAttr::*;
++        Self::PackScores.enqueue(
++            client,
++            grid,
++            &[
++                (source, vectors * 256, ReadOnly),
++                (packed, vectors * 128, WriteOnly),
++                (status, 1, ReadWrite),
++            ],
++            &[vectors],
++        )
++    }
++
+     /// A private packed V plane, with 16-token padded temporal tiles.
+     pub(crate) fn packed_value_words(tokens: usize, kv_heads: usize) -> Result<usize> {
+         if !(1..=32768).contains(&tokens) || !(1..=4).contains(&kv_heads) {
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs
+index 90666872..ab7501b6 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs
+@@ -1016,6 +1016,14 @@ impl Cold {
+                         .packed_attention_values
+                         .map(|slot| self.s(slot, geometry.packed_value_words(tokens)?))
+                         .transpose()?;
++                    let packed_scores = self
++                        .layout
++                        .packed_attention_scores
++                        .map(|[q, k]| -> Result<[Handle; 2]> {
++                            let [qw, kw] = geometry.packed_score_words(rows, tokens)?;
++                            Ok([self.s(q, qw)?, self.s(k, kw)?])
++                        })
++                        .transpose()?;
+                     return crate::source_attention::rows::launch_active(
+                         client,
+                         geometry,
+@@ -1029,6 +1037,7 @@ impl Cold {
+                         &status,
+                         &self.zero_view()?,
+                         packed_values.as_ref(),
++                        packed_scores.as_ref().map(|[q, k]| [q, k]),
+                     );
+                 }
+                 let scratch = geometry
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
+index d6e6d5df..a4fe1536 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
+@@ -103,6 +103,7 @@ pub(super) struct Layout {
+     pub silu_lookup: bool,
+     pub ordered_f32_products: bool,
+     pub packed_attention_values: Option<usize>,
++    pub packed_attention_scores: Option<[usize; 2]>,
+     pub preflight: ResidentPreflight,
+ }
+ 
+@@ -573,6 +574,14 @@ impl Layout {
+         } else {
+             None
+         };
++        let packed_attention_scores = if packed_attention_values.is_some() {
++            let [q, k] = attention.packed_score_words(region_rows, plan.prefix_capacity())?;
++            let slot = scratch.len();
++            scratch.extend([q, k]);
++            Some([slot, slot + 1])
++        } else {
++            None
++        };
+         let scratch = scratch
+             .into_iter()
+             .map(|n| aligned(n * 4))
+@@ -643,6 +652,7 @@ impl Layout {
+             silu_lookup: false,
+             ordered_f32_products: false,
+             packed_attention_values,
++            packed_attention_scores,
+             preflight,
+         })
+     }
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/prepared.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/prepared.rs
+index d06dbec5..8bd65550 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/prepared.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/prepared.rs
+@@ -772,6 +772,7 @@ pub(super) fn kernels(
+                     )?,
+                     l.native_row_regions(),
+                     l.packed_attention_values.is_some(),
++                    l.packed_attention_scores.is_some(),
+                     greedy_width.unwrap_or(0),
+                 ));
+             }
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows.rs b/crates/zerogravity-gpu/src/source_attention/rows.rs
+index 2f4cd056..072316c5 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows.rs
+@@ -151,6 +151,14 @@ impl Geometry {
+         }
+         crate::hip::ordered_attention::OrderedAttention::packed_value_words(tokens, self.kv_heads)
+     }
++    /// Independent packed Q/K views of complete head vectors.
++    pub(crate) fn packed_score_words(self, rows: usize, tokens: usize) -> Result<[usize; 2]> {
++        if tokens < rows {
++            return Err(Error::Limit("packed attention score frontier".into()));
++        }
++        self.tokens(tokens - rows, rows)?;
++        Ok([rows * self.heads * 128, tokens * self.kv_heads * 128])
++    }
+     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
+         if !(1..=zerogravity_core::accelerator::program::SourcePlanGeometry::MAX_ROWS)
+             .contains(&rows)
+@@ -249,11 +257,14 @@ pub(crate) fn launch_active(
+     status: &Handle,
+     zero: &Handle,
+     packed_values: Option<&Handle>,
++    packed_scores: Option<[&Handle; 2]>,
+ ) -> Result<usize> {
+     let grouped = (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
+         .then(|| g.grouped_tiles());
+     let packed_values =
+         packed_values.filter(|_| grouped.is_some_and(|t| t.native_value_dimensions.is_some()));
++    let packed_scores =
++        packed_scores.filter(|_| grouped.is_some_and(|t| t.native_score_keys.is_some()));
+     launch_active_ordered(
+         client,
+         g,
+@@ -268,6 +279,7 @@ pub(crate) fn launch_active(
+         zero,
+         grouped,
+         packed_values,
++        packed_scores,
+     )
+ }
+ 
+@@ -286,6 +298,7 @@ fn launch_active_ordered(
+     zero: &Handle,
+     grouped: Option<GroupedTiles>,
+     packed_values: Option<&Handle>,
++    packed_scores: Option<[&Handle; 2]>,
+ ) -> Result<usize> {
+     let words = g.active_words();
+     let tokens = validate(
+@@ -310,14 +323,16 @@ fn launch_active_ordered(
+             "native PV requires widened probabilities".into(),
+         ));
+     }
+-    if let Some(packed_values) = packed_values {
++    if packed_values.is_some() || packed_scores.is_some() {
+         use crate::hip::ordered_attention::OrderedAttention;
++        let pv = packed_values
++            .map(|h| Ok::<_, Error>((h, g.packed_value_words(tokens)?)))
++            .transpose()?;
++        let qk =
++            packed_scores.map(|[q, k]| [(q, rows * g.heads * 128), (k, tokens * g.kv_heads * 128)]);
+         validate_ranges(
+             client,
+-            [(
+-                packed_values,
+-                OrderedAttention::packed_value_words(tokens, g.kv_heads)?,
+-            )],
++            pv.into_iter().chain(qk.into_iter().flatten()),
+             [
+                 (query, rows * g.heads * 256),
+                 (keys, tokens * g.kv_heads * 256),
+@@ -329,12 +344,13 @@ fn launch_active_ordered(
+             ],
+         )?;
+         unsafe {
+-            OrderedAttention::pack_values(
+-                client,
+-                tokens,
+-                g.kv_heads,
+-                [values, packed_values, status],
+-            )?;
++            if let Some(v) = packed_values {
++                OrderedAttention::pack_values(client, tokens, g.kv_heads, [values, v, status])?;
++            }
++            if let Some([q, k]) = packed_scores {
++                OrderedAttention::pack_scores(client, rows * g.heads, [query, q, status])?;
++                OrderedAttention::pack_scores(client, tokens * g.kv_heads, [keys, k, status])?;
++            }
+         }
+     }
+     let batch_rows = (words / (tokens * g.heads)).min(rows);
+@@ -350,10 +366,23 @@ fn launch_active_ordered(
+             let tile = g.shared_head_tile();
+             if let Some(lowering) = lowering.filter(|_| tile > 1) {
+                 if let Some(keys_per_wave) = lowering.native_score_keys {
+-                    crate::hip::ordered_attention::OrderedAttention::Scores {
+-                        keys: keys_per_wave,
+-                    }
+-                    .scores(
++                    use crate::hip::ordered_attention::OrderedAttention;
++                    let (kernel, [q, k]) = if let Some(views) = packed_scores {
++                        (
++                            OrderedAttention::PackedScores {
++                                keys: keys_per_wave,
++                            },
++                            views,
++                        )
++                    } else {
++                        (
++                            OrderedAttention::Scores {
++                                keys: keys_per_wave,
++                            },
++                            [query, keys],
++                        )
++                    };
++                    kernel.scores(
+                         client,
+                         g.heads,
+                         g.kv_heads,
+@@ -364,7 +393,7 @@ fn launch_active_ordered(
+                         row,
+                         tokens,
+                         base + row + 1,
+-                        [query, keys, scores, zero, status],
++                        [q, k, scores, zero, status],
+                     )?;
+                 } else {
+                     active::grouped_scores::launch_unchecked(
+@@ -487,7 +516,8 @@ fn launch_active_ordered(
+             }
+         }
+     }
+-    Ok(usize::from(packed_values.is_some())
++    Ok(2 * usize::from(packed_scores.is_some())
++        + usize::from(packed_values.is_some())
+         + rows.div_ceil(batch_rows) * if grouped.is_some() { 3 } else { 2 })
+ }
+ 
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/active.rs b/crates/zerogravity-gpu/src/source_attention/rows/active.rs
+index 80696601..5ec23b89 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/active.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/active.rs
+@@ -326,7 +326,32 @@ pub(super) fn normalize_scores(
+ ) -> (f32, f32) {
+     let mut lanes = Shared::<[f32]>::new_slice(8usize);
+     let mut scalar = Shared::<[f32]>::new_slice(1usize);
+-    if lane < 8usize && lane < tokens {
++    // Divide each original stripe into consecutive segments. A right-biased
++    // maximum of finite scores (including masked -inf) is associative;
++    // combining the segments in order preserves the last equal value,
++    // including signed zero. QK has already certified the score plane.
++    if ieee && tokens >= 1024usize {
++        let segment = tokens.div_ceil(256usize);
++        let stripe = lane % 8usize;
++        let first = (lane / 8usize) * segment * 8usize + stripe;
++        let end = usize::min(first + segment * 8usize, tokens);
++        let mut m = f32::reinterpret(0xff800000u32);
++        if first < tokens {
++            m = scores[start + first];
++            for t in range_stepped(first + 8usize, end, 8usize) {
++                m = combine(m, scores[start + t], true);
++            }
++        }
++        tile[lane] = m;
++        sync_cube();
++        if lane < 8usize {
++            let mut m = tile[lane];
++            for part in 1..32usize {
++                m = combine(m, tile[part * 8usize + lane], true);
++            }
++            lanes[lane] = m;
++        }
++    } else if lane < 8usize && lane < tokens {
+         let mut m = scores[start + lane];
+         for t in range_stepped(lane + 8usize, tokens, 8usize) {
+             m = combine(m, scores[start + t], true);
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs b/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
+index 0ca21917..915be698 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
+@@ -51,6 +51,7 @@ pub(crate) fn kernels(
+     g: Geometry,
+     compact: bool,
+     packed_values: bool,
++    packed_scores: bool,
+     member_limit: usize,
+ ) -> Vec<Box<dyn CubeKernel>> {
+     let mut kernels: Vec<Box<dyn CubeKernel>> = Vec::with_capacity(8);
+@@ -94,7 +95,12 @@ pub(crate) fn kernels(
+             let widths = |tile| std::iter::once(1).chain((tile != 1).then_some(tile));
+             use crate::hip::ordered_attention::OrderedAttention;
+             if let Some(keys) = selected.native_score_keys {
+-                kernels.push(Box::new(OrderedAttention::Scores { keys }));
++                if packed_scores {
++                    kernels.push(Box::new(OrderedAttention::PackScores));
++                    kernels.push(Box::new(OrderedAttention::PackedScores { keys }));
++                } else {
++                    kernels.push(Box::new(OrderedAttention::Scores { keys }));
++                }
+             } else {
+                 if g.shared_head_tile() > 1 {
+                     for tile_rows in widths(selected.score_rows) {
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/tests_active.rs b/crates/zerogravity-gpu/src/source_attention/rows/tests_active.rs
+index 502f7576..011644cf 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/tests_active.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/tests_active.rs
+@@ -43,7 +43,7 @@ fn value(i: usize, sample: &mut impl FnMut() -> f32) -> f32 {
+ #[ignore = "physical exact full-call attention differential on approved X2 gfx1151"]
+ fn compact_attention_matches_capacity_calls() {
+     let client = x2_client();
+-    let g = Geometry::new(8, 2, 514).unwrap();
++    let g = Geometry::new(8, 2, 2050).unwrap();
+     let upload = |v: &[f32]| client.create_from_slice(f32::as_bytes(v));
+     let read = |h| u32::from_bytes(&client.read_one(h).unwrap()).to_vec();
+     let old = g.scratch_words().map(|n| client.empty(n * 4));
+@@ -62,6 +62,7 @@ fn compact_attention_matches_capacity_calls() {
+         (513, 1, 0),
+         (247, 9, 0),
+         (457, 49, 0),
++        (1023, 9, 0),
+         (0, 2, 1),
+         (1, 7, 2),
+     ] {
+@@ -124,6 +125,7 @@ fn compact_attention_matches_capacity_calls() {
+             &flags[1],
+             &zero,
+             None,
++            None,
+         )
+         .unwrap();
+         assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
+@@ -146,6 +148,7 @@ fn compact_attention_matches_capacity_calls() {
+                 ..GroupedTiles::SINGLE
+             }),
+             None,
++            None,
+         )
+         .unwrap();
+         let batch = (g.active_words() / (tokens * g.heads)).min(rows);
+@@ -181,6 +184,7 @@ fn compact_attention_matches_capacity_calls() {
+                 ..GroupedTiles::SINGLE
+             }),
+             None,
++            None,
+         )
+         .unwrap();
+         let pv = client.empty(
+@@ -188,6 +192,8 @@ fn compact_attention_matches_capacity_calls() {
+                 .unwrap()
+                 * 4,
+         );
++        let pq = client.empty(rows * g.heads * 128 * 4);
++        let pk = client.empty(tokens * g.kv_heads * 128 * 4);
+         launch_active_ordered(
+             &client,
+             g,
+@@ -209,6 +215,7 @@ fn compact_attention_matches_capacity_calls() {
+                 ..GroupedTiles::SINGLE
+             }),
+             Some(&pv),
++            Some([&pq, &pk]),
+         )
+         .unwrap();
+         let [expected, actual, grouped, native, packed] = outs.map(read);

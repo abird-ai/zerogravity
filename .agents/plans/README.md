@@ -8,16 +8,21 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [9 Dec comprehensive handoff — original design through admitted larger prefill](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md) · [complete history/specification/open-work concordance](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_ADMITTED_PREFILL.md).
-Accepted runtime f76bc980; reporting recovery ed7d4854. X2-01–06 core
-complete. X2-07 selected original0.8B/2B/27B singleton R128 with
-original projection arithmetic, ordered64 GDN and cold R64 fallback.
-Actual state and terminal-shape replays, matched Micro/Short ABBA
-and tight fallback exact. Next remaining X2-07: wider outer prefill,
-cohort eligibility and real long stage/scratch costs. No recovery patch
-to reapply.
-See [current baseline](../docs/CURRENT_BASELINE.md) and
-[host-prioritized live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+New agent: [9 Dec comprehensive handoff — widened exact prefill and interrupted packed QK](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_PACKED_ATTENTION.md) · [complete earlier history/specifications/open-work concordance](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md).
+Accepted runtime6ca3a65d. Original2B long-context singleton R256,
+packed temporal V and compact FFN selected; original0.8B/27B
+singleton R128, pre-physical R128/R64 fallback. Long11.947s
+vs last vLLM5.443s. All13 accepted workspace phases pass after
+resuming the three interrupted checks.
+**Current interrupted work:** uncommitted packed-QK/parallel-max
+candidate on L5, isolated exact tests and assembled13/13 gate pass;
+actual model/serving replay did not start. Preserve dirty source,
+complete existing Long state witness and R256 Micro/Short/Long ABBA
+before new optimization. X2-01–06 core complete; X2-07 active.
+[Current baseline](../docs/CURRENT_BASELINE.md) · [live X2-first queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+The [previous admitted-prefill handoff](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md)
+and its complete companion remain required historical context through
+ed7d4854; their immediate recovery instructions are superseded.
 Prior [provider-workspace pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
 and [history](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
 remain integral historical records through a2a0a027. The
@@ -93,8 +98,9 @@ See [workload usage](../../tools/serve-workloads/README.md). Defer only hardware
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
-The latest handoff and copyable prompt above start from ed7d4854,
-not the historical X2-04 checkpoint or uncommitted upload patch.
+The earlier admitted-prefill handoff started from ed7d4854;
+the current handoff starts from6ca3a65d plus the interrupted
+packed-QK source. Do not reapply older recovery overlays.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)

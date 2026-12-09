@@ -1,5 +1,38 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — packed QK recovery (uncommitted, not selected)
+
+Accepted runtime remains6ca3a65d, Long TTFT11.947s. Recovery
+confirmed its deferred acquisition/portable-release/tooling phases
+all pass; previous gate now13/13. Current nine-file L5 candidate
+matches retained selected.patch; its assembled13/13 gate also
+completed. X2 clean at accepted runtime, retired/idle. Actual
+assembled candidate build/state/HTTP did not start (malformed tool
+call before execution). No new model/performance selection.
+
+Real accepted R256 Long profile (10 actual stream-event samples,
+integral estimate): attention5.917250s, compact FFN2.110012,
+GDN1.623026, conv.869312, other projection.724877, KV append.170495,
+RMS.165013, other.110655, rotary.023001, embedding.019143; total
+11.732786s. Instrumented direct11.899174s, prior full state/logits/
+next decode exact. Profile spans are not exhaustive kernel busy time.
+
+Packed Q/K one uint4/lane, original BF16 certification at pack,
+shared ordered score arithmetic, 2/4/8-key alternatives, packed-only
+gfx1151 DPP XOR tree. Parallel maximum partitions each original
+stripe into consecutive segments; right-biased finite/masked score
+ties and original Vec8/sum/SLEEF/probability/PV unchanged.
+Existing physical differential and three 256-query operator
+screens exact; 16K complete attention including packing
+29.384->25.8575->22.9705ms (-21.8% successive isolated screens),
+four-key selected candidate, wider variants retained. DPP alone
+negligible for four keys. Final packed4 at1K1.1695ms,8K9.904ms.
+Actual model scratch/admission, state and matched serving pending.
+Two transient Q/K planes planned +19MiB at R256/context18432;
+no additional persistent root. Fast max also affects native R128.
+Preserve current candidate; do not reapply on dirty L5.
+[Full handoff and exact recovery](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md#6-interrupted-packed-qk-and-parallel-maximum--immediate-recovery).
+
 ## 9 Dec X2-07 — wider exact prefill and packed temporal values
 
 X2 free again. Replayed the real Long16386 R128 prompt on
@@ -53,8 +86,9 @@ dispatches230143->186503. Fresh vLLM from previous checkpoint
 output claim. Actual11800MiB budget admits prior R128 only,
 unchanged model8052825012B; exact Micro/Short/Long outputs and
 dispatches, clean retirement. No new R64 path or root policy.
-Workspace gate10/13 pass; 850s deadline during acquisition,
-portable-release/tooling unrun. Resume only those three phases.
+Workspace gate initially10/13 pass; 850s deadline during acquisition.
+Deferred acquisition/portable-release/tooling subsequently all passed
+(tmp/zg-prefill-major/resume.log). Complete13/13 for accepted source.
 No observed test failure. Projection screen completed all20
 cells; its final immediate idle check exited1, subsequent
 physical retirement verified before the next GPU job.
