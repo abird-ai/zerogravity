@@ -1,5 +1,62 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — fresh three-model benchmark, partial matrix checkpoint
+
+Runtime unchanged: `5c24b894`. X2 gfx1151, original BF16 snapshots,
+pinned vLLM 0.33.0, same raw prompts, greedy natural EOS, prefix reuse
+disabled. Five established realistic profiles; offered C1/2/4/8/16/32/64.
+Single measured population per cell, warmup up to eight output tokens.
+Fresh results are observations, not a new paired optimization acceptance.
+C1 small models: 24 GiB/context18432/active1; 27B: 75 GiB/context2560.
+Wide Micro/Short: context512; 0.8B active64 and 2B active32 at 24 GiB,
+27B active64 at 86 GiB. C1 wide-server cells are distinct configurations.
+
+85 completed observations, 924 requests, exact input lengths, no completed
+cell errors/refusals. Unique native 45/105, vLLM 36/105, paired 36/105.
+11 providers retired; GPU idle, no KFD owners. 27B Short C16 hit the
+checkpoint time deadline (16 timeout errors), not a device-fit refusal.
+No throughput/TTFT result for incomplete cells. No full-matrix claim.
+
+Fresh singleton TTFT seconds / delivered tokens per second (ZG / vLLM),
+Micro, Short, Everyday, Standard, Long in order:
+- 0.8B TTFT .025762/.031636, .036203/.032537, .322916/.089684,
+  .559022/.249763, 11.07109/4.337919; rate 52.5514/89.8557,
+  53.0857/111.8591, 40.4673/85.0896, 38.8339/65.5351, 8.9277/13.4041.
+- 2B TTFT .037518/.037458, .050536/.039944, .328820/.150225,
+  .525148/.371530, 7.403127/5.291991; rate 38.0127/46.5604,
+  39.0089/50.5668, 29.7917/40.8505, 29.5807/35.1886, 7.8383/9.9146.
+- Qwen3.8-27B TTFT .32524/.30019, .42747/.34900, 4.14519/1.95310,
+  10.29678/4.24032; rate 3.7822/3.9771, 3.8119/4.0454,
+  3.2214/3.6246, 3.1429/3.4891. Long unmeasured.
+
+2B C32 Micro rate 237.9137/516.7566, TTFT .433028/.234782;
+Short 326.3578/542.9029, 1.270874/.872097. 0.8B C64 Micro
+347.5789/974.9700, .810789/.306762; Short 403.5287/1111.2049,
+1.898192/1.312223. 27B native Micro C64 36.8662, 8.229865;
+Short C8 12.8705, 7.756509. Output lengths diverge in several Short
+populations; raw observed rates retained, strict matched-work speed
+ratios withheld where the existing 20% rule fails.
+
+Historical vLLM raw identity comparison: exact-profile 2B C1 inputs,
+output hashes, counts, finish reasons match retained December results.
+Long TTFT 5.380354 (8 Dec), 5.444231 (earlier 9 Dec), 5.291991 fresh;
+rates 9.9347, 9.7751, 9.9146. Fresh native/vLLM Long ratio 1.399x.
+Do not interpret single-sample/warmup variation as a regression.
+C32 Micro older vLLM median 520.6837, .231350 vs fresh 516.7566,
+.234782; Short 540.86165, .801708 vs fresh 542.9029, .872097.
+Exact input identity, output identity differs at concurrency.
+Legacy 47+3 observations are separate, not matched fresh checks for
+0.8B or 27B. No universal historical consistency claim.
+
+Raw `tmp/zg-fresh-matrix-20261209/matrix.jsonl`, per-configuration
+JSON and lifecycle receipts on X2; L5 authored runner and summarizer
+in the matching tmp directory. User-facing HTML/CSV exported separately.
+Next: finish remaining 69 paired cells on unchanged accepted runtime
+before selecting another optimization. First 27B wide vLLM, native Short
+C16/32/64 with full deadlines; 2B C64; then medium and Long wide
+populations and 27B Long, checking actual admission and retaining refusals.
+Keep 27B CUDA and desktop work separate. No new code selected.
+
 ## 9 Dec X2-07 — paired inverse application and native GDN arithmetic
 
 Actual original2B Long16386 R256 substage screen: exact complete

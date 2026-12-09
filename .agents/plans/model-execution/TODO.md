@@ -1486,6 +1486,15 @@ weights, trust or device-configuration changes implied.
   model/cohort qualification open. See current baseline; next
   profile selected stage costs and pursue material exact attention/
   producer reuse and remaining GDN/FFN, not marginal screens.
+  Fresh benchmark checkpoint on unchanged `5c24b894`: 85 completed
+  observations/924 requests; unique 45 native and 36 vLLM cells of 105,
+  36 paired. 27B Short C16 deadline incomplete, not fit refusal. All
+  owned providers retired; actual measurements and historical checks in
+  [CURRENT_BASELINE](../../docs/CURRENT_BASELINE.md). Full matrix remains
+  open: 27B wide vLLM, native Short C16/32/64, 2B C64, medium/Long wide
+  populations and 27B Long. Complete pending benchmark scopes before
+  further X2-07 optimization. Historical 2B C1 identity exact; C32
+  exact inputs with output differences. No full consistency or parity claim.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
