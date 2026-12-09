@@ -1492,9 +1492,15 @@ weights, trust or device-configuration changes implied.
   owned providers retired; actual measurements and historical checks in
   [CURRENT_BASELINE](../../docs/CURRENT_BASELINE.md). Full matrix remains
   open: 27B wide vLLM, native Short C16/32/64, 2B C64, medium/Long wide
-  populations and 27B Long. Complete pending benchmark scopes before
-  further X2-07 optimization. Historical 2B C1 identity exact; C32
+  populations and 27B Long. User explicitly stopped broad matrix;
+  use targeted experiments instead. Historical 2B C1 identity exact; C32
   exact inputs with output differences. No full consistency or parity claim.
+  9 Dec priority reset: [physical attribution and architecture](../../docs/ROCM_PARITY_ARCHITECTURE_2026-12-09.md). First extend
+  measured exact packed attention to 1K/2K and R128, price actual
+  geometry, eliminate historical KV repacking/append copies. Separate
+  independent GDN chunk preparation from exact recurrent carry;
+  wide vocabulary producer-local reduction and graph replay. No
+  silent numerical contract changes.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
@@ -1519,6 +1525,13 @@ weights, trust or device-configuration changes implied.
   stable controls and original graph completion/fencing. Compare
   real host dispatch and graph children, not launch count alone.
 - [ ] X2-09 — Trace mixed-arrival scheduling, split-wave eligibility
+  Fresh actual C32/C64 fragmented 28/32 groups vs8; aligned C32
+  still slower in device trace. Bounded initial fill screen not
+  selected: improves pooled wide Micro but adds singleton latency
+  and exposes existing shape-associated token variation. Localize
+  first arithmetic divergence across shape/frontier, then arbitrary
+  real-width tile masks and work-conserving token/time-budget refill.
+  See linked architecture plan; no fixed wait as default.
   and post-commit output waiting. Corrected2B C32 Micro ABBA
   actually commits four full C32 steps per run plus smaller widths;
   measure initial fill and refill, not offered concurrency alone.

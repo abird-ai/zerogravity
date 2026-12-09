@@ -1,5 +1,18 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — physical parity localization and architecture reprioritization
+
+[ROCm parity architecture](ROCM_PARITY_ARCHITECTURE_2026-12-09.md): fresh
+actual native/vLLM kernel traces at short, medium, Long and C8/16/32.
+Long attention subtotal3.930s vs vLLM1.278s; Everyday old score/PV
+121.128ms vs vLLM attention-name7.667ms. Native C8 Micro GPU sum
+223.390 vs268.974ms; C32 566.155 vs441.223ms even fully populated.
+Initial fill A/B 112 waves/2488 requests: pooled C32 +9.2% 2B/+14.9%
+0.8B, but singleton latency, Short loss and pre-existing shape-associated
+output divergence. Candidate not selected. User requests focused work,
+not broad matrix completion. Runtime unchanged. Prioritize attention
+fast-path reach, producer-side packed KV, shape-stable ragged/refill
+scheduling, independently batched GDN preparation and compact decode.
 ## 9 Dec X2-07 — fresh three-model benchmark, partial matrix checkpoint
 
 Runtime unchanged: `5c24b894`. X2 gfx1151, original BF16 snapshots,
@@ -51,11 +64,9 @@ Legacy 47+3 observations are separate, not matched fresh checks for
 Raw `tmp/zg-fresh-matrix-20261209/matrix.jsonl`, per-configuration
 JSON and lifecycle receipts on X2; L5 authored runner and summarizer
 in the matching tmp directory. User-facing HTML/CSV exported separately.
-Next: finish remaining 69 paired cells on unchanged accepted runtime
-before selecting another optimization. First 27B wide vLLM, native Short
-C16/32/64 with full deadlines; 2B C64; then medium and Long wide
-populations and 27B Long, checking actual admission and retaining refusals.
-Keep 27B CUDA and desktop work separate. No new code selected.
+Next (superseded by user direction below): do not finish remaining 69
+paired cells as a condition of optimization. Target discriminating
+performance experiments instead. Keep 27B CUDA and desktop separate.
 
 ## 9 Dec X2-07 — paired inverse application and native GDN arithmetic
 
