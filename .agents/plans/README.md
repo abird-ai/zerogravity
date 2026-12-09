@@ -8,13 +8,24 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [8 Dec comprehensive handoff — original design through planned rocBLAS workspace](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md) · [complete history/specification/open-work concordance](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-08_PROVIDER_WORKSPACE.md).
-That historical handoff starts at a2a0a027. X2-01/02/03/04 and
-the core X2-05 resident transfer revisit are now complete. Read the
-current baseline and live queue for the newer signed checkpoints;
-next X2-06 wider native cohorts. No recovery patch to reapply. The [prior resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
+New agent: [9 Dec comprehensive handoff — original design through admitted larger prefill](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md) · [complete history/specification/open-work concordance](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_ADMITTED_PREFILL.md).
+Accepted runtime f76bc980; reporting recovery ed7d4854. X2-01–06 core
+complete. X2-07 selected actual original2B singleton R128 with original
+ordered64 GDN subchunks and cold R64 fallback; all13 workspace phases,
+actual state and terminal-shape replays, exact ABBA and reporting recheck
+pass. Next remaining X2-07: exact-order 0.8B/27B projections, wider
+outer prefill and real stage/scratch costs. No recovery patch to reapply.
+See [current baseline](../docs/CURRENT_BASELINE.md) and
+[host-prioritized live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+Prior [provider-workspace pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
+and [history](../docs/ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md)
+remain integral historical records through a2a0a027. The
+[resident-upload pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_RESIDENT_UPLOAD.md)
 and [history](../docs/ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
-remain integral historical records; do not reapply its old recovery patch.
+remain historical; do not reapply its old recovery patch.
+
+Earlier measured progression (individual historical scopes, not new
+matched results or current next-step instructions):
 The resident-upload phase is selected: 27B matched readiness
 140.219→107.275s, upload94.230→61.367s, exact state and SDK replay,
 all13 production workspace phases. Earlier selected source authentication
@@ -63,20 +74,26 @@ unchanged. X2-05 completed: packed finite validation, dense direct
 eligibility, retired staging and bounded host overlap, 16/24/32/64/128MiB
 actual screen, selected24MiB+adjacent authenticated boundary reuse.
 See [current baseline](../docs/CURRENT_BASELINE.md).
-**Next:** X2-07 larger prefill regions (including the remaining wide
-packed-prefill qualification), then compact graphs,
-independent streaming and context/output capacity on actual fit.
+X2-06 actual explicit C16/32/64 decode exact across original
+0.8B/2B/27B; Auto stays <=8. Existing packed-prefill serial/packed
+scope exact on2B C32/C64 and27B C32. **Next:** remaining X2-07
+exact-order projection and wider prefill/stage economics, then
+compact graphs, mixed arrivals, independent streaming and actual
+context/output capacity.
 New rapid performance feedback uses Micro32+8 and Short128+128 at
 C1 and the actual cohort under investigation. Historical47+3 is an
 exact regression witness only. Everyday/Standard/Long are opt-in for
-prefill/context and milestone measurements. Initial 2B C1 Micro/Short
-throughput is ~76%/~75% of optimized vLLM; the 16K TTFT gap (~9.8x)
-remains open. See [workload usage](../../tools/serve-workloads/README.md). Defer only hardware-dependent cells and
+prefill/context and milestone measurements. Initial2B smoke was
+~76%/~75% of vLLM; corrected C1/C32 ABBA (pre-R128) Micro C1
+90.68%, Short C1 85.10%, Micro C32 46.61%, Short C32 ratio withheld.
+Selected R128 Long native TTFT50.978→44.867s, no fresh matched
+vLLM arm; earlier vLLM5.380s gap remains substantial.
+See [workload usage](../../tools/serve-workloads/README.md). Defer only hardware-dependent cells and
 missing-input scopes, with explicit resume conditions. All recovered
 opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
-The latest handoff and copyable prompt above start from the accepted
-X2-04 checkpoint, not the historical uncommitted upload patch.
+The latest handoff and copyable prompt above start from ed7d4854,
+not the historical X2-04 checkpoint or uncommitted upload patch.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)
