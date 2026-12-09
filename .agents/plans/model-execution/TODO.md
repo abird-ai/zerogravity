@@ -1296,6 +1296,33 @@ weights, trust or device-configuration changes implied.
   Long5.443s (native2.85x TTFT), same prompt lengths/BF16/context/C1;
   differing warmup and numerical policies, outputs8/44/142 vs
   native8/43/121. All13 workspace gates pass.
+  9 Dec next-stage revisit: X2 already occupied by unrelated
+  GPU work (about14.3GB resident,100% busy; not an owned job).
+  No physical profile, R256 or performance result from this turn;
+  keep selected2132d7fe arithmetic unchanged. Actual fresh vLLM log
+  admits8192 prefill tokens; native region128. Read the installed
+  BBS TN Euclidean table: original2B512x2048 K/V selects cyclic
+  SU32 through the reference128 region, linear SU0 at256. At512/
+  1024 other large projections also switch. R256's old whole-model
+  numerical failure is not a blanket wide-region loss. Prepared
+  a run-local R256 reference64 candidate: existing staggered pair
+  retains cyclic K/V independently of outer row count; explicit
+  candidate stock solution for wider linear shapes, checked same
+  cold admission and original recurrent64/state owners. Indices
+  are hypotheses until actual source/operator comparison. Prepared
+  independent compact-FFN prefill candidate reusing existing
+  exclusive-edge primitive, no new workspace. Combined candidates
+  pass L5 HIP CLI cargo check, temporary overlay reversed. Neither
+  selected; no new production primitives or fixtures required.
+  Resume when X2 is idle: run-local `tmp/zg-prefill-cost-revisit/
+  replay.sh` from repo (invoke with bash, route `profile` first;
+  samples10 actual regions using existing event/witness path).
+  Then `projection` screens actual original2B BF16 matrix shapes
+  at255/256/512/1024 against tiled64, and `wide256` compares real
+  Long all-state/logits/next-decode. `compact-ffn` is independent;
+  measure if residual projection/FFN cost warrants it. These
+  overlays and scripts remain unselected ignored scratch, not
+  new production knobs. Reassess largest absolute stages first.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
