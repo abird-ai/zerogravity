@@ -661,6 +661,7 @@ pub(super) fn coefficients(
     status: &[Atomic<u32>],
     rows: u32,
     #[comptime] heads: usize,
+    #[comptime] ieee: bool,
 ) {
     let i = ABSOLUTE_POS;
     if i < rows as usize * heads {
@@ -668,10 +669,18 @@ pub(super) fn coefficients(
         let at = i / heads * heads * 2usize + h;
         let b = packed[at];
         let a = packed[at + heads];
-        let d = mul(
-            neg(a_exp[h]),
-            crate::source_sleef::softplus(add(a, bias[h])),
-        );
+        let d = if comptime!(ieee) && finite(a) && finite(bias[h]) && finite(a_exp[h]) {
+            use crate::source_arithmetic::{add_ieee, mul_ieee};
+            mul_ieee(
+                neg(a_exp[h]),
+                crate::source_sleef::softplus_with_mode(add_ieee(a, bias[h]), true),
+            )
+        } else {
+            mul(
+                neg(a_exp[h]),
+                crate::source_sleef::softplus(add(a, bias[h])),
+            )
+        };
         beta_input[i] = b;
         log_decay[i] = d;
         if !source_bf16(a) || !source_bf16(b) || !finite(bias[h]) || !finite(d) {

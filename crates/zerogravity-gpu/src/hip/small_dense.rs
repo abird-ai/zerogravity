@@ -1,7 +1,7 @@
 //! Small exact FP32 tiles on the qualified native selection closure.
 //! The caller owns all original operand views and completion.
 use super::raw::{check_launch, source_hash};
-use crate::dense::{DensePrecision, Gemm, Transpose};
+use crate::dense::{DensePrecision, Gemm, Transpose, UnitLowerSolve};
 use cubecl::{
     client::Client,
     prelude::{CubeCount, ElemType, KernelId, Scope},
@@ -143,8 +143,81 @@ impl CubeKernel for F32Tile {
         })
     }
 }
+/// One packed single-panel inverse, two independent in-place RHS planes.
+/// Each workgroup owns all rows of its disjoint RHS column tile.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PanelPair;
+
+impl PanelPair {
+    pub(crate) fn supports(solve: UnitLowerSolve) -> bool {
+        solve.order == 64 && solve.rhs_columns == 128 && matches!(solve.batches, 16 | 32 | 48)
+    }
+
+    /// # Safety
+    /// The original provider produced the padded packed factor. The same
+    /// flight owns both disjoint RHS planes and retains all three views.
+    pub(crate) unsafe fn enqueue(
+        client: &Client,
+        solve: UnitLowerSolve,
+        factor: &Handle,
+        rhs: [&Handle; 2],
+    ) -> Result<()> {
+        if !Self::supports(solve) {
+            return Err(Error::Unsupported(
+                "ordered packed panel pair geometry".into(),
+            ));
+        }
+        let bytes = solve.batches * solve.order * 128 * size_of::<f32>();
+        let grid = [4, solve.batches];
+        check_launch(
+            client,
+            grid,
+            [(factor, bytes, 4), (rhs[0], bytes, 4), (rhs[1], bytes, 4)],
+        )?;
+        let mut args =
+            KernelArguments::new().with_buffer_io(factor.clone().binding(), BufferIOAttr::ReadOnly);
+        for h in rhs {
+            args = args.with_buffer_io(h.clone().binding(), BufferIOAttr::ReadWrite);
+        }
+        client.launch(
+            Box::new(Self),
+            CubeCount::Static(grid[0] as u32, grid[1] as u32, 1),
+            args.with_info(MetadataBindingInfo::custom(vec![grid[1] as u64])),
+        );
+        Ok(())
+    }
+}
+impl KernelMetadata for PanelPair {
+    fn id(&self) -> KernelId {
+        KernelId::new::<Self>()
+            .cube_dim(Dim3::new_1d(128))
+            .info(source_hash(SOURCE))
+    }
+    fn address_type(&self) -> ElemType {
+        ElemType::UInt(UIntKind::U32)
+    }
+}
+impl CubeKernel for PanelPair {
+    fn define(&self) -> KernelDefinition {
+        let settings =
+            KernelSettings::new(Dim3::new_1d(128), ExecutionMode::Checked, AddressType::U32);
+        KernelDefinition {
+            body: Scope::root(settings.clone()),
+            settings,
+            info: Info::default(),
+        }
+    }
+    fn source(&self) -> Option<PrecompiledSource> {
+        Some(PrecompiledSource {
+            source: SOURCE.into(),
+            entrypoint_name: "zg_f32_panel_pair".into(),
+            lang: "hip",
+        })
+    }
+}
 pub(crate) fn kernels() -> impl Iterator<Item = Box<dyn CubeKernel>> {
     [F32Tile::NtPair, F32Tile::NnPair, F32Tile::Nn, F32Tile::Tn]
         .into_iter()
         .map(|k| Box::new(k) as Box<dyn CubeKernel>)
+        .chain(std::iter::once(Box::new(PanelPair) as Box<dyn CubeKernel>))
 }

@@ -478,6 +478,7 @@ impl Cold {
                     arg(&status, 1),
                     rows as u32,
                     vh,
+                    self.layout.native_row_regions(),
                 );
             }
             count += 2;

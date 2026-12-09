@@ -1,5 +1,67 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — paired inverse application and native GDN arithmetic
+
+Actual original2B Long16386 R256 substage screen: exact complete
+state/logits/next-decode witness; direct7.628216s with profiling.
+Sampled ten actual regions, integral over64 full regions:
+GDN1.571786s (prior coarse1.353104s; fine-event overhead, not a
+regression comparison), solve.367979, coeff.206234, Gram epilogue
+.192958, decay.118974, prior GEMM.109107, Gram.099601, QKV.099340,
+state GEMM.075384, RMS.070582, core GEMM.057697, gate.048763,
+state epilogue.044892, prior epilogue.042645, core epilogue.037630.
+Not exhaustive device busy time. L5 tmp/zg-gdn-substages profile
+overlay and replay; X2 profile.log.
+
+Shared PanelPair retains provider TRTRI and packed inverse pitch128;
+disjoint RHS column tiles own all64 rows, reuse factor for both
+128-column RHS, original sequential K64 FMA and +0 epilogue.
+All reads complete before in-place writes; no new workspace.
+Physical gfx1151 supplied-factor TRSM-EX reference: all56 candidate
+cells (7 tiles x16/32/48/128 heads x2 finite mixed-exponent input
+sets including subnormals/cancellation/signed zero) exact.
+Selected 32x16_4x4 apply-only medians, pair microseconds:
+16 30.679->16.479; 32 45.119->20.840; 48 61.559->24.480;
+128 132.476->47.879. Factor generation unchanged. Native selection
+only for qualified ordered_f32 factored singleton heads16/32/48;
+other routes retain provider methods. Initial standalone diagnostic
+loader failure repaired only generated executable interpreter/rpath,
+not host settings. L5 tmp/zg-paired-solve; X2 screen.log.
+
+Native V2 coefficients reuse the original SLEEF softplus schedule
+and existing IEEE add/mul/fused operations for finite operands;
+division/correction and exceptional portable fallback retained.
+Native negative exp uses original MKL HA normal-range schedule;
+rare/underflow portable FP64 retained. Native decay_rows and
+Gram-decay epilogue retain masks, signed zero, sticky status;
+original bounded exp primitive remains. Existing complete padded
+Gram/fault and coefficient private-stage differentials pass.
+Source/GPU feature gates pass; no full workspace rerun.
+
+Actual full Long direct7.481749->7.168928s; exact full witness
+30a85046e8203028063963f5812f9aa8ff30732e2bc214bea267bc4c2badc8de.
+Matched native ABBA original2B C1 R256 context18432 24GiB, one
+measured request/profile/arm, all12 complete IDs/text/prompts/usage/
+finish exact, no refusals/errors. Median TTFT micro32/8
+39.087->37.522ms; short122/43 52.290->49.558ms; Long16386/121
+7.548425->7.230382s (-4.21%); both B faster than both A on Long.
+Long effective offered-window output rate7.7722->7.93195tok/s;
+latency15.566959->15.253261s. Dispatch micro3531->3513,
+short17625->17589, Long182879->178253 (-4626). Required device
+model8143567796 bytes, host upper16596362012, root/weights/context
+unchanged. Tight11800MiB R128 actual fit8053087156 unchanged;
+all3 exact complete IDs vs previous tight, no errors/refusals.
+Tight Long12.621201->12.323186s (single sample, not ABBA);
+dispatch225787->221161. All jobs retired, X2 idle.
+L5 tmp/zg-gdn-native selected.patch/gate.log/replay scripts;
+X2 gram.log/coeff.log/state.log/abba.log/tight.log and JSON.
+Historical vLLM Long5.443s; remaining gap1.787s / ratio1.328x.
+No fresh comparator, broader model/cohort benchmark or isolated
+end-to-end attribution of the combined changes. Post-selection
+stage profile deferred to next phase; reuse existing observer.
+Continue substantial exact attention/producer reuse and remaining
+GDN/FFN costs, then broader models/cohorts. Avoid marginal repeats.
+
 ## 9 Dec X2-07 — wave-uniform packed attention and temporal P
 
 Following the SiLU selection, actual Long attention dominated the

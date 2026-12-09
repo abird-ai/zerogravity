@@ -44,14 +44,24 @@ fn general_pair(h: f32, l: f32, x: f32, y: f32) -> (f32, f32) {
     (high, add(t, add(l, y)))
 }
 #[cube]
-fn fast_pair(h: f32, l: f32, x: f32, y: f32) -> (f32, f32) {
-    let high = add(h, x);
-    (high, add(add(add(sub(h, high), x), l), y))
+fn fast_pair(h: f32, l: f32, x: f32, y: f32, ieee: bool) -> (f32, f32) {
+    let high = exp_add(h, x, ieee);
+    (
+        high,
+        exp_add(
+            exp_add(exp_add(exp_add(h, neg(high), ieee), x, ieee), l, ieee),
+            y,
+            ieee,
+        ),
+    )
 }
 #[cube]
-fn pair_scalar_mul(h: f32, l: f32, x: f32) -> (f32, f32) {
-    let high = mul(h, x);
-    (high, fused(l, x, fused(h, x, neg(high))))
+fn pair_scalar_mul(h: f32, l: f32, x: f32, ieee: bool) -> (f32, f32) {
+    let high = exp_mul(h, x, ieee);
+    (
+        high,
+        exp_fused(l, x, exp_fused(h, x, neg(high), ieee), ieee),
+    )
 }
 #[cube]
 fn pair_mul(h: f32, l: f32, x: f32, y: f32) -> (f32, f32) {
@@ -72,12 +82,15 @@ fn reciprocal(h: f32, l: f32) -> (f32, f32) {
     )
 }
 #[cube]
-fn pair_div(h: f32, l: f32, x: f32, y: f32) -> (f32, f32) {
+fn pair_div(h: f32, l: f32, x: f32, y: f32, ieee: bool) -> (f32, f32) {
     let r = div(1.0f32, x);
-    let high = mul(h, r);
-    let residual = fused(r, h, neg(high));
-    let correction = fused(neg(y), r, fused(neg(x), r, 1.0f32));
-    (high, fused(high, correction, fused(l, r, residual)))
+    let high = exp_mul(h, r, ieee);
+    let residual = exp_fused(r, h, neg(high), ieee);
+    let correction = exp_fused(neg(y), r, exp_fused(neg(x), r, 1.0f32, ieee), ieee);
+    (
+        high,
+        exp_fused(high, correction, exp_fused(l, r, residual, ieee), ieee),
+    )
 }
 // Both lowerings use the same source polynomial and exact rounding
 // schedule. Only the already-qualified IEEE FP32 mode may pass true.
@@ -136,7 +149,7 @@ pub(crate) fn tanh(input: f32) -> f32 {
         );
         let u = fused(u, s0, f32::reinterpret(0x3c08890du32));
         let u = fused(u, s0, f32::reinterpret(0x3d2aaa5cu32));
-        let (t0, t1) = pair_scalar_mul(s0, s1, u);
+        let (t0, t1) = pair_scalar_mul(s0, s1, u, false);
         let (t0, t1) = general_scalar(t0, t1, f32::reinterpret(0x3e2aaaaau32));
         let (t0, t1) = pair_mul(s0, s1, t0, t1);
         let (t0, t1) = general_scalar(t0, t1, 0.5f32);
@@ -152,9 +165,9 @@ pub(crate) fn tanh(input: f32) -> f32 {
         let ph = mul(mul(high, a), b);
         let pl = mul(mul(low, a), b);
         let (nh, nl) = reciprocal(ph, pl);
-        let (numerator0, numerator1) = fast_pair(ph, pl, neg(nh), neg(nl));
-        let (denominator0, denominator1) = fast_pair(ph, pl, nh, nl);
-        let (r0, r1) = pair_div(numerator0, numerator1, denominator0, denominator1);
+        let (numerator0, numerator1) = fast_pair(ph, pl, neg(nh), neg(nl), false);
+        let (denominator0, denominator1) = fast_pair(ph, pl, nh, nl, false);
+        let (r0, r1) = pair_div(numerator0, numerator1, denominator0, denominator1, false);
         result = add(r0, r1);
     }
     f32::reinterpret(u32::reinterpret(result) ^ (u32::reinterpret(input) & 0x80000000u32))
@@ -216,34 +229,49 @@ pub(crate) fn silu(x: f32) -> f32 {
 /// Source beta1/threshold20, no scalar-tail or general log1p permission.
 #[cube]
 pub(crate) fn softplus(x: f32) -> f32 {
+    softplus_with_mode(x, false)
+}
+
+/// Original source schedule with the admitted IEEE/RNE mode; division keeps
+/// the existing correctly rounded quotient and correction.
+#[cube]
+pub(crate) fn softplus_with_mode(x: f32, ieee: bool) -> f32 {
     let mut result = x;
     if x <= 20.0f32 {
-        let input = exp(x);
-        let plus_one = add(input, 1.0f32);
-        let scaled = mul(plus_one, f32::reinterpret(0x3faaaaabu32));
+        let input = exp_with_mode(x, ieee);
+        let plus_one = exp_add(input, 1.0f32, ieee);
+        let scaled = exp_mul(plus_one, f32::reinterpret(0x3faaaaabu32), ieee);
         let exponent = i32::cast_from((u32::reinterpret(scaled) >> 23u32) & 255u32) - 127i32;
         let power = f32::reinterpret(u32::cast_from(127i32 - exponent) << 23u32);
-        let mantissa = fused(input, power, sub(power, 1.0f32));
+        let mantissa = exp_fused(input, power, exp_add(power, -1.0f32, ieee), ieee);
         let (ah, al) = pair_scalar_mul(
             f32::reinterpret(0x3f317218u32),
             f32::reinterpret(0xb102e308u32),
             f32::cast_from(exponent),
+            ieee,
         );
-        let dh = add(2.0f32, mantissa);
-        let dl = add(sub(2.0f32, dh), mantissa);
-        let (rh, rl) = pair_div(mantissa, 0.0f32, dh, dl);
-        let squared = mul(rh, rh);
-        let p = fused(
+        let dh = exp_add(2.0f32, mantissa, ieee);
+        let dl = exp_add(exp_add(2.0f32, neg(dh), ieee), mantissa, ieee);
+        let (rh, rl) = pair_div(mantissa, 0.0f32, dh, dl, ieee);
+        let squared = exp_mul(rh, rh, ieee);
+        let p = exp_fused(
             f32::reinterpret(0x3e9aff5cu32),
             squared,
             f32::reinterpret(0x3ecc99cau32),
+            ieee,
         );
-        let p = fused(p, squared, f32::reinterpret(0x3f2aaadau32));
-        let (ah, al) = fast_pair(ah, al, mul(rh, 2.0f32), mul(rl, 2.0f32));
-        let extra = mul(mul(squared, rh), p);
-        let high = add(ah, extra);
-        let low = add(add(sub(ah, high), extra), al);
-        result = add(high, low);
+        let p = exp_fused(p, squared, f32::reinterpret(0x3f2aaadau32), ieee);
+        let (ah, al) = fast_pair(
+            ah,
+            al,
+            exp_mul(rh, 2.0f32, ieee),
+            exp_mul(rl, 2.0f32, ieee),
+            ieee,
+        );
+        let extra = exp_mul(exp_mul(squared, rh, ieee), p, ieee);
+        let high = exp_add(ah, extra, ieee);
+        let low = exp_add(exp_add(exp_add(ah, neg(high), ieee), extra, ieee), al, ieee);
+        result = exp_add(high, low, ieee);
     }
     result
 }

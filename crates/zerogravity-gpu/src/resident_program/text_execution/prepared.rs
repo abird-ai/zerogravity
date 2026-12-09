@@ -469,7 +469,8 @@ pub(super) fn kernels(
                     b(),
                     b(),
                     (),
-                    vh
+                    vh,
+                    l.native_row_regions()
                 );
                 add!(
                     crate::source_standalone_exp::normal_vector::NormalVector,

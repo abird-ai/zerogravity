@@ -1476,6 +1476,16 @@ weights, trust or device-configuration changes implied.
   Next isolate GDN substage costs and material exact attention
   data/algorithm reuse; no repeat of marginal scheduling screens.
   Historical comparator gap2.100s; broader models/cohorts open.
+  GDN substages measured on actual Long; selected shared in-place
+  paired inverse apply (provider TRTRI unchanged) and qualified native
+  softplus/negative-exp/Gram arithmetic. Exact physical screens,
+  original2B full witness and ABBA; Long7.548425->7.230382s,
+  micro39.087->37.522ms, short52.290->49.558ms. Long4626 fewer
+  dispatches; same inventory and exact tight R128 fallback.
+  Historical vLLM gap1.787s; remaining attribution and broader
+  model/cohort qualification open. See current baseline; next
+  profile selected stage costs and pursue material exact attention/
+  producer reuse and remaining GDN/FFN, not marginal screens.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.

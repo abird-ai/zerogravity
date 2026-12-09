@@ -126,6 +126,7 @@ fn cached_coefficients_match_five_private_stages() {
                                 arg(&status, 1),
                                 1u32,
                                 heads,
+                                true,
                             );
                             source_sigmoid::call_shift::launch_unchecked(
                                 &client,

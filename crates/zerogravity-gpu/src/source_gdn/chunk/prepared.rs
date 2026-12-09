@@ -46,9 +46,10 @@ pub(crate) fn kernels_with_dense(
             b(),
             b(),
             b(),
-            b()
+            b(),
+            true
         );
-        for bounded in [false, true] {
+        {
             kernel!(
                 super::gram_decay_epilogue::GramDecayEpilogue,
                 b(),
@@ -59,7 +60,8 @@ pub(crate) fn kernels_with_dense(
                 b(),
                 b(),
                 (),
-                bounded
+                false,
+                true
             );
         }
     } else {

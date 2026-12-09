@@ -3,8 +3,8 @@
 //! are `[lane*head,64,128]`. State stacks complete key-major private matrices.
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_arithmetic::{
-    add, add_normal, bf16, div, finite, fused, mul, mul_normal, mul_then_add_normal, neg,
-    source_bf16, sub,
+    add, add_ieee, add_normal, bf16, div, finite, fused, mul, mul_ieee, mul_normal,
+    mul_then_add_normal, neg, source_bf16, sub,
 };
 use crate::source_standalone_exp::negative::{add64, lane as exp};
 use cubecl::prelude::*;
@@ -228,18 +228,23 @@ pub(crate) fn decay_rows(
     final_exponents: &mut [f32],
     chunk_decay: &mut [f32],
     status: &[Atomic<u32>],
+    #[comptime] ieee: bool,
 ) {
     let at = ABSOLUTE_POS;
     if at < exponents.len() {
         let h = at / 64usize;
         let x = cumulative[at];
-        let e = exp(x, normal, rare, status);
+        let e =
+            crate::source_standalone_exp::negative::lane_with_mode(x, normal, rare, status, ieee);
         exponents[at] = e;
-        final_exponents[at] = exp(
-            sub(cumulative[h * 64usize + 63usize], x),
-            normal,
-            rare,
-            status,
+        let last = cumulative[h * 64usize + 63usize];
+        let delta = if comptime!(ieee) {
+            add_ieee(last, neg(x))
+        } else {
+            sub(last, x)
+        };
+        final_exponents[at] = crate::source_standalone_exp::negative::lane_with_mode(
+            delta, normal, rare, status, ieee,
         );
         if at % 64usize == 63usize {
             chunk_decay[h] = e;
@@ -547,7 +552,7 @@ pub(crate) fn gram_epilogue(
 ) {
     let at = ABSOLUTE_POS;
     if at < system.len() {
-        scale_grams(system, attention, at, decay[at], status);
+        scale_grams(system, attention, at, decay[at], status, false);
     }
 }
 
@@ -562,6 +567,7 @@ pub(crate) fn gram_decay_epilogue(
     status: &[Atomic<u32>],
     rows: u32,
     #[comptime] bounded: bool,
+    #[comptime] ieee: bool,
 ) {
     let at = ABSOLUTE_POS;
     if at < system.len() {
@@ -575,14 +581,24 @@ pub(crate) fn gram_decay_epilogue(
         } else if t + 1usize >= rows as usize {
             final_exponents[base + s]
         } else {
-            let delta = sub(cumulative[base + t], cumulative[base + s]);
-            if comptime!(bounded) {
+            let a = cumulative[base + t];
+            let b = cumulative[base + s];
+            let delta = if comptime!(ieee) {
+                add_ieee(a, neg(b))
+            } else {
+                sub(a, b)
+            };
+            if comptime!(ieee) {
+                crate::source_standalone_exp::negative::lane_with_mode(
+                    delta, normal, rare, status, true,
+                )
+            } else if comptime!(bounded) {
                 crate::source_standalone_exp::negative::bounded_lane(delta, normal, rare, status)
             } else {
                 exp(delta, normal, rare, status)
             }
         };
-        scale_grams(system, attention, at, d, status);
+        scale_grams(system, attention, at, d, status, ieee);
     }
 }
 
@@ -593,9 +609,21 @@ fn scale_grams(
     at: usize,
     decay: f32,
     status: &[Atomic<u32>],
+    #[comptime] ieee: bool,
 ) {
-    let a = mul_normal(plus_zero(system[at]), decay);
-    let b = mul_normal(plus_zero(attention[at]), decay);
+    let x = plus_zero(system[at]);
+    let y = plus_zero(attention[at]);
+    // Preserve the original nonfinite path and its published sticky fault.
+    let a = if comptime!(ieee) && finite(x) && finite(decay) {
+        mul_ieee(x, decay)
+    } else {
+        mul_normal(x, decay)
+    };
+    let b = if comptime!(ieee) && finite(y) && finite(decay) {
+        mul_ieee(y, decay)
+    } else {
+        mul_normal(y, decay)
+    };
     system[at] = a;
     attention[at] = b;
     if !finite(a) || !finite(b) {

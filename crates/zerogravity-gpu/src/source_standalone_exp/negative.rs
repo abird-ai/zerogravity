@@ -38,12 +38,25 @@ pub(crate) fn bounded_lane(x: f32, normal: &[u32], table: &[u64], status: &[Atom
 
 #[cube]
 pub(crate) fn lane(x: f32, normal: &[u32], table: &[u64], status: &[Atomic<u32>]) -> f32 {
+    lane_with_mode(x, normal, table, status, false)
+}
+
+/// Same normal-domain polynomial in the qualified native IEEE mode.
+/// The original rare/underflow FP64 path remains shared.
+#[cube]
+pub(crate) fn lane_with_mode(
+    x: f32,
+    normal: &[u32],
+    table: &[u64],
+    status: &[Atomic<u32>],
+    #[comptime] ieee: bool,
+) -> f32 {
     let mut result = 0.0f32;
     let magnitude = u32::reinterpret(x) & 0x7fffffffu32;
     if magnitude > 0x7f800000u32 || x > 0.0f32 {
         status[0].fetch_or(NONFINITE_VALUE);
     } else if x >= -f32::reinterpret(0x42aeac4fu32) {
-        result = crate::source_standalone_exp::mkl_ha_normal(x, normal);
+        result = crate::source_standalone_exp::mkl_ha(x, normal, ieee);
     } else if x >= f32::reinterpret(0xc2cff1b4u32) {
         let wide = crate::source_float::widen_source(x);
         let scaled = mul64(wide, f64::reinterpret(0x40571547652b82feu64), table);

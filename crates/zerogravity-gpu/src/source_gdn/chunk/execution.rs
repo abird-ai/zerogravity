@@ -313,6 +313,7 @@ pub(crate) fn launch_with_dense(
                 f(s[1], h * 64),
                 f(o[13], h),
                 status_arg(),
+                true,
             );
             crate::hip::ordered_rows::OrderedRows::qkv(
                 client,
@@ -369,7 +370,8 @@ pub(crate) fn launch_with_dense(
                     arg(rare, 128, 8),
                     status_arg(),
                     rows,
-                    g.lanes > 1,
+                    false,
+                    true,
                 );
             } else {
                 gram_epilogue::launch_unchecked(
@@ -429,15 +431,22 @@ pub(crate) fn launch_with_dense(
             }
             // Producers certified both input planes. Neither solution is
             // overwritten before prior_epilogue certifies every solved word.
-            for rhs in [o[9], o[10]] {
-                dense(Command::Solve {
-                    geometry,
-                    lower: o[6],
-                    rhs,
-                    factor,
-                })?;
+            use crate::hip::small_dense::PanelPair;
+            if let Some(factor) =
+                factor.filter(|_| ordered_f32 && g.lanes == 1 && PanelPair::supports(geometry))
+            {
+                PanelPair::enqueue(client, geometry, factor, [o[9], o[10]])?;
+            } else {
+                for rhs in [o[9], o[10]] {
+                    dense(Command::Solve {
+                        geometry,
+                        lower: o[6],
+                        rhs,
+                        factor,
+                    })?;
+                }
+                count += 1; // two solves in place of the triangular kernel
             }
-            count += 1; // two solves in place of the triangular kernel
         } else {
             let triangular = if guarded_triangular {
                 triangular_guarded::launch_unchecked
