@@ -324,7 +324,7 @@ impl PreparedHipNative {
     ) -> Result<(), ServerError> {
         // Same serialized, pinned-client checked actor handoff as native BLAS;
         // the fill has no provider handle, workspace, or compilation key.
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.zero_private_root_plane(key, stream, handle, bytes)
         })
     }
@@ -340,7 +340,7 @@ impl PreparedHipNative {
         client: &Client,
         planes: Vec<(cubecl_core::server::Handle, usize)>,
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             for (handle, bytes) in planes {
                 server.zero_private_root_plane(key, stream, handle, bytes)?;
             }
@@ -399,8 +399,29 @@ impl PreparedHipNative {
         op: crate::RocBlasGemm,
         handles: [cubecl_core::server::Handle; 4],
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.enqueue_rocblas(key, stream, op, handles)
+        })
+    }
+
+    /// Populate an admitted, private device address table from the actual
+    /// current actor bindings, in their supplied logical order.
+    ///
+    /// # Safety
+    /// The caller owns every page Read (or a preceding same-stream Write),
+    /// and the table Write on the original flight. Attach the returned guards
+    /// to that flight before any indirect consumer; keep the pages and table
+    /// alive and unchanged through actual completion or quarantine.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn bind_read_addresses(
+        &self,
+        client: &Client,
+        pages: Vec<cubecl_core::server::Handle>,
+        page_bytes: usize,
+        table: cubecl_core::server::Handle,
+    ) -> Result<Vec<cubecl_server::memory_management::PageGuard>, ServerError> {
+        self.submit_native(client, move |server, key, stream| {
+            server.bind_read_addresses(key, stream, pages, page_bytes, table)
         })
     }
 
@@ -413,7 +434,7 @@ impl PreparedHipNative {
         client: &Client,
         handles: [cubecl_core::server::Handle; 4],
     ) -> Result<Vec<cubecl_server::memory_management::PageGuard>, ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.pin_rocblas_pair(key, stream, handles)
         })
     }
@@ -439,7 +460,7 @@ impl PreparedHipNative {
         op: crate::RocBlasGemm,
         handles: [cubecl_core::server::Handle; 7],
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.enqueue_rocblas_pair(key, stream, op, handles)
         })
     }
@@ -456,7 +477,7 @@ impl PreparedHipNative {
         op: crate::RocBlasUnitLowerSolve,
         handles: [cubecl_core::server::Handle; 3],
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.enqueue_rocblas_solve(key, stream, op, handles)
         })
     }
@@ -469,7 +490,7 @@ impl PreparedHipNative {
         client: &Client,
         op: crate::RocBlasUnitLowerSolve,
     ) -> Result<Option<crate::RocBlasSolveWorkspace>, ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.rocblas_solve_workspace(key, stream, op)
         })
     }
@@ -483,7 +504,7 @@ impl PreparedHipNative {
         client: &Client,
         op: crate::RocBlasUnitLowerSolve,
     ) -> Result<bool, ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.prepare_rocblas_factored_solve(key, stream, op)
         })
     }
@@ -501,7 +522,7 @@ impl PreparedHipNative {
         op: crate::RocBlasUnitLowerSolve,
         handles: [cubecl_core::server::Handle; 3],
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.enqueue_rocblas_factor(key, stream, op, handles)
         })
     }
@@ -519,13 +540,13 @@ impl PreparedHipNative {
         op: crate::RocBlasUnitLowerSolve,
         handles: [cubecl_core::server::Handle; 4],
     ) -> Result<(), ServerError> {
-        self.submit_rocblas(client, move |server, key, stream| {
+        self.submit_native(client, move |server, key, stream| {
             server.enqueue_rocblas_factored_solve(key, stream, op, handles)
         })
     }
 
     #[cfg(target_os = "linux")]
-    fn submit_rocblas<R: Send>(
+    fn submit_native<R: Send>(
         &self,
         client: &Client,
         submit: impl FnOnce(
@@ -543,7 +564,7 @@ impl PreparedHipNative {
                 .as_ref()
                 .is_some_and(|view| !std::ptr::eq(view.as_ptr(), client))
         {
-            return Err(failure("HIP rocBLAS retired/foreign service"));
+            return Err(failure("HIP native retired/foreign service"));
         }
         let key = self.key;
         let stream = cubecl_environment::stream::StreamId {
@@ -551,7 +572,7 @@ impl PreparedHipNative {
         };
         self.actor
             .submit_blocking(move |server| submit(server, key, stream))
-            .map_err(|e| failure(format!("HIP rocBLAS enqueue actor: {e:?}")))?
+            .map_err(|e| failure(format!("HIP native enqueue actor: {e:?}")))?
     }
 
     pub fn require_live(&self, client: &Client) -> Result<(), ServerError> {

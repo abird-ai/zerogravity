@@ -41,7 +41,20 @@ pub struct ResidentTextInventory {
     pub host_upper_bytes: usize,
 }
 
+struct DirectPagedAdmission {
+    pool: crate::resident_inference::HybridStateInventoryPlan,
+    table_bytes: usize,
+    host_bytes: usize,
+}
+
+pub(super) struct DirectPagedWorkspace {
+    pub table: ResidentLease,
+    pub host: Arc<zerogravity_core::resource_arbiter::HostWorkspace>,
+}
+
 pub(crate) struct Admission {
+    direct: Option<DirectPagedAdmission>,
+    direct_host: Option<Arc<zerogravity_core::resource_arbiter::HostWorkspace>>,
     pub(super) budget: crate::hip::native::HipSourceBudget,
     pub(super) native_policy: crate::hip::native::HipSourceNativePolicy,
     guarded_triangular: bool,
@@ -85,8 +98,10 @@ impl Admission {
             crate::hip::native::HipSourceNativePolicy::Fallback,
             0,
             Default::default(),
+            zerogravity_core::provider::ResidentStatePolicy::Contiguous,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_cohort(
         source: VerifiedTensorSource,
         plan: Arc<ForwardPlan>,
@@ -95,6 +110,7 @@ impl Admission {
         native_policy: crate::hip::native::HipSourceNativePolicy,
         cohort_width: usize,
         binding_limits: crate::hip::native::SourceBindingLimits,
+        state_policy: zerogravity_core::provider::ResidentStatePolicy,
     ) -> Result<Self> {
         if !(1..=64).contains(&max_sessions)
             || (cohort_width != 0 && !zerogravity_core::provider::is_cohort_width(cohort_width))
@@ -200,9 +216,74 @@ impl Admission {
         let source_weight_bytes = layout.preflight.source_bytes;
         let root_count = 2 * max_sessions + 2;
         let root_bytes = layout.preflight.prior_state_bytes;
-        let state_reserve_bytes = root_bytes
-            .checked_mul(root_count)
-            .ok_or_else(|| Error::Limit("text-execution root reserve extent".into()))?;
+        use zerogravity_core::provider::ResidentStatePolicy;
+        let direct = match state_policy {
+            ResidentStatePolicy::Contiguous => None,
+            ResidentStatePolicy::Paged {
+                page_tokens,
+                max_append_tokens,
+            } => {
+                if native_policy != crate::hip::native::HipSourceNativePolicy::Gfx1151
+                    || !layout.compact_kv()
+                    || !layout.native_row_regions()
+                    || max_append_tokens < layout.region_rows
+                    || binding_limits.alignment == 0
+                {
+                    return Err(Error::Unsupported(
+                        "direct HIP paged state requires native compact geometry".into(),
+                    ));
+                }
+                let pool = crate::resident_inference::HybridStateInventoryPlan::analyze_direct(
+                    &layout.preflight.states,
+                    root_bytes,
+                    root_count,
+                    max_sessions,
+                    page_tokens,
+                    max_append_tokens,
+                    binding_limits.alignment,
+                )?;
+                if pool.page.bytes > binding_limits.max_page_bytes {
+                    return Err(Error::Unsupported(
+                        "direct HIP page exceeds physical allocator extent".into(),
+                    ));
+                }
+                let kv_domains = layout
+                    .preflight
+                    .states
+                    .iter()
+                    .filter(|s| matches!(s.layout, super::super::StateLayout::Kv { .. }))
+                    .count();
+                if kv_domains == 0 {
+                    return Err(Error::Unsupported(
+                        "direct HIP page state has no attention domains".into(),
+                    ));
+                }
+                // One table reused on the original stream. Guards and host
+                // transfer sources survive all layer/member consumers until
+                // physical completion, so price the aggregate, not one table.
+                let page_count = layout.plan.prefix_capacity().div_ceil(page_tokens);
+                let table_bytes = layout::aligned(page_count * 16)?;
+                let host_bytes =
+                    crate::resident_inference::ResidentPagedKvAppend::binding_host_upper(
+                        page_count,
+                        kv_domains * cohort_width.max(1),
+                    )?;
+                layout.preflight.workspace_bytes =
+                    layout::sum([layout.preflight.workspace_bytes, table_bytes])?;
+                Some(DirectPagedAdmission {
+                    pool,
+                    table_bytes,
+                    host_bytes,
+                })
+            }
+        };
+        let state_reserve_bytes = if let Some(direct) = &direct {
+            direct.pool.resident_bytes()?
+        } else {
+            root_bytes
+                .checked_mul(root_count)
+                .ok_or_else(|| Error::Limit("text-execution root reserve extent".into()))?
+        };
         let (native_host, native_device) =
             crate::hip::native::source_preparation_upper_bytes_for(native_policy);
         let fixed_device_bytes = layout::sum([
@@ -271,10 +352,14 @@ impl Admission {
             .collect::<Result<Vec<_>>>()?
             .into_iter()
             .sum();
-        let root_metadata = crate::resident_leases::backing_pool::ResidentPool::metadata_bytes(
-            root_planes,
-            root_count,
-        )?;
+        let root_metadata = if let Some(direct) = &direct {
+            layout::sum([direct.pool.direct_metadata_bytes()?, direct.host_bytes])?
+        } else {
+            crate::resident_leases::backing_pool::ResidentPool::metadata_bytes(
+                root_planes,
+                root_count,
+            )?
+        };
         let host_upper_bytes = layout::sum([
             factored_metadata,
             usize::try_from(source.metadata_reserved_bytes())
@@ -536,7 +621,19 @@ impl Admission {
             context_device_bytes,
             host_upper_bytes,
         };
+        let direct_host = direct
+            .as_ref()
+            .map(|d| -> Result<_> {
+                Ok(Arc::new(
+                    source
+                        .reserve_workspace(d.host_bytes)?
+                        .into_host_workspace()?,
+                ))
+            })
+            .transpose()?;
         Ok(Self {
+            direct,
+            direct_host,
             budget,
             native_policy,
             guarded_triangular: native_policy.prefers_guarded_triangular(),
@@ -554,6 +651,12 @@ impl Admission {
             metadata,
         })
     }
+    pub(crate) fn direct_pool(
+        &self,
+    ) -> Option<&crate::resident_inference::HybridStateInventoryPlan> {
+        self.direct.as_ref().map(|d| &d.pool)
+    }
+
     pub(crate) fn inventory(&self) -> &ResidentTextInventory {
         &self.inventory
     }
@@ -564,16 +667,48 @@ impl Admission {
         Vec<Box<dyn cubecl_server::kernel::CubeKernel>>,
         WindowWorkspace,
     )> {
-        Ok((
-            prepared::kernels(
-                client,
-                &self.layout,
-                &self.operands,
-                self.guarded_triangular,
-                self.greedy_width,
-            )?,
-            self.source.reserve_workspace(1024 * 1024)?,
-        ))
+        let mut kernels = prepared::kernels(
+            client,
+            &self.layout,
+            &self.operands,
+            self.guarded_triangular,
+            self.greedy_width,
+        )?;
+        if self.direct.is_some() {
+            use crate::hip::ordered_attention::OrderedAttention;
+            let mut tiles = std::collections::BTreeSet::new();
+            for node in self.layout.plan.nodes() {
+                if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
+                    && let SourceOperatorKind::Attention { geometry, .. } = descriptor.kind()
+                {
+                    let g = crate::source_attention::rows::Geometry::new(
+                        geometry.query_heads,
+                        geometry.kv_heads,
+                        self.layout.plan.prefix_capacity(),
+                    )?
+                    .with_compact_kv(true);
+                    if !g.native_grouped() {
+                        return Err(Error::Unsupported(
+                            "direct paged KV attention geometry".into(),
+                        ));
+                    }
+                    tiles.insert(geometry.query_heads / geometry.kv_heads);
+                }
+            }
+            for packed_query in [false, true] {
+                if !packed_query || self.layout.packed_query.is_some() {
+                    kernels.push(Box::new(OrderedAttention::PagedCompactScores {
+                        packed_query,
+                    }));
+                }
+            }
+            for heads in tiles {
+                for temporal in [false, true] {
+                    kernels.push(Box::new(OrderedAttention::PagedValues { heads, temporal }));
+                }
+            }
+        }
+        Ok((kernels, self.source.reserve_workspace(1024 * 1024)?))
     }
     fn solve_method(
         service: &Arc<ResidentService>,
@@ -813,7 +948,24 @@ impl Admission {
                 ])
             })
             .transpose()?;
+        let direct = match (self.direct.take(), self.direct_host.take()) {
+            (Some(d), Some(host)) => Some(DirectPagedWorkspace {
+                table: init.allocate_empty(d.table_bytes, BufferRole::Scratch)?,
+                host,
+            }),
+            (None, None) => None,
+            _ => {
+                return Err(Error::State(
+                    "direct paged workspace admission differs".into(),
+                ));
+            }
+        };
         let mut accesses = Vec::new();
+        accesses.extend(
+            direct
+                .iter()
+                .map(|d| (d.table.clone(), DeviceAccess::Write)),
+        );
         accesses.extend(
             greedy
                 .iter()
@@ -893,6 +1045,7 @@ impl Admission {
             native,
             rocblas_workspace,
             projection_order: self.projection_order,
+            direct,
             greedy,
             slots,
             scratch,
@@ -918,6 +1071,7 @@ impl Admission {
 }
 
 pub(in crate::resident_program) struct Cold {
+    pub(super) direct: Option<DirectPagedWorkspace>,
     pub(super) decode_attention: crate::source_attention::rows::members::Limits,
     pub(super) guarded_triangular: bool,
     pub(super) chunk_solve: NativeSolve,

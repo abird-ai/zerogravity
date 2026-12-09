@@ -1620,6 +1620,15 @@ weights, trust or device-configuration changes implied.
   immutable page ownership and partial-page COW, no duplicate
   canonical cache or capacity-wide staging. Then exact tiled
   attention, independent GDN and shape-stable scheduling.
+  Direct compact HIP page primitive and explicit resident execution policy
+  landed (10 Dec checkpoint below). C1/context18432/page128 2B Long ABBA
+  +39.92% tok/s exact, Micro/Short single pairs essentially flat, C2/4/8
+  ragged state exact. No default selection yet. Remaining: scoped automatic
+  policy with real admission fallback, C8 serving, six-head geometry and
+  direct physical fault/retirement qualification, then append batching/
+  page-size and metadata cost as measured, exact tiled attention,
+  independent GDN and shape-stable scheduling. Run complete gate on
+  final assembled phase; do not repeat unchanged qualified state witnesses.
 
 
 
@@ -3542,6 +3551,28 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
 - [ ] Choose and independently qualify Gemma26B reference-framework routing/top-k/reduction/scale placement before production execution. Five analytic test-local routing cases are not trained source parity.
 
 ## Committed
+
+### 10 Dec — direct compact HIP paged state, explicit execution checkpoint
+
+- [x] Reuse existing immutable page ownership, partial-page COW, BF16
+  append and exact ordered QK/PV (8Q/2KV page16 physical differential
+  exact at five successive frontiers15/18/32/33/128).
+- [x] Integrate direct page pool admission, per-flight aggregate bindings,
+  original private Ready publication and actual singleton/ragged execution.
+  Native direct HIP omits contiguous staging; CUDA staged path remains
+  distinct. Explicit policy only, per-node observation unsupported.
+- [x] X2 actual 2B BF16 R256/page128/context18432/24GiB exact Short122
+  and Long16386 state/logits/following decode; context512 ragged C2/4/8
+  exact, withheld and full/packet pass. Source/GPU gates final v4 pass.
+  Model device +2304B, unchanged root reserve, host upper+15966208B.
+- [x] HTTP telemetry corrected for absent staging pool and prefix eligibility
+  limited to CUDA. Actual C1 exact Micro/Short A/B and Long ABBA:
+  Long8.66895->12.1299 tok/s (+39.92%), latency13.956886->9.973728s,
+  TTFT6.500979->6.657510s, dispatches175457->177689. All eight requests
+  exact complete IDs/hashes/usage/finish, providers retired. No new vLLM.
+  Artifacts in tmp/zg-direct-compact-integration/ and prior operator
+  artifacts tmp/zg-direct-compact-pages/. Explicit path only; full
+  assembled gate and automatic selection remain X2-07 work above.
 
 ### `d16f096` — explicit HIP total budget and resident comparison
 

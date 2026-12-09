@@ -446,6 +446,9 @@ impl WriteScoped for HipServer {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[path = "server/indirect.rs"]
+mod indirect;
 #[path = "server/prepared_native.rs"]
 mod prepared_native;
 #[cfg(target_os = "linux")]

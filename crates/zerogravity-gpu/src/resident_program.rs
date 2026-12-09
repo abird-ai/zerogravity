@@ -395,8 +395,29 @@ pub(crate) enum StateBuffers {
         reason = "canonical paged KV binding is selected by the next forward-session slice"
     )]
     PagedKv,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    PagedAppend(Arc<crate::resident_inference::ResidentPagedKvAppend>),
 }
 impl StateBuffers {
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn direct_append(
+        &self,
+    ) -> Option<&crate::resident_inference::ResidentPagedKvAppend> {
+        match self {
+            Self::PagedAppend(append) => Some(append),
+            _ => None,
+        }
+    }
+
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn same_direct_append(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::PagedAppend(a), Self::PagedAppend(b)) => Arc::ptr_eq(a, b),
+            (Self::PagedAppend(_), _) | (_, Self::PagedAppend(_)) => false,
+            _ => true,
+        }
+    }
+
     /// Exact original dense state planes, including paired KV. Paged roots
     /// must first use their existing admitted contiguous staging bridge.
     /// Fixed-size borrowed iteration avoids a per-domain heap allocation.
@@ -434,6 +455,8 @@ impl StateBuffers {
             Self::Vector(v) => vec![v],
             Self::Kv { keys, values } => vec![keys, values],
             Self::PagedKv => Vec::new(),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedAppend(_) => Vec::new(),
         }
     }
     /// Bound of the private compact KV write, including a reused dirty tail.
@@ -470,6 +493,8 @@ impl StateBuffers {
             Self::Vector(v) => vec![v.handle.clone()],
             Self::Kv { keys, values } => vec![keys.handle.clone(), values.handle.clone()],
             Self::PagedKv => Vec::new(),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedAppend(_) => Vec::new(),
         }
     }
 }

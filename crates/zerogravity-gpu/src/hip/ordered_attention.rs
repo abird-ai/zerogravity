@@ -28,6 +28,9 @@ pub(crate) enum OrderedAttention {
     CompactScores {
         packed_query: bool,
     },
+    PagedCompactScores {
+        packed_query: bool,
+    },
     PackScores,
     PackedScores {
         keys: usize,
@@ -40,6 +43,10 @@ pub(crate) enum OrderedAttention {
         temporal: bool,
     },
     DirectValues {
+        heads: usize,
+        temporal: bool,
+    },
+    PagedValues {
         heads: usize,
         temporal: bool,
     },
@@ -60,6 +67,28 @@ impl OrderedAttention {
                 packed_query: false,
             } => Some("zg_compact_scores"),
             Self::CompactScores { packed_query: true } => Some("zg_compact_packed_q_scores"),
+            Self::PagedCompactScores {
+                packed_query: false,
+            } => Some("zg_paged_compact_scores"),
+            Self::PagedCompactScores { packed_query: true } => {
+                Some("zg_paged_compact_packed_q_scores")
+            }
+            Self::PagedValues {
+                heads: 4,
+                temporal: false,
+            } => Some("zg_paged_pv_4"),
+            Self::PagedValues {
+                heads: 4,
+                temporal: true,
+            } => Some("zg_paged_temporal_pv_4"),
+            Self::PagedValues {
+                heads: 6,
+                temporal: false,
+            } => Some("zg_paged_pv_6"),
+            Self::PagedValues {
+                heads: 6,
+                temporal: true,
+            } => Some("zg_paged_temporal_pv_6"),
             Self::DirectValues {
                 heads: 4,
                 temporal: false,
@@ -220,12 +249,15 @@ impl OrderedAttention {
         row: usize,
         tokens: usize,
         visible: usize,
+        page_tokens: Option<usize>,
         [query, keys, scores, zero, status]: [&Handle; 5],
     ) -> Result<()> {
         let (kt, packed, compact_kv) = match self {
             Self::Scores { keys } => (keys, false, false),
             Self::PackedScores { keys } => (keys, true, false),
-            Self::CompactScores { packed_query } => (4, packed_query, true),
+            Self::CompactScores { packed_query } | Self::PagedCompactScores { packed_query } => {
+                (4, packed_query, true)
+            }
             _ => return Err(Error::State("native QK kind".into())),
         };
         if self.entry().is_none()
@@ -244,14 +276,32 @@ impl OrderedAttention {
         ];
         let width = if packed { 128 } else { 256 };
         let q_words = rows * heads * width;
-        let k_words = tokens * kv_heads * if compact_kv { 128 } else { width };
+        let paged = matches!(self, Self::PagedCompactScores { .. });
+        let page = page_geometry(paged, page_tokens, tokens)?;
+        let k_words = match page {
+            Some((words, _)) => words,
+            None => tokens * kv_heads * if compact_kv { 128 } else { width },
+        };
         if packed {
             check_launch(
                 client,
                 grid,
-                [(query, q_words * 4, 16), (keys, k_words * 4, 16)],
+                [
+                    (query, q_words * 4, 16),
+                    (keys, k_words * 4, if paged { 8 } else { 16 }),
+                ],
             )?;
         }
+        let info = [
+            tokens,
+            row,
+            visible,
+            heads,
+            kv_heads,
+            head_tile,
+            row_tile,
+            page.map_or(0, |(_, shift)| shift),
+        ];
         use BufferIOAttr::*;
         self.enqueue(
             client,
@@ -263,7 +313,7 @@ impl OrderedAttention {
                 (zero, 1, ReadOnly),
                 (status, 1, ReadWrite),
             ],
-            &[tokens, row, visible, heads, kv_heads, head_tile, row_tile],
+            &info[..7 + usize::from(paged)],
         )
     }
 
@@ -333,6 +383,7 @@ impl OrderedAttention {
         batch: usize,
         row: usize,
         tokens: usize,
+        page_tokens: Option<usize>,
         [p, v, y, zero, status]: [&Handle; 5],
     ) -> Result<()> {
         let (ht, rt, temporal, direct) = match self {
@@ -342,7 +393,9 @@ impl OrderedAttention {
                 temporal,
                 ..
             } => (heads, rows, temporal, false),
-            Self::DirectValues { heads, temporal } => (heads, 1, temporal, true),
+            Self::DirectValues { heads, temporal } | Self::PagedValues { heads, temporal } => {
+                (heads, 1, temporal, true)
+            }
             _ => return Err(Error::State("packed attention PV kind".into())),
         };
         if self.entry().is_none()
@@ -351,7 +404,11 @@ impl OrderedAttention {
         {
             return Err(Error::State("packed attention PV geometry".into()));
         }
-        let words = if direct {
+        let paged = matches!(self, Self::PagedValues { .. });
+        let page = page_geometry(paged, page_tokens, tokens)?;
+        let words = if let Some((words, _)) = page {
+            words
+        } else if direct {
             tokens * kv_heads * 128
         } else {
             Self::packed_value_words(tokens, kv_heads)?
@@ -363,7 +420,14 @@ impl OrderedAttention {
             }
             check_launch(client, grid, [(p, p.size_in_used() as usize, 16)])?;
         }
-        check_launch(client, grid, [(v, words * 4, 16)])?;
+        check_launch(client, grid, [(v, words * 4, if paged { 8 } else { 16 })])?;
+        let info = [
+            tokens,
+            row,
+            heads,
+            kv_heads,
+            page.map_or(0, |(_, shift)| shift),
+        ];
         use BufferIOAttr::*;
         self.enqueue(
             client,
@@ -375,7 +439,7 @@ impl OrderedAttention {
                 (zero, 1, ReadOnly),
                 (status, 1, ReadWrite),
             ],
-            &[tokens, row, heads, kv_heads],
+            &info[..4 + usize::from(paged)],
         )
     }
 
@@ -423,6 +487,28 @@ impl OrderedAttention {
     }
 }
 
+/// Compact table geometry: two 32-bit words per device address. Page size
+/// is at least a complete temporal tile, so a 16-token load never crosses it.
+pub(crate) fn page_geometry(
+    paged: bool,
+    page_tokens: Option<usize>,
+    tokens: usize,
+) -> Result<Option<(usize, usize)>> {
+    match (paged, page_tokens) {
+        (false, None) => Ok(None),
+        (true, Some(n))
+            if (16..=32768).contains(&n)
+                && n.is_power_of_two()
+                && (1..=32768).contains(&tokens) =>
+        {
+            Ok(Some((tokens.div_ceil(n) * 2, n.trailing_zeros() as usize)))
+        }
+        _ => Err(Error::State(
+            "native compact attention page geometry".into(),
+        )),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn valid(
     heads: usize,
@@ -455,7 +541,10 @@ impl KernelMetadata for OrderedAttention {
             source_hash(SOURCE),
             if matches!(
                 self,
-                Self::PackValues | Self::PackedValues { .. } | Self::DirectValues { .. }
+                Self::PackValues
+                    | Self::PackedValues { .. }
+                    | Self::DirectValues { .. }
+                    | Self::PagedValues { .. }
             ) {
                 source_hash(include_str!("packed_pv.hip"))
             } else {
@@ -481,7 +570,10 @@ impl CubeKernel for OrderedAttention {
         Some(PrecompiledSource {
             source: if matches!(
                 self,
-                Self::PackValues | Self::PackedValues { .. } | Self::DirectValues { .. }
+                Self::PackValues
+                    | Self::PackedValues { .. }
+                    | Self::DirectValues { .. }
+                    | Self::PagedValues { .. }
             ) {
                 concat!(
                     include_str!("ordered.hip"),

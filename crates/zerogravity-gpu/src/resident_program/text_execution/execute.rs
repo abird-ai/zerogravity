@@ -141,6 +141,36 @@ impl Cold {
         }
         view(self.value_lease(id)?, 0, elements * 4)
     }
+    /// One actual flight retains every indirect table source and page guard.
+    /// Check the sum across all submitted domains and members before enqueue.
+    pub(in crate::resident_program) fn require_direct_host<'a>(
+        &self,
+        bindings: impl IntoIterator<Item = &'a StateBinding>,
+    ) -> Result<()> {
+        let Some(direct) = &self.direct else {
+            return Ok(());
+        };
+        let mut bytes = 0usize;
+        for binding in bindings {
+            if let Some(append) = binding.candidate.direct_append() {
+                if append.direct_table_bytes()? > direct.table.bytes() {
+                    return Err(Error::State(
+                        "direct paged table exceeds prepared extent".into(),
+                    ));
+                }
+                bytes = bytes
+                    .checked_add(append.direct_binding_host_bytes()?)
+                    .ok_or_else(|| Error::Limit("direct paged flight host extent".into()))?;
+            }
+        }
+        if bytes == 0 || bytes > direct.host.bytes() {
+            return Err(Error::State(
+                "direct paged aggregate flight host admission".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::resident_program) fn states<'a>(
         &self,
         call: &TextInvocation,
@@ -149,6 +179,7 @@ impl Cold {
         if states.len() != self.layout.preflight.states.len() {
             return Err(Error::State("text-execution root domain count".into()));
         }
+        self.require_direct_host(states)?;
         let mut map = BTreeMap::new();
         let base_len = self.accesses.len();
         let mut physical = self
@@ -164,6 +195,40 @@ impl Cold {
             {
                 return Err(Error::State(
                     "text-execution original domain/frontier differs".into(),
+                ));
+            }
+            if let Some(append) = b.candidate.direct_append() {
+                if self.direct.is_none() || !matches!(b.prior, super::super::StateBuffers::PagedKv)
+                {
+                    return Err(Error::State(
+                        "text-execution direct paged binding differs".into(),
+                    ));
+                }
+                append.require_direct_requirement(
+                    expected,
+                    call.tokens().base(),
+                    call.tokens().len(),
+                )?;
+                for (lease, access) in append.direct_accesses()? {
+                    if !Arc::ptr_eq(lease.service(), &self.service)
+                        || lease.source_identity() != self.source.source_identity()
+                        || lease.role() != BufferRole::RecurrentState
+                        || lease.service_generation() != self.service.generation()
+                        || *access == DeviceAccess::Read && !lease.is_initialized()
+                    {
+                        return Err(Error::State(
+                            "text-execution direct paged lease differs".into(),
+                        ));
+                    }
+                    physical.push(lease.clone());
+                }
+                continue;
+            }
+            if self.direct.is_some()
+                && matches!(expected.layout, super::super::StateLayout::Kv { .. })
+            {
+                return Err(Error::State(
+                    "text-execution expected direct paged KV".into(),
                 ));
             }
             for (buffers, prior) in [(&b.prior, true), (&b.candidate, false)] {
@@ -203,6 +268,11 @@ impl Cold {
         let state = self.states(call, states)?;
         flight.require_accesses(self.accesses.iter().map(|(l, a)| (l, *a)))?;
         for b in states {
+            if let Some(append) = b.candidate.direct_append() {
+                let accesses = append.direct_accesses()?;
+                flight.require_accesses(accesses.iter().map(|(lease, access)| (lease, *access)))?;
+                continue;
+            }
             for v in b.prior.buffers() {
                 flight.require_accesses([(v.original_lease()?, DeviceAccess::Read)])?;
             }
@@ -985,6 +1055,19 @@ impl Cold {
                 packed_value,
             } => {
                 let b = states[&StateSlot::Kv(domain)];
+                if let Some(append) = b.candidate.direct_append() {
+                    return unsafe {
+                        append.enqueue_compact_append_hip(
+                            flight,
+                            &inputs[0],
+                            &inputs[1],
+                            &status,
+                            &self.zero_view()?,
+                            packed_value.row_stride,
+                            packed_value.offset,
+                        )
+                    };
+                }
                 let prior = b.prior.handles();
                 let next = b.candidate.handles();
                 let cap = d.invocation().tokens().capacity();
@@ -1031,7 +1114,6 @@ impl Cold {
                 ..
             } => {
                 let b = states[&StateSlot::Kv(domain)];
-                let next = b.candidate.handles();
                 let tokens = d.invocation().tokens().frontier();
                 let geometry = crate::source_attention::rows::Geometry::new(
                     g.query_heads,
@@ -1039,6 +1121,35 @@ impl Cold {
                     d.invocation().tokens().capacity(),
                 )?
                 .with_compact_kv(self.layout.compact_kv());
+                if let Some(append) = b.candidate.direct_append() {
+                    let direct = self.direct.as_ref().ok_or_else(|| {
+                        Error::State("text-execution direct paged workspace absent".into())
+                    })?;
+                    let packed_query = self
+                        .layout
+                        .packed_query
+                        .filter(|_| rows >= 32 && tokens >= 128)
+                        .map(|slot| self.s(slot, geometry.packed_query_words(rows)))
+                        .transpose()?;
+                    // This call is already authenticated by the original
+                    // state/workspace validation and uses the same stream.
+                    return unsafe {
+                        append.enqueue_attention_hip(
+                            flight,
+                            self.native.prepared(),
+                            &direct.host,
+                            &direct.table,
+                            g.query_heads,
+                            &inputs[0],
+                            &outputs[0],
+                            &self.s(layout::ATTENTION.start, geometry.active_words())?,
+                            &status,
+                            &self.zero_view()?,
+                            packed_query.as_ref(),
+                        )
+                    };
+                }
+                let next = b.candidate.handles();
                 let kv = g.kv_heads * geometry.kv_words();
                 let keys = subview(&next[0], 0, tokens * kv * 4)?;
                 let values = subview(&next[1], 0, tokens * kv * 4)?;

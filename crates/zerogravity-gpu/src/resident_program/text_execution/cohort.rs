@@ -338,11 +338,21 @@ impl Cold {
             .map(|(call, states)| self.states(call, states))
             .collect::<Result<Vec<_>>>()?;
 
+        self.require_direct_host(states.iter().flatten())?;
         // Each row was validated against the resident workspace above. Also prove
         // that roots from different rows do not alias one another.
         let mut roots = buffers.extra.clone();
         for row in states {
             for binding in row {
+                if let Some(append) = binding.candidate.direct_append() {
+                    roots.extend(
+                        append
+                            .direct_accesses()?
+                            .iter()
+                            .map(|(lease, _)| lease.clone()),
+                    );
+                    continue;
+                }
                 for buffers in [&binding.prior, &binding.candidate] {
                     for buffer in buffers.buffers() {
                         roots.push(buffer.original_lease()?.clone());
@@ -367,6 +377,13 @@ impl Cold {
         flight.require_accesses(self.accesses.iter().map(|(lease, access)| (lease, *access)))?;
         for row in states {
             for binding in row {
+                if let Some(append) = binding.candidate.direct_append() {
+                    let accesses = append.direct_accesses()?;
+                    flight.require_accesses(
+                        accesses.iter().map(|(lease, access)| (lease, *access)),
+                    )?;
+                    continue;
+                }
                 for buffer in binding.prior.buffers() {
                     flight.require_accesses([(buffer.original_lease()?, DeviceAccess::Read)])?;
                 }
@@ -529,7 +546,8 @@ impl Cold {
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
-            if self.layout.native_row_regions()
+            if self.direct.is_none()
+                && self.layout.native_row_regions()
                 && width <= self.decode_attention.max_members
                 && matches!(
                     first.kind(),

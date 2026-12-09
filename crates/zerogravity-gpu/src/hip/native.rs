@@ -986,6 +986,10 @@ impl SourcePageAuthority for ResidentPageAuthority {
     }
 }
 impl PreparedSourceNative {
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn prepared(&self) -> &Arc<PreparedHipNative> {
+        &self.prepared
+    }
     #[cfg(all(
         any(feature = "hip-source", feature = "gemma-bf16-qualification"),
         feature = "hardware-abort-probe"

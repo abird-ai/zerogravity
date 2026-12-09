@@ -715,7 +715,7 @@ pub(super) fn split_attention(
 }
 
 #[cube(launch_unchecked)]
-pub(super) fn append_kv(
+pub(crate) fn append_kv(
     prior_key: &[f32],
     prior_value: &[f32],
     key: &[f32],

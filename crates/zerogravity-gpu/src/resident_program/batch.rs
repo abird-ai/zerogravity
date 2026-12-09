@@ -868,6 +868,12 @@ impl BatchProgram {
                         )?)
                     });
                 }
+                #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                StateBuffers::PagedAppend(_) => {
+                    return Err(Error::Unsupported(
+                        "direct paged append is not a dense state buffer".into(),
+                    ));
+                }
                 StateBuffers::PagedKv => {
                     return Err(Error::State(
                         "native batch transport requires contiguous staged KV".into(),

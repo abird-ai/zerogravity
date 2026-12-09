@@ -35,18 +35,23 @@ __device__ __forceinline__ void pv_accumulate(float (&carry)[2],float a,float b,
 // Four source stripes, each in original order. Adjacent dimension pairs
 // and four consecutive temporal steps arrive in one vector load. Each
 // query/head retains its own two independent FP32 carries.
-template<unsigned HT,unsigned RT,bool PackedP,bool Temporal=false,bool Direct=false>
+template<unsigned HT,unsigned RT,bool PackedP,bool Temporal=false,bool Direct=false,bool Paged=false>
 __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float* output,
     const float* zero,unsigned* status,const unsigned long long* info) {
     constexpr unsigned D=2;
     const unsigned tokens=info[0],row=info[1],heads=info[2],kh=info[3];
+    unsigned shift=0;
+    if constexpr(Paged)shift=info[4];
     const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31;
     const unsigned stripe=attention_wave();
     const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
     const unsigned dim=blockIdx.y*64+lane*2,pair=dim/2;
     const unsigned head=(group%heads)/(heads/kh);
     auto load=[&](unsigned t) {
-        if constexpr(Direct) return v[(t*kh+head)*128+pair];
+        if constexpr(Direct) {
+            const auto* page=reinterpret_cast<const unsigned*>(compact_page<Paged>(v,t,shift));
+            return page[(compact_token<Paged>(t,shift)*kh+head)*128+pair];
+        }
         else return v[pv_pair_index(t,head,pair,blocks)];
     };
     const float z=zero[0];
@@ -69,7 +74,12 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
     for(unsigned block=0;block<tokens/16;++block) {
         const unsigned first=block*16+stripe;
         uint4 words;
-        if constexpr(Direct)
+        if constexpr(Paged) {
+            const auto* page=reinterpret_cast<const unsigned*>(compact_page<true>(v,first,shift));
+            const auto* start=page+(compact_token<true>(first,shift)*kh+head)*128+pair;
+            const unsigned step=4*kh*128;
+            words=make_uint4(start[0],start[step],start[2*step],start[3*step]);
+        } else if constexpr(Direct)
             words=make_uint4(load(first),load(first+4),load(first+8),load(first+12));
         else
             words=*reinterpret_cast<const uint4*>(v+pv_pair_index(first,head,pair,blocks));
@@ -148,3 +158,17 @@ void zg_direct_temporal_pv_##H##_##R(const float* p,const unsigned* v,float* y, 
 }
 DIRECT_PV(4,1)
 DIRECT_PV(6,1)
+
+#define PAGED_PV(H) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_paged_pv_##H(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<H,1,false,false,true,true>(p,v,y,z,status,info); \
+} \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_paged_temporal_pv_##H(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<H,1,false,true,true,true>(p,v,y,z,status,info); \
+}
+PAGED_PV(4)
+PAGED_PV(6)

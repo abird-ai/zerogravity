@@ -16,6 +16,8 @@ use crate::{
     resident_leases::ResidentSubmission,
 };
 use std::collections::BTreeMap;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) mod direct_hip;
 use zerogravity_core::paged_state::{
     PageAppendPlan, PageCompatibility, PageGeometry, PagedBlockTable,
 };
@@ -49,6 +51,24 @@ pub(crate) struct ResidentPagedKvAppend {
     values: ResidentPagedAppend,
     tokens: usize,
     row_bytes: usize,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    physical: ResidentPhysicalType,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    capacity: usize,
+    // Immutable per-append access plan, built only for direct consumers.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    direct_bindings: std::sync::OnceLock<Vec<(ResidentLease, DeviceAccess)>>,
+}
+
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+impl std::fmt::Debug for ResidentPagedKvAppend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResidentPagedKvAppend")
+            .field("slot", &self.slot)
+            .field("tokens", &self.tokens)
+            .field("row_bytes", &self.row_bytes)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone)]
@@ -767,6 +787,12 @@ impl ResidentPagedKvDomain {
             values,
             tokens,
             row_bytes: self.row_bytes,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            physical: self.physical,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            capacity: self.capacity,
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            direct_bindings: std::sync::OnceLock::new(),
         })
     }
 
@@ -1052,6 +1078,7 @@ impl ResidentPagedKvAppend {
             values,
             tokens,
             row_bytes,
+            ..
         } = self;
         if slot != previous.slot || row_bytes != previous.row_bytes {
             return Err(Error::State("paged KV append row geometry changed".into()));

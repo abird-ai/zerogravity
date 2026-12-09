@@ -92,6 +92,7 @@ struct Admission {
     physical: PhysicalDeviceKey,
     service: cubecl_common::device::ServiceId,
     totals: Mutex<Totals>,
+    kernel_count: usize,
 }
 impl HipNativeAdmission for Admission {
     fn context_owner(&self) -> std::result::Result<NativeRetention, ServerError> {
@@ -117,7 +118,7 @@ impl HipNativeAdmission for Admission {
         kernels: usize,
     ) -> std::result::Result<NativeRetention, ServerError> {
         self.require_usable()?;
-        if kernels != KERNELS {
+        if kernels != self.kernel_count {
             return Err(ServerError::graph_state("finite native four-kernel policy"));
         }
         Ok(Arc::new(HostOwner {
@@ -147,7 +148,7 @@ impl HipNativeAdmission for Admission {
         let modules = total
             .modules
             .checked_add(artifact.modules)
-            .filter(|n| *n <= KERNELS)
+            .filter(|n| *n <= self.kernel_count)
             .ok_or_else(|| ServerError::graph_state("native policy module bound"))?;
         let load_bytes = total
             .code
@@ -340,7 +341,7 @@ async fn factored_pair(
     Ok(())
 }
 
-async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
+async fn run(unknown: bool, sealed_miss: bool, rocblas: bool, direct_pages: bool) -> Result<()> {
     use cubecl_runtime::config::{CubeClRuntimeConfig, RuntimeConfig};
     let mut config = CubeClRuntimeConfig::default();
     config.streaming.max_streams = 1;
@@ -389,7 +390,17 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
     assert_eq!(service.capacity(), PROVIDER_CAP - CONTEXT_DEVICE as usize);
     let budget = service.native_cache_budget()?;
     observe("charged-bootstrap", &service)?;
-    for cycle in 0..if unknown || sealed_miss { 1 } else { CYCLES } {
+    for cycle in 0..if unknown || sealed_miss || direct_pages {
+        1
+    } else {
+        CYCLES
+    } {
+        let catalogue = if direct_pages {
+            crate::resident_inference::direct_kv_catalogue(service.client())?
+        } else {
+            kernels(service.client())
+        };
+        let kernel_count = catalogue.len();
         let admission = Arc::new(Admission {
             budget: budget.clone(),
             context: context.clone(),
@@ -397,6 +408,7 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
             physical: service.physical_key(),
             service: service.client().service_id(),
             totals: Mutex::new(Totals::default()),
+            kernel_count,
         });
         let ticket = service.queue().submit(
             service.budget(),
@@ -411,15 +423,20 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
         slot.begin_submission()?;
         // SAFETY: complete exact four generated specializations, actual original
         // host/native owners, one actor/default stream and owned fair slot.
-        let native = unsafe {
-            PreparedHipNative::prepare(
-                service.client(),
-                kernels(service.client()),
-                admission.clone(),
-            )
+        let native =
+            unsafe { PreparedHipNative::prepare(service.client(), catalogue, admission.clone()) }
+                .map_err(|e| Error::State(format!("actual native prepare: {e}")))?;
+        assert_eq!(native.inventory().modules, kernel_count);
+        if direct_pages {
+            crate::resident_inference::direct_kv_witness(&service, &native).await?;
+            native
+                .retire()
+                .map_err(|e| Error::State(format!("direct KV native unload: {e}")))?;
+            drop((native, admission));
+            assert_eq!(service.resident_bytes()?, 0);
+            slot.finish()?;
+            continue;
         }
-        .map_err(|e| Error::State(format!("actual native prepare: {e}")))?;
-        assert_eq!(native.inventory().modules, KERNELS);
         eprintln!("NATIVE_INVENTORY cycle={cycle} {:?}", native.inventory());
         let retained_bytes = service.resident_bytes()?;
         // SAFETY: same authenticated admission/catalogue/actor. Policy must refuse
@@ -851,21 +868,27 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool) -> Result<()> {
 #[test]
 #[ignore = "owned remote gfx1151 process; original cache and fixed policy only"]
 fn actual_native_prepared_lifecycle() {
-    futures_lite::future::block_on(run(false, false, false)).unwrap();
+    futures_lite::future::block_on(run(false, false, false, false)).unwrap();
 }
 #[test]
 #[ignore = "owned remote gfx1151 process; actual launch unknown retains/fences"]
 fn actual_native_prepared_unknown() {
-    futures_lite::future::block_on(run(true, false, false)).unwrap();
+    futures_lite::future::block_on(run(true, false, false, false)).unwrap();
 }
 #[test]
 #[ignore = "owned remote gfx1151 process; sealed missing variant must not compile"]
 fn actual_native_prepared_sealed_miss() {
-    futures_lite::future::block_on(run(false, true, false)).unwrap();
+    futures_lite::future::block_on(run(false, true, false, false)).unwrap();
 }
 
 #[test]
 #[ignore = "owned remote gfx1151 process; native rocBLAS provider and leased workspace"]
 fn actual_native_rocblas_lifecycle() {
-    futures_lite::future::block_on(run(false, false, true)).unwrap();
+    futures_lite::future::block_on(run(false, false, true, false)).unwrap();
+}
+
+#[test]
+#[ignore = "owned X2 gfx1151 direct compact page append/attention differential"]
+fn actual_direct_compact_paged_attention() {
+    futures_lite::future::block_on(run(false, false, false, true)).unwrap();
 }

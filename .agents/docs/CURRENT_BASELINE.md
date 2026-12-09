@@ -8,6 +8,126 @@ state/tests and all88 exact serving requests; L5/X2 synchronized, idle.
 No new measurement or runtime change in handoff.
 
 
+## 10 Dec — X2-07: integrate direct HIP paging (ordinary selector unchanged)
+
+The direct page primitive below is now integrated with original resident text
+preparation, shared vector/page pools, private candidate/Ready publication,
+and singleton and ragged cohort execution. Explicit
+`admit_hip_forward_source_with_state_policy` selects direct paging on
+the qualified native compact geometry. The ordinary admission wrapper remains
+contiguous. No contiguous staging allocation for direct HIP paging, no
+duplicate canonical cache, no new ownership or publication protocol.
+CUDA staged paging remains distinct. Per-node observations are not
+supported for direct paging; committed state snapshot witnesses remain.
+Prefix-sharing eligibility is still CUDA-only. Pool health reports zero
+staging sets for direct paging. Cold admission prices the actual page pool,
+metadata and aggregate per-domain/member flight bindings; one device
+address table is reused on the original stream. Direct access metadata is
+prepared once per private append, reused for validation/enqueue, and
+aggregate host demand is checked before submission.
+
+Actual X2 2B BF16 native R256, page128, context18432, 24GiB:
+Short122 and Long16386 complete state/logits/following decode match retained
+35c8d9d6 exactly. Final math build v3 direct prefill single samples
+0.063506s and 6.500765s; not a matched serving benchmark.
+Model admission7199916980 vs7199914676 (+2304B), root reserve988545024
+unchanged, host upper15026881308 vs15010915100 (+15966208B).
+Context512 active8/width8: singleton and ragged C2/C4/C8 exact aligned
+peer comparisons, withheld work, full and packet decode; model admission
+6689688992, host upper13707754304. Both test processes retired.
+Source/GPU feature gates passed on the assembled v3 math source.
+Initial HTTP v2 rejected the mismatched CUDA prefix policy; v3 loaded and
+started its listener but health returned500 because direct paging has no
+staging pool. Both are integration/diagnostic failures, not measured losses.
+Health correction v4 changes only optional staging-pool telemetry.
+Final v4 source/GPU gates passed. Actual C1 HTTP at same context/24GiB:
+Micro and Short one A/B pair; Long ABBA (completed two separate pairs
+around the telemetry fix; same accepted A binary, final B binary for both).
+All eight requests matched complete provider token IDs, prompt and output
+hashes, usage and finish, no refusals/errors; all four measured providers
+retired. Historical vLLM data not rerun.
+
+|Workload|Contiguous tok/s|Paged tok/s|Change|
+|---|---:|---:|---:|
+|Micro (A/B)|42.1202|41.9803|-0.33%|
+|Short (A/B)|43.9979|44.3554|+0.81%|
+|Long (ABBA mean)|8.66895|12.1299|+39.92%|
+
+Long mean TTFT6.500979->6.657510s (+2.41%), total latency
+13.956886->9.973728s (-28.54%), 121 output tokens exact; dispatches
+175457->177689 (+1.27%). Decode against long history is the large win,
+not prefill. Candidate admitted device/host inventory matches state test.
+Retain direct explicit policy as a tested implementation checkpoint;
+ordinary selector unchanged pending wide serving, geometry and lifetime
+qualification, and final assembled full gate. No physical CUDA result.
+Artifacts: tmp/zg-direct-compact-integration/{integrated-v3.patch,
+integrated-v4.patch,selector.patch,witness.patch,gate-v4.log} on L5;
+state-v3-2b.log, ragged-v3-2b.log, abba-v3.log, abba-v4.log,
+repeat-v4.log and raw JSON on X2. Selector/witness overlays are
+qualification-only and not committed.
+
+## 10 Dec — X2-07: initial direct compact page primitive (historical, superseded above)
+
+At the initial operator checkpoint, accepted runtime remains35c8d9d6, handoff8fe5ed69. Direct page-aware
+append/attention implemented on L5, tested using a reversible overlay
+on X2 (9 Dec UTC). Existing immutable planner and original resident
+submission own all page reads, partial-page COW, private writes and
+retirement. No contiguous active-prefix staging, new canonical cache
+or new physical ownership scheme. Append reuses original BF16 kernel
+on changed page-pair views; no copy of inherited complete pages.
+Actor-local indirect table consists of actual K then V page addresses
+(16B per page pair), with checked views/service/ranges, backing guards
+and ordinary write scope; capture refused. Native ordered QK/PV
+reuse existing reductions, causal mask, optional Q packing and
+normalization; temporal PV resolves page once per 16-token block.
+No ordinary runtime selector change. The candidate is not a release
+or accepted production phase.
+
+Actual X2 gfx1151 differential, 8Q/2KV, page16, capacity256, finite
+14-module catalogue. Comparison against the existing contiguous
+compact attention path and expected physical BF16 page contents:
+
+|Frontier|Append tokens|Page-pair append dispatches|Attention incl table transfer|Exact|
+|---:|---:|---:|---:|---|
+|15|15|1|4|yes|
+|18|3|2|4|yes|
+|32|14|1|4|yes|
+|33|1|1|4|yes|
+|128|95|6|11|yes|
+
+All full physical pages including +0 tails, outputs, sticky status
+and inherited full page identities exact; covers partial/boundary
+append, decode, ragged and packed-Q/temporal-PV calls. The finite
+witness `actual_direct_compact_paged_attention` passed (20.13s).
+L5 test compilation `cargo check --locked --offline -p
+zerogravity-gpu --features qwen-source-qualification --tests` passed;
+X2 release test compilation passed (36.24s). Initial compile errors
+corrected. No full gate or model/serving/performance result for this
+candidate. Existing contiguous selection and historical measurements
+below remain authoritative.
+
+L5 retained source patch `tmp/zg-direct-compact-pages/candidate-v2.patch`
+SHA256 `9f5fd7c33f25ff001f481f0cb45922347fa546651cede1cba37952c873fb788e`;
+L5 `check-tests-v2.log` and mirrored X2 `physical-v2.log` in the same
+folder, physical SHA256
+`03926e4abf23f060ad33d3dc2b9450a3855276958ef0ecbbc57112a9975159b2`.
+X2 retains its test executable and build log; overlay reversed,
+HEAD8fe5ed69 clean, GPU idle. No owned jobs left active. L5 retains
+uncommitted candidate plus unrelated pre-existing AGENTS.md change.
+No accepted code commit or new bundle yet.
+
+Next integrate with original cold admission and prepared native
+catalogue, singleton/ragged execution and actual root publication.
+Enforce aggregate host/table/guard accounting for all concurrent
+domain/member bindings rather than allowing an insufficient shared
+host charge. Check six-head shape, fault/retirement, real-state
+witness and targeted native serving; evaluate page geometry, per-page
+append launches, table transfer and bound-address construction cost.
+Do not select solely on operator exactness. Keep existing accepted
+path and unchanged evidence; then continue X2-07 onward as specified
+in the owning model-execution TODO.
+
+
 ## 9 Dec — X2-07: skip certified zero KV suffix on reused backings
 
 Control d7c78192. Keep contiguous canonical compact BF16 roots and

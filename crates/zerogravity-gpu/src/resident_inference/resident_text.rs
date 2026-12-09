@@ -280,6 +280,7 @@ pub struct HipTextAdmission {
     contract: NumericalContract,
     max_sessions: usize,
     cohort_width: usize,
+    state_policy: ResidentStatePolicy,
 }
 
 #[cfg(all(feature = "hip-source", feature = "hip"))]
@@ -411,6 +412,29 @@ impl ResidentModel {
         budget: crate::hip::native::HipSourceBudget,
         cancelled: Option<&AtomicBool>,
     ) -> Result<HipTextAdmission> {
+        Self::admit_hip_forward_source_with_state_policy(
+            device,
+            source,
+            plan,
+            max_sessions,
+            cohort_width,
+            budget,
+            ResidentStatePolicy::Contiguous,
+            cancelled,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_hip_forward_source_with_state_policy(
+        device: Device,
+        source: VerifiedTensorSource,
+        plan: Arc<ForwardPlan>,
+        max_sessions: usize,
+        cohort_width: usize,
+        budget: crate::hip::native::HipSourceBudget,
+        state_policy: ResidentStatePolicy,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<HipTextAdmission> {
         use zerogravity_core::numerics::NumericalProfile;
         let contract = match plan.numerical_profile() {
             NumericalProfile::TorchCpuAvx2Bf16MixedV1 => NumericalContract::TorchCpuAvx2Bf16MixedV1,
@@ -426,12 +450,11 @@ impl ResidentModel {
         }
         forward_not_cancelled(cancelled)?;
         let control = source.reserve_workspace(CONTROL_BYTES)?;
-        let executable = prepared_text_contract(
-            &source,
-            &plan,
-            ProviderKind::Hip,
-            ObservationSupport::AtProducer,
-        )?;
+        let observations = match state_policy {
+            ResidentStatePolicy::Contiguous => ObservationSupport::AtProducer,
+            ResidentStatePolicy::Paged { .. } => ObservationSupport::None,
+        };
+        let executable = prepared_text_contract(&source, &plan, ProviderKind::Hip, observations)?;
         let (native_policy, binding_limits) = crate::hip::native::source_native_policy(&device)?;
         let admission = program::Admission::with_cohort(
             source.clone(),
@@ -441,6 +464,7 @@ impl ResidentModel {
             native_policy,
             cohort_width,
             binding_limits,
+            state_policy,
         )?;
         Ok(HipTextAdmission {
             device,
@@ -450,6 +474,7 @@ impl ResidentModel {
             contract,
             max_sessions,
             cohort_width,
+            state_policy,
         })
     }
 }
@@ -470,7 +495,9 @@ impl HipTextAdmission {
             contract,
             max_sessions,
             cohort_width,
+            state_policy,
         } = self;
+        let direct_pool = cold.direct_pool().cloned();
         let source = executable.model().source().clone();
         let capacity = executable.model().program().prefix_capacity();
         let prepared = program::prepare(device, cold, source_owner, cancelled).await?;
@@ -513,7 +540,11 @@ impl HipTextAdmission {
             #[cfg(feature = "hardware-abort-probe")]
             launch_seen: std::sync::atomic::AtomicUsize::new(0),
         });
-        model.install_window_root_pool(source.clone(), prepared.inventory.root_count)?;
+        if let Some(pool) = direct_pool {
+            model.install_window_direct_state_pools(source.clone(), pool, contract)?;
+        } else {
+            model.install_window_root_pool(source.clone(), prepared.inventory.root_count)?;
+        }
         forward_not_cancelled(cancelled)?;
         Ok(Arc::new(ResidentTextModel {
             inner: model,
@@ -522,7 +553,7 @@ impl HipTextAdmission {
             _control: control,
             contract,
             admission,
-            state_policy: ResidentStatePolicy::Contiguous,
+            state_policy,
             #[cfg(all(feature = "cuda-cublas", feature = "cuda-native-qualification"))]
             observe_cuda_cohort_head: false,
             #[cfg(feature = "cuda-cublas")]
@@ -803,7 +834,8 @@ impl ResidentTextModel {
     }
     #[cfg(feature = "cuda-cublas")]
     pub fn supports_shared_prefix(&self) -> bool {
-        matches!(self.state_policy, CudaSourceStatePolicy::Paged { .. })
+        self.prepared.selected().provider == ProviderKind::Cuda
+            && matches!(self.state_policy, CudaSourceStatePolicy::Paged { .. })
     }
 
     #[cfg(any(feature = "cuda-cublas", all(feature = "hip-source", feature = "hip")))]
@@ -1019,7 +1051,12 @@ impl ResidentTextModel {
             return Ok(None);
         };
         let vector = pools.vector_pool.snapshot()?;
-        let staging = pools.staging_pool.snapshot()?;
+        let staging = pools
+            .staging_pool
+            .as_ref()
+            .map(|pool| pool.snapshot())
+            .transpose()?
+            .unwrap_or_default();
         let pages = pools.page_pool.snapshot()?;
         Ok(Some(ResidentTextPagedPoolSnapshot {
             vector_allocated_sets: vector.allocated_sets,

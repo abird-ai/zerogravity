@@ -2,10 +2,16 @@
 use super::*;
 use crate::resident_leases::backing_pool::ResidentPool;
 use crate::resident_leases::backing_pool::{ResidentPagePool, ResidentPlaneLayout};
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 use zerogravity_core::device_events::BufferLeaseId;
 
 #[derive(Clone, Debug)]
@@ -13,7 +19,7 @@ use zerogravity_core::device_events::BufferLeaseId;
     dead_code,
     reason = "hybrid inventory is consumed by the next ordinary paged-session selection slice"
 )]
-pub(super) struct HybridStateInventoryPlan {
+pub(crate) struct HybridStateInventoryPlan {
     pub vector_layout: Vec<ResidentPlaneLayout>,
     pub staging_layout: Vec<ResidentPlaneLayout>,
     pub page: ResidentPlaneLayout,
@@ -45,11 +51,63 @@ impl HybridStateInventoryPlan {
         max_append_tokens: usize,
         alignment: usize,
     ) -> Result<Self> {
+        Self::analyze_mode(
+            states,
+            state_bytes,
+            roots,
+            staging_sets,
+            page_tokens,
+            max_append_tokens,
+            alignment,
+            false,
+        )
+    }
+
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn analyze_direct(
+        states: &[StateRequirement],
+        state_bytes: usize,
+        roots: usize,
+        active: usize,
+        page_tokens: usize,
+        max_append_tokens: usize,
+        alignment: usize,
+    ) -> Result<Self> {
+        if page_tokens < 16 || !page_tokens.is_power_of_two()
+            || states.iter().any(|r| matches!(r.layout, StateLayout::Kv { capacity, .. }
+                if r.physical != ResidentPhysicalType::Bf16 || !capacity.is_multiple_of(page_tokens)))
+        {
+            return Err(Error::Unsupported("direct paged KV layout".into()));
+        }
+        Self::analyze_mode(
+            states,
+            state_bytes,
+            roots,
+            active,
+            page_tokens,
+            max_append_tokens,
+            alignment,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn analyze_mode(
+        states: &[StateRequirement],
+        state_bytes: usize,
+        roots: usize,
+        active: usize,
+        page_tokens: usize,
+        max_append_tokens: usize,
+        alignment: usize,
+        direct: bool,
+    ) -> Result<Self> {
+        let staging_sets = if direct { 0 } else { active };
         if states.is_empty()
             || state_bytes == 0
             || roots < 2
-            || staging_sets == 0
-            || staging_sets >= roots
+            || active == 0
+            || active >= roots
             || page_tokens == 0
             || max_append_tokens == 0
             || !alignment.is_power_of_two()
@@ -178,22 +236,28 @@ impl HybridStateInventoryPlan {
         // slot from the original `2*max_sessions+2` lifecycle envelope without
         // preallocating a second full KV slab for each shared-prefix owner.
         let committed_pages = pages_per_committed_root
-            .checked_mul(staging_sets)
+            .checked_mul(active)
             .ok_or_else(|| Error::Limit("resident hybrid committed page bound".into()))?;
         let divergent_slots = roots
-            .checked_sub(staging_sets)
+            .checked_sub(active)
             .ok_or_else(|| Error::State("resident hybrid divergent slot underflow".into()))?;
         let reachable_pages = candidate_pages_per_active_session
             .checked_mul(divergent_slots)
             .and_then(|n| n.checked_add(committed_pages))
             .ok_or_else(|| Error::Limit("resident hybrid reachable page bound".into()))?;
-        let max_pages = envelope_pages.min(reachable_pages);
+        // Direct mode has no full-capacity staging. Keep the existing
+        // complete-root budget available to independently retained snapshots.
+        let max_pages = if direct {
+            envelope_pages
+        } else {
+            envelope_pages.min(reachable_pages)
+        };
         let page_max_bytes = max_pages
             .checked_mul(page.bytes)
             .ok_or_else(|| Error::Limit("resident hybrid page maximum".into()))?;
         let minimum_active_pages = pages_per_committed_root
             .checked_add(candidate_pages_per_active_session)
-            .and_then(|n| n.checked_mul(staging_sets))
+            .and_then(|n| n.checked_mul(active))
             .ok_or_else(|| Error::Limit("resident hybrid active page bound".into()))?;
         if max_pages < minimum_active_pages {
             return Err(Error::Unsupported(
@@ -226,7 +290,17 @@ impl HybridStateInventoryPlan {
         })
     }
 
-    pub(super) fn resident_bytes(&self) -> Result<usize> {
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn direct_metadata_bytes(&self) -> Result<usize> {
+        if self.staging_sets != 0 {
+            return Err(Error::State("direct paged metadata has staging".into()));
+        }
+        ResidentPool::metadata_bytes(self.vector_layout.len(), self.roots)?
+            .checked_add(ResidentPagePool::metadata_bytes(self.max_pages)?)
+            .ok_or_else(|| Error::Limit("direct paged metadata extent".into()))
+    }
+
+    pub(crate) fn resident_bytes(&self) -> Result<usize> {
         self.vector_max_bytes
             .checked_add(self.staging_max_bytes)
             .and_then(|n| n.checked_add(self.page_max_bytes))
@@ -290,31 +364,40 @@ pub(super) struct PooledStates {
 pub(super) struct HybridPooledStates {
     pub plan: HybridStateInventoryPlan,
     pub vector_pool: Arc<ResidentPool>,
-    pub staging_pool: Arc<ResidentPool>,
+    pub staging_pool: Option<Arc<ResidentPool>>,
     pub page_pool: Arc<ResidentPagePool>,
     pub numerical: zerogravity_core::accelerator::program::NumericalContract,
 }
 
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 enum HybridCandidatePart {
     Vector {
-        prior: Domain,
+        prior: ResidentLease,
         candidate: Domain,
     },
     Kv {
         prior: paged_state::ResidentPagedKvDomain,
-        staging: paged_state::ResidentPagedKvStaging,
-        append: paged_state::ResidentPagedKvAppend,
+        staging: Option<paged_state::ResidentPagedKvStaging>,
+        append: Arc<paged_state::ResidentPagedKvAppend>,
     },
 }
 
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 pub(crate) struct HybridCandidateBundle {
     parts: Vec<HybridCandidatePart>,
     bindings: Vec<StateBinding>,
 }
 
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 impl HybridCandidateBundle {
     pub(crate) fn bindings(&self) -> &[StateBinding] {
         &self.bindings
@@ -325,9 +408,7 @@ impl HybridCandidateBundle {
         for part in &self.parts {
             match part {
                 HybridCandidatePart::Vector { prior, candidate } => {
-                    for lease in &prior.leases {
-                        merge_access(&mut unique, lease.clone(), DeviceAccess::Read)?;
-                    }
+                    merge_access(&mut unique, prior.clone(), DeviceAccess::Read)?;
                     for lease in &candidate.leases {
                         merge_access(&mut unique, lease.clone(), DeviceAccess::Write)?;
                     }
@@ -337,12 +418,26 @@ impl HybridCandidateBundle {
                     staging,
                     append,
                 } => {
-                    for (lease, access) in
-                        prior.gather_accesses(prior.tokens()?, staging.keys(), staging.values())?
-                    {
-                        merge_access(&mut unique, lease, access)?;
-                    }
-                    for (lease, access) in append.accesses()? {
+                    let accesses = if let Some(staging) = staging {
+                        for (lease, access) in prior.gather_accesses(
+                            prior.tokens()?,
+                            staging.keys(),
+                            staging.values(),
+                        )? {
+                            merge_access(&mut unique, lease, access)?;
+                        }
+                        append.accesses()?
+                    } else {
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        {
+                            append.direct_accesses()?.to_vec()
+                        }
+                        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+                        {
+                            return Err(Error::Unsupported("direct paged append backend".into()));
+                        }
+                    };
+                    for (lease, access) in accesses {
                         merge_access(&mut unique, lease, access)?;
                     }
                 }
@@ -373,7 +468,12 @@ impl HybridCandidateBundle {
     ) -> Result<usize> {
         let mut dispatches = 0usize;
         for part in &self.parts {
-            if let HybridCandidatePart::Kv { prior, staging, .. } = part {
+            if let HybridCandidatePart::Kv {
+                prior,
+                staging: Some(staging),
+                ..
+            } = part
+            {
                 dispatches = dispatches
                     .checked_add(prior.enqueue_gather_cuda(
                         flight,
@@ -396,7 +496,7 @@ impl HybridCandidateBundle {
         for part in &self.parts {
             if let HybridCandidatePart::Kv {
                 prior,
-                staging,
+                staging: Some(staging),
                 append,
             } = part
             {
@@ -413,22 +513,32 @@ impl HybridCandidateBundle {
     }
 
     pub(crate) fn into_domains(self) -> Result<Vec<Domain>> {
-        let mut domains = Vec::with_capacity(self.parts.len());
-        for part in self.parts {
+        let Self { parts, bindings } = self;
+        drop(bindings);
+        let mut domains = Vec::with_capacity(parts.len());
+        for part in parts {
             match part {
                 HybridCandidatePart::Vector { candidate, .. } => domains.push(candidate),
                 HybridCandidatePart::Kv {
                     prior,
                     append,
                     staging: _,
-                } => domains.push(Domain::from_paged_kv(append.into_candidate(&prior)?)?),
+                } => {
+                    let append = Arc::try_unwrap(append).map_err(|_| {
+                        Error::State("resident paged candidate still bound to execution".into())
+                    })?;
+                    domains.push(Domain::from_paged_kv(append.into_candidate(&prior)?)?);
+                }
             }
         }
         Ok(domains)
     }
 }
 
-#[cfg(feature = "cuda-cublas")]
+#[cfg(any(
+    feature = "cuda-cublas",
+    all(feature = "hip-source", target_os = "linux")
+))]
 fn merge_access(
     unique: &mut BTreeMap<BufferLeaseId, (ResidentLease, DeviceAccess)>,
     lease: ResidentLease,
@@ -470,18 +580,43 @@ impl HybridPooledStates {
         page_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
         numerical: zerogravity_core::accelerator::program::NumericalContract,
     ) -> Result<Arc<Self>> {
+        Self::prepare_with_staging(
+            service,
+            plan,
+            vector_metadata,
+            Some(staging_metadata),
+            page_metadata,
+            numerical,
+        )
+    }
+
+    fn prepare_with_staging(
+        service: Arc<ResidentService>,
+        plan: HybridStateInventoryPlan,
+        vector_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
+        staging_metadata: Option<zerogravity_core::resource_arbiter::HostWorkspace>,
+        page_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
+        numerical: zerogravity_core::accelerator::program::NumericalContract,
+    ) -> Result<Arc<Self>> {
+        if (plan.staging_sets != 0) != staging_metadata.is_some() {
+            return Err(Error::State("hybrid staging metadata differs".into()));
+        }
         let vector_pool = ResidentPool::prepare(
             service.clone(),
             vector_metadata,
             &plan.vector_layout,
             plan.roots,
         )?;
-        let staging_pool = ResidentPool::prepare(
-            service.clone(),
-            staging_metadata,
-            &plan.staging_layout,
-            plan.staging_sets,
-        )?;
+        let staging_pool = staging_metadata
+            .map(|metadata| {
+                ResidentPool::prepare(
+                    service.clone(),
+                    metadata,
+                    &plan.staging_layout,
+                    plan.staging_sets,
+                )
+            })
+            .transpose()?;
         let page_pool =
             ResidentPagePool::prepare(service, page_metadata, plan.page, plan.max_pages)?;
         Ok(Arc::new(Self {
@@ -494,6 +629,16 @@ impl HybridPooledStates {
     }
 
     #[cfg(feature = "cuda-cublas")]
+    pub(super) fn staging_pool(&self) -> Result<&Arc<ResidentPool>> {
+        self.staging_pool
+            .as_ref()
+            .ok_or_else(|| Error::State("hybrid staging pool absent".into()))
+    }
+
+    #[cfg(any(
+        feature = "cuda-cublas",
+        all(feature = "hip-source", target_os = "linux")
+    ))]
     pub(crate) fn candidate(
         &self,
         states: &[StateRequirement],
@@ -512,7 +657,12 @@ impl HybridPooledStates {
             ));
         }
         let vector_leases = self.vector_pool.checkout()?;
-        let staging_leases = self.staging_pool.checkout()?;
+        let staging_leases = self
+            .staging_pool
+            .as_ref()
+            .map(|pool| pool.checkout())
+            .transpose()?
+            .unwrap_or_default();
         let mut vectors = vector_leases.iter();
         let mut staging = staging_leases.iter();
         let mut parts = Vec::with_capacity(states.len());
@@ -552,8 +702,13 @@ impl HybridPooledStates {
                         prior_tokens: position,
                         mode: crate::resident_program::StateBindingMode::Distinct,
                     });
+                    let [prior] = current.leases.as_slice() else {
+                        return Err(Error::State(
+                            "resident hybrid vector prior plane count".into(),
+                        ));
+                    };
                     parts.push(HybridCandidatePart::Vector {
-                        prior: current.clone(),
+                        prior: prior.clone(),
                         candidate,
                     });
                 }
@@ -564,23 +719,47 @@ impl HybridPooledStates {
                             "resident hybrid candidate KV frontier differs".into(),
                         ));
                     }
-                    let key = staging.next().ok_or_else(|| {
-                        Error::State("resident hybrid candidate key staging missing".into())
-                    })?;
-                    let value = staging.next().ok_or_else(|| {
-                        Error::State("resident hybrid candidate value staging missing".into())
-                    })?;
-                    let staged =
-                        current.staging(key.clone(), value.clone(), DeviceAccess::Write)?;
-                    let buffers = staged.buffers();
-                    bindings.push(StateBinding {
-                        slot: requirement.slot,
-                        prior: buffers.clone(),
-                        candidate: buffers,
-                        prior_tokens: position,
-                        mode: crate::resident_program::StateBindingMode::KvInPlace,
-                    });
-                    let append = current.fork_for_append(tokens)?;
+                    let append = Arc::new(current.fork_for_append(tokens)?);
+                    let (staged, binding) = if self.staging_pool.is_some() {
+                        let key = staging.next().ok_or_else(|| {
+                            Error::State("resident hybrid candidate key staging missing".into())
+                        })?;
+                        let value = staging.next().ok_or_else(|| {
+                            Error::State("resident hybrid candidate value staging missing".into())
+                        })?;
+                        let staged =
+                            current.staging(key.clone(), value.clone(), DeviceAccess::Write)?;
+                        let buffers = staged.buffers();
+                        (
+                            Some(staged),
+                            StateBinding {
+                                slot: requirement.slot,
+                                prior: buffers.clone(),
+                                candidate: buffers,
+                                prior_tokens: position,
+                                mode: crate::resident_program::StateBindingMode::KvInPlace,
+                            },
+                        )
+                    } else {
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        {
+                            (
+                                None,
+                                StateBinding {
+                                    slot: requirement.slot,
+                                    prior: StateBuffers::PagedKv,
+                                    candidate: StateBuffers::PagedAppend(append.clone()),
+                                    prior_tokens: position,
+                                    mode: crate::resident_program::StateBindingMode::Distinct,
+                                },
+                            )
+                        }
+                        #[cfg(not(all(feature = "hip-source", target_os = "linux")))]
+                        {
+                            return Err(Error::Unsupported("direct paged KV backend".into()));
+                        }
+                    };
+                    bindings.push(binding);
                     parts.push(HybridCandidatePart::Kv {
                         prior: current,
                         staging: staged,
@@ -815,6 +994,54 @@ impl ResidentModel {
                 source: Some(source),
             })
             .map_err(|_| Error::State("resident root pool rebound".into()))
+    }
+
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn install_window_direct_state_pools(
+        &self,
+        source: zerogravity_artifacts::source_weights::VerifiedTensorSource,
+        plan: HybridStateInventoryPlan,
+        numerical: zerogravity_core::accelerator::program::NumericalContract,
+    ) -> Result<()> {
+        if source.source_identity() != self.service.source_identity()
+            || self.state_pool.get().is_some()
+            || plan.staging_sets != 0
+        {
+            return Err(Error::State(
+                "resident direct page pool source/reinitialization".into(),
+            ));
+        }
+        let alignment = self.service.client().properties().memory.alignment as usize;
+        if plan.page.alignment != alignment
+            || plan.vector_layout.iter().any(|p| p.alignment != alignment)
+        {
+            return Err(Error::State(
+                "resident direct page pool physical alignment changed".into(),
+            ));
+        }
+        let vector_metadata = source
+            .reserve_workspace(ResidentPool::metadata_bytes(
+                plan.vector_layout.len(),
+                plan.roots,
+            )?)?
+            .into_host_workspace()?;
+        let page_metadata = source
+            .reserve_workspace(ResidentPagePool::metadata_bytes(plan.max_pages)?)?
+            .into_host_workspace()?;
+        let pools = HybridPooledStates::prepare_with_staging(
+            self.service.clone(),
+            plan,
+            vector_metadata,
+            None,
+            page_metadata,
+            numerical,
+        )?;
+        self.state_pool
+            .set(PooledStates {
+                storage: PooledStateStorage::Hybrid(pools),
+                source: Some(source),
+            })
+            .map_err(|_| Error::State("resident direct page pool rebound".into()))
     }
 
     #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
@@ -1067,7 +1294,7 @@ mod tests {
         for _ in 0..pools.plan.roots {
             vector_roots.push(pools.vector_pool.checkout()?);
         }
-        let staging = pools.staging_pool.checkout()?;
+        let staging = pools.staging_pool()?.checkout()?;
         let mut pages = Vec::new();
         for _ in 0..pools.plan.max_pages {
             pages.push(pools.page_pool.checkout()?);
@@ -1101,7 +1328,7 @@ mod tests {
         drop(staging);
         drop(pages);
         let vector = pools.vector_pool.snapshot()?;
-        let staging = pools.staging_pool.snapshot()?;
+        let staging = pools.staging_pool()?.snapshot()?;
         let pages = pools.page_pool.snapshot()?;
         if vector.allocated_sets != pools.plan.roots
             || vector.idle_sets != pools.plan.roots
@@ -1481,7 +1708,7 @@ mod tests {
             }
             drop(accesses);
 
-            let staging = pools.staging_pool.checkout()?;
+            let staging = pools.staging_pool()?.checkout()?;
             let mut staging_iter = staging.iter();
             let mut verify_accesses =
                 BTreeMap::<BufferLeaseId, (ResidentLease, DeviceAccess)>::new();

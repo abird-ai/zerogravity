@@ -368,20 +368,117 @@ fn launch_active_ordered(
     grouped: Option<GroupedTiles>,
     packing: Packing<'_>,
 ) -> Result<usize> {
-    let words = g.active_words();
-    let tokens = validate(
+    launch_active_ordered_with_pages(
+        client, g, base, rows, query, keys, values, output, scores, status, zero, grouped, packing,
+        None,
+    )
+}
+
+/// Direct compact pages: the original grouped math, with only K/V address
+/// resolution changed. The caller must bind actual read addresses using the
+/// original flight and retain all page guards through physical retirement.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) unsafe fn launch_active_paged(
+    client: &Client,
+    g: Geometry,
+    base: usize,
+    rows: usize,
+    page_tokens: usize,
+    query: &Handle,
+    key_table: &Handle,
+    value_table: &Handle,
+    output: &Handle,
+    scores: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    packed_query: Option<&Handle>,
+) -> Result<usize> {
+    if !g.compact_kv || !g.native_grouped() {
+        return Err(Error::Unsupported(
+            "direct compact paged attention geometry".into(),
+        ));
+    }
+    let tokens = g.tokens(base, rows)?;
+    let packed = packed_query.is_some() && rows >= 32 && tokens >= 128;
+    let grouped = GroupedTiles {
+        score_rows: if rows < 32 {
+            1
+        } else if tokens >= 4096 {
+            16
+        } else if packed {
+            8
+        } else {
+            4
+        },
+        ..g.grouped_tiles()
+    };
+    launch_active_ordered_with_pages(
         client,
         g,
         base,
         rows,
         query,
-        keys,
-        values,
+        key_table,
+        value_table,
         output,
-        [scores],
-        [words],
+        scores,
         status,
         zero,
+        Some(grouped),
+        Packing {
+            query: packed_query.filter(|_| packed),
+            ..Packing::default()
+        },
+        Some(page_tokens),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_active_ordered_with_pages(
+    client: &Client,
+    g: Geometry,
+    base: usize,
+    rows: usize,
+    query: &Handle,
+    keys: &Handle,
+    values: &Handle,
+    output: &Handle,
+    scores: &Handle,
+    status: &Handle,
+    zero: &Handle,
+    grouped: Option<GroupedTiles>,
+    packing: Packing<'_>,
+    page_tokens: Option<usize>,
+) -> Result<usize> {
+    let words = g.active_words();
+    let tokens = g.tokens(base, rows)?;
+    let page =
+        crate::hip::ordered_attention::page_geometry(page_tokens.is_some(), page_tokens, tokens)?;
+    let kv = if let Some((table_words, _)) = page {
+        if !g.compact_kv
+            || !grouped.is_some_and(|t| {
+                t.native_score_keys.is_some()
+                    && t.native_value_dimensions.is_some()
+                    && !t.packed_probabilities
+            })
+        {
+            return Err(Error::Unsupported(
+                "paged attention requires native compact lowering".into(),
+            ));
+        }
+        table_words
+    } else {
+        tokens * g.kv_heads * g.kv_words()
+    };
+    validate_ranges(
+        client,
+        [(scores, words), (output, rows * g.heads * 256), (status, 1)],
+        [
+            (query, rows * g.heads * 256),
+            (keys, kv),
+            (values, kv),
+            (zero, 1),
+        ],
     )?;
     let Packing {
         query: pq,
@@ -414,8 +511,8 @@ fn launch_active_ordered(
                 .chain(pv_view),
             [
                 (query, rows * g.heads * 256),
-                (keys, tokens * g.kv_heads * g.kv_words()),
-                (values, tokens * g.kv_heads * g.kv_words()),
+                (keys, kv),
+                (values, kv),
                 (output, rows * g.heads * 256),
                 (scores, words),
                 (status, 1),
@@ -439,7 +536,6 @@ fn launch_active_ordered(
     let batch_rows = (words / (tokens * g.heads)).min(rows);
     let batch_rows = grouped.map_or(batch_rows, |tile| tile.align(batch_rows));
     let q = rows * g.heads * 256;
-    let kv = tokens * g.kv_heads * g.kv_words();
     let arg = |handle: &Handle, words| unsafe { BufferArg::from_raw_parts(handle.clone(), words) };
     for row in (0..rows).step_by(batch_rows) {
         let batch = (rows - row).min(batch_rows);
@@ -452,8 +548,14 @@ fn launch_active_ordered(
                     use crate::hip::ordered_attention::OrderedAttention;
                     let (kernel, [q, k]) = if g.compact_kv {
                         (
-                            OrderedAttention::CompactScores {
-                                packed_query: pq.is_some(),
+                            if page.is_some() {
+                                OrderedAttention::PagedCompactScores {
+                                    packed_query: pq.is_some(),
+                                }
+                            } else {
+                                OrderedAttention::CompactScores {
+                                    packed_query: pq.is_some(),
+                                }
                             },
                             [pq.unwrap_or(query), keys],
                         )
@@ -483,6 +585,7 @@ fn launch_active_ordered(
                         row,
                         tokens,
                         base + row + 1,
+                        page_tokens,
                         [q, k, scores, zero, status],
                     )?;
                 } else {
@@ -540,7 +643,12 @@ fn launch_active_ordered(
                 );
                 if g.compact_kv || pv.is_some() {
                     use crate::hip::ordered_attention::OrderedAttention;
-                    let kernel = if g.compact_kv {
+                    let kernel = if page.is_some() {
+                        OrderedAttention::PagedValues {
+                            heads: tile,
+                            temporal,
+                        }
+                    } else if g.compact_kv {
                         OrderedAttention::DirectValues {
                             heads: tile,
                             temporal,
@@ -561,6 +669,7 @@ fn launch_active_ordered(
                         batch,
                         row,
                         tokens,
+                        page_tokens,
                         [scores, pv.unwrap_or(values), output, zero, status],
                     )?;
                 } else if let Some(dimensions) = lowering.native_value_dimensions {

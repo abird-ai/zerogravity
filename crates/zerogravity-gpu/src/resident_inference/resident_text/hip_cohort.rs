@@ -286,12 +286,9 @@ impl ResidentModel {
                 "HIP cohort reached another resident model".into(),
             ));
         }
-        for (request, binding) in requests.iter().zip(&bindings) {
-            workspace.program.validate_forward_source_request(request)?;
-            workspace
-                .program
-                .validate_text_execution_states(request, binding)?;
-        }
+        workspace
+            .program
+            .validate_text_execution_cohort_states(requests, &bindings)?;
         let mut accesses = if emit_logits {
             workspace.logit_accesses.clone()
         } else {
@@ -336,6 +333,7 @@ impl ResidentModel {
                 token_handles.as_deref(),
             )
             .await?;
+        drop(bindings);
         if submitted.fused_dispatches == 0 {
             return Err(Error::State(
                 "HIP cohort produced no shared projection work".into(),

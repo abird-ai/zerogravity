@@ -70,6 +70,21 @@ __device__ __forceinline__ void score_vector(const void* input,unsigned vector,
     }
 }
 
+// The canonical compact token-major layout is identical on a page.
+// Only address resolution changes; the table is produced by the original
+// actor from the retained page bindings, never from caller pointer values.
+template<bool Paged>
+__device__ __forceinline__ const void* compact_page(const void* plane,unsigned token,unsigned shift) {
+    if constexpr(Paged)
+        return reinterpret_cast<const void*>(reinterpret_cast<const unsigned long long*>(plane)[token>>shift]);
+    else return plane;
+}
+template<bool Paged>
+__device__ __forceinline__ unsigned compact_token(unsigned token,unsigned shift) {
+    if constexpr(Paged) return token&((1u<<shift)-1);
+    else return token;
+}
+
 // The original XOR16,8,4,2,1 tree. DPP folds each in-row exchange
 // into its FP32 add without changing the tree or the rounding mode.
 template<bool Dpp>
@@ -91,11 +106,13 @@ __device__ __forceinline__ float score_reduce(float dot) {
     return dot;
 }
 
-template<unsigned KT,bool Packed,bool CompactKv=false>
+template<unsigned KT,bool Packed,bool CompactKv=false,bool Paged=false>
 __device__ __forceinline__ void ordered_scores(const void* query,const void* keys,float* scores,
     const float* zero,unsigned* status,const unsigned long long* info) {
     const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
         kh=info[4], ht=info[5], rt=info[6];
+    unsigned shift=0;
+    if constexpr(Paged)shift=info[7];
     const unsigned wave=Packed?attention_wave():threadIdx.x/32;
     const unsigned token=(blockIdx.x*4+wave)*KT, lane=threadIdx.x&31;
     if(token>=tokens)return;
@@ -104,7 +121,11 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
     float k[KT][8]; bool invalid=false;
     #pragma unroll
     for(unsigned t=0;t<KT;++t) {
-        if(token+t<tokens)score_vector<Packed&&!CompactKv,CompactKv>(keys,(token+t)*kh+head,lane,k[t],invalid);
+        if(token+t<tokens) {
+            const unsigned at=token+t;
+            score_vector<Packed&&!CompactKv,CompactKv>(compact_page<Paged>(keys,at,shift),
+                compact_token<Paged>(at,shift)*kh+head,lane,k[t],invalid);
+        }
         else {
             #pragma unroll
             for(unsigned i=0;i<8;++i)k[t][i]=0.0f;
@@ -169,6 +190,15 @@ void zg_compact_scores(const void* q,const void* k,float* y,const float* z,unsig
 extern "C" __global__ __launch_bounds__(128)
 void zg_compact_packed_q_scores(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {
     ordered_scores<4,true,true>(q,k,y,z,status,info);
+}
+
+extern "C" __global__ __launch_bounds__(128)
+void zg_paged_compact_scores(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {
+    ordered_scores<4,false,true,true>(q,k,y,z,status,info);
+}
+extern "C" __global__ __launch_bounds__(128)
+void zg_paged_compact_packed_q_scores(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {
+    ordered_scores<4,true,true,true>(q,k,y,z,status,info);
 }
 
 // Common ordered stripe fold and BF16 store for both physical V layouts.

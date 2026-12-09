@@ -94,6 +94,10 @@ fn first(state: &mut StateBuffers) -> &mut DeviceBuffer {
     match state {
         StateBuffers::Vector(v) => v,
         StateBuffers::Kv { keys, .. } => keys,
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        StateBuffers::PagedAppend(_) => {
+            panic!("private direct append is not a dense diagnostic state")
+        }
         StateBuffers::PagedKv => {
             panic!("range qualification fixture requires contiguous state")
         }

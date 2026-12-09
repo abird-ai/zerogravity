@@ -48,6 +48,26 @@ impl ResidentProgram {
         let _ = (request, states);
         Ok(())
     }
+    #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+    pub(crate) fn validate_text_execution_cohort_states(
+        &self,
+        requests: &[ForwardPlan],
+        states: &[Vec<StateBinding>],
+    ) -> Result<()> {
+        let ResidentProgramBody::TextExecution(body) = &self.body else {
+            return Err(Error::Unsupported(
+                "cohort requires HIP text execution".into(),
+            ));
+        };
+        if requests.len() != states.len() {
+            return Err(Error::State("HIP cohort state count differs".into()));
+        }
+        for (request, binding) in requests.iter().zip(states) {
+            body.states(body.validate_request(request)?, binding)?;
+        }
+        body.require_direct_host(states.iter().flatten())
+    }
+
     #[allow(clippy::too_many_arguments)] // Shared backend seam keeps execution ownership explicit.
     pub(crate) async fn launch_forward_source(
         &self,

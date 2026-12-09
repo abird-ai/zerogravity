@@ -22,6 +22,8 @@ mod convolution_tests;
 mod diagnostic;
 mod execute;
 mod kernels;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) use kernels::append_kv;
 mod layout;
 mod math;
 mod observation;

@@ -72,6 +72,12 @@ pub use graph::{
     reason = "paged physical adapter is retained for the next resident KV integration slice"
 )]
 mod paged_state;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) use paged_state::ResidentPagedKvAppend;
+#[cfg(all(test, feature = "qwen-source-qualification", target_os = "linux"))]
+pub(crate) use paged_state::direct_hip::{direct_kv_catalogue, direct_kv_witness};
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) use state_pool::HybridStateInventoryPlan;
 
 #[cfg(all(
     test,
@@ -2146,6 +2152,12 @@ impl ResidentModel {
                             }
                             flat.extend(resident_plane_values(&read[cursor], layout, active)?);
                         }
+                        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+                        StateBuffers::PagedAppend(_) => {
+                            return Err(Error::State(
+                                "private paged append is not a committed root".into(),
+                            ));
+                        }
                         StateBuffers::PagedKv => {
                             return Err(Error::State(
                                 "resident diagnostic readback requires explicit paged KV reader"
@@ -2192,7 +2204,7 @@ enum ForwardCandidateState {
         domains: Vec<Domain>,
         bindings: Vec<StateBinding>,
     },
-    #[cfg(feature = "cuda-cublas")]
+    #[cfg(any(feature = "cuda-cublas", feature = "hip-source"))]
     Hybrid(state_pool::HybridCandidateBundle),
 }
 
@@ -2204,7 +2216,7 @@ impl ForwardCandidateState {
     fn bindings(&self) -> &[StateBinding] {
         match self {
             Self::Contiguous { bindings, .. } => bindings,
-            #[cfg(feature = "cuda-cublas")]
+            #[cfg(any(feature = "cuda-cublas", feature = "hip-source"))]
             Self::Hybrid(bundle) => bundle.bindings(),
         }
     }
@@ -2233,7 +2245,7 @@ impl ForwardCandidateState {
                 }
                 Ok(accesses)
             }
-            #[cfg(feature = "cuda-cublas")]
+            #[cfg(any(feature = "cuda-cublas", feature = "hip-source"))]
             Self::Hybrid(bundle) => bundle.accesses(),
         }
     }
@@ -2244,7 +2256,7 @@ impl ForwardCandidateState {
                 .iter()
                 .flat_map(|domain| domain.leases.iter().cloned())
                 .collect()),
-            #[cfg(feature = "cuda-cublas")]
+            #[cfg(any(feature = "cuda-cublas", feature = "hip-source"))]
             Self::Hybrid(bundle) => bundle.write_outputs(),
         }
     }
@@ -2274,7 +2286,7 @@ impl ForwardCandidateState {
     fn into_domains(self) -> Result<Vec<Domain>> {
         match self {
             Self::Contiguous { domains, .. } => Ok(domains),
-            #[cfg(feature = "cuda-cublas")]
+            #[cfg(any(feature = "cuda-cublas", feature = "hip-source"))]
             Self::Hybrid(bundle) => bundle.into_domains(),
         }
     }
@@ -2327,22 +2339,12 @@ impl ResidentModel {
         if let Some(storage) = self.state_pool.get()
             && let state_pool::PooledStateStorage::Hybrid(pools) = &storage.storage
         {
-            #[cfg(feature = "cuda-cublas")]
-            {
-                return Ok(ForwardCandidateState::Hybrid(pools.candidate(
-                    &self.states,
-                    prior,
-                    tokens,
-                    position,
-                )?));
-            }
-            #[cfg(not(feature = "cuda-cublas"))]
-            {
-                let _ = (pools, tokens);
-                return Err(Error::Unsupported(
-                    "hybrid paged state requires CUDA forward".into(),
-                ));
-            }
+            return Ok(ForwardCandidateState::Hybrid(pools.candidate(
+                &self.states,
+                prior,
+                tokens,
+                position,
+            )?));
         }
         let domains = self.allocate_state(false).await?;
         self.validate_domains(&domains, false)?;
@@ -2407,6 +2409,9 @@ impl ResidentModel {
             if let StateLayout::Kv { slab, capacity } = requirement.layout
                 && requirement.physical == ResidentPhysicalType::Bf16
             {
+                if domain.paged_kv.is_some() {
+                    continue;
+                }
                 if frontier > capacity || !matches!(domain.buffers, StateBuffers::Kv { .. }) {
                     return Err(Error::State("compact KV completed suffix geometry".into()));
                 }
@@ -2477,6 +2482,16 @@ impl ResidentModel {
         }
         self.validate_domains(prior, true)?;
         let bindings = candidate.bindings();
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if observer.is_some()
+            && bindings
+                .iter()
+                .any(|b| b.candidate.direct_append().is_some())
+        {
+            return Err(Error::Unsupported(
+                "direct paged KV per-node observation".into(),
+            ));
+        }
 
         forward_not_cancelled(cancelled)?;
         let ticket = self.service.queue().submit(
@@ -2608,6 +2623,12 @@ impl ResidentModel {
                 .ok_or_else(|| Error::State("CUDA forward foreign state proposal".into()))?;
             let actual = buffers.handles();
             let target = binding.candidate.handles();
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            if !buffers.same_direct_append(&binding.candidate) {
+                return Err(Error::State(
+                    "forward direct KV proposal identity differs".into(),
+                ));
+            }
             if version.slot != expected.slot
                 || version.ordinal != expected.ordinal
                 || actual.len() != target.len()
@@ -2692,6 +2713,7 @@ impl ResidentModel {
         if !wait_on_cancel {
             forward_not_cancelled(cancelled)?;
         }
+        submitted.proposals.clear();
         let candidate = candidate.into_domains()?;
         self.validate_domains(&candidate, true)?;
         #[cfg(all(feature = "hip-source", target_os = "linux"))]
