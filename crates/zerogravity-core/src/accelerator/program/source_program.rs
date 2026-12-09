@@ -176,6 +176,8 @@ pub struct SourcePlanGeometry {
     vocabulary: usize,
     context_capacity: usize,
     max_rows: usize,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    projection_reference_rows: Option<usize>,
 }
 impl SourcePlanGeometry {
     pub fn new(
@@ -193,7 +195,21 @@ impl SourcePlanGeometry {
             vocabulary,
             context_capacity,
             max_rows,
+            projection_reference_rows: None,
         })
+    }
+    /// A wider physical region must retain the original projection row partition.
+    pub fn with_projection_reference_rows(mut self, rows: usize) -> Result<Self> {
+        if rows == 0 || rows >= self.max_rows {
+            return Err(Error::Malformed(
+                "source projection reference row bound".into(),
+            ));
+        }
+        self.projection_reference_rows = Some(rows);
+        Ok(self)
+    }
+    pub fn projection_reference_rows(self) -> Option<usize> {
+        self.projection_reference_rows
     }
     pub fn source(self) -> SourceIdentity {
         self.source
@@ -1230,7 +1246,10 @@ impl PlanBuilder {
         required: Vec<StateSlot>,
         numerical: NumericalContract,
     ) -> Result<Self> {
-        if numerical.is_f32() {
+        if numerical.is_f32()
+            || (geometry.projection_reference_rows().is_some()
+                && numerical != NumericalContract::HipRocBlasBf16MixedV2)
+        {
             return Err(Error::Unsupported(
                 "source template BF16 arithmetic contract".into(),
             ));

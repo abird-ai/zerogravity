@@ -53,6 +53,7 @@ pub(crate) fn enqueue(
     rows: usize,
     native: &crate::hip::native::PreparedSourceNative,
     workspace: &ResidentLease,
+    projection_order: crate::hip::dense::ProjectionOrder,
     table: &ResidentLease,
     lookup: bool,
     decode: bool,
@@ -144,7 +145,8 @@ pub(crate) fn enqueue(
         ));
     }
     let table = view(table, 0, table_words * 4)?;
-    let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?;
+    let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?
+        .with_projection_order(projection_order);
     let wg = gate.native_weight(service, flight, &owners)?;
     let wu = up.native_weight(service, flight, &owners)?;
     let wd = down.native_weight(service, flight, &owners)?;

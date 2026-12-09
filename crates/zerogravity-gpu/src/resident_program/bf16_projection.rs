@@ -721,6 +721,7 @@ impl PreparedBf16Projection {
         stride: usize,
         native: &crate::hip::native::PreparedSourceNative,
         workspace: &ResidentLease,
+        projection_order: crate::hip::dense::ProjectionOrder,
         decode: bool,
         pack_input: bool,
     ) -> Result<usize> {
@@ -769,7 +770,8 @@ impl PreparedBf16Projection {
         }
         let packed = view(b.packed, 0, inputs * 2)?;
         let status = view(b.status, 0, 4)?;
-        let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?;
+        let dense = crate::hip::dense::Dense::new(native, service, workspace, flight)?
+            .with_projection_order(projection_order);
         let mut offset = 0;
         let mut dispatches = 0;
         while let Some(member) = members.next() {

@@ -192,7 +192,36 @@ fn wider_prefill_is_an_explicit_original_source_region() {
         )
         .is_err()
     );
-    assert!(record(QwenModelVariant::Qwen800M, native, 128).is_err());
+    assert_eq!(
+        wide.plan
+            .source_plan_geometry()
+            .unwrap()
+            .projection_reference_rows(),
+        None
+    );
+    for profile in [
+        QwenForwardGeometry::from(QwenModelVariant::Qwen800M),
+        super::geometry::large_fixture(),
+    ] {
+        let reference = record_forward_plan(
+            source,
+            profile,
+            native,
+            512,
+            128,
+            |role| Ok(matrix(source, profile, role)),
+            |role| Ok(parameter(source, profile, role)),
+        )
+        .unwrap();
+        assert_eq!(
+            reference
+                .plan
+                .source_plan_geometry()
+                .unwrap()
+                .projection_reference_rows(),
+            Some(64)
+        );
+    }
     assert!(record(profile, NumericalContract::CudaSm86Bf16ReferenceV1, 128).is_err());
     assert_eq!(
         record(profile, native, 64)

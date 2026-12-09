@@ -1,5 +1,30 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## 9 Dec X2-07 — selected exact-order singleton prefill
+
+Original0.8B/27B: all768 stock-backed geometry/width65..128
+cells exact against original64 + tail, explicit provider solutions
+reduce two products to one. Original projection partition is
+independent of physical region capacity; original ordered64 GDN.
+Six real122/1016/2042 state/logit/next-decode witnesses exact.
+Direct prefill seconds vs retained R64: 0.8B .0747/.537/1.098 ->
+.0675/.311/.874; 27B .859/7.004/16.188 -> .655/4.987/11.986.
+Matched Micro/Short singleton ABBA context2304: all16 exact,
+eight retirements. Micro TTFT 0.8B24.167->23.561ms,
+27B367.055->357.625ms. Short TTFT45.686->33.924ms (-25.7%),
+806.738->551.939ms (-31.6%). Effective Short tok/s59.732->60.366,
+3.715->3.766; dispatches30091->29489,86544->84878.
+Model bytes +23,547,904/+81,981,440; roots/weights unchanged.
+Select R128 HIP V2 singleton for original0.8B/2B/27B; actual
+8019MiB 0.8B cold fallback64 exact Micro/Short and model device
+requirement; host metadata estimate +8B.
+No wider cohort or R256 model selection. No fresh vLLM arm.
+Workspace gate 11/13 passed; 1200s deadline during portable CPU
+release rebuild, tooling not run. No observed test failure; finish
+these two phases before extending the checkpoint.
+Next: outer-region/cohort eligibility, actual long stage/scratch
+costs. [Detailed result](ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md#selected-partial-region-extension).
+
 ## 9 Dec — shared primitive preservation audit (not selected)
 
 Recovered packed GDN smaller-lane tiling and stock-equivalent
@@ -38,8 +63,9 @@ exact; R64→R128 TTFT .356886→.356847/.805819→.850100/
 7.106742→5.405142/16.232381→12.449209s. Longer -23.9/-23.3%;
 Short slower. Single paired screen. Shared exact-reference64
 rocBLAS/Dense lowering retained in main without automatic consumer;
-keep selected2B R128 and original0.8B/27B R64. Wider/long stages,
-partial-region performance and host liveness economics open.
+at that checkpoint kept selected2B R128 and original0.8B/27B R64.
+Superseded by the selected tail extension above. Wider/long stages
+and host liveness economics remain open.
 No fresh vLLM result or automatic selection.
 
 ## X2-07 — Selected 2B singleton larger prefill

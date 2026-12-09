@@ -749,15 +749,13 @@ fn open_source_for_serving(
         .map_err(ServiceError::inference)?;
     #[cfg(all(feature = "model-qwen35", feature = "hip"))]
     let (plan, hip_admission) = {
-        use crate::qwen35::plan::{
-            FORWARD_HIP_NATIVE_PREFILL_ROWS, QwenForwardGeometry, QwenModelVariant,
-        };
+        use crate::qwen35::plan::FORWARD_HIP_NATIVE_PREFILL_ROWS;
         let mut selected = None;
         if let Some((profile, SourceBackend::Hip(budget, NumericalContract::HipRocBlasBf16MixedV2))) =
             _serving
             && profile.active == 1
             && profile.cohort_width == 0
-            && seal.model_profile() == QwenForwardGeometry::from(QwenModelVariant::Qwen2B)
+            && seal.model_profile().supports_hip_prefill128()
         {
             let candidate = seal
                 .build_plan_with_rows(context, FORWARD_HIP_NATIVE_PREFILL_ROWS)

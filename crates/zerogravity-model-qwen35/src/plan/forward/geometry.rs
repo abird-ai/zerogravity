@@ -68,6 +68,22 @@ impl QwenForwardGeometry {
             tied: config.tie_word_embeddings(),
         })
     }
+    /// Wider HIP source plans retain the original qualified model geometry.
+    pub fn supports_hip_prefill128(self) -> bool {
+        self == Self::from(QwenModelVariant::Qwen800M)
+            || self == Self::from(QwenModelVariant::Qwen2B)
+            || self
+                == Self {
+                    hidden: 5120,
+                    intermediate: 17408,
+                    layers: 64,
+                    query_heads: 24,
+                    kv_heads: 4,
+                    key_heads: 16,
+                    value_heads: 48,
+                    tied: false,
+                }
+    }
     pub fn hidden_size(self) -> usize {
         self.hidden
     }

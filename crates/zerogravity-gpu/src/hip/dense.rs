@@ -63,7 +63,6 @@ impl<'a> Dense<'a> {
     }
 
     /// Select an explicitly admitted arithmetic contract on the original owner.
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn with_projection_order(mut self, order: ProjectionOrder) -> Self {
         self.projection_order = order;
@@ -102,7 +101,7 @@ impl<'a> Dense<'a> {
         Ok(1)
     }
 
-    /// One aligned exact-order product when available; otherwise original
+    /// One exact-order region product when available; otherwise original
     /// stock64 products over borrowed contiguous input/output row slices.
     /// No repacking, workspace duplication or post-submission fallback.
     fn reference64_projection(
@@ -112,8 +111,8 @@ impl<'a> Dense<'a> {
         weight_pitch: usize,
         [input, weights, output]: [&cubecl::server::Handle; 3],
     ) -> Result<usize> {
-        if let Some(aligned) = op.reference64_aligned() {
-            self.gemm(aligned, [input, weights, output])?;
+        if let Some(region) = op.reference64_region() {
+            self.gemm(region, [input, weights, output])?;
             return Ok(1);
         }
         let [w, x, y, _] = op

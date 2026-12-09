@@ -1,10 +1,10 @@
 # X2-07 — exact-reference larger-prefill screen, 9 Dec 2026
 
 Diagnostic continuation from signed 5b1decc6 / runtime ed7d4854.
-The selected implementation and health correction remain unchanged:
+At the initial diagnostic checkpoint, the selected implementation and health correction remained unchanged:
 Qwen2B singleton R128 with retained cold admission and original R64
-fallback, ordered64 recurrent chunks. This record does not select
-0.8B/27B or widen any cohort. X2-07 remains open.
+fallback, ordered64 recurrent chunks. That initial screen did not select
+0.8B/27B or widen any cohort. The selected tail extension below supersedes it. X2-07 remains open.
 
 ## Reusable projection result
 
@@ -187,6 +187,59 @@ workspace phases pass on retained implementation; temporary X2
 wiring removed. Run-local physical replay in
 tmp/zg-prefill-retain/state08.log and state27.log, L5 final-gate.log.
 
+## Selected partial-region extension
+
+On the same authenticated stock closure, test all 65..128 activation
+widths for each of the twelve original stock-backed matrix geometries
+(0.8B and 27B), against consecutive original64 + tail GEMMs. Two
+independent BF16 input sets: all768 geometry/width cells bit-exact.
+Wide stock is exact for linear order, but switches cyclic arithmetic
+at width96; the explicit retained solution preserves that order.
+At width122 isolated GEMM elapsed ratios span approximately 0.42..0.54
+of the original two-product route. The existing R256 aligned primitive
+remains available; no whole-model R256 qualification implied.
+
+SourcePlanGeometry now independently declares the original projection
+reference partition for these wider source plans. Include it in the
+recipe fingerprint, admit the matching provider at cold preparation,
+and carry the selected order through the common Dense lowering,
+including sibling/compact-FFN products. Unknown geometry retains
+borrowed stock64 tiling. No global solver override, environment switch,
+new owner, weight copy or runtime retry. Existing 2B whole-stock R128
+and ordered64 recurrent subchunks are unchanged.
+
+Real122/1016/2042 prompt state, terminal logits and subsequent decode
+all six exact against retained R64. Direct execution seconds:
+0.8B .0747/.537/1.098 -> .0675/.311/.874;
+27B .859/7.004/16.188 -> .655/4.987/11.986.
+These direct references are historical, not newly matched HTTP.
+Additional model bytes 23,547,904 / 81,981,440 respectively;
+roots, weights and context device budget unchanged.
+
+Warm Micro/Short singleton ABBA, actual context2304, total device
+budget24GiB/75GiB respectively. Control is retained selected R64
+binary; candidate is assembled source. Two timed requests per arm
+per workload, all16 exact prompt/output/token IDs, usage and finish,
+zero request errors/refusals, eight clean exits and retirements.
+Short actual122 input, natural EOS55/74 output. Effective tok/s
+includes prefill and generation.
+
+| Model/workload | TTFT ms R64 -> R128 | Effective tok/s R64 -> R128 | Forward dispatches |
+|---|---:|---:|---:|
+|0.8B Micro|24.167 -> 23.561|58.167 -> 58.710|4553 -> 4553|
+|0.8B Short|45.686 -> 33.924|59.732 -> 60.366|30091 -> 29489|
+|27B Micro|367.055 -> 357.625|3.686 -> 3.703|10425 -> 10425|
+|27B Short|806.738 -> 551.939|3.715 -> 3.766|86544 -> 84878|
+
+Select R128 for the three authenticated original singleton geometries
+under HIP V2, with existing pre-physical R64 fallback. Actual0.8B
+8019MiB tight control/candidate both admit R64, identical model
+requirement, output/dispatches on Micro and Short; four exact timed
+requests and both retire. No wider cohort selection.
+Run-local evidence tmp/zg-prefill-tails (screen.log, state08/27.log,
+abba.log, tight.log and per-request JSON). Source and shared primitives
+are retained in main; temporary X2 witness overlay removed.
+
 ## Stage attribution and next decisions
 
 Attempted ROCm kernel trace against accepted serving executable
@@ -203,11 +256,10 @@ changing production synchronization. Compare uninstrumented
 TTFT separately. Inspect attention/GDN/projection/scratch at
 1K/2K/16K, including actual provider workspace use.
 
-Continue: counterbalance matched end-to-end benefits and tail
-arithmetic/launch economics (65..127 tails currently tiled),
-derive explicit provider arithmetic capability rather than
-selecting by fixture, preserve actual immutable placement and
-cold fallback. Qualify 0.8B/27B independently. For 27B context
+Continue: larger outer prefill/cohort eligibility and actual long-context
+stage/scratch costs. Singleton partial-region arithmetic and matched
+Micro/Short qualification are selected above; no fresh long-context
+or matched vLLM results. For 27B context
 above2304, previous host-policy refusal at4096 is unmeasured
 and must not be treated as slower; authorized bounded fit
 investigation still open. R256 and wider shared cohorts remain

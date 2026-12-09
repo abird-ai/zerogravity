@@ -83,6 +83,7 @@ pub(crate) struct Admission {
     rocblas_workspace_bytes: usize,
     silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
+    projection_order: crate::hip::dense::ProjectionOrder,
     weight_upload_window: crate::resident_leases::resident_matrix::UploadWindow,
     prefetch_weights: bool,
     pub(super) source: VerifiedTensorSource,
@@ -141,6 +142,20 @@ impl Admission {
         let metadata = source.reserve_workspace(8 * 1024 * 1024)?;
         let mut layout = layout::Layout::derive(plan)?;
         let native_gemm = layout.plan.numerical_profile().uses_hip_native_dense();
+        use crate::hip::dense::ProjectionOrder;
+        let projection_order = match layout
+            .plan
+            .source_plan_geometry()
+            .and_then(|g| g.projection_reference_rows())
+        {
+            None => ProjectionOrder::Stock,
+            Some(64) if native_gemm => ProjectionOrder::Reference64,
+            Some(_) => {
+                return Err(Error::Unsupported(
+                    "HIP projection reference partition".into(),
+                ));
+            }
+        };
         // Order-64 TRSM query on the qualified rocBLAS route uses 64 KiB
         // per head/member matrix; retain the original provider floor. The
         // provider still preflights each actual factored geometry at prepare.
@@ -373,7 +388,7 @@ impl Admission {
         let base_pad = |m: &_| if whole { candidate_pad(m) } else { 0 };
         let requested = layout::sum(layout.matrices.values().map(|m| m.rows * base_pad(m)))?;
         let available = headroom - lookup * SILU_TABLE_BYTES;
-        let stock_bbs = if requested != 0
+        let mut stock_bbs = if requested != 0
             && layout.immutable_fits(cohort_width, max_sessions, available, requested)?
         {
             cubecl::hip::StockBbsProvider::detect()
@@ -384,8 +399,11 @@ impl Admission {
         let full_k = layout.native_row_regions()
             && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
             && stock_bbs
-                .as_ref()
-                .is_some_and(|p| p.supports_full_k_projection());
+                .as_mut()
+                .is_some_and(|provider| match projection_order {
+                    ProjectionOrder::Reference64 => provider.prepare_ordered_bf16_projections(),
+                    _ => provider.supports_full_k_projection(),
+                });
 
         // Same original provider and native FP mode, with the independent
         // strided-batched FP32 table/image closure authenticated as well.
@@ -549,6 +567,7 @@ impl Admission {
             rocblas_workspace_bytes,
             silu_table,
             stock_bbs,
+            projection_order,
             weight_upload_window,
             prefetch_weights,
             source,
@@ -897,6 +916,7 @@ impl Admission {
             service,
             native,
             rocblas_workspace,
+            projection_order: self.projection_order,
             greedy,
             slots,
             scratch,
@@ -932,6 +952,7 @@ pub(in crate::resident_program) struct Cold {
     pub(super) service: Arc<ResidentService>,
     pub(super) native: Arc<crate::hip::native::PreparedSourceNative>,
     pub(super) rocblas_workspace: Option<ResidentLease>,
+    pub(super) projection_order: crate::hip::dense::ProjectionOrder,
     pub(super) greedy: Option<[ResidentLease; 3]>,
     pub(super) slots: Vec<ResidentLease>,
     pub(super) scratch: Vec<ResidentLease>,

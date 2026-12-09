@@ -233,6 +233,7 @@ impl Cold {
             rows,
             &self.native,
             workspace,
+            self.projection_order,
             table,
             self.layout.silu_lookup,
             gate.invocation().phase() == InvocationPhase::Decode,

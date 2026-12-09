@@ -63,6 +63,7 @@ impl Cold {
                 operand.matrix().rows(),
                 &self.native,
                 workspace,
+                self.projection_order,
                 decode,
                 pack_input,
             )
@@ -103,6 +104,7 @@ impl Cold {
             stride,
             &self.native,
             workspace,
+            self.projection_order,
             d.invocation().phase() == InvocationPhase::Decode,
             pack_input,
         )

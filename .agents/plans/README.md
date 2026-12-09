@@ -10,11 +10,12 @@ Current source, tests, and TODO.md are authoritative. Git retains retired histor
 
 New agent: [9 Dec comprehensive handoff — original design through admitted larger prefill](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_ADMITTED_PREFILL.md) · [complete history/specification/open-work concordance](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-12-09.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_ADMITTED_PREFILL.md).
 Accepted runtime f76bc980; reporting recovery ed7d4854. X2-01–06 core
-complete. X2-07 selected actual original2B singleton R128 with original
-ordered64 GDN subchunks and cold R64 fallback; all13 workspace phases,
-actual state and terminal-shape replays, exact ABBA and reporting recheck
-pass. Next remaining X2-07: exact-order 0.8B/27B projections, wider
-outer prefill and real stage/scratch costs. No recovery patch to reapply.
+complete. X2-07 selected original0.8B/2B/27B singleton R128 with
+original projection arithmetic, ordered64 GDN and cold R64 fallback.
+Actual state and terminal-shape replays, matched Micro/Short ABBA
+and tight fallback exact. Next remaining X2-07: wider outer prefill,
+cohort eligibility and real long stage/scratch costs. No recovery patch
+to reapply.
 See [current baseline](../docs/CURRENT_BASELINE.md) and
 [host-prioritized live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
 Prior [provider-workspace pack](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md)
@@ -77,7 +78,7 @@ See [current baseline](../docs/CURRENT_BASELINE.md).
 X2-06 actual explicit C16/32/64 decode exact across original
 0.8B/2B/27B; Auto stays <=8. Existing packed-prefill serial/packed
 scope exact on2B C32/C64 and27B C32. **Next:** remaining X2-07
-exact-order projection and wider prefill/stage economics, then
+wider prefill/cohort eligibility and long stage/scratch economics, then
 compact graphs, mixed arrivals, independent streaming and actual
 context/output capacity.
 New rapid performance feedback uses Micro32+8 and Short128+128 at

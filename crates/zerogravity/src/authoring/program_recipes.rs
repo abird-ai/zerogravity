@@ -67,6 +67,8 @@ struct RecordingGlobals<'a> {
     context_capacity: usize,
     vocabulary: usize,
     max_rows: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    projection_reference_rows: Option<usize>,
     numerical_profile: NumericalProfile,
     standalone_exp_profile: Option<StandaloneExpProfile>,
     values: &'a [ValueShape],
@@ -133,6 +135,7 @@ fn program_fingerprint(plan: &ForwardPlan) -> Result<[u8; 32]> {
             context_capacity: plan.prefix_capacity(),
             vocabulary: geometry.vocabulary(),
             max_rows: geometry.max_rows(),
+            projection_reference_rows: geometry.projection_reference_rows(),
             numerical_profile: plan.numerical_profile(),
             standalone_exp_profile: plan.standalone_exp_profile(),
             values: plan.values(),

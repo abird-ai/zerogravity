@@ -174,10 +174,10 @@ impl RocBlasGemm {
         op.extents()?;
         Ok(op)
     }
-    /// Exact aligned replacement for consecutive original 64-row stock products.
+    /// Exact larger-region replacement for the original 64-row stock partition.
     /// Requires the prepared ordered BF16 provider capability.
     /// None means use the original row partition, not another solution.
-    pub fn reference64_aligned(mut self) -> Option<Self> {
+    pub fn reference64_region(mut self) -> Option<Self> {
         self.solution = full_k::reference64_solution(self)?;
         Some(self)
     }

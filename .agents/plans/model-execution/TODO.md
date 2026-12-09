@@ -1217,6 +1217,23 @@ weights, trust or device-configuration changes implied.
   superseded wiring stays removed. Symbol/diff census is not
   an exhaustive inventory of unrecorded experiments; older
   unavailable source remains as previously documented.
+  9 Dec selected partial-region extension: all768 original
+  0.8B/27B geometry/65..128 width cells exact against tiled64
+  (two BF16 inputs). Explicit source projection-reference partition
+  distinct from physical region; common cold-admitted Dense lowering.
+  Six real122/1016/2042 state/logit/next-decode witnesses exact;
+  direct prefill .0675/.311/.874s and .655/4.987/11.986s.
+  Matched Micro/Short singleton ABBA all16 exact, eight retirements.
+  Short TTFT45.686->33.924ms and806.738->551.939ms; effective
+  tok/s59.732->60.366 and3.715->3.766. Additional model bytes
+  23,547,904/81,981,440, roots unchanged. Select original
+  0.8B/2B/27B R128 with existing cold R64 fallback. Actual
+  8019MiB 0.8B fallback64 exact four requests and dispatches.
+  Workspace gate 11/13 green; deadline during portable-release,
+  tooling unrun. Finish those phases on this checkpoint.
+  No new cohort or R256 model selection. Remaining X2-07:
+  wider outer-region/cohort eligibility, actual long-context
+  stage and scratch economics, profiler compatibility.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
