@@ -39,12 +39,24 @@ const INSPECTED: [u8; 32] = [
 ];
 const TABLE: &str = "TensileLibrary_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1151";
 
-// Same authenticated BBS TN catalogue. These 65..128/256 products retain
+// Same authenticated BBS TN catalogue. These admitted wider products retain
 // stock64 and its terminal tail's K16 accumulation (linear or cyclic,
 // with the original logical output-column tile). Explicit solution avoids
 // stock's N96 traversal switch. Other rows keep the original partition.
 pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
-    if !op.bf16 || !matches!(op.requests, 65..=128 | 256) {
+    if !op.bf16 {
+        return None;
+    }
+    // Original 2B projection shapes: the same linear/cyclic K16 order
+    // at larger physical widths; unlisted tails retain the original tiling.
+    if matches!(op.requests, 65..=256 | 512 | 1024) {
+        match (op.rows, op.columns, op.weight_pitch) {
+            (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(-1162084922),
+            (512, 2048, 2112) => return Some(-1162084928),
+            _ => {}
+        }
+    }
+    if !matches!(op.requests, 65..=128 | 256) {
         return None;
     }
     let solution = match (op.rows, op.columns, op.weight_pitch) {

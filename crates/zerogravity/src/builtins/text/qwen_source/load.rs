@@ -757,23 +757,32 @@ fn open_source_for_serving(
             && profile.cohort_width == 0
             && seal.model_profile().supports_hip_prefill128()
         {
-            let candidate = seal
-                .build_plan_with_rows(context, FORWARD_HIP_NATIVE_PREFILL_ROWS)
-                .map_err(ServiceError::inference)?;
-            match crate::gpu::ResidentModel::admit_hip_forward_source(
-                Device::Hip(Default::default()),
-                candidate.source().clone(),
-                candidate.plan().clone(),
-                profile.active,
-                profile.cohort_width,
-                budget,
-                None,
-            ) {
-                Ok(admitted) => selected = Some((candidate, admitted)),
-                // No actor has been created. The ordinary plan will
-                // independently pass its complete original admission.
-                Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
-                Err(error) => return Err(ServiceError::inference(error)),
+            for region in [256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
+                if (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
+                    || !seal.model_profile().supports_hip_prefill_rows(region)
+                {
+                    continue;
+                }
+                let candidate = seal
+                    .build_plan_with_rows(context, region)
+                    .map_err(ServiceError::inference)?;
+                match crate::gpu::ResidentModel::admit_hip_forward_source(
+                    Device::Hip(Default::default()),
+                    candidate.source().clone(),
+                    candidate.plan().clone(),
+                    profile.active,
+                    profile.cohort_width,
+                    budget,
+                    None,
+                ) {
+                    Ok(admitted) => {
+                        selected = Some((candidate, admitted));
+                        break;
+                    }
+                    // Retry only before physical preparation.
+                    Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
+                    Err(error) => return Err(ServiceError::inference(error)),
+                }
             }
         }
         match selected {

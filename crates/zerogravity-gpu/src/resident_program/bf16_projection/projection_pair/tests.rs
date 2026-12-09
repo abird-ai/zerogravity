@@ -281,8 +281,10 @@ fn pair_preserves_member_pitches_and_one_shared_input() {
     let equivalent = stock.stock_prefill_equivalent().unwrap();
     assert_eq!(equivalent.extents().unwrap(), stock.extents().unwrap());
     assert!(equivalent.pair_extents().is_err());
-    // Whole-stock and tiled-reference arithmetic are different contracts.
-    assert!(stock.reference64_region().is_none());
+    // A shape may admit both contracts when the original traversal agrees.
+    let ordered = stock.reference64_region().unwrap();
+    assert_eq!(ordered.extents().unwrap(), stock.extents().unwrap());
+    assert!(ordered.pair_extents().is_err());
     assert!(wide.stock_prefill_equivalent().is_none());
     // Small live extents can still exceed the per-LD instruction bound.
     for (m, ld) in [(2, 1 << 24), (1 << 24, 64)] {

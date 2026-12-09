@@ -242,9 +242,8 @@ fn record_forward_plan(
     // Wider regions are physical capacity, not permission to change the
     // original projection arithmetic. Other geometries retain the 64-row plan.
     if region_rows != FORWARD_SOURCE_MAX_CHUNK_ROWS
-        && (region_rows != FORWARD_HIP_NATIVE_PREFILL_ROWS
-            || numerical != NumericalContract::HipRocBlasBf16MixedV2
-            || !profile.supports_hip_prefill128())
+        && (numerical != NumericalContract::HipRocBlasBf16MixedV2
+            || !profile.supports_hip_prefill_rows(region_rows))
     {
         return Err(Error::Unsupported(
             "Qwen original prefill region geometry".into(),
@@ -257,7 +256,8 @@ fn record_forward_plan(
         region_rows,
     )?;
     let geometry = if region_rows > FORWARD_SOURCE_MAX_CHUNK_ROWS
-        && profile != QwenForwardGeometry::from(QwenModelVariant::Qwen2B)
+        && (region_rows > FORWARD_HIP_NATIVE_PREFILL_ROWS
+            || profile != QwenForwardGeometry::from(QwenModelVariant::Qwen2B))
     {
         geometry.with_projection_reference_rows(FORWARD_SOURCE_MAX_CHUNK_ROWS)?
     } else {

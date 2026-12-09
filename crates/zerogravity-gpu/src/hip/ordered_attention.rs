@@ -25,6 +25,11 @@ pub(crate) enum OrderedAttention {
     Scores {
         keys: usize,
     },
+    PackValues,
+    PackedValues {
+        rows: usize,
+        packed_probabilities: bool,
+    },
     Values {
         heads: usize,
         rows: usize,
@@ -38,6 +43,31 @@ impl OrderedAttention {
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
+            Self::PackValues => Some("zg_pack_pv_values"),
+            Self::PackedValues {
+                rows: 1,
+                packed_probabilities: false,
+            } => Some("zg_packed_pv_1_0"),
+            Self::PackedValues {
+                rows: 2,
+                packed_probabilities: false,
+            } => Some("zg_packed_pv_2_0"),
+            Self::PackedValues {
+                rows: 4,
+                packed_probabilities: false,
+            } => Some("zg_packed_pv_4_0"),
+            Self::PackedValues {
+                rows: 1,
+                packed_probabilities: true,
+            } => Some("zg_packed_pv_1_1"),
+            Self::PackedValues {
+                rows: 2,
+                packed_probabilities: true,
+            } => Some("zg_packed_pv_2_1"),
+            Self::PackedValues {
+                rows: 4,
+                packed_probabilities: true,
+            } => Some("zg_packed_pv_4_1"),
             Self::Values {
                 heads: 2,
                 rows: 1,
@@ -169,6 +199,76 @@ impl OrderedAttention {
         )
     }
 
+    /// A private packed V plane, with 16-token padded temporal tiles.
+    pub(crate) fn packed_value_words(tokens: usize, kv_heads: usize) -> Result<usize> {
+        if !(1..=32768).contains(&tokens) || !(1..=4).contains(&kv_heads) {
+            return Err(Error::Limit("packed attention value geometry".into()));
+        }
+        Ok(tokens.div_ceil(16) * 16 * kv_heads * 128)
+    }
+
+    /// Same admitted flight and disjoint views as the complete attention call.
+    pub(crate) unsafe fn pack_values(
+        client: &Client,
+        tokens: usize,
+        kv_heads: usize,
+        [values, packed, status]: [&Handle; 3],
+    ) -> Result<()> {
+        let words = Self::packed_value_words(tokens, kv_heads)?;
+        check_launch(client, [words.div_ceil(128), 1], [(packed, words * 4, 16)])?;
+        use BufferIOAttr::*;
+        Self::PackValues.enqueue(
+            client,
+            [words.div_ceil(128), 1],
+            &[
+                (values, tokens * kv_heads * 256, ReadOnly),
+                (packed, words, WriteOnly),
+                (status, 1, ReadWrite),
+            ],
+            &[tokens, kv_heads],
+        )
+    }
+
+    /// Packed V is certified at its producer, probabilities at normalization.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn packed_values(
+        self,
+        client: &Client,
+        heads: usize,
+        kv_heads: usize,
+        rows: usize,
+        batch: usize,
+        row: usize,
+        tokens: usize,
+        [p, v, y, zero, status]: [&Handle; 5],
+    ) -> Result<()> {
+        let Self::PackedValues { rows: rt, .. } = self else {
+            return Err(Error::State("packed attention PV kind".into()));
+        };
+        if self.entry().is_none()
+            || !valid(heads, kv_heads, 4, rt, rows, batch, row, tokens)
+            || p.size_in_used() < (batch * heads * tokens * 4) as u64
+        {
+            return Err(Error::State("packed attention PV geometry".into()));
+        }
+        let words = Self::packed_value_words(tokens, kv_heads)?;
+        let grid = [batch / rt * (heads / 4), 4];
+        check_launch(client, grid, [(v, words * 4, 16)])?;
+        use BufferIOAttr::*;
+        self.enqueue(
+            client,
+            grid,
+            &[
+                (p, p.size_in_used() as usize / 4, ReadOnly),
+                (v, words, ReadOnly),
+                (y, rows * heads * 256, ReadWrite),
+                (zero, 1, ReadOnly),
+                (status, 1, ReadWrite),
+            ],
+            &[tokens, row, heads, kv_heads],
+        )
+    }
+
     /// The in-place probability plane is already certified by the original
     /// softmax stage. Views are admitted and retained on the original flight.
     #[allow(clippy::too_many_arguments)]
@@ -230,7 +330,8 @@ fn valid(
         && matches!(ht, 2 | 4)
         && (heads / kv).is_multiple_of(ht)
         && matches!(rt, 1 | 2 | 4 | 8 | 16)
-        && (1..=128).contains(&rows)
+        && (1..=zerogravity_core::accelerator::program::SourcePlanGeometry::MAX_ROWS)
+            .contains(&rows)
         && batch > 0
         && batch.is_multiple_of(rt)
         && row.checked_add(batch).is_some_and(|end| end <= rows)
@@ -239,9 +340,15 @@ fn valid(
 
 impl KernelMetadata for OrderedAttention {
     fn id(&self) -> KernelId {
-        KernelId::new::<Self>()
-            .cube_dim(Dim3::new_1d(128))
-            .info((*self, source_hash(SOURCE)))
+        KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
+            *self,
+            source_hash(SOURCE),
+            if matches!(self, Self::PackValues | Self::PackedValues { .. }) {
+                source_hash(include_str!("packed_pv.hip"))
+            } else {
+                0
+            },
+        ))
     }
     fn address_type(&self) -> ElemType {
         ElemType::UInt(UIntKind::U32)
@@ -259,7 +366,16 @@ impl CubeKernel for OrderedAttention {
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: SOURCE.into(),
+            source: if matches!(self, Self::PackValues | Self::PackedValues { .. }) {
+                concat!(
+                    include_str!("ordered.hip"),
+                    include_str!("ordered_attention.hip"),
+                    include_str!("packed_pv.hip")
+                )
+                .into()
+            } else {
+                SOURCE.into()
+            },
             entrypoint_name: self.entry()?.into(),
             lang: "hip",
         })

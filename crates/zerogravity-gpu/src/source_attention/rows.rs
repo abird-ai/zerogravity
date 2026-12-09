@@ -138,8 +138,23 @@ impl Geometry {
             GroupedTiles::SINGLE
         }
     }
+    /// The packed V plane is private, transient and priced by the cold plan.
+    pub(crate) fn packed_value_capacity(self) -> Result<Option<usize>> {
+        if self.grouped_tiles().native_value_dimensions.is_none() {
+            return Ok(None);
+        }
+        self.packed_value_words(self.capacity).map(Some)
+    }
+    pub(crate) fn packed_value_words(self, tokens: usize) -> Result<usize> {
+        if tokens > self.capacity {
+            return Err(Error::Limit("packed attention value frontier".into()));
+        }
+        crate::hip::ordered_attention::OrderedAttention::packed_value_words(tokens, self.kv_heads)
+    }
     fn tokens(self, base: usize, rows: usize) -> Result<usize> {
-        if !(1..=128).contains(&rows) {
+        if !(1..=zerogravity_core::accelerator::program::SourcePlanGeometry::MAX_ROWS)
+            .contains(&rows)
+        {
             return Err(Error::Limit("source attention call rows".into()));
         }
         base.checked_add(rows)
@@ -233,7 +248,12 @@ pub(crate) fn launch_active(
     scores: &Handle,
     status: &Handle,
     zero: &Handle,
+    packed_values: Option<&Handle>,
 ) -> Result<usize> {
+    let grouped = (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
+        .then(|| g.grouped_tiles());
+    let packed_values =
+        packed_values.filter(|_| grouped.is_some_and(|t| t.native_value_dimensions.is_some()));
     launch_active_ordered(
         client,
         g,
@@ -246,8 +266,8 @@ pub(crate) fn launch_active(
         scores,
         status,
         zero,
-        (g.prefers_grouped_prefill() && rows >= 16 && base.saturating_add(rows) >= 1024)
-            .then(|| g.grouped_tiles()),
+        grouped,
+        packed_values,
     )
 }
 
@@ -265,6 +285,7 @@ fn launch_active_ordered(
     status: &Handle,
     zero: &Handle,
     grouped: Option<GroupedTiles>,
+    packed_values: Option<&Handle>,
 ) -> Result<usize> {
     let words = g.active_words();
     let tokens = validate(
@@ -281,12 +302,40 @@ fn launch_active_ordered(
         status,
         zero,
     )?;
-    if grouped
-        .is_some_and(|tile| tile.native_value_dimensions.is_some() && tile.packed_probabilities)
+    if packed_values.is_none()
+        && grouped
+            .is_some_and(|tile| tile.native_value_dimensions.is_some() && tile.packed_probabilities)
     {
         return Err(Error::Unsupported(
             "native PV requires widened probabilities".into(),
         ));
+    }
+    if let Some(packed_values) = packed_values {
+        use crate::hip::ordered_attention::OrderedAttention;
+        validate_ranges(
+            client,
+            [(
+                packed_values,
+                OrderedAttention::packed_value_words(tokens, g.kv_heads)?,
+            )],
+            [
+                (query, rows * g.heads * 256),
+                (keys, tokens * g.kv_heads * 256),
+                (values, tokens * g.kv_heads * 256),
+                (output, rows * g.heads * 256),
+                (scores, words),
+                (status, 1),
+                (zero, 1),
+            ],
+        )?;
+        unsafe {
+            OrderedAttention::pack_values(
+                client,
+                tokens,
+                g.kv_heads,
+                [values, packed_values, status],
+            )?;
+        }
     }
     let batch_rows = (words / (tokens * g.heads)).min(rows);
     let batch_rows = grouped.map_or(batch_rows, |tile| tile.align(batch_rows));
@@ -368,7 +417,23 @@ fn launch_active_ordered(
                     lowering.packed_probabilities,
                     lowering.native_probabilities,
                 );
-                if let Some(dimensions) = lowering.native_value_dimensions {
+                if let Some(v) = packed_values {
+                    use crate::hip::ordered_attention::OrderedAttention;
+                    OrderedAttention::PackedValues {
+                        rows: lowering.value_rows,
+                        packed_probabilities: lowering.packed_probabilities,
+                    }
+                    .packed_values(
+                        client,
+                        g.heads,
+                        g.kv_heads,
+                        rows,
+                        batch,
+                        row,
+                        tokens,
+                        [scores, v, output, zero, status],
+                    )?;
+                } else if let Some(dimensions) = lowering.native_value_dimensions {
                     use crate::hip::ordered_attention::OrderedAttention;
                     OrderedAttention::Values {
                         heads: tile,
@@ -422,7 +487,8 @@ fn launch_active_ordered(
             }
         }
     }
-    Ok(rows.div_ceil(batch_rows) * if grouped.is_some() { 3 } else { 2 })
+    Ok(usize::from(packed_values.is_some())
+        + rows.div_ceil(batch_rows) * if grouped.is_some() { 3 } else { 2 })
 }
 
 #[allow(clippy::too_many_arguments)]

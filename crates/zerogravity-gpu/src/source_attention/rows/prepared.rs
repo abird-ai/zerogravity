@@ -50,6 +50,7 @@ pub(crate) fn kernels(
     client: &Client,
     g: Geometry,
     compact: bool,
+    packed_values: bool,
     member_limit: usize,
 ) -> Vec<Box<dyn CubeKernel>> {
     let mut kernels: Vec<Box<dyn CubeKernel>> = Vec::with_capacity(8);
@@ -125,7 +126,15 @@ pub(crate) fn kernels(
                 selected.packed_probabilities,
                 selected.native_probabilities
             );
-            if let Some(dimensions) = selected.native_value_dimensions {
+            if packed_values && selected.native_value_dimensions.is_some() {
+                kernels.push(Box::new(OrderedAttention::PackValues));
+                for rows in widths(selected.value_rows) {
+                    kernels.push(Box::new(OrderedAttention::PackedValues {
+                        rows,
+                        packed_probabilities: selected.packed_probabilities,
+                    }));
+                }
+            } else if let Some(dimensions) = selected.native_value_dimensions {
                 for rows in widths(selected.value_rows) {
                     kernels.push(Box::new(OrderedAttention::Values {
                         heads: g.shared_head_tile(),

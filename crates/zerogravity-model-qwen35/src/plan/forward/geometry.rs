@@ -84,6 +84,13 @@ impl QwenForwardGeometry {
                     tied: false,
                 }
     }
+    pub fn supports_hip_prefill_rows(self, rows: usize) -> bool {
+        match rows {
+            128 => self.supports_hip_prefill128(),
+            256 | 512 | 1024 => self == Self::from(QwenModelVariant::Qwen2B),
+            _ => false,
+        }
+    }
     pub fn hidden_size(self) -> usize {
         self.hidden
     }

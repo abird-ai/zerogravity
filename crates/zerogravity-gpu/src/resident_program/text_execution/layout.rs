@@ -102,6 +102,7 @@ pub(super) struct Layout {
     pub packed_gdn: Option<PackedGdn>,
     pub silu_lookup: bool,
     pub ordered_f32_products: bool,
+    pub packed_attention_values: Option<usize>,
     pub preflight: ResidentPreflight,
 }
 
@@ -263,7 +264,7 @@ impl Layout {
             .ok_or_else(|| Error::State("text-execution original region geometry absent".into()))?
             .max_rows();
         if region_rows != GDN_CHUNK_ROWS
-            && (region_rows != 128
+            && (!matches!(region_rows, 128 | 256 | 512 | 1024)
                 || plan.numerical_profile() != NumericalProfile::HipRocBlasBf16MixedV2)
         {
             return Err(Error::Unsupported(
@@ -561,6 +562,17 @@ impl Layout {
         } else {
             scratch.extend(attention.scratch_words());
         }
+        let packed_attention_values = if region_rows >= 256
+            && plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
+        {
+            attention.packed_value_capacity()?.map(|words| {
+                let slot = scratch.len();
+                scratch.push(words);
+                slot
+            })
+        } else {
+            None
+        };
         let scratch = scratch
             .into_iter()
             .map(|n| aligned(n * 4))
@@ -630,6 +642,7 @@ impl Layout {
             packed_gdn: None,
             silu_lookup: false,
             ordered_f32_products: false,
+            packed_attention_values,
             preflight,
         })
     }

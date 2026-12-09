@@ -771,6 +771,7 @@ pub(super) fn kernels(
                         l.plan.prefix_capacity(),
                     )?,
                     l.native_row_regions(),
+                    l.packed_attention_values.is_some(),
                     greedy_width.unwrap_or(0),
                 ));
             }

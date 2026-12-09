@@ -84,6 +84,39 @@ SCORE_KERNEL(1)
 SCORE_KERNEL(2)
 SCORE_KERNEL(4)
 
+// Common ordered stripe fold and BF16 store for both physical V layouts.
+template<unsigned HT,unsigned RT,unsigned D,bool Adjacent>
+__device__ __forceinline__ void pv_store(float (&carry)[RT*HT][D],float* output,
+    unsigned* status,unsigned tokens,unsigned row,unsigned heads,unsigned group,
+    unsigned dim,bool invalid) {
+    const unsigned lane=threadIdx.x&31,stripe=threadIdx.x/32;
+    __shared__ float partial[RT*HT][D][128];
+    #pragma unroll
+    for(unsigned h=0;h<RT*HT;++h)
+        #pragma unroll
+        for(unsigned j=0;j<D;++j)partial[h][j][threadIdx.x]=carry[h][j];
+    __syncthreads();
+    if(stripe==0) {
+        #pragma unroll
+        for(unsigned h=0;h<RT*HT;++h) {
+            const unsigned g=group+(h/HT)*heads+h%HT;
+            #pragma unroll
+            for(unsigned j=0;j<D;++j) {
+                float x=partial[h][j][lane];
+                if(tokens!=1) {
+                    x=ordered_add(x,partial[h][j][lane+32]);
+                    x=ordered_add(x,partial[h][j][lane+64]);
+                    x=ordered_add(x,partial[h][j][lane+96]);
+                }
+                float y=bf16_round(x);
+                invalid |= !finite_word(y);
+                output[(row*heads+g)*256+dim+(Adjacent?j:j*32)]=y;
+            }
+        }
+    }
+    if(invalid)atomicOr(status,2u);
+}
+
 // Four source PV stripes. V is checked once per loaded word, not once per
 // head/row/product; probabilities have already been certified by softmax.
 // The native mode preserves separate RN multiply and add, even for tiny BF16.
@@ -121,31 +154,7 @@ __device__ __forceinline__ void ordered_values(const float* p,const float* value
     };
     for(unsigned b=0;b<tokens/4;++b)step(4*b+stripe);
     if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)step(t);
-    __shared__ float partial[RT*HT][D][128];
-    #pragma unroll
-    for(unsigned h=0;h<RT*HT;++h)
-        #pragma unroll
-        for(unsigned j=0;j<D;++j)partial[h][j][threadIdx.x]=carry[h][j];
-    __syncthreads();
-    if(stripe==0) {
-        #pragma unroll
-        for(unsigned h=0;h<RT*HT;++h) {
-            const unsigned g=group+(h/HT)*heads+h%HT;
-            #pragma unroll
-            for(unsigned j=0;j<D;++j) {
-                float x=partial[h][j][lane];
-                if(tokens!=1) {
-                    x=ordered_add(x,partial[h][j][lane+32]);
-                    x=ordered_add(x,partial[h][j][lane+64]);
-                    x=ordered_add(x,partial[h][j][lane+96]);
-                }
-                float y=bf16_round(x);
-                invalid |= !finite_word(y);
-                output[(row*heads+g)*256+dim+j*32]=y;
-            }
-        }
-    }
-    if(invalid)atomicOr(status,2u);
+    pv_store<HT,RT,D,false>(carry,output,status,tokens,row,heads,group,dim,invalid);
 }
 #define VALUE_KERNEL(H,R,D) \
 extern "C" __global__ __launch_bounds__(128) \

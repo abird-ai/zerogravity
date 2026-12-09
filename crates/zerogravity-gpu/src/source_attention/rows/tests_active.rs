@@ -94,9 +94,9 @@ fn compact_attention_matches_capacity_calls() {
             h.clone()
                 .offset_end(((g.capacity - tokens) * kw * 4) as u64)
         });
-        let outs = [(); 4].map(|_| upload(&vec![poison; rows * qw + 32]));
+        let outs = [(); 5].map(|_| upload(&vec![poison; rows * qw + 32]));
         let outputs = outs.each_ref().map(|h| h.clone().offset_end(128));
-        let flags = [(); 4].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
+        let flags = [(); 5].map(|_| client.create_from_slice(u32::as_bytes(&[64])));
         launch(
             &client,
             g,
@@ -123,6 +123,7 @@ fn compact_attention_matches_capacity_calls() {
             &scratch,
             &flags[1],
             &zero,
+            None,
         )
         .unwrap();
         assert_eq!(n, 2 * rows.div_ceil(g.active_words() / (tokens * g.heads)));
@@ -144,6 +145,7 @@ fn compact_attention_matches_capacity_calls() {
                 packed_probabilities: true,
                 ..GroupedTiles::SINGLE
             }),
+            None,
         )
         .unwrap();
         let batch = (g.active_words() / (tokens * g.heads)).min(rows);
@@ -178,21 +180,51 @@ fn compact_attention_matches_capacity_calls() {
                 native_value_dimensions: Some(2),
                 ..GroupedTiles::SINGLE
             }),
+            None,
         )
         .unwrap();
-        let [expected, actual, grouped, native] = outs.map(read);
+        let pv = client.empty(
+            crate::hip::ordered_attention::OrderedAttention::packed_value_words(tokens, g.kv_heads)
+                .unwrap()
+                * 4,
+        );
+        launch_active_ordered(
+            &client,
+            g,
+            base,
+            rows,
+            &query,
+            &keys,
+            &values,
+            &outputs[4],
+            &scratch,
+            &flags[4],
+            &zero,
+            Some(GroupedTiles {
+                score_rows: 2,
+                value_rows: 2,
+                native_score_keys: Some(4),
+                native_probabilities: true,
+                packed_probabilities: true,
+                ..GroupedTiles::SINGLE
+            }),
+            Some(&pv),
+        )
+        .unwrap();
+        let [expected, actual, grouped, native, packed] = outs.map(read);
         if fault == 0 {
             assert_eq!(actual, expected, "base={base} rows={rows}");
             assert_eq!(grouped, expected, "grouped base={base} rows={rows}");
             assert_eq!(native, expected, "native base={base} rows={rows}");
+            assert_eq!(packed, expected, "packed base={base} rows={rows}");
         }
-        for output in [&actual, &expected, &grouped, &native] {
+        for output in [&actual, &expected, &grouped, &native, &packed] {
             assert!(output[rows * qw..].iter().all(|&w| w == poison.to_bits()));
         }
         let flag = 64 | if fault == 0 { 0 } else { NONFINITE_VALUE };
         assert_eq!(
             flags.map(read),
-            [vec![flag], vec![flag], vec![flag], vec![flag]]
+            [vec![flag], vec![flag], vec![flag], vec![flag], vec![flag]]
         );
         for (handle, original) in backing.into_iter().zip([k, v]) {
             assert!(

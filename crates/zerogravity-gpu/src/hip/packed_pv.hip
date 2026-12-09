@@ -1,0 +1,81 @@
+// Pack widened BF16 V into temporal vector tiles on the original queue.
+// No change to the authoritative KV state or accumulation order.
+__device__ __forceinline__ unsigned pv_pair_index(unsigned t,unsigned head,
+    unsigned pair,unsigned blocks) {
+    return ((((head*4+t%4)*blocks+t/16)*128+pair)*4)+(t/4)%4;
+}
+extern "C" __global__ __launch_bounds__(128)
+void zg_pack_pv_values(const float* values,unsigned* packed,unsigned* status,
+    const unsigned long long* info) {
+    const unsigned tokens=info[0],kh=info[1],blocks=(tokens+15)/16;
+    const unsigned i=blockIdx.x*128+threadIdx.x;
+    if(i>=blocks*16*kh*128)return;
+    const unsigned step=i%4,pair=(i/4)%128,block=(i/512)%blocks;
+    const unsigned stripe=(i/(512*blocks))%4,head=i/(2048*blocks);
+    const unsigned t=block*16+step*4+stripe;
+    unsigned word=0;
+    if(t<tokens) {
+        const unsigned at=(t*kh+head)*256+pair*2;
+        float a=values[at],b=values[at+1];
+        if(!attention_word(a)||!attention_word(b))atomicOr(status,2u);
+        word=(__float_as_uint(a)>>16)|(__float_as_uint(b)&0xffff0000u);
+    }
+    packed[i]=word;
+}
+
+// Four source stripes, each in original order. Adjacent dimension pairs
+// and four consecutive temporal steps arrive in one vector load. Each
+// query/head retains its own two independent FP32 carries.
+template<unsigned RT,bool PackedP>
+__device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float* output,
+    const float* zero,unsigned* status,const unsigned long long* info) {
+    constexpr unsigned HT=4,D=2;
+    const unsigned tokens=info[0],row=info[1],heads=info[2],kh=info[3];
+    const unsigned blocks=(tokens+15)/16,lane=threadIdx.x&31,stripe=threadIdx.x/32;
+    const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
+    const unsigned dim=blockIdx.y*64+lane*2,pair=dim/2;
+    const unsigned head=(group%heads)/(heads/kh);
+    const float z=zero[0];
+    float carry[RT*HT][D];
+    #pragma unroll
+    for(unsigned h=0;h<RT*HT;++h)carry[h][0]=carry[h][1]=z;
+    auto step=[&](unsigned t,unsigned word) {
+        const float a=__uint_as_float(word<<16),b=__uint_as_float(word&0xffff0000u);
+        #pragma unroll
+        for(unsigned h=0;h<RT*HT;++h) {
+            const unsigned g=group+(h/HT)*heads+h%HT;
+            float probability;
+            if constexpr(PackedP) {
+                const unsigned w=reinterpret_cast<const unsigned*>(p)[g*tokens+t/2];
+                probability=__uint_as_float(t%2?w&0xffff0000u:w<<16);
+            } else probability=p[g*tokens+t];
+            carry[h][0]=ordered_add(carry[h][0],ordered_mul(a,probability));
+            carry[h][1]=ordered_add(carry[h][1],ordered_mul(b,probability));
+        }
+    };
+    for(unsigned block=0;block<tokens/16;++block) {
+        const unsigned at=pv_pair_index(block*16+stripe,head,pair,blocks);
+        const uint4 words=*reinterpret_cast<const uint4*>(v+at);
+        const unsigned first=block*16+stripe;
+        step(first,words.x);step(first+4,words.y);step(first+8,words.z);step(first+12,words.w);
+    }
+    for(unsigned b=tokens/16*4;b<tokens/4;++b) {
+        const unsigned t=b*4+stripe;
+        step(t,v[pv_pair_index(t,head,pair,blocks)]);
+    }
+    if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)
+        step(t,v[pv_pair_index(t,head,pair,blocks)]);
+    pv_store<HT,RT,D,true>(carry,output,status,tokens,row,heads,group,dim,false);
+}
+#define PACKED_PV(R,P) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_packed_pv_##R##_##P(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<R,P>(p,v,y,z,status,info); \
+}
+PACKED_PV(1,0)
+PACKED_PV(2,0)
+PACKED_PV(4,0)
+PACKED_PV(1,1)
+PACKED_PV(2,1)
+PACKED_PV(4,1)

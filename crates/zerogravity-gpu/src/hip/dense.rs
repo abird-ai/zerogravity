@@ -69,6 +69,10 @@ impl<'a> Dense<'a> {
         self
     }
 
+    pub(crate) fn projection_order(&self) -> ProjectionOrder {
+        self.projection_order
+    }
+
     /// # Safety
     /// Views have the same original flight/access contract as `enqueue`.
     /// Alternative solutions require the matching cold provider capability.

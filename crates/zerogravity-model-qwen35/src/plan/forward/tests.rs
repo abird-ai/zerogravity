@@ -222,6 +222,12 @@ fn wider_prefill_is_an_explicit_original_source_region() {
             Some(64)
         );
     }
+    for rows in [256, 512] {
+        let wider = record(profile, native, rows).unwrap();
+        let geometry = wider.plan.source_plan_geometry().unwrap();
+        assert_eq!(geometry.max_rows(), rows);
+        assert_eq!(geometry.projection_reference_rows(), Some(64));
+    }
     assert!(record(profile, NumericalContract::CudaSm86Bf16ReferenceV1, 128).is_err());
     assert_eq!(
         record(profile, native, 64)

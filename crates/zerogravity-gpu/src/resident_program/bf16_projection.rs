@@ -423,6 +423,7 @@ impl PreparedBf16Projection {
         &self,
         input_rows: usize,
         decode: bool,
+        order: crate::hip::dense::ProjectionOrder,
     ) -> Option<crate::hip::wmma::PackedGeometry> {
         let small_decode = decode && (1..=8).contains(&input_rows);
         let selected = match self.full_k {
@@ -441,7 +442,10 @@ impl PreparedBf16Projection {
             }
             // Original stock Euclidean selection switches to SU0 at 192.
             // The cyclic range is handled only by the original sibling pair.
-            FullKProjection::StaggeredPair => (192..=384).contains(&input_rows),
+            FullKProjection::StaggeredPair => {
+                !matches!(order, crate::hip::dense::ProjectionOrder::Reference64)
+                    && (192..=384).contains(&input_rows)
+            }
         };
         selected.then(|| crate::hip::wmma::PackedGeometry {
             requests: input_rows,
@@ -458,13 +462,14 @@ impl PreparedBf16Projection {
         peer: &Self,
         rows: usize,
         decode: bool,
+        order: crate::hip::dense::ProjectionOrder,
     ) -> Option<[crate::hip::wmma::PackedGeometry; 2]> {
         if self.full_k != peer.full_k || self.matrix.columns() != peer.matrix.columns() {
             return None;
         }
         Some([
-            self.full_k_geometry(rows, decode)?,
-            peer.full_k_geometry(rows, decode)?,
+            self.full_k_geometry(rows, decode, order)?,
+            peer.full_k_geometry(rows, decode, order)?,
         ])
     }
     #[cfg(feature = "hip-source")]
@@ -557,7 +562,7 @@ impl PreparedBf16Projection {
         [input, weights, output, status]: [&Handle; 4],
         decode: bool,
     ) -> Result<usize> {
-        if let Some(geometry) = self.full_k_geometry(rows, decode) {
+        if let Some(geometry) = self.full_k_geometry(rows, decode, dense.projection_order()) {
             unsafe {
                 if self.uses_streaming_cyclic_k128() {
                     geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::STREAM_CYCLIC }>(
@@ -802,7 +807,11 @@ impl PreparedBf16Projection {
                 }
                 // Same logical M/K and pitch; group only adjacent independent
                 // projections whose stock traversal was qualified at cold load.
-                if (1..=191).contains(&input_rows)
+                if ((1..=191).contains(&input_rows)
+                    || matches!(
+                        projection_order,
+                        crate::hip::dense::ProjectionOrder::Reference64
+                    ))
                     && member.uses_staggered_pair()
                     && rows <= (stride - offset) / 2
                     && members.peek().is_some_and(|peer| {
@@ -830,10 +839,9 @@ impl PreparedBf16Projection {
                     offset += rows * 2;
                     continue;
                 }
-                if let Some(pair) = members
-                    .peek()
-                    .and_then(|peer| member.vector_pair_geometry(peer, input_rows, decode))
-                    && pair[1].rows <= stride - offset - rows
+                if let Some(pair) = members.peek().and_then(|peer| {
+                    member.vector_pair_geometry(peer, input_rows, decode, projection_order)
+                }) && pair[1].rows <= stride - offset - rows
                 {
                     let peer = members.next().expect("checked vector pair");
                     let second = peer.native_weight(service, flight, &owners)?;
@@ -851,7 +859,8 @@ impl PreparedBf16Projection {
                     offset += rows + pair[1].rows;
                     continue;
                 }
-                if let Some(geometry) = member.full_k_geometry(input_rows, decode) {
+                if let Some(geometry) = member.full_k_geometry(input_rows, decode, projection_order)
+                {
                     let handles = [&weight_handle, &packed, b.output, &status];
                     member.native_widened(service.client(), geometry, handles, stride, offset)?;
                     dispatches += usize::from(offset == 0 && pack_input) + 1;

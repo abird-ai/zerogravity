@@ -1323,6 +1323,36 @@ weights, trust or device-configuration changes implied.
   measure if residual projection/FFN cost warrants it. These
   overlays and scripts remain unselected ignored scratch, not
   new production knobs. Reassess largest absolute stages first.
+  9 Dec X2 available; recovered replay completed. Actual sampled
+  Long stage integral estimates attention7.935s, projection2.905,
+  GDN1.665, FFN activation1.145, conv.882; prior exact state.
+  Same original2B five stock-backed shapes,20 tested widths
+  255/256/512/1024 cells exact with explicit provider solutions
+  against tiled64. Whole Long state/logits/next decode exact
+  R25613.821s, R51213.568s, R102417.833s (last two compact FFN).
+  Retain explicit wider capability, don't select1024/512 for
+  negligible/lost measured speed. Shared packed temporal V
+  plane, one pack per complete attention, original widened roots
+  and four ordered stripes/left fold. Existing fault differential
+  exact. Whole128-query attention at16K21.367->15.279ms including
+  packing; 1K .909->.794ms,8K7.490->6.289ms. Other row tiles/
+  packed P retained. Candidate cold R256 original2B long-context
+  singleton, priced packed plane, existing compact FFN for >128
+  rows, R128 then R64 fallback. Assembled actual122/1016/2042/
+  16386 prompt state/logit/next decode exact to prior references;
+  Long direct11.964s vs15.582s. Model bytes+70,557,696
+  (region51,683,328, packedV18,874,368). Matched native ABBA
+  all12 exact, Long15.374->11.947s, effective5.151->6.030tok/s,
+  dispatches230143->186503; Micro/Short unchanged within1%.
+  Previous fresh vLLM5.443s, now2.19x Long TTFT; not rerun.
+  Next reprofile remaining absolute stages; prioritize further
+  shared attention and dense/GDN/FFN savings. No automatic
+  R512/1024 selection. Actual11800MiB budget selects original
+  R128, all three prompts exact output/dispatches and retirement.
+  Workspace10/13 passed; deadline during acquisition, portable
+  release/tooling unrun. Resume those three phases before new
+  optimization. Projection screen all20 completed; immediate
+  idle check exited1, later idle verified before next job.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

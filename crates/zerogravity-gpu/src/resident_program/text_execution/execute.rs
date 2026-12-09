@@ -227,10 +227,10 @@ impl Cold {
         let mut dispatches = 0usize;
         // A submitted call is not cut short by cancellation. Its original flight
         // must complete (or quarantine); publication decides completed discard.
-        let compact_decode = call.phase() == InvocationPhase::Decode
-            && observer.is_none()
+        let compact_regions = observer.is_none()
             && self.layout.native_row_regions()
             && self.rocblas_workspace.is_some();
+        let compact_decode = compact_regions && call.phase() == InvocationPhase::Decode;
         let mut pending = nodes.iter().enumerate();
         let mut packed_at = None;
         while let Some((node_index, node)) = pending.next() {
@@ -238,7 +238,8 @@ impl Cold {
                 unreachable!("validated original materialization")
             };
             let pack_input = packed_at.take() != Some(node_index);
-            if compact_decode
+            if compact_regions
+                && (compact_decode || call.tokens().len() > 128)
                 && self
                     .layout
                     .compact_ffn_starts
@@ -1010,6 +1011,11 @@ impl Cold {
                 let keys = subview(&next[0], 0, tokens * kv * 4)?;
                 let values = subview(&next[1], 0, tokens * kv * 4)?;
                 if self.layout.native_row_regions() {
+                    let packed_values = self
+                        .layout
+                        .packed_attention_values
+                        .map(|slot| self.s(slot, geometry.packed_value_words(tokens)?))
+                        .transpose()?;
                     return crate::source_attention::rows::launch_active(
                         client,
                         geometry,
@@ -1022,6 +1028,7 @@ impl Cold {
                         &self.s(layout::ATTENTION.start, geometry.active_words())?,
                         &status,
                         &self.zero_view()?,
+                        packed_values.as_ref(),
                     );
                 }
                 let scratch = geometry

@@ -1,5 +1,64 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — wider exact prefill and packed temporal values
+
+X2 free again. Replayed the real Long16386 R128 prompt on
+2132d7fe; ten sampled region device-event spans integrated over
+the prompt (estimate, not exhaustive kernel busy time): attention
+7.935s, projection2.905, GDN1.665, FFN activation1.145, conv.882,
+KV append.321, RMS.200, remaining.166; total15.219s.
+Actual instrumented direct prefill15.353s, exact previous state.
+
+Same authenticated stock provider, original2B matrices
+512x2048,2048x2048,2048x6144,4096x2048,6144x2048:
+all20 geometry/width255/256/512/1024 cells match original64
+partition on two BF16 inputs with an explicit solution. Cyclic
+K/V -1162084928, linear shapes -1162084922. Preserve original
+cyclic pair traversal independently of physical width; unlisted
+shape/tails retain borrowed64 slices. Actual Long full state,
+terminal logits and next decode exact at R256/512/1024:
+13.821/13.568/17.833s. The latter two include compact FFN.
+R512 only narrowly beats R256; R1024 loses. Keep wider explicit
+plan capability and shared row bound, do not select larger than256.
+
+Attention: pack V once per complete call into a private BF16
+temporal vector plane (16-token tiles, adjacent dimension pairs).
+Original KV state stays widened and authoritative. Shared
+native stripe fold/store, original per-stripe separately rounded
+mul/add, no changed reduction or online rescaling. Certify each
+V word at pack producer; widened/packed P variants retained.
+Existing complete-call differential incl faults/terminal tails
+exact. Synthetic128-query whole attention (packing included):
+1K .909->.794ms,8K7.490->6.289ms,16K21.367->15.279ms.
+Larger PV row tiles and packed P correct but slower at16K;
+retain them without selection. Select single-row64-dim packed V
+for admitted wider original8/2 attention, capacity>=8192, same
+grouped-prefill eligibility. Price only one transient packed
+plane in wider layout, no second root or persistent KV copy.
+Reuse existing compact FFN for >128-row regions; no duplicate
+scratch or new kernel. Original narrow/decode route preserved.
+Automatic original2B singleton R256 for context>=8192, cold
+fallback R128 then R64. Other model selections unchanged.
+Assembled actual122/1016/2042/16386 prompts reproduce all four
+retained terminal state/logit/next-decode digests; direct prefill
+.094509/.474663/.846361/11.963995s. Long -23.2% against prior
+15.581729s direct. Model bytes8052825012->8123382708
+(+70,557,696B: larger region51,683,328B and packed plane18,874,368B).
+Original root/host/context budgets unchanged. Matched native
+ABBA R128/R256, context18432/24GiB, all12 requests exact,
+four retirements. Micro TTFT44.092->44.467ms, Short67.672->67.828ms,
+Long15.374->11.947s (-22.29%); effective tok/s5.151->6.030,
+dispatches230143->186503. Fresh vLLM from previous checkpoint
+5.443s, not rerun; remaining ratio2.19x. No cross-provider exact
+output claim. Actual11800MiB budget admits prior R128 only,
+unchanged model8052825012B; exact Micro/Short/Long outputs and
+dispatches, clean retirement. No new R64 path or root policy.
+Workspace gate10/13 pass; 850s deadline during acquisition,
+portable-release/tooling unrun. Resume only those three phases.
+No observed test failure. Projection screen completed all20
+cells; its final immediate idle check exited1, subsequent
+physical retirement verified before the next GPU job.
+
 ## 9 Dec X2-07 — ordered native long attention
 
 Target the largest measured stages instead of further dispatch-only
