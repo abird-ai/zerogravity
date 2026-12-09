@@ -1,5 +1,19 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## 9 Dec X2-07 continuation — exact-reference projection screen (not selected)
+
+[New diagnostic record](ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md):
+explicit aligned stock-provider solutions recover original64 projection
+order for all twelve tested original0.8B/27B geometries at128 and256.
+Candidate128 real122/1016/2042 terminal logits/state/next decode exact
+on both models. Direct 27B longer prefill 7.004→5.555s /16.188→12.475s,
+not warmed matched HTTP; 122-token slower,0.8B mixed.
+Actual 0.8B single warmed Micro/Short pair exact all four requests;
+TTFT .024458→.024109/.062847→.044577s. 27B HTTP R64 control
+refused live host fit before inference; 27B HTTP unmeasured.
+Keep selected2B R128 and original0.8B/27B R64; wider/long stages open.
+No fresh vLLM result or automatic selection.
+
 ## X2-07 — Selected 2B singleton larger prefill
 
 Control 5a024371 (runtime eb59613d). Original source plan now

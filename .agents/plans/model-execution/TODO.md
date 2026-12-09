@@ -1161,6 +1161,28 @@ weights, trust or device-configuration changes implied.
   projection geometry. Remaining: wider outer prefill cohorts and
   actual long-context stage costs/scratch economics,128/256 exact
   projection alternatives. See baseline; no blanket reject.
+  9 Dec new exact-reference screen: original stock-backed12 matrix
+  geometries × aligned128/256 all have explicit exact alternatives
+  against tiled stock64 (two activation sets); common R128 solution
+  families cut isolated GEMM device time roughly in half. Actual
+  R128 full-model 0.8B and27B real122/1016/2042 terminal logits,
+  all committed state domains and subsequent decode match retained64.
+  Direct prefill vs retained control:0.8B .075/.537/1.098→
+  .075/.371/1.179s;27B .859/7.004/16.188→1.708/5.555/12.475s.
+  Not warmed matched HTTP; no automatic selector. Additional
+  required model bytes23,547,904/81,981,440; roots unchanged.
+  Actual0.8B warmed single paired Micro/Short HTTP exact all
+  four requests including token IDs: TTFT .024458→.024109/
+  .062847→.044577s; effective tok/s51.53→56.40/44.67→48.01.
+  First candidate live host-fit refusal retried at same capacity
+  successfully. 27B R64 HTTP control refused live host fit
+  (2GiB requested,154MiB available); no27B HTTP result.
+  Reuse aligned projection family; partial regions keep64 tiles.
+  Qualify actual tail order, stage economics and matched serving
+  separately before selecting. Rocprofv3 serving prelaunch SIGSEGV
+  is a tooling blocker, not device performance. Retained run-local
+  candidate, no pending source patch. See
+  [exact-reference screen](../../docs/ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.
