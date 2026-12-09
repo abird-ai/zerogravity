@@ -1,5 +1,38 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — compound gains: bounded idle-ingress fill
+
+User re-evaluated the earlier rejected bounded-fill scheduler: modest
+wide-server singleton latency is acceptable for higher aggregate
+throughput. Exact previous seven-source-file candidate restored,
+optional shared InitialFill quiet2ms/deadline24ms from first dequeue,
+only initially idle HIP source fused-wave route. No wait in sequential
+cohort0 or live-decode/finite/restored-prefix paths; original queue,
+admission, arithmetic, publication and resource owners. Existing
+112-wave ABBA/2488 requests: pooled 2B C32 Micro338.98->370.12tok/s
+(+9.2%), 0.8B C16 361.78->401.78 (+11.1%), C32 411.93->473.39
+(+14.9%), C64 404.91->413.93 (+2.2%). Wide-server C1 TTFT
+32.78->36.48ms (2B),21.47->24.24ms (0.8B); 0.8B Short C8 pooled
+181.32->171.83 with output variation. All original cells retained.
+Same observable width/frontier-history reanalysis:1201/1244 B
+requests match control histories, all exact IDs/prompt/text/usage/
+finish,43 unmatched. Baseline itself exhibits shape-associated
+variation; no demonstrated same-history mismatch, not proof of
+shape-invariant states. Track first arithmetic divergence independently.
+Additional actual27B A/B Micro C1/8/64 at active64/86GiB/context512:
+all146 exact, same dispatch14337/13850/81898, C8/C64 all8 full-width
+steps per wave. Both retire; rate essentially flat, single pair,
+no speed claim. All owned GPU work retired. Full13 workspace phases passed on
+exact restored source; existing physical evidence reused. Prior raw fill records
+and candidate binary in tmp/zg-parity-localize; L5 smoke in
+tmp/zg-compound-gains. New compounding policy in repo-specific
+AGENTS.md; detailed [review](PERFORMANCE_COMPOUNDING_REVIEW_2026-12-09.md).
+Reopen small positive scoped candidates, not broad losing selectors,
+then combine compatible changes with medium attention and architecture
+work. No requirement to finish exhaustive matrix or prove large
+standalone gain per helper. Preserve exact numerical/ownership/fit
+contracts and separate unqualified scopes.
+
 ## 9 Dec — physical parity localization and architecture reprioritization
 
 [ROCm parity architecture](ROCM_PARITY_ARCHITECTURE_2026-12-09.md): fresh

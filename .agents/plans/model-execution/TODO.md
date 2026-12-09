@@ -1520,18 +1520,39 @@ weights, trust or device-configuration changes implied.
   a layout/implementation boundary, not workspace rejection.
   Direct256/768 batches exact at256MiB; query direct512/3072
   needs960MiB, unexecuted. Keep64-token exact subchunks first.
+  9 Dec user correction: small repeatable net-positive, low-cost
+  changes are valuable and compound. No arbitrary minimum speedup
+  or universal no-harm rule across different regimes. Reopen scoped
+  candidates in [compounding review](../../docs/PERFORMANCE_COMPOUNDING_REVIEW_2026-12-09.md)
+  before/alongside larger architecture work, not a separate full matrix:
+  QK/PV compiler-visible exact scheduling, narrow two-activation-tile
+  singleton, retained gate/up fusion and paired placement, surviving
+  decode head-prep, bounded exp/two-pass RMS on actual residual work.
+  Reuse existing physical tests; validate coherent batch once, not
+  per-helper. Retain true losses and correct actual numerical faults.
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare
   real host dispatch and graph children, not launch count alone.
 - [ ] X2-09 — Trace mixed-arrival scheduling, split-wave eligibility
+  Follow-up user accepts tested bounded idle-ingress fill trade-off.
+  ABBA112 waves/2488 requests; 2B C32 Micro pooled +9.2%, 0.8B
+  C16 +11.1%, C32 +14.9%, C64 +2.2%; wide-server singleton
+  +3.70/+2.77ms TTFT, sequential route unaffected. 0.8B Short C8
+  loss5.2% with output variation. Reanalysis1201 matching observable
+  frontier/width histories exact all IDs/hashes/usage/finish,43 new
+  histories not compared; pre-existing A shape variation independent.
+  Additional 27B actual86GiB/context512/active64 A/B Micro C1/8/64
+  all146 exact, unchanged dispatch/widths, both retire; smoke, no
+  new speed claim. Restored exact measured source, all13 workspace
+  phases passed. Keep arbitrary-width/mixed-phase/refill and
+  shape-invariant numerics open.
   Fresh actual C32/C64 fragmented 28/32 groups vs8; aligned C32
-  still slower in device trace. Bounded initial fill screen not
-  selected: improves pooled wide Micro but adds singleton latency
-  and exposes existing shape-associated token variation. Localize
+  still slower in device trace. Historical initial-fill rejection
+  superseded by the follow-up user decision above. Localize
   first arithmetic divergence across shape/frontier, then arbitrary
   real-width tile masks and work-conserving token/time-budget refill.
-  See linked architecture plan; no fixed wait as default.
+  See linked architecture plan; no additional wait on live decode.
   and post-commit output waiting. Corrected2B C32 Micro ABBA
   actually commits four full C32 steps per run plus smaller widths;
   measure initial fill and refill, not offered concurrency alone.

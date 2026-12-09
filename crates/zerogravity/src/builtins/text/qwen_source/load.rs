@@ -529,6 +529,10 @@ pub(crate) fn load_router(
     // The same source-owned preparation boundary as borrowed GGUF models.
     // Window access and the original family/cache lease stay with the provider.
     use crate::gpu::{ResidentTextPolicy, ResidentTextProvider};
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    let hip_fill = matches!(backend, SourceBackend::Hip(_, _));
+    #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
+    let hip_fill = false;
     let (device, policy) = match backend {
         #[cfg(all(feature = "model-qwen35", feature = "hip"))]
         SourceBackend::Hip(budget, _) => (
@@ -645,6 +649,12 @@ pub(crate) fn load_router(
                 WorkPolicy::Sequential
             } else {
                 WorkPolicy::Waves(WavePolicy {
+                    initial_fill: hip_fill.then_some(
+                        zerogravity_engine::model_instance::execution::InitialFill {
+                            quiet: std::time::Duration::from_millis(2),
+                            limit: std::time::Duration::from_millis(24),
+                        },
+                    ),
                     max_members: profile.cohort_width,
                     max_tokens: profile.cohort_width * 64,
                     max_scratch: profile.cohort_width

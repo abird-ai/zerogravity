@@ -700,6 +700,7 @@ impl Router {
                 output: 1,
                 max_pending: Some(1),
                 policy: WorkPolicy::Waves(WavePolicy {
+                    initial_fill: None,
                     max_members: 1,
                     max_tokens: 32,
                     max_scratch: 32 * 1024 * 1024,
@@ -880,6 +881,12 @@ impl Router {
                     ServiceError::new(400, "invalid_config", "fair round capacity overflow")
                 })?;
             if config.workers != 1
+                || policy.initial_fill.is_some_and(|fill| {
+                    fill.quiet.is_zero()
+                        || fill.quiet > fill.limit
+                        || fill.limit > std::time::Duration::from_millis(100)
+                        || policy.cohort_width <= 1
+                })
                 || policy.max_members == 0
                 || policy.max_members > config.active
                 || policy.max_tokens == 0

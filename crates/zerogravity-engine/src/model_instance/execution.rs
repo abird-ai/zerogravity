@@ -61,8 +61,17 @@ pub enum Cohorts {
         retry: RetryOrder,
     },
 }
+/// Bound initial ingress collection by both a quiet period and total latency.
+/// Disabled on policies that have no prepared shared-execution consumer.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct InitialFill {
+    pub quiet: std::time::Duration,
+    pub limit: std::time::Duration,
+}
+
 #[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct WavePolicy {
+    pub initial_fill: Option<InitialFill>,
     pub max_members: usize,
     pub max_tokens: usize,
     pub max_scratch: usize,

@@ -115,6 +115,7 @@ pub(super) fn start(
 ) -> Result<Router, ServiceError> {
     let qwen = qwen35_cuda::models_present(&models);
     let policy = WorkPolicy::Waves(WavePolicy {
+        initial_fill: None,
         max_members: if cohort_width != 0 {
             cohort_width
         } else {

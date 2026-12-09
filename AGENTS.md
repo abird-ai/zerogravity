@@ -108,6 +108,15 @@ remain part of the implementation wherever needed.
   first, then optimize measured hot paths with focused changes. Keep cold
   configuration, discovery and diagnostics out of inference loops. Do not
   add complexity or claim speedups without a concrete benefit.
+- **Compound small wins.** Accept repeatable net-positive optimizations even
+  when individually small, especially simpler shared primitives and lower
+  dispatch, bandwidth or allocation overhead. Select by actual regime; a
+  modest documented trade-off or regression elsewhere need not reject a
+  beneficial scoped path. Review old neutral/mixed decisions for missed
+  positives. Qualify compatible changes in coherent batches; do not require
+  an arbitrary minimum gain or a full campaign per helper. Preserve numerical,
+  ownership, admission and completion contracts; separate pre-existing
+  variation and missing evidence from candidate-caused failures.
 - **Policy limits are not performance results.** A test/runtime software
   refusal leaves a candidate unmeasured. Fix bounded policy constraints
   when authorized while preserving actual admission and ownership; if

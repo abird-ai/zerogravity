@@ -148,6 +148,7 @@ struct State {
 type Row = Active<NativeText>;
 fn policy(active: usize, cohort_width: usize) -> WorkPolicy {
     WorkPolicy::Waves(WavePolicy {
+        initial_fill: None,
         max_members: if cohort_width != 0 {
             cohort_width
         } else {

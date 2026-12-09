@@ -357,6 +357,7 @@ impl Rig {
 }
 fn policy(rows: usize, retry: RetryOrder) -> WavePolicy {
     WavePolicy {
+        initial_fill: None,
         max_members: rows,
         max_tokens: 64,
         max_scratch: 256 * 1024 * 1024,

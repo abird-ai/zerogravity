@@ -5,6 +5,14 @@ remaining exhaustive matrix cells: use discriminating experiments, not matrix
 completion as a condition of further work. Separate TTFT, populated decode,
 initial ingress/refill, and actual memory-fit constraints.
 
+**Follow-up user decision:** accept the bounded idle-fill trade-off and
+reassess previously rejected small positive optimizations. The historical
+rejection in the scheduler section remains the original decision; current
+selection and same-history audit are in
+[performance compounding review](PERFORMANCE_COMPOUNDING_REVIEW_2026-12-09.md).
+Retain shape-invariant numerical work as independent, not an automatic
+blocker for a scheduling-only gain with no demonstrated same-history fault.
+
 ## Physical attribution
 
 Pinned optimized vLLM 0.33.0, graphs enabled, prefix caching disabled;
@@ -131,7 +139,8 @@ servers retired. Runtime unchanged.
    owner preparation from single GPU execution actor. Reuse ready/lease
    machinery; no fixed extra latency for isolated request. Verify mixed
    arrival, ragged lengths, cancellation/backpressure and actual publication
-   widths. No selection before arithmetic and end-to-end guards.
+   widths. Retain the accepted bounded idle-fill mitigation; validate new
+   arithmetic and end-to-end guards.
 3. X2-07 GDN wider prefill: separate independent chunk preparation
    (QKV, coefficients, Gram, factor/solves) from sequential exact64 recurrent
    carry. Batch independent transformations across chunks and sessions,

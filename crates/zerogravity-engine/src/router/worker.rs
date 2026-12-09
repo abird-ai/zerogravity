@@ -482,6 +482,16 @@ fn run<A: Executor>(
             });
         }
         if !closing {
+            // Collect an initial burst only when no existing work is ready.
+            // Singleton and live-decode paths never wait for new arrivals.
+            let initial_fill = match config.policy {
+                WorkPolicy::Waves(policy) if active.is_empty() && finite.is_empty() => {
+                    policy.initial_fill
+                }
+                _ => None,
+            };
+            let mut fill_until: Option<Instant> = None;
+            let mut filling = initial_fill.is_some();
             while active.len() + finite.len() < config.active {
                 let next = if active.is_empty() && finite.is_empty() {
                     let wait = if matches!(config.policy, WorkPolicy::Sequential) {
@@ -490,6 +500,13 @@ fn run<A: Executor>(
                         25
                     };
                     queue.pop_wait(Duration::from_millis(wait), cancelled)
+                } else if let (Some(fill), Some(until)) = (initial_fill, fill_until)
+                    && filling
+                {
+                    let wait = fill
+                        .quiet
+                        .min(until.saturating_duration_since(Instant::now()));
+                    queue.pop_wait(wait, cancelled)
                 } else {
                     queue.try_pop(cancelled)
                 };
@@ -502,8 +519,14 @@ fn run<A: Executor>(
                     }
                 };
                 let job = match job {
-                    Work::Text(job) => job,
+                    Work::Text(job) => {
+                        if let Some(fill) = initial_fill {
+                            fill_until.get_or_insert_with(|| Instant::now() + fill.limit);
+                        }
+                        job
+                    }
                     Work::Finite(job) => {
+                        filling = false;
                         finite.push_back(ActiveFinite {
                             job,
                             _active: stats.enter(),
@@ -537,7 +560,12 @@ fn run<A: Executor>(
                 match model
                     .and_then(|model| Active::<A>::new(job, model, config, &host, stats.clone()))
                 {
-                    Ok(row) => active.push_back(row),
+                    Ok(row) => {
+                        // Restored-prefix work keeps its existing latency
+                        // semantics. Only collect fresh prefill ingress.
+                        filling &= row.cursor == 0;
+                        active.push_back(row);
+                    }
                     Err(error) => {
                         if error.status == 499 && error.code == "cancelled" {
                             stats.cancelled.fetch_add(1, Ordering::Relaxed);
