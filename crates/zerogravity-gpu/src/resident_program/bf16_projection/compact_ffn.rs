@@ -2,7 +2,7 @@
 use super::*;
 use crate::program_kernels::NONFINITE_VALUE;
 use crate::source_activation::silu_bf16;
-use crate::source_arithmetic::{bf16, finite, mul};
+use crate::source_arithmetic::{bf16, finite, mul, mul_ieee};
 
 #[cube]
 fn product(
@@ -12,10 +12,20 @@ fn product(
     status: &[Atomic<u32>],
     table: &[f32],
     #[comptime] lookup: bool,
+    #[comptime] ieee: bool,
 ) -> f32 {
     let x = widen_word(gate, lane, status, NONFINITE_VALUE);
     let y = widen_word(up, lane, status, NONFINITE_VALUE);
-    let z = bf16(mul(bf16(silu_bf16(x, table, lookup)), y));
+    let s = bf16(silu_bf16(x, table, lookup));
+    let z = bf16(if comptime!(ieee) {
+        if finite(s) & finite(y) {
+            mul_ieee(s, y)
+        } else {
+            mul(s, y)
+        }
+    } else {
+        mul(s, y)
+    });
     if !finite(z) {
         status[0].fetch_or(NONFINITE_VALUE);
     }
@@ -32,13 +42,14 @@ pub(crate) fn silu_mul_pack(
     status: &[Atomic<u32>],
     table: &[f32],
     #[comptime] lookup: bool,
+    #[comptime] ieee: bool,
 ) {
     let i = ABSOLUTE_POS;
     if i < output.len() {
         let g = gate[i];
         let u = up[i];
-        let low = product(g, u, 0usize, status, table, lookup);
-        let high = product(g, u, 1usize, status, table, lookup);
+        let low = product(g, u, 0usize, status, table, lookup, ieee);
+        let high = product(g, u, 1usize, status, table, lookup, ieee);
         output[i] = pack_word(low, high, status);
     }
 }
@@ -186,6 +197,7 @@ pub(crate) fn enqueue(
             arg(&status, 1),
             arg(&table, table_words),
             lookup,
+            true,
         );
         if let Some(geometry) = down.full_k_geometry(rows, decode, projection_order) {
             let handles = [&wd, &a, b.output, &status];

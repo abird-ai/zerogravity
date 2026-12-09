@@ -41,39 +41,6 @@ pub struct ResidentTextInventory {
     pub host_upper_bytes: usize,
 }
 
-struct SiluTable {
-    bytes: Vec<u8>,
-    host: WindowWorkspace,
-}
-impl SiluTable {
-    fn prepare(source: &VerifiedTensorSource, mandatory: u64) -> Result<Option<Self>> {
-        // Synchronous: check and consume every FP lane on this thread, before
-        // selecting any kernel. Async initialization only copies the frozen bits.
-        if !zerogravity_core::numerics::source_f32_environment() {
-            return Ok(None);
-        }
-        let host = match source.reserve_workspace(SILU_HOST_BYTES) {
-            Ok(host) => host,
-            Err(Error::Resource(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        // The quota includes other models. After acquiring our optional grant,
-        // leave the original load envelope available; do not spend its headroom.
-        if source
-            .workspace_limit_bytes()?
-            .saturating_sub(source.workspace_reserved_bytes()?)
-            < mandatory
-        {
-            return Ok(None);
-        }
-        let mut bytes = Vec::with_capacity(SILU_TABLE_BYTES);
-        for word in zerogravity_core::numerics::sleef::silu_bf16_words() {
-            bytes.extend_from_slice(&word.to_le_bytes());
-        }
-        Ok(Some(Self { bytes, host }))
-    }
-}
-
 pub(crate) struct Admission {
     pub(super) budget: crate::hip::native::HipSourceBudget,
     pub(super) native_policy: crate::hip::native::HipSourceNativePolicy,
@@ -81,7 +48,6 @@ pub(crate) struct Admission {
     greedy_width: Option<usize>,
     factored_capacity: usize,
     rocblas_workspace_bytes: usize,
-    silu_table: Option<SiluTable>,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     projection_order: crate::hip::dense::ProjectionOrder,
     weight_upload_window: crate::resident_leases::resident_matrix::UploadWindow,
@@ -334,14 +300,9 @@ impl Admission {
                 host_limit,
             ));
         }
-        let silu_table = if SILU_HOST_BYTES as u64 <= host_limit - host_upper_bytes as u64
-            && layout.immutable_fits(cohort_width, max_sessions, headroom, SILU_TABLE_BYTES)?
-        {
-            SiluTable::prepare(&source, host_upper_bytes as u64)?
-        } else {
-            None
-        };
-        if silu_table.is_some() {
+        // The native table is produced in its admitted immutable device
+        // allocation. No extra host staging competes with cold preparation.
+        if layout.immutable_fits(cohort_width, max_sessions, headroom, SILU_TABLE_BYTES)? {
             layout.enable_silu_lookup()?;
         }
         let lookup = usize::from(layout.silu_lookup);
@@ -514,7 +475,6 @@ impl Admission {
         let resident_weight_bytes = layout.preflight.source_bytes;
         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
         layout.consume_headroom(weight_padding_bytes);
-        let host_upper_bytes = layout::sum([host_upper_bytes, lookup * SILU_HOST_BYTES])?;
         use crate::resident_leases::resident_matrix::UploadWindow;
         let weight_upload_window = if native_gemm {
             UploadWindow::new(24 * 1024 * 1024)?.fit(
@@ -565,7 +525,6 @@ impl Admission {
             greedy_width,
             factored_capacity,
             rocblas_workspace_bytes,
-            silu_table,
             stock_bbs,
             projection_order,
             weight_upload_window,
@@ -804,9 +763,8 @@ impl Admission {
                 init.upload_bytes(&b, BufferRole::ImmutableWeights)
             })
             .collect::<Result<Vec<_>>>()?;
-        if let Some(table) = self.silu_table {
-            init.retain_completion_owner(Arc::new(table.host))?;
-            tables.push(init.upload_bytes(&table.bytes, BufferRole::ImmutableWeights)?);
+        if self.layout.silu_lookup {
+            tables.push(init.initialize_silu_table()?);
         }
         let packed = init.allocate_empty(
             layout::aligned(self.layout.region_rows * self.layout.max_columns * 2)?,

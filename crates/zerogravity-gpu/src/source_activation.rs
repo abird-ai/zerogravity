@@ -65,6 +65,22 @@ pub(crate) fn gated(
     }
 }
 
+/// Initialize the immutable FP32 table from the source arithmetic on-device.
+/// Every possible BF16 encoding has a slot; consumers retain their own rounding.
+#[cfg(all(feature = "hip-source", feature = "hip"))]
+#[cube(launch_unchecked)]
+pub(crate) fn fill_silu_table(table: &mut [f32]) {
+    let i = ABSOLUTE_POS;
+    if i < table.len() {
+        let x = f32::reinterpret(u32::cast_from(i) << 16u32);
+        table[i] = if finite(x) {
+            crate::source_sleef::silu(x)
+        } else {
+            f32::reinterpret(0x7fc00000u32)
+        };
+    }
+}
+
 /// The native table holds FP32 SiLU results, before any consumer's BF16 store.
 /// Invalid gates are rejected by the caller; preserve positive overflow from Conv4.
 #[cfg(all(feature = "hip-source", feature = "hip"))]

@@ -138,6 +138,13 @@ pub(super) fn kernels(
     if l.ordered_f32_products {
         out.extend(crate::hip::small_dense::kernels());
     }
+    if l.silu_lookup {
+        add!(
+            crate::source_activation::fill_silu_table::FillSiluTable,
+            32,
+            b()
+        );
+    }
     if !l.compact_ffn_starts.is_empty() {
         add!(
             super::super::bf16_projection::compact_ffn::silu_mul_pack::SiluMulPack,
@@ -147,7 +154,8 @@ pub(super) fn kernels(
             b(),
             b(),
             b(),
-            l.silu_lookup
+            l.silu_lookup,
+            true
         );
     }
     add!(

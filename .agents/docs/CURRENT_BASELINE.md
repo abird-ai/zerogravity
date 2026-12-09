@@ -1,5 +1,74 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec X2-07 — device-initialized SiLU table and native packed FFN
+
+Actual Long R256 FFN split localized1.156755s to activation. Existing
+lookup was not selected: diagnostic mandatory host16393954076B,
+limit17179869184B, current reservations2547269209B, device headroom
+13436527692B, immutable fit and host FP environment both true;
+after optional host table reservation, remaining quota below full
+conservative mandatory envelope. Do not remove this guard or assume
+all current reservations overlap the model inventory. Generate the
+same immutable 256KiB table in its original admitted device allocation
+using the shared exact source SiLU kernel. No host table staging,
+host FP-mode dependency, new lease authority, or loosened host limit.
+Cold V2 catalogue includes the table producer only if device fit
+allows; initialize through original owned write/completion. Other
+numerical profiles and no-fit arithmetic fallback unchanged.
+Retain shared host reference table generation. Compact FFN uses
+existing IEEE/RNE multiply for finite BF16 operands with original
+exceptional arithmetic; keep both source BF16 rounding boundaries.
+Existing table differential checks all65536 words exactly including
+invalid slots; existing compact FFN sticky fault and output differential
+passes for lookup and direct arithmetic. Isolated256-row6144-wide:
+direct portable705.819us, existing lookup40.492us, IEEE lookup
+17.875us (32 lanes; 64/128/256 no material gain). Preserve portable
+variant. Initial operator screen retirement guard saw idle VRAM
+fall from259776512 to250830848B; no KFD owner/busy work, both tests
+passed; corrected diagnostic idle criterion to accept lower than
+prior idle floor while still requiring zero busy/KFD owners.
+Actual original2B Long16386 direct8.312588s vs diagnostic control
+10.513955s, complete state/logits/next decode exact.
+Matched warmed native ABBA same C1/R256/context18432/24GiB:
+
+| Input/output | TTFT control -> candidate | Effective tok/s | Dispatches |
+|---|---:|---:|---:|
+|Micro32/8|44.543 -> 39.139ms|36.016 -> 38.333|3783 -> 3531|
+|Short122/43|67.747 -> 52.632ms|36.549 -> 39.019|19173 -> 17625|
+|Long16386/121|10.479670 -> 8.258171s|6.500 -> 7.426|187235 -> 182879|
+
+All12 requests exact IDs, text hash, prompt, usage, finish;
+zero errors/refusals, four exits0 and clean retirement. Long TTFT
+-21.20%, effective tok/s +14.25%; historical vLLM5.443s ratio1.52x.
+Model required8143305652->8143567796B (+256KiB); host upper,
+context, resident weights and roots unchanged. Shared lookup also
+enables previously qualified gated/cached paths; combined gain,
+not attribution solely to packed FFN multiplication.
+Actual11800MiB selects R128, model8053087156B (+256KiB);
+all3 outputs exact to retained tight control, Long14.765->12.656s
+(single sample), dispatches230143->225787. All5 servers retire.
+L5 source/GPU feature boundary gates passed; no redundant full13
+run for this scoped GPU change. Physical actual-model scope is2B C1;
+no new 0.8B/27B or wider cohort benchmark claim. X2 tmp/zg-ffn-native
+state.log, abba.log, tight.log, table.log, fault.log, screen.log
+and per-request JSON; L5 gate.log and run-local overlays.
+Post-selection actual Long split profile exact, direct8.422469s;
+same ten-region interpolation over64 full calls, terminal2 excluded.
+Attention4.462585s, GDN1.363689, other projections.728855,
+FFN1.047576 (gate/up.683845, down+widen.309807,
+activation.039977, pack.013946), convolution.066986, rest.493996;
+total8.162686s. Compared to prior same split profile, activation
+1.156755->.039977s, convolution.880700->.066986s, GDN
+1.643430->1.363689s. These are sampled stream-event estimates;
+not exhaustive kernel busy time. Attention now54.7%, largest
+remaining target; GDN and projection/FFN next. Prior direct
+measurement of admission refusal was recorded above; profile.log
+now contains the post-selection split replay. Retained L5
+admission.patch/selected-profile.patch and replay scripts.
+Next investigate material exact attention reuse/producer packing
+and recurrent GDN costs, then wider/other models at relevant
+actual fit; no repeat of marginal instruction scheduling screens.
+
 ## 9 Dec X2-07 — selected packed QK and parallel maximum
 
 Recovered exact nine-file candidate from the 45f7933e handoff;

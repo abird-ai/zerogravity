@@ -33,7 +33,16 @@ fn prepared_words_match_source() {
 
     let words: Vec<_> = silu_bf16_words().collect();
     assert_eq!(words.len(), 1 << 16);
-    let table = upload(&words);
+    let table = client.empty(words.len() * 4);
+    unsafe {
+        source_activation::fill_silu_table::launch_unchecked(
+            &client,
+            CubeCount::Static(words.len().div_ceil(32) as u32, 1, 1),
+            CubeDim::new_1d(32),
+            arg(&table, words.len()),
+        );
+    }
+    assert_eq!(read(table.clone()), words);
     let gates: Vec<_> = (0..=u16::MAX)
         .map(|raw| u32::from(raw) << 16)
         .filter(|&x| f32::from_bits(x).is_finite())

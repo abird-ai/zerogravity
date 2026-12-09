@@ -184,6 +184,28 @@ fn not_cancelled(cancelled: Option<&AtomicBool>) -> Result<()> {
 }
 
 impl ResidentInitialization<'_> {
+    /// Cold immutable table, written by the original initialization owner.
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn initialize_silu_table(&mut self) -> Result<ResidentLease> {
+        use cubecl::prelude::*;
+        const WORDS: usize = zerogravity_core::numerics::sleef::BF16_WORDS;
+        let lease = self.allocate_empty(WORDS * size_of::<f32>(), BufferRole::ImmutableWeights)?;
+        self.write_initializing(&lease, |service| {
+            // The exact fresh allocation and its write are retained until
+            // initialization completion; the cold catalogue holds this kernel.
+            unsafe {
+                crate::source_activation::fill_silu_table::launch_unchecked(
+                    service.client(),
+                    CubeCount::Static(WORDS.div_ceil(32) as u32, 1, 1),
+                    CubeDim::new_1d(32),
+                    BufferArg::from_raw_parts(lease.handle(), WORDS),
+                );
+            }
+            Ok(())
+        })?;
+        Ok(lease)
+    }
+
     /// A sealed binding is retained independently of transient IO and
     /// conversion backing. The original allocation Write covers the upload.
     pub(crate) fn upload_parameter(

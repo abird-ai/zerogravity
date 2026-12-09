@@ -9,10 +9,10 @@ use cubecl::prelude::*;
 #[test]
 #[ignore = "physical compact BF16 FFN differential on isolated X2 gfx1151"]
 fn compact_ffn_matches_staged_words_and_flags() {
-    assert_eq!(
+    assert!(matches!(
         std::env::var("ZG_NATIVE_GPU_ISOLATION").as_deref(),
-        Ok("unshare-user-network")
-    );
+        Ok("unshare-user-network" | "bubblewrap-child-network-namespace")
+    ));
     let device = cubecl::device::AmdDevice::new(0);
     let info = cubecl::hip::observe_device(device.clone()).unwrap();
     assert_eq!(info.arch_name, "gfx1151");
@@ -53,7 +53,7 @@ fn compact_ffn_matches_staged_words_and_flags() {
         up[N - 1] = up_word;
         let (gate, up) = (compact(&gate), compact(&up));
         for lookup in [false, true] {
-            let run = |fused| {
+            let run = |fused, ieee| {
                 let status = upload(&[INVALID_REDUCTION]); // independent sticky bit
                 let backing = upload(&vec![GUARD; PAIRS + 32]);
                 // Both pack kernels use the binding extent. Bind the same checked
@@ -71,6 +71,7 @@ fn compact_ffn_matches_staged_words_and_flags() {
                             arg(&status, 1),
                             arg(&table_mem, table.len()),
                             lookup,
+                            ieee,
                         );
                     } else {
                         let interleaved = upload(&vec![GUARD; 2 * N]);
@@ -120,8 +121,8 @@ fn compact_ffn_matches_staged_words_and_flags() {
                 words[..PAIRS].to_vec()
             };
             assert_eq!(
-                run(true),
-                run(false),
+                run(true, true),
+                run(false, false),
                 "lookup={lookup}, gate={gate_word:04x}, up={up_word:04x}"
             );
         }
@@ -359,6 +360,7 @@ fn full_k_gate_up_matches_staged_projection_and_activation() {
                         arg(&output, n / 2),
                         arg(&status, 1),
                         arg(&table, 65536),
+                        true,
                         true,
                     );
                 }

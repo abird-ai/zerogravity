@@ -1409,6 +1409,38 @@ weights, trust or device-configuration changes implied.
   boundaries, sticky faults and physical ownership. Diagnostic
   overlays in L5 tmp/zg-ffn-stages, X2 profile.log, no runtime
   selection. No marginal scheduling replays without a new reason.
+  9 Dec selected device-initialized SiLU lookup and native packed FFN:
+  actual host preflight mandatory16.394GB, limit17.180GB, already
+  reserved2.547GB, immutable fit and FP environment true; optional
+  host table declined by remaining-vs-complete-envelope guard.
+  No relaxation of host accounting: generate shared exact SiLU
+  table directly in original admitted immutable device view;
+  256KiB, same layout, cold prepared kernel, original init fence,
+  no new host staging. Native finite BF16 multiply uses existing
+  IEEE mode; exceptional/portable paths and both BF16 roundings
+  retained. Existing all65536 table words and compact FFN fault
+  differential pass; 256-row6144 isolated direct705.819us,
+  lookup40.492us, native lookup17.875us. Actual Long16386 full
+  state/logits/next decode exact, direct10.513955->8.312588s.
+  Matched R256 native ABBA: Micro44.543->39.139ms,
+  Short67.747->52.632ms, Long10.479670->8.258171s (-21.20%),
+  Long6.500->7.426tok/s (+14.25%), dispatches187235->182879.
+  All12 exact IDs/text/usage/finish, no errors/refusals. Shared
+  table also activates qualified cached/gated paths; combined
+  result. Actual11800MiB R128 fallback all3 exact, Long12.656s
+  single sample; model required +256KiB, host/roots/context
+  unchanged. All5 serving processes retire; source/GPU gates
+  pass. No new wider/other-model benchmark or fresh vLLM arm;
+  historical5.443s ratio1.52x. Post-selection actual Long split
+  profile exact, direct8.422469s, ten-region integrated estimate:
+  attention4.463s (54.7%), GDN1.364, other projection.729,
+  compact FFN1.048 (activation.040, gate/up.684, down.310,
+  pack.014), conv.067, rest.494; total8.163s. Activation
+  1.157->.040 and conv.881->.067, GDN1.643->1.364.
+  Next target material attention data/producer reuse, GDN and
+  projection/FFN actual costs; preserve source arithmetic and
+  cold admission. Do not repeat marginal QK/PV scheduling trials
+  without a new mechanism. Other model and cohort work stays open.
   [Packed attention handoff](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_PACKED_ATTENTION.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.

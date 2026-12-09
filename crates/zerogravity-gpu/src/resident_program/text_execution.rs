@@ -33,8 +33,6 @@ pub(super) use cold::Cold;
 
 const SILU_TABLE_INDEX: usize = 5;
 const SILU_TABLE_BYTES: usize = zerogravity_core::numerics::sleef::BF16_WORDS * size_of::<u32>();
-// Frozen bytes plus two upload copies, charged through initialization completion.
-const SILU_HOST_BYTES: usize = 3 * SILU_TABLE_BYTES;
 
 fn tables() -> [Vec<u8>; SILU_TABLE_INDEX] {
     use zerogravity_core::accelerator::program::standalone_exp::{
