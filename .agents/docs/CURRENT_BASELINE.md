@@ -9,9 +9,15 @@ Candidate128 real122/1016/2042 terminal logits/state/next decode exact
 on both models. Direct 27B longer prefill 7.004→5.555s /16.188→12.475s,
 not warmed matched HTTP; 122-token slower,0.8B mixed.
 Actual 0.8B single warmed Micro/Short pair exact all four requests;
-TTFT .024458→.024109/.062847→.044577s. 27B HTTP R64 control
-refused live host fit before inference; 27B HTTP unmeasured.
-Keep selected2B R128 and original0.8B/27B R64; wider/long stages open.
+TTFT .024458→.024109/.062847→.044577s. 27B initial HTTP control
+host-refused; successful retry same75GiB/context2304 at recovered
+host availability. All8 Micro/Short/Everyday/Standard HTTP requests
+exact; R64→R128 TTFT .356886→.356847/.805819→.850100/
+7.106742→5.405142/16.232381→12.449209s. Longer -23.9/-23.3%;
+Short slower. Single paired screen. Shared exact-reference64
+rocBLAS/Dense lowering retained in main without automatic consumer;
+keep selected2B R128 and original0.8B/27B R64. Wider/long stages,
+partial-region performance and host liveness economics open.
 No fresh vLLM result or automatic selection.
 
 ## X2-07 — Selected 2B singleton larger prefill

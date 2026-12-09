@@ -61,8 +61,10 @@ impl RocBlasGemm {
         self,
         workspace_bytes: usize,
     ) -> Result<[usize; 7], ServerError> {
-        if !self.bf16 || self.batches != 1 || self.rows <= 1 {
-            return Err(failure("rocBLAS pair requires a BF16 TN matrix projection"));
+        if !self.bf16 || self.batches != 1 || self.rows <= 1 || self.solution != 0 {
+            return Err(failure(
+                "rocBLAS pair requires a stock BF16 TN matrix projection",
+            ));
         }
         // Stock twins use 32-bit byte offsets for 128-wide buffer loads/stores.
         // Require 128 * sizeof(BF16) * LD < 2^32 for A, B, C and D;

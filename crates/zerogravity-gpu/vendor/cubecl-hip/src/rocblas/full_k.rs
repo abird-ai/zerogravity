@@ -1,6 +1,6 @@
 //! Cold arithmetic capability for a known stock full-K gfx1151 selection.
-//! No solver override, diagnostic tracing, device allocation or hot-path query.
-use super::Provider;
+//! No global override, diagnostic tracing, device allocation or hot-path query.
+use super::{Provider, RocBlasGemm};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::{CStr, CString, c_void},
@@ -38,6 +38,25 @@ const INSPECTED: [u8; 32] = [
     0xa5, 0x39, 0xc7, 0x67, 0x08, 0xa6, 0x21, 0x40, 0x9b, 0xb1, 0x6a, 0x28, 0x53, 0xc1, 0x70, 0xb7,
 ];
 const TABLE: &str = "TensileLibrary_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1151";
+
+// Same authenticated BBS TN catalogue. These full128 products retain
+// stock64's K16 accumulation (linear or cyclic, with the original logical
+// output-column tile). The indices are local to this exact provider closure.
+// Partial regions retain their original stock row partition.
+pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
+    if !op.bf16 || op.requests != 128 {
+        return None;
+    }
+    let solution = match (op.rows, op.columns, op.weight_pitch) {
+        (1024, 2048, 2112) | (1024, 3584, 3584) | (2048, 1024, 1088) => -1162084922,
+        (3584 | 4096 | 6144, 1024, 1088)
+        | (5120, 6144, 6208)
+        | (5120, 17408, 17472)
+        | (6144 | 10240 | 12288 | 17408, 5120, 5184) => -1162084925,
+        _ => return None,
+    };
+    Some(solution)
+}
 
 fn loaded() -> Vec<PathBuf> {
     unsafe extern "C" fn visit(
@@ -104,11 +123,14 @@ const INSPECTED_F32: [u8; 32] = [
 fn identity(library: &Path, catalogue: &Path, f32_products: bool) -> Option<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut bytes = [0; 64 * 1024];
-    let mut paths = vec![library.to_owned(), catalogue.join("TensileLibrary_lazy_gfx1151.dat")];
+    let mut paths = vec![
+        library.to_owned(),
+        catalogue.join("TensileLibrary_lazy_gfx1151.dat"),
+    ];
     if f32_products {
         paths.push(catalogue.join("Kernels.so-000-gfx1151.hsaco"));
-        for layout in ["Ailk_Bjlk","Ailk_Bljk","Alik_Bljk"] {
-            let table=format!("TensileLibrary_Type_SS_Contraction_l_{layout}_Cijk_Dijk");
+        for layout in ["Ailk_Bjlk", "Ailk_Bljk", "Alik_Bljk"] {
+            let table = format!("TensileLibrary_Type_SS_Contraction_l_{layout}_Cijk_Dijk");
             paths.extend([
                 catalogue.join(format!("{table}_gfx1151.dat")),
                 catalogue.join(format!("{table}_gfx1151.co")),
@@ -171,14 +193,14 @@ fn same_architecture() -> bool {
 }
 
 pub(super) fn matches(provider: &Provider) -> bool {
-    matches_identity(provider,false)
+    matches_identity(provider, false)
 }
 
 pub(super) fn matches_f32_products(provider: &Provider) -> bool {
-    matches_identity(provider,true)
+    matches_identity(provider, true)
 }
 
-fn matches_identity(provider: &Provider, f32_products:bool) -> bool {
+fn matches_identity(provider: &Provider, f32_products: bool) -> bool {
     // Do not bypass user-requested numeric checks, alternate selection,
     // architecture overrides, or any previous external provider initialization.
     if std::env::vars_os().any(|(key, value)| {
@@ -221,5 +243,11 @@ fn matches_identity(provider: &Provider, f32_products:bool) -> bool {
     let Some(catalogue) = catalogue(library) else {
         return false;
     };
-    identity(library, &catalogue, f32_products) == Some(if f32_products {INSPECTED_F32} else {INSPECTED}) && same_architecture()
+    identity(library, &catalogue, f32_products)
+        == Some(if f32_products {
+            INSPECTED_F32
+        } else {
+            INSPECTED
+        })
+        && same_architecture()
 }

@@ -267,6 +267,11 @@ fn pair_preserves_member_pitches_and_one_shared_input() {
         [128, 5120, 5120, 64, 64, 48, ROCBLAS_WORKSPACE_BYTES]
     );
     assert!(RocBlasGemm::new(1, 64, 7).unwrap().pair_extents().is_err());
+    // An explicit nonbatched solution cannot silently become a stock pair.
+    let stock = RocBlasGemm::bf16_strided(3584, 1024, 128, 1088).unwrap();
+    let ordered = stock.reference64_aligned().unwrap();
+    assert_eq!(ordered.extents().unwrap(), stock.extents().unwrap());
+    assert!(ordered.pair_extents().is_err());
     // Small live extents can still exceed the per-LD instruction bound.
     for (m, ld) in [(2, 1 << 24), (1 << 24, 64)] {
         assert!(

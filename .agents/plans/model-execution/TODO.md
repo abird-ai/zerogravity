@@ -1175,13 +1175,24 @@ weights, trust or device-configuration changes implied.
   four requests including token IDs: TTFT .024458→.024109/
   .062847→.044577s; effective tok/s51.53→56.40/44.67→48.01.
   First candidate live host-fit refusal retried at same capacity
-  successfully. 27B R64 HTTP control refused live host fit
-  (2GiB requested,154MiB available); no27B HTTP result.
-  Reuse aligned projection family; partial regions keep64 tiles.
-  Qualify actual tail order, stage economics and matched serving
-  separately before selecting. Rocprofv3 serving prelaunch SIGSEGV
-  is a tooling blocker, not device performance. Retained run-local
-  candidate, no pending source patch. See
+  successfully. 27B initial live host-fit refusal (2GiB requested,
+  154MiB available) superseded by successful same75GiB/context2304
+  warmed pair at recovered ~15GiB host availability. All8 exact:
+  TTFT Micro .356886→.356847, Short .805819→.850100,
+  Everyday7.106742→5.405142, Standard16.232381→12.449209s.
+  Medium -23.9/-23.3%, Short slower; single pair, not selection.
+  User reconfirmed retain reusable primitives: original provider
+  explicit reference64 aligned128 and shared Dense borrowed64
+  tiling alternate retained in main, real launch counts shared
+  by ordinary/sibling/compact FFN; no new model-specific wiring.
+  Stock pair refuses explicit nonbatched solution. Both models'
+  six real-state/logit/next-decode witnesses exact with retained
+  lowering; full13 workspace gate passes. Automatic consumers
+  unchanged; partial-region order/performance, wider
+  cohorts, long stages and repeat matched serving open. Review
+  actual host reservation/liveness economics in X2-11; not a
+  physical VRAM fit failure. Rocprofv3 serving prelaunch SIGSEGV
+  is a tooling blocker, not device performance. See
   [exact-reference screen](../../docs/ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md).
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.

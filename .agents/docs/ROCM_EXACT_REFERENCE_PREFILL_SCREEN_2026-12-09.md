@@ -130,6 +130,63 @@ Direct state tests above had already completed on the fixed
 Run-local paired.out/retry.out, successful per-request JSON
 and failure logs retained. No new vLLM comparison.
 
+## 9 Dec retry — actual 27B HTTP pair
+
+Recovered OS host availability (~15GiB before each load); same
+75GiB device envelope, context2304, active1/cohort0, original
+BF16/tokenizer and same raw prompts, no admission or host policy
+change. One warmed measured request per profile/arm, normal
+Micro/Short/Everyday/Standard caps. Medium prompt bytes reused from
+the independent state witness, actual input usage checked. Micro
+and Short have distinct warmups; subsequent medium requests use
+the already warmed model. Actual readiness39.117/39.104s and
+prepared max_rows64/128. All eight measured requests complete,
+exact IDs/text/input/output/total usage/finish between arms, no
+request errors or cohort refusals; both exit0 and retire.
+
+| Profile (input/output) | R64 TTFT s | R128 TTFT s | Effective tok/s R64→R128 | Dispatches R64→R128 |
+|---|---:|---:|---:|---:|
+|Micro32/8|.356886|.356847|3.6948→3.6603|10425→10425|
+|Short122/74|.805819|.850100|3.7202→3.4174|86544→85246|
+|Everyday1016/84|7.106742|5.405142|2.8791→3.0559|136274→123474|
+|Standard2042/208|16.232381|12.449209|2.8796→3.0412|317270→291238|
+
+TTFT -23.9%/-23.3% for medium inputs; Short +5.5% and effective
+rate lower. Single paired screen, not ABBA or automatic selection.
+Transient host refusal superseded for this actual fit; no claim
+that the conservative admission economics are optimal. The
+15GiB live CPU-visible availability is distinct from 96GiB
+GPU-addressable memory. Retain host reservation/liveness review
+for X2-11 rather than weaken live accounting based on free VRAM.
+Run-local recovered27.out/JSON in tmp/zg-prefill-costs.
+
+## Retained shared execution primitive
+
+User reconfirmed: preserve reusable correct code even without a
+selected production consumer. Retain the two explicit aligned
+reference64 solution families in the existing rocBLAS arithmetic
+capability, qualified by the same cold provider identity. Ordinary
+stock remains default. A nonstock op cannot be silently lowered
+through the independent stock batched-pair ABI. The shared HIP Dense
+alternate uses aligned128 when the actual geometry/pitch matches;
+otherwise original stock64 over exact borrowed contiguous views,
+on the same workspace and flight. Returns actual projection launch
+count through native compact, siblings and FFN. No new backing,
+copies, model-specific projection field, extra owner, env knob or
+post-enqueue retry. Prepared provider capability and explicit
+reference row contract are required before a future selector.
+No automatic consumer of this alternate is enabled. R256 aligned
+solutions still diagnostic, as are larger-region source permission
+and selector for 0.8B/27B. The shared lowering was exercised with
+the existing real-state witness on X2: both original models at
+R128/context2304, all six 122/1016/2042 terminal logits and
+all-domain/next-decode digests match the retained R64 references
+and prior diagnostic candidate. Both tests exit0 and retire;
+no new permanent model fixture or selection knob. All13 assembled
+workspace phases pass on retained implementation; temporary X2
+wiring removed. Run-local physical replay in
+tmp/zg-prefill-retain/state08.log and state27.log, L5 final-gate.log.
+
 ## Stage attribution and next decisions
 
 Attempted ROCm kernel trace against accepted serving executable
@@ -146,7 +203,7 @@ changing production synchronization. Compare uninstrumented
 TTFT separately. Inspect attention/GDN/projection/scratch at
 1K/2K/16K, including actual provider workspace use.
 
-Continue: replicate matched end-to-end benefits and tail
+Continue: counterbalance matched end-to-end benefits and tail
 arithmetic/launch economics (65..127 tails currently tiled),
 derive explicit provider arithmetic capability rather than
 selecting by fixture, preserve actual immutable placement and
@@ -161,6 +218,8 @@ and desktop/hardware/input deferrals remain independent.
 Run-local evidence on L5/X2 under tmp/zg-prefill-costs:
 order.py / X2 order.log, profile.py / X2 profile.log and
 version logs, candidate.patch (including focused real state
-witness), X2 state08.log / state27.log and build output.
+witness), X2 state08.log / state27.log and build output. The shared
+primitive now lives in main; this historical overlay is not a
+pending patch or a separate runtime.
 These are diagnostic scratch, not source authority or recovery
 patches. Selected baseline and live owning plan are authoritative.

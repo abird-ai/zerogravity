@@ -556,7 +556,7 @@ impl PreparedBf16Projection {
         rows: usize,
         [input, weights, output, status]: [&Handle; 4],
         decode: bool,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if let Some(geometry) = self.full_k_geometry(rows, decode) {
             unsafe {
                 if self.uses_streaming_cyclic_k128() {
@@ -575,8 +575,9 @@ impl PreparedBf16Projection {
                     geometry.enqueue::<true, 64, 2, 1, { crate::hip::wmma::STREAM_WEIGHTS }>(
                         client, weights, input, output, status,
                     )
-                }
+                }?;
             }
+            Ok(1)
         } else {
             unsafe {
                 dense.projection(
@@ -855,7 +856,7 @@ impl PreparedBf16Projection {
                     offset += rows;
                     continue;
                 }
-                member.native_compact(
+                dispatches += member.native_compact(
                     &dense,
                     service.client(),
                     input_rows,
@@ -886,7 +887,7 @@ impl PreparedBf16Projection {
                     );
                 }
             }
-            dispatches += usize::from(offset == 0 && pack_input) + 2;
+            dispatches += usize::from(offset == 0 && pack_input) + 1;
             offset += rows;
         }
         if offset != stride {

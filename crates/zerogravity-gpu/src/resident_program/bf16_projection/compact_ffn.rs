@@ -170,9 +170,8 @@ pub(crate) fn enqueue(
             )?;
             1
         } else {
-            gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], decode)?;
-            up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], decode)?;
-            2
+            gate.native_compact(&dense, client, rows, [&x, &wg, &g, &status], decode)?
+                + up.native_compact(&dense, client, rows, [&x, &wu, &u, &status], decode)?
         };
         silu_mul_pack::launch_unchecked(
             client,
@@ -190,7 +189,8 @@ pub(crate) fn enqueue(
             down.native_widened(client, geometry, handles, n, 0)?;
             Ok(Some(2 + usize::from(pack_input) + projections))
         } else {
-            down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;
+            let final_projections =
+                down.native_compact(&dense, client, rows, [&a, &wd, &d, &status], false)?;
             widen::launch_unchecked(
                 client,
                 grid(outputs),
@@ -200,7 +200,9 @@ pub(crate) fn enqueue(
                 arg(&status, 1),
                 NONFINITE_VALUE,
             );
-            Ok(Some(3 + usize::from(pack_input) + projections))
+            Ok(Some(
+                2 + usize::from(pack_input) + projections + final_projections,
+            ))
         }
     }
 }

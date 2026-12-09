@@ -28,6 +28,7 @@ pub(crate) struct Dense<'a> {
     native: &'a PreparedSourceNative,
     service: &'a Arc<ResidentService>,
     workspace: &'a ResidentLease,
+    reference64: bool,
 }
 impl<'a> Dense<'a> {
     pub(crate) const REQUIREMENTS: ProviderRequirements =
@@ -48,17 +49,29 @@ impl<'a> Dense<'a> {
             native,
             service,
             workspace,
+            reference64: false,
         })
+    }
+
+    /// Alternate lowering for an admitted stock-64 projection contract.
+    /// Caller retains the prepared provider and selects the original row
+    /// partition. No model selector currently enables this variant.
+    #[allow(dead_code)]
+    #[must_use]
+    pub(crate) fn with_reference64_projections(mut self) -> Self {
+        self.reference64 = true;
+        self
     }
 
     /// # Safety
     /// Views have the same original flight/access contract as `enqueue`.
+    /// Reference64 requires the matching cold provider capability.
     pub(crate) unsafe fn projection(
         &self,
         geometry: Gemm,
         weight_pitch: usize,
         views: [&cubecl::server::Handle; 3],
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if geometry != Gemm::bf16_projection(geometry.m, geometry.n, geometry.k) {
             return Err(Error::Unsupported(
                 "native HIP BF16 projection layout".into(),
@@ -71,7 +84,52 @@ impl<'a> Dense<'a> {
             weight_pitch,
         )
         .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
-        self.gemm(op, views)
+        if self.reference64 && geometry.m > 64 {
+            self.reference64_projection(op, geometry, weight_pitch, views)
+        } else {
+            self.gemm(op, views)?;
+            Ok(1)
+        }
+    }
+
+    /// One aligned exact-order product when available; otherwise original
+    /// stock64 products over borrowed contiguous input/output row slices.
+    /// No repacking, workspace duplication or post-submission fallback.
+    fn reference64_projection(
+        &self,
+        op: cubecl::hip::RocBlasGemm,
+        geometry: Gemm,
+        weight_pitch: usize,
+        [input, weights, output]: [&cubecl::server::Handle; 3],
+    ) -> Result<usize> {
+        if let Some(aligned) = op.reference64_aligned() {
+            self.gemm(aligned, [input, weights, output])?;
+            return Ok(1);
+        }
+        let [w, x, y, _] = op
+            .extents_with_workspace(self.workspace.bytes())
+            .map_err(|e| Error::State(e.to_string()))?;
+        for (handle, bytes) in [(weights, w), (input, x), (output, y)] {
+            BufferRange::new(handle)?.require_exact_len(bytes)?;
+        }
+        // Complete parent extents checked above; each tile is nonempty
+        // and within the same physical view, including the final partial tile.
+        for first in (0..geometry.m).step_by(64) {
+            let rows = 64.min(geometry.m - first);
+            let sub = |handle: &cubecl::server::Handle, stride: usize| {
+                handle
+                    .clone()
+                    .offset_start((first * stride * 2) as u64)
+                    .offset_end(((geometry.m - first - rows) * stride * 2) as u64)
+            };
+            let input = sub(input, geometry.k);
+            let output = sub(output, geometry.n);
+            let tile =
+                cubecl::hip::RocBlasGemm::bf16_strided(geometry.n, geometry.k, rows, weight_pitch)
+                    .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
+            self.gemm(tile, [&input, weights, &output])?;
+        }
+        Ok(geometry.m.div_ceil(64))
     }
 
     fn gemm(
@@ -109,6 +167,7 @@ impl<'a> Dense<'a> {
             } => match geometry.precision {
                 DensePrecision::Bf16 => unsafe {
                     self.projection(geometry, geometry.k, [left, right, output])
+                        .map(|_| ())
                 },
                 DensePrecision::F32 => {
                     let op = cubecl::hip::RocBlasGemm::f32_batched(
