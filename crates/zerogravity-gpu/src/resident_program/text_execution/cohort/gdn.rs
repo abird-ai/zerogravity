@@ -26,18 +26,39 @@ fn allocation_refusal(error: &ServerError) -> bool {
 }
 
 impl Cold {
+    /// Admit a recurrent lane tile without reducing the outer cohort width.
+    /// Full width is the current policy; a caller may explicitly lower
+    /// minimum_members to another prepared power-of-two width.
     pub(super) fn try_gdn_scratch(
         &self,
         plan: layout::PackedGdn,
         rows: usize,
         width: usize,
+        minimum_members: usize,
         mandatory: usize,
-    ) -> Result<Option<ResidentLease>> {
-        let Some(bytes) =
-            plan.flight_bytes(rows, width, mandatory, self.service.remaining_capacity()?)?
-        else {
-            return Ok(None);
-        };
+    ) -> Result<Option<PackedGdnFlight>> {
+        if !zerogravity_core::provider::is_cohort_width(minimum_members)
+            || !width.is_multiple_of(minimum_members)
+        {
+            return Err(Error::State("packed GDN minimum tile width".into()));
+        }
+        for &members in zerogravity_core::provider::cohort_widths(width.min(plan.max_width))
+            .iter()
+            .take_while(|&&members| members >= minimum_members)
+        {
+            let Some(bytes) =
+                plan.flight_bytes(rows, members, mandatory, self.service.remaining_capacity()?)?
+            else {
+                continue;
+            };
+            if let Some(lease) = self.reserve_gdn_scratch(bytes)? {
+                return Ok(Some(PackedGdnFlight { lease, members }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn reserve_gdn_scratch(&self, bytes: usize) -> Result<Option<ResidentLease>> {
         match self
             .service
             .allocate_uninitialized(bytes, BufferRole::Scratch)
@@ -155,24 +176,59 @@ impl Cold {
             .gdn
             .as_ref()
             .ok_or_else(|| Error::State("packed GDN scratch absent".into()))?;
+        let members = scratch.members;
+        if !zerogravity_core::provider::is_cohort_width(members) || !width.is_multiple_of(members) {
+            return Err(Error::State("packed GDN tile coverage".into()));
+        }
         let method = self
             .packed_solves
-            .get(&(width * geometry.value_heads))
+            .get(&(members * geometry.value_heads))
             .copied()
             .ok_or_else(|| Error::State("packed GDN solve was not prepared".into()))?;
-        self.gdn_prefill_cohort(
-            flight,
-            &a,
-            &gate,
-            &ba,
-            &priors,
-            &candidates,
-            &out,
-            descriptor.parameters(),
-            geometry,
-            rows,
-            &scratch.handle(),
-            method,
-        )
+        let arena = scratch.lease.handle();
+        let enqueue = |a: &Handle,
+                       gate: &Handle,
+                       ba: &Handle,
+                       priors: &[Handle],
+                       candidates: &[Handle],
+                       out: &Handle| {
+            self.gdn_prefill_cohort(
+                flight,
+                a,
+                gate,
+                ba,
+                priors,
+                candidates,
+                out,
+                descriptor.parameters(),
+                geometry,
+                rows,
+                &arena,
+                method,
+            )
+        };
+        if members == width {
+            return enqueue(&a, &gate, &ba, &priors, &candidates, &out);
+        }
+        // Existing lane-major activations and independent roots. Reuse one
+        // arena in queue order; no extra packing or root publication.
+        let slice = |handle: &Handle, first: usize, words: usize| {
+            super::super::math::subview(handle, bytes(first * words)?, bytes(members * words)?)
+        };
+        let mut count = 0usize;
+        for first in (0..width).step_by(members) {
+            let end = first + members;
+            count = count
+                .checked_add(enqueue(
+                    &slice(&a, first, *a_n)?,
+                    &slice(&gate, first, *gate_n)?,
+                    &slice(&ba, first, *ba_n)?,
+                    &priors[first..end],
+                    &candidates[first..end],
+                    &slice(&out, first, *o_n)?,
+                )?)
+                .ok_or_else(|| Error::Limit("packed GDN dispatch count".into()))?;
+        }
+        Ok(count)
     }
 }

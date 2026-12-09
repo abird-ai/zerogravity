@@ -86,7 +86,7 @@ fn chunk_normalize_plane32_matches_scalar() {
         });
         let seed = if rows == 47 { 0u32 } else { 0x40 };
         let expected_status = seed | if fault.is_none() { 0 } else { NONFINITE_VALUE };
-        let [scalar, parallel, native] = [0, 1, 2].map(|variant| {
+        let [scalar, parallel, native, standalone] = [0, 1, 2, 3].map(|variant| {
             let plane = variant != 0;
             let inputs = vectors.each_ref().map(|v| upload(v));
             let poison = if plane { -37.0f32 } else { 19.0 };
@@ -98,7 +98,7 @@ fn chunk_normalize_plane32_matches_scalar() {
             let grid = |units: usize| CubeCount::Static(units.div_ceil(32) as u32, 1, 1);
             let dim = CubeDim::new_1d(32);
             unsafe {
-                if plane {
+                if matches!(variant, 1 | 2) {
                     let packed = upload(&activated);
                     if variant == 2 {
                         let views = out.each_ref().map(|h| h.clone().offset_end(128 * 4));
@@ -140,18 +140,33 @@ fn chunk_normalize_plane32_matches_scalar() {
                         activated.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
                     );
                 } else {
-                    super::super::normalize::launch_unchecked(
-                        &client,
-                        grid(heads * 64),
-                        dim,
-                        arg(&inputs[0], n),
-                        arg(&inputs[1], n),
-                        rhs(0),
-                        rhs(1),
-                        arg(&status, 1),
-                        rows as u32,
-                        heads,
-                    );
+                    if variant == 3 {
+                        normalize_plane32::launch_unchecked(
+                            &client,
+                            CubeCount::Static((heads * 64) as u32, 1, 1),
+                            dim,
+                            arg(&inputs[0], n),
+                            arg(&inputs[1], n),
+                            rhs(0),
+                            rhs(1),
+                            arg(&status, 1),
+                            rows as u32,
+                            heads,
+                        );
+                    } else {
+                        super::super::normalize::launch_unchecked(
+                            &client,
+                            grid(heads * 64),
+                            dim,
+                            arg(&inputs[0], n),
+                            arg(&inputs[1], n),
+                            rhs(0),
+                            rhs(1),
+                            arg(&status, 1),
+                            rows as u32,
+                            heads,
+                        );
+                    }
                     super::super::beta_vectors::launch_unchecked(
                         &client,
                         grid(padded),
@@ -208,6 +223,10 @@ fn chunk_normalize_plane32_matches_scalar() {
                 bits
             })
         });
+        assert_eq!(
+            standalone, scalar,
+            "standalone Q/K rows={rows} heads={heads}"
+        );
         for (a, b) in parallel.iter().zip(&native) {
             for (&x, &y) in a.iter().zip(b) {
                 assert!(

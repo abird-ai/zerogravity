@@ -9,7 +9,7 @@ use crate::source_arithmetic::{
 use crate::source_standalone_exp::negative::{add64, lane as exp};
 use cubecl::prelude::*;
 pub(crate) mod execution;
-mod normalization;
+pub(crate) mod normalization;
 pub(crate) mod prepared;
 
 #[cfg(all(

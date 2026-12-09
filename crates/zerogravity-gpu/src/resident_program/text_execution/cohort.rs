@@ -30,13 +30,19 @@ pub(crate) struct CohortSubmission {
     pub fused_dispatches: usize,
 }
 
+/// One admitted recurrent-prefill tile, reused across lane groups and layers.
+struct PackedGdnFlight {
+    lease: ResidentLease,
+    members: usize,
+}
+
 /// Transient activation/scratch extensions of the original cold arena.
 /// Reuse slots that already fit the flattened independent invocations.
 pub(crate) struct CohortBuffers {
     slots: Vec<ResidentLease>,
     packed: ResidentLease,
     projection: [ResidentLease; 3],
-    gdn: Option<ResidentLease>,
+    gdn: Option<PackedGdnFlight>,
     selected: Option<ResidentLease>,
     pub(crate) logits: Option<ResidentLease>,
     extra: Vec<ResidentLease>,
@@ -285,12 +291,13 @@ impl Cold {
                 plan,
                 rows,
                 width,
+                width, // Retain the selected full-width-or-serial policy.
                 layout::sum([extra_bytes, packet_reserve])?,
             )?
         } else {
             None
         };
-        extra.extend(gdn.iter().cloned());
+        extra.extend(gdn.iter().map(|gdn| gdn.lease.clone()));
         Ok(Some(CohortBuffers {
             slots,
             packed,

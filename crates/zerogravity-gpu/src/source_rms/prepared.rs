@@ -111,6 +111,7 @@ pub(crate) fn two_pass_kernels(
     client: &Client,
     width: usize,
     mode: Gamma,
+    residual: bool,
 ) -> Result<Vec<Box<dyn CubeKernel>>> {
     super::scratch_words(width, 1)?;
     let settings = || {
@@ -123,7 +124,22 @@ pub(crate) fn two_pass_kernels(
     let b = || BufferCompilationArg { inplace: None };
     let p = client.properties_shared();
     let t = client.target_properties_shared();
-    Ok(vec![
+    let inverse: Box<dyn CubeKernel> = if residual {
+        Box::new(
+            super::kernels::region_residual_inverse::RegionResidualInverse::new(
+                settings(),
+                p.clone(),
+                t.clone(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                b(),
+                width,
+            ),
+        )
+    } else {
         Box::new(super::kernels::region_inverse::RegionInverse::new(
             settings(),
             p.clone(),
@@ -133,7 +149,10 @@ pub(crate) fn two_pass_kernels(
             b(),
             b(),
             width,
-        )),
+        ))
+    };
+    Ok(vec![
+        inverse,
         Box::new(
             super::kernels::normalize_weight_store::NormalizeWeightStore::new(
                 settings(),

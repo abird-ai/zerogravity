@@ -64,12 +64,12 @@ impl StockBbsProvider {
         self.1 && full_k::matches(&self.0)
     }
 
-    /// Cold opt-in to the inspected stock-64 BF16 reduction order.
+    /// Cold opt-in to explicit BF16 solutions on the inspected stock closure.
     /// Retains the same provider/actor; unknown catalogue identities refuse.
     #[must_use]
-    pub fn prepare_reference64_projections(&mut self) -> bool {
+    pub fn prepare_ordered_bf16_projections(&mut self) -> bool {
         let qualified = self.supports_full_k_projection();
-        self.0.api.reference64_projections = qualified;
+        self.0.api.ordered_bf16_projections = qualified;
         qualified
     }
 
@@ -174,11 +174,18 @@ impl RocBlasGemm {
         op.extents()?;
         Ok(op)
     }
-    /// Exact aligned replacement for two original 64-row stock products.
-    /// Requires a matching provider prepared with reference64_projections.
+    /// Exact aligned replacement for consecutive original 64-row stock products.
+    /// Requires the prepared ordered BF16 provider capability.
     /// None means use the original row partition, not another solution.
     pub fn reference64_aligned(mut self) -> Option<Self> {
         self.solution = full_k::reference64_solution(self)?;
+        Some(self)
+    }
+
+    /// Alternate solution preserving the stock whole-product reduction.
+    /// Independent of the reference64 contract; requires the prepared capability.
+    pub fn stock_prefill_equivalent(mut self) -> Option<Self> {
+        self.solution = full_k::stock_prefill_solution(self)?;
         Some(self)
     }
 
@@ -328,7 +335,7 @@ pub(crate) struct Api {
     workspace: SetWorkspace,
     pub(crate) workspace_bytes: usize,
     gemm: Gemm,
-    reference64_projections: bool,
+    ordered_bf16_projections: bool,
     pair: Option<pair::GemmBatchedEx>,
     sgemm_batched: SgemmBatched,
     strsm_batched: StrsmBatched,
@@ -376,7 +383,7 @@ impl Provider {
             workspace: symbol(&library, b"rocblas_set_workspace\0")?,
             workspace_bytes: ROCBLAS_WORKSPACE_BYTES,
             gemm: symbol(&library, b"rocblas_gemm_ex\0")?,
-            reference64_projections: false,
+            ordered_bf16_projections: false,
             pair: None,
             sgemm_batched: symbol(&library, b"rocblas_sgemm_strided_batched\0")?,
             strsm_batched: symbol(&library, b"rocblas_strsm_strided_batched\0")?,
@@ -488,8 +495,8 @@ impl Api {
         let handle = handle as *mut c_void;
         let [weights, input, output, workspace] = ptrs;
         let (alpha, beta) = (1.0f32, 0.0f32);
-        if op.solution != 0 && !self.reference64_projections {
-            return Err(failure("rocBLAS reference-64 projection not admitted"));
+        if op.solution != 0 && !self.ordered_bf16_projections {
+            return Err(failure("rocBLAS ordered BF16 projection not admitted"));
         }
         unsafe {
             self.bind(handle, stream, workspace)?;

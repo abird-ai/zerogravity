@@ -24,11 +24,20 @@ pub(crate) fn packed_factor_bytes(s: UnitLowerSolve) -> Result<usize> {
         .ok_or_else(|| Error::Limit("native solve packed factor extent".into()))
 }
 
+/// Arithmetic contract for the original BF16 projection, not a model policy.
+#[derive(Clone, Copy)]
+#[allow(dead_code)] // Alternatives retained without default selection.
+pub(crate) enum ProjectionOrder {
+    Stock,
+    StockEquivalent,
+    Reference64,
+}
+
 pub(crate) struct Dense<'a> {
     native: &'a PreparedSourceNative,
     service: &'a Arc<ResidentService>,
     workspace: &'a ResidentLease,
-    reference64: bool,
+    projection_order: ProjectionOrder,
 }
 impl<'a> Dense<'a> {
     pub(crate) const REQUIREMENTS: ProviderRequirements =
@@ -49,23 +58,21 @@ impl<'a> Dense<'a> {
             native,
             service,
             workspace,
-            reference64: false,
+            projection_order: ProjectionOrder::Stock,
         })
     }
 
-    /// Alternate lowering for an admitted stock-64 projection contract.
-    /// Caller retains the prepared provider and selects the original row
-    /// partition. No model selector currently enables this variant.
+    /// Select an explicitly admitted arithmetic contract on the original owner.
     #[allow(dead_code)]
     #[must_use]
-    pub(crate) fn with_reference64_projections(mut self) -> Self {
-        self.reference64 = true;
+    pub(crate) fn with_projection_order(mut self, order: ProjectionOrder) -> Self {
+        self.projection_order = order;
         self
     }
 
     /// # Safety
     /// Views have the same original flight/access contract as `enqueue`.
-    /// Reference64 requires the matching cold provider capability.
+    /// Alternative solutions require the matching cold provider capability.
     pub(crate) unsafe fn projection(
         &self,
         geometry: Gemm,
@@ -84,12 +91,15 @@ impl<'a> Dense<'a> {
             weight_pitch,
         )
         .map_err(|e| Error::State(format!("native dense geometry: {e}")))?;
-        if self.reference64 && geometry.m > 64 {
-            self.reference64_projection(op, geometry, weight_pitch, views)
-        } else {
-            self.gemm(op, views)?;
-            Ok(1)
-        }
+        let op = match self.projection_order {
+            ProjectionOrder::Reference64 if geometry.m > 64 => {
+                return self.reference64_projection(op, geometry, weight_pitch, views);
+            }
+            ProjectionOrder::StockEquivalent => op.stock_prefill_equivalent().unwrap_or(op),
+            _ => op,
+        };
+        self.gemm(op, views)?;
+        Ok(1)
     }
 
     /// One aligned exact-order product when available; otherwise original

@@ -222,7 +222,8 @@ fn launch_native_inner(
     Ok(1)
 }
 
-/// Retained direct-input alternative. Not selected by production lowering.
+/// Retained two-pass alternative for direct and residual input.
+/// Not selected by production lowering.
 #[allow(dead_code, clippy::too_many_arguments)]
 pub(crate) fn launch_two_pass(
     client: &Client,
@@ -236,26 +237,46 @@ pub(crate) fn launch_two_pass(
     groups: usize,
     mode: Gamma,
 ) -> Result<usize> {
-    let RmsInput::Direct(source) = input else {
-        return Err(Error::Unsupported(
-            "two-pass RMS requires direct input".into(),
-        ));
-    };
     let (count, tail_grid, gamma) = bind_region(
         client, inverse, input, gamma, output, None, status, zero, width, groups, mode,
     )?;
     let dim = two_pass_dim();
     unsafe {
-        kernels::region_inverse::launch_unchecked(
-            client,
-            CubeCount::Static(groups as u32, 1, 1),
-            dim,
-            arg(source, count),
-            arg(zero, 1),
-            arg(inverse, groups),
-            arg(status, 1),
-            width,
-        );
+        let grid = CubeCount::Static(groups as u32, 1, 1);
+        let source = match input {
+            RmsInput::Direct(source) => {
+                kernels::region_inverse::launch_unchecked(
+                    client,
+                    grid,
+                    dim,
+                    arg(source, count),
+                    arg(zero, 1),
+                    arg(inverse, groups),
+                    arg(status, 1),
+                    width,
+                );
+                source
+            }
+            RmsInput::Residual {
+                input,
+                prior,
+                residual,
+            } => {
+                kernels::region_residual_inverse::launch_unchecked(
+                    client,
+                    grid,
+                    dim,
+                    arg(input, count),
+                    arg(prior, count),
+                    arg(residual, count),
+                    arg(zero, 1),
+                    arg(inverse, groups),
+                    arg(status, 1),
+                    width,
+                );
+                residual
+            }
+        };
         kernels::normalize_weight_store::launch_unchecked(
             client,
             CubeCount::Static(tail_grid, 1, 1),
@@ -299,9 +320,9 @@ mod tests {
             (128, 8 * 47 * 16, false, Gamma::DirectF32AfterBf16, 2),
             (128, 129, false, Gamma::DirectF32AfterBf16, 1),
             (256, 65, false, Gamma::OnePlusRaw, 1),
-            (1024, 1, true, Gamma::OnePlusRaw, 1),
+            (1024, 1, true, Gamma::OnePlusRaw, 2),
             (2048, 17, true, Gamma::OnePlusRaw, 1),
-            (5120, 2, true, Gamma::OnePlusRaw, 1),
+            (5120, 2, true, Gamma::OnePlusRaw, 2),
         ] {
             let n = width * groups;
             let input: Vec<_> = (0..n)
@@ -357,9 +378,6 @@ mod tests {
                     mode,
                 )
             };
-            if residual {
-                assert!(matches!(run(2), Err(Error::Unsupported(_))));
-            }
             assert_eq!(run(passes)?, passes);
             #[cfg(target_os = "linux")]
             {

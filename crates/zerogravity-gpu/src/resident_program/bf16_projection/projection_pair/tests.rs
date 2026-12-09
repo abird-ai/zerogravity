@@ -272,6 +272,18 @@ fn pair_preserves_member_pitches_and_one_shared_input() {
     let ordered = stock.reference64_aligned().unwrap();
     assert_eq!(ordered.extents().unwrap(), stock.extents().unwrap());
     assert!(ordered.pair_extents().is_err());
+    let wide = RocBlasGemm::bf16_strided(5120, 6144, 256, 6208).unwrap();
+    assert_eq!(
+        wide.reference64_aligned().unwrap().extents().unwrap(),
+        wide.extents().unwrap()
+    );
+    let stock = RocBlasGemm::bf16_strided(2048, 6144, 256, 6208).unwrap();
+    let equivalent = stock.stock_prefill_equivalent().unwrap();
+    assert_eq!(equivalent.extents().unwrap(), stock.extents().unwrap());
+    assert!(equivalent.pair_extents().is_err());
+    // Whole-stock and tiled-reference arithmetic are different contracts.
+    assert!(stock.reference64_aligned().is_none());
+    assert!(wide.stock_prefill_equivalent().is_none());
     // Small live extents can still exceed the per-LD instruction bound.
     for (m, ld) in [(2, 1 << 24), (1 << 24, 64)] {
         assert!(

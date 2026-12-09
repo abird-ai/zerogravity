@@ -754,6 +754,7 @@ Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_
   reduces isolated N376 time by10.9%/13.9% on square/down products;
   360 exact timed2B ABBA requests, C8 sustained221.836→206.491
   tok/s (−6.92%). Not selected; all three source edits removed.
+  Underlying shared alternative recovered in the 9 Dec preservation audit.
   [Baseline](../../docs/CURRENT_BASELINE.md#8-dec--x2-rocm-large-stock-bf16-solution-screen-not-selected).
 - [x] Repeat root-clear sustained timing guard: matched ABBA,180 exact
   timed requests, eight clean retirements. 2B C8 206.087→213.178,
@@ -1194,6 +1195,28 @@ weights, trust or device-configuration changes implied.
   physical VRAM fit failure. Rocprofv3 serving prelaunch SIGSEGV
   is a tooling blocker, not device performance. See
   [exact-reference screen](../../docs/ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md).
+  9 Dec preservation audit (15 Nov–9 Dec:491 source-changing
+  commits, focused recent180,145 retained experiment patches).
+  Four additional reusable mechanics were absent: scratch-bounded
+  packed GDN lane tiling (X2-06), stock-equivalent BF16 prefill
+  solution (8 Dec), split residual/inverse two-pass RMS and
+  standalone padded Q/K wave32 normalization (removed by
+  f25b2233). Restored in the original shared components, not as
+  model-specific candidates. Exact-reference aligned256 also
+  retained under the already authenticated provider contract.
+  Separate whole-stock vs ordered64 projection contracts;
+  shared GDN arena/private roots; existing RMS tail and Q/K
+  inverse arithmetic. Default consumers remain unchanged.
+  Original2B C8 full-width8 vs tile2 vs tile2+stock-equivalent
+  actual two32-row prefills and next decode: all-state/logit
+  witnesses exact, actual tile2 and alternate GEMMs observed.
+  Existing physical RMS and Q/K tests cover both recovered
+  alternatives, original rounding/status and output extents.
+  Historical CUDA kernel families, transport, WMMA and retained
+  candidates are not duplicated. Unsafe/incorrect and
+  superseded wiring stays removed. Symbol/diff census is not
+  an exhaustive inventory of unrecorded experiments; older
+  unavailable source remains as previously documented.
   Continue shared projections/attention and exact-order variants
   before changing recurrence/reduction semantics.
   Target 27B TTFT and singleton bandwidth plus small-model C1/C8.

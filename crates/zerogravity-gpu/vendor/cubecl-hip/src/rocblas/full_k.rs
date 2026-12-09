@@ -39,12 +39,12 @@ const INSPECTED: [u8; 32] = [
 ];
 const TABLE: &str = "TensileLibrary_Type_BB_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_gfx1151";
 
-// Same authenticated BBS TN catalogue. These full128 products retain
+// Same authenticated BBS TN catalogue. These aligned128/256 products retain
 // stock64's K16 accumulation (linear or cyclic, with the original logical
 // output-column tile). The indices are local to this exact provider closure.
 // Partial regions retain their original stock row partition.
 pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
-    if !op.bf16 || op.requests != 128 {
+    if !op.bf16 || !matches!(op.requests, 128 | 256) {
         return None;
     }
     let solution = match (op.rows, op.columns, op.weight_pitch) {
@@ -56,6 +56,18 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
         _ => return None,
     };
     Some(solution)
+}
+
+// Alternative load/workgroup mapping, not another accumulation order.
+// On this same closure, stock TN selects SU0/GSU1/SS1 for these
+// geometries. Retained independently of the tiled-reference contract.
+pub(super) fn stock_prefill_solution(op: RocBlasGemm) -> Option<i32> {
+    (op.bf16
+        && op.rows == 2048
+        && matches!(op.columns, 2048 | 6144)
+        && op.weight_pitch == op.columns + 64
+        && (192..384).contains(&op.requests))
+    .then_some(-1162084922)
 }
 
 fn loaded() -> Vec<PathBuf> {

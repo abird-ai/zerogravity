@@ -1,5 +1,27 @@
 # Current performance baseline — selected results through 8 Dec 2026
 
+## 9 Dec — shared primitive preservation audit (not selected)
+
+Recovered packed GDN smaller-lane tiling and stock-equivalent
+rocBLAS projection from retained experiments, and standalone
+two-pass residual RMS and wave32 padded Q/K normalization from
+Git history. The existing exact-reference64 projection alternative
+now accepts the measured aligned128/256 geometry. All24 original
+0.8B/27B shape/region cells have the retained common solution
+exact against the tiled64 reference; R256 is operator evidence
+only, not a whole-model selection.
+
+Original2B C8, two32-row prefills then next decode, same24GiB/
+context512: full-width8 stock, tile2 stock, tile2 with explicit
+stock-equivalent solution all exact all-state/logit witnesses.
+Confirmed actual tile2 and selected alternative N256 GEMMs.
+Existing physical RMS and Q/K differential tests and projection
+pair contract test pass on X2. Retain original full-width-or-serial
+GDN policy, default stock projection and selected normalizers.
+No new production selection, extra owner, workspace or speed
+claim. See the [owning plan](../plans/model-execution/TODO.md)
+for the audit scope and remaining caveats.
+
 ## 9 Dec X2-07 continuation — exact-reference projection screen (not selected)
 
 [New diagnostic record](ROCM_EXACT_REFERENCE_PREFILL_SCREEN_2026-12-09.md):
@@ -2899,7 +2921,8 @@ are not an improvement attributable to the selector. Do not select.
 Source/GPU phases passed on temporary candidate; stopped the
 remaining gate after rejection, no complete state or tight SDK
 witness claimed. Removed all three candidate source changes;
-selected implementation remains68161faa with all13 gates.
+selected implementation remains68161faa with all13 gates at that
+checkpoint. Underlying shared alternative recovered 9 Dec.
 Run-local screen/sweep/trace, serving log and tested patch retained
 under tmp/zg-stock-prefill (L5 authoring, X2 execution).
 GPU returned to259776512 B, idle/empty KFD.
