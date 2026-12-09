@@ -1620,15 +1620,23 @@ weights, trust or device-configuration changes implied.
   immutable page ownership and partial-page COW, no duplicate
   canonical cache or capacity-wide staging. Then exact tiled
   attention, independent GDN and shape-stable scheduling.
-  Direct compact HIP page primitive and explicit resident execution policy
-  landed (10 Dec checkpoint below). C1/context18432/page128 2B Long ABBA
-  +39.92% tok/s exact, Micro/Short single pairs essentially flat, C2/4/8
-  ragged state exact. No default selection yet. Remaining: scoped automatic
-  policy with real admission fallback, C8 serving, six-head geometry and
-  direct physical fault/retirement qualification, then append batching/
-  page-size and metadata cost as measured, exact tiled attention,
-  independent GDN and shape-stable scheduling. Run complete gate on
-  final assembled phase; do not repeat unchanged qualified state witnesses.
+  Direct compact HIP page primitive, explicit resident execution and
+  scoped automatic 2B C1 R256 aligned >=16K context page128 selected.
+  Original C1 Long ABBA +39.92% exact; unforced auto Long12.3466tok/s
+  exact. C8/context18432/R64 Micro/Short exact near-flat. Standard
+  cap64 C8 ABBA all32 exact, identical width histories, 54.8185->89.8322
+  tok/s (+63.87%), p95 TTFT7.084805->3.649975s (-48.48%). C8 direct
+  remains explicit in this checkpoint; **next select this measured C8
+  long-capacity scope using the same cold policy/admission fallback**,
+  verify unforced serving, then reduce per-member table/append/attention
+  dispatch costs with actual batched direct bindings. Six-head27B
+  full-state/logits/next-decode and physical indirect-read unknown
+  completion pass. Full13 workspace phases pass. C8 Long control host
+  capacity refusal (4/8); unmeasured candidate, not a performance loss.
+  Revisit original host request charge or separately authorized limit.
+  No repeat of unchanged physical witnesses. Continue page-size/metadata
+  costs, exact tiled attention, independent GDN, wider projections and
+  shape-stable scheduling.
 
 
 
@@ -3551,6 +3559,32 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
 - [ ] Choose and independently qualify Gemma26B reference-framework routing/top-k/reduction/scale placement before production execution. Five analytic test-local routing cases are not trained source parity.
 
 ## Committed
+
+### 10 Dec — scoped automatic direct HIP paging, actual C8 and six-head
+
+- [x] Remove the inappropriate dense32MiB page metadata cap for direct
+  HIP, use original checked backend host reservation; acquire vector/page
+  pool metadata and aggregate bindings cold and move to original pools.
+  Preserve dense/CUDA staged cap and physical/host limits. Initial C8
+  software refusals resolved; no extra resource authority.
+- [x] Actual 27B 24Q/4KV R128/page128/context2560/75GiB all three state
+  witnesses exact vs accepted contiguous. Physical unknown-completion
+  indirect page flight after frontier32 retained/fenced and unpublished.
+- [x] Actual2B C8 context18432/24GiB R64 page128 Micro/Short one pair
+  all32 exact. Rates222.0376->223.1322 and150.7148->149.9046, identical
+  widths. Standard cap64 ABBA all32 exact, same widths91x8/7x4,
+  54.8185->89.8322tok/s, p95 TTFT7.084805->3.649975s, both B beat A.
+  C8 Long control host budget refusals4/8; no candidate measurement.
+- [x] Select qualified 2B R256 singleton native V2 context>=16384
+  divisible128, page128/maxappend256; same-region contiguous fallback
+  only for cold Resource/Unsupported. Actual unforced CLI paged
+  context18432 Long exact 121 output tokens, latency9.798679s,
+  rate12.3466tok/s; unaligned16385 contiguous Micro completed.
+  Actual state_policy health telemetry. All13 full workspace gate
+  phases pass. C8 auto selector follow-up above; no physical CUDA
+  or new vLLM comparison. All owned processes retired.
+  See CURRENT_BASELINE and tmp/zg-direct-paged-selection{,-v2,-final}/.
+
 
 ### 10 Dec — direct compact HIP paged state, explicit execution checkpoint
 

@@ -37,6 +37,13 @@ pub(crate) struct HybridStateInventoryPlan {
     pub slack_bytes: usize,
 }
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) struct DirectStatePoolAdmission {
+    plan: HybridStateInventoryPlan,
+    vector_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
+    page_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
+}
+
 #[allow(
     dead_code,
     reason = "hybrid inventory is consumed by the next ordinary paged-session selection slice"
@@ -300,6 +307,30 @@ impl HybridStateInventoryPlan {
             .ok_or_else(|| Error::Limit("direct paged metadata extent".into()))
     }
 
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn admit_direct(
+        self,
+        source: &zerogravity_artifacts::source_weights::VerifiedTensorSource,
+    ) -> Result<DirectStatePoolAdmission> {
+        self.direct_metadata_bytes()?;
+        let vector_metadata = source
+            .reserve_workspace(ResidentPool::metadata_bytes(
+                self.vector_layout.len(),
+                self.roots,
+            )?)?
+            .into_host_workspace()?;
+        // Backend-owned page population metadata may exceed an operator's
+        // 32MiB tensor workspace limit. Charge the exact original host owner.
+        let page_metadata = source
+            .reserve_backend_workspace(ResidentPagePool::metadata_bytes(self.max_pages)?)?
+            .into_host_workspace()?;
+        Ok(DirectStatePoolAdmission {
+            plan: self,
+            vector_metadata,
+            page_metadata,
+        })
+    }
+
     pub(crate) fn resident_bytes(&self) -> Result<usize> {
         self.vector_max_bytes
             .checked_add(self.staging_max_bytes)
@@ -331,7 +362,9 @@ pub(super) fn hybrid_state_reserve_bytes(
     )?;
     ResidentPool::metadata_bytes(plan.vector_layout.len(), plan.roots)?;
     ResidentPool::metadata_bytes(plan.staging_layout.len(), plan.staging_sets)?;
-    ResidentPagePool::metadata_bytes(plan.max_pages)?;
+    // Keep the existing CUDA staged route's metadata limit; direct HIP
+    // has its own checked backend reservation.
+    ResidentPool::metadata_bytes(1, plan.max_pages)?;
     plan.resident_bytes()
 }
 
@@ -1000,9 +1033,14 @@ impl ResidentModel {
     pub(crate) fn install_window_direct_state_pools(
         &self,
         source: zerogravity_artifacts::source_weights::VerifiedTensorSource,
-        plan: HybridStateInventoryPlan,
+        admission: DirectStatePoolAdmission,
         numerical: zerogravity_core::accelerator::program::NumericalContract,
     ) -> Result<()> {
+        let DirectStatePoolAdmission {
+            plan,
+            vector_metadata,
+            page_metadata,
+        } = admission;
         if source.source_identity() != self.service.source_identity()
             || self.state_pool.get().is_some()
             || plan.staging_sets != 0
@@ -1019,15 +1057,6 @@ impl ResidentModel {
                 "resident direct page pool physical alignment changed".into(),
             ));
         }
-        let vector_metadata = source
-            .reserve_workspace(ResidentPool::metadata_bytes(
-                plan.vector_layout.len(),
-                plan.roots,
-            )?)?
-            .into_host_workspace()?;
-        let page_metadata = source
-            .reserve_workspace(ResidentPagePool::metadata_bytes(plan.max_pages)?)?
-            .into_host_workspace()?;
         let pools = HybridPooledStates::prepare_with_staging(
             self.service.clone(),
             plan,
@@ -1089,7 +1118,7 @@ impl ResidentModel {
             )?)?
             .into_host_workspace()?;
         let page_metadata = source
-            .reserve_workspace(ResidentPagePool::metadata_bytes(plan.max_pages)?)?
+            .reserve_workspace(ResidentPool::metadata_bytes(1, plan.max_pages)?)?
             .into_host_workspace()?;
         let pools = HybridPooledStates::prepare(
             self.service.clone(),

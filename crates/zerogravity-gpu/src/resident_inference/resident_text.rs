@@ -489,7 +489,7 @@ impl HipTextAdmission {
         forward_not_cancelled(cancelled)?;
         let Self {
             device,
-            cold,
+            mut cold,
             executable,
             control,
             contract,
@@ -497,7 +497,7 @@ impl HipTextAdmission {
             cohort_width,
             state_policy,
         } = self;
-        let direct_pool = cold.direct_pool().cloned();
+        let direct_pool = cold.take_direct_pool();
         let source = executable.model().source().clone();
         let capacity = executable.model().program().prefix_capacity();
         let prepared = program::prepare(device, cold, source_owner, cancelled).await?;

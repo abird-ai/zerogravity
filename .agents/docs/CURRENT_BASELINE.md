@@ -1,12 +1,105 @@
-# Current performance baseline — selected results through 9 Dec 2026
+# Current performance baseline — selected results through 10 Dec 2026
 
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) ·
 [Full new history and owning work](ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-09_KV_STORAGE.md).
-Runtime35c8d9d6; final zero-suffix recovery verified from actual retained
-state/tests and all88 exact serving requests; L5/X2 synchronized, idle.
-No new measurement or runtime change in handoff.
+Historical handoff runtime35c8d9d6; final zero-suffix recovery verified
+from actual retained state/tests and all88 exact serving requests.
+Current direct HIP paging and automatic selection checkpoints below.
 
+
+## 10 Dec — X2-07: select scoped long-context HIP paging; widen admission
+
+Original explicit direct execution bbd6d453. C8/context18432 page128
+initially refused the dense backing metadata 32MiB limit; then refused
+the 32MiB tensor workspace cap during pool installation. Both were software
+policy refusals, not performance or physical capacity losses. Direct page
+metadata uses the existing checked backend host reservation, with the
+vector/page metadata and aggregate flight binding charge acquired during
+cold admission and transferred to the original pools. Same physical
+envelope, original process host arbiter, no extra ownership scheme.
+Preserve the previous dense and CUDA staged metadata limits; no new CUDA fit.
+
+Original 27B 24Q/4KV, R128/page128/context2560/75GiB: all three full
+state/logits/following-decode hashes exact vs retained accepted contiguous
+Short122, Everyday1016, Standard2042. Direct prefill single samples
+.437684/3.239008/6.682765s (control .431081/3.214434/6.694492s).
+Admitted model58015995060B (+512B), host upper15598766876B,
+state reserve1306525696B unchanged. No speed or larger-27B fit claim.
+
+Existing physical native witness extended with actual unknown completion
+after frontier32 plus one private append and indirect attention (inherited
+complete pages are in flight). Original host owner, submitted handles and
+native context retained; service fenced, pool checkout refused, private
+candidate cannot publish, native retirement refused. X2 physical test
+passed in18.42s, process retired. Reuse prior known-completion/withheld
+evidence; no new fixture topology.
+
+Actual C8 2B native24GiB/context18432, page128, original R64, one A/B
+wave each Micro/Short. All32 requests exact complete provider IDs, prompt
+and output hashes, usage and finish; same physical width histories and
+no admission refusals. Both processes retire.
+
+|Profile|Contiguous tok/s|Paged tok/s|p95 TTFT A->B ms|Dispatches A->B|
+|---|---:|---:|---:|---:|
+|Micro|222.0376|223.1322|95.356->78.738|3426->5202|
+|Short|150.7148|149.9046|500.192->496.303|54679->68689|
+
+Micro/Short rate essentially flat; per-member append/attention increases
+dispatches. Additional Standard C8 cap64 with actual 2003..2076 input
+tokens, same active8/context18432/24GiB/R64, warmed ABBA: all32 requests
+exact, identical width8:91,width4:7 per wave, 512 output tokens each,
+all four providers retired. Means:
+
+|Profile|Contiguous tok/s|Paged tok/s|p95 TTFT A->B s|Dispatches A->B|
+|---|---:|---:|---:|---:|
+|Standard C8|54.8185|89.8322|7.084805->3.649975|60395->82361|
+
++63.87% rate, -48.48% p95 TTFT, both B outperform both A. Direct path
+remains explicit for C8 in this checkpoint only because the newly qualified
+automatic C1 selector and full gate are already complete. Immediate next
+scope: select qualified 2B C8 long-capacity page128 via the same cold
+admission and contiguous fallback; verify actual unforced serving.
+Then batch changed-page append and direct attention across members,
+avoid per-member table submissions and extra normalization dispatches
+while preserving each exact frontier/order. No universal paging speed claim.
+
+16K-input C8 Long, cap64: accepted contiguous control only, four requests
+completed, four host-admission refusals (3 host_budget503 and one
+resource_exhausted; requested728466184..741408768B, available123390948..
+123968784B). No candidate measurement, no speed loss inference. X2
+physical MemTotal32483084KiB; original host domain limit16GiB retained.
+Revisit request-host charge/actual prompt resource bounds or separately
+authorized host budget. Do not abandon the cell or relax host policy
+silently. Standard ABBA is the measured medium-context result.
+
+Serving selector: only existing native V2 Qwen2B R256 singleton route,
+context capacity >=16384 and multiple128, page128/max_append256.
+Use existing cold candidate, prefer direct state; on typed Resource or
+Unsupported admission refusal try contiguous same region before reducing
+region. Other errors propagate; no retry after GPU work. Generic explicit
+API and per-node observed/contiguous paths unchanged. Chosen cutoff reflects
+measured long configuration; not a claim for every context or model.
+Report actual prepared state_policy in health. Unforced final CLI:
+context18432 auto page128, Long exact121 outputs vs retained control,
+TTFT6.489440s, latency9.798679s, effective12.3466tok/s, same177689 dispatches
+as explicit. Context16385 auto contiguous R256, Micro completed,
+3473 dispatches. Both retired. Ineligible path tested; no induced resource
+refusal of otherwise eligible C1 selector. Initial C8 Long runner rejected
+all requests for invalid max_tokens (fixture override); corrected capped
+run hit real host admission as above. All13 workspace phases passed on
+the final assembled source, L5 tmp/zg-direct-paged-selection-v2/full-gate.log.
+No new vLLM benchmark; historical parity figures unchanged.
+
+Retained X2 evidence: tmp/zg-direct-compact-integration/state-27b-paged.log;
+tmp/zg-direct-paged-selection/{metadata-lifetime.patch,unknown.log,wide-B.log};
+tmp/zg-direct-paged-selection-v2/{selection.patch,wide-B.log,
+standard-c8-capped.log,standard-c8-repeat.log,standard-c8-capped/,
+standard-c8-repeat/,long-c8-capped.log,long-c8-capped/,raw C8 JSON};
+control tmp/zg-direct-compact-integration/suffix-wide-2b-8-0-A/;
+tmp/zg-direct-paged-selection-final/{final.patch,auto-long.log,
+auto-contiguous.log,raw JSON,candidate-cli}. Final source patch on L5 too;
+forced policy used only for explicit C8 qualification. No weight acquisition.
 
 ## 10 Dec — X2-07: integrate direct HIP paging (ordinary selector unchanged)
 

@@ -793,6 +793,7 @@ impl Executor for SourceText {
                 report["mode"] = serde_json::json!(format!("{:?}", prepared.selected().mode));
                 report["numerical_profile"] = serde_json::json!(format!("{:?}", prepared.model().program().numerical_profile()));
                 report["observation_support"] = serde_json::json!(format!("{:?}", prepared.observations()));
+                report["state_policy"] = serde_json::json!(resident.state_policy());
                 report["min_rows"] = serde_json::json!(prepared.supported_rows().start());
                 report["max_rows"] = serde_json::json!(prepared.supported_rows().end());
                 Ok::<_, ServiceError>(report)

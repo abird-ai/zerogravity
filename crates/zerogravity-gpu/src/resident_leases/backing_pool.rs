@@ -34,15 +34,21 @@ fn bytes_total(layout: &[ResidentPlaneLayout]) -> Result<usize> {
             .ok_or_else(|| Error::Limit("resident backing layout overflow".into()))
     })
 }
-fn metadata_bytes(planes: usize, sets: usize, views: usize) -> Result<usize> {
+fn metadata_extent(planes: usize, sets: usize, views: usize) -> Result<usize> {
     planes
         .checked_mul(sets)
         .and_then(|n| n.checked_add(views))
         .and_then(|n| n.checked_mul(1024))
         .and_then(|n| sets.checked_mul(1024).and_then(|s| n.checked_add(s)))
         .and_then(|n| n.checked_add(64 * 1024))
-        .filter(|&n| n <= 32 * 1024 * 1024)
-        .ok_or_else(|| Error::Limit("resident backing metadata bound".into()))
+        .ok_or_else(|| Error::Limit("resident backing metadata extent".into()))
+}
+fn metadata_bytes(planes: usize, sets: usize, views: usize) -> Result<usize> {
+    let bytes = metadata_extent(planes, sets, views)?;
+    if bytes > 32 * 1024 * 1024 {
+        return Err(Error::Limit("resident backing metadata bound".into()));
+    }
+    Ok(bytes)
 }
 fn require_layout(service: &ResidentService, layout: &[ResidentPlaneLayout]) -> Result<usize> {
     service.ensure_usable()?;
@@ -333,6 +339,22 @@ impl ResidentPool {
         layout: &[ResidentPlaneLayout],
         max_sets: usize,
     ) -> Result<Arc<Self>> {
+        Self::prepare_exact(
+            service,
+            metadata,
+            layout,
+            max_sets,
+            Self::metadata_bytes(layout.len(), max_sets)?,
+        )
+    }
+
+    fn prepare_exact(
+        service: Arc<ResidentService>,
+        metadata: HostWorkspace,
+        layout: &[ResidentPlaneLayout],
+        max_sets: usize,
+        metadata_bytes: usize,
+    ) -> Result<Arc<Self>> {
         let bytes_per_set = require_layout(&service, layout)?;
         if max_sets == 0
             || bytes_per_set
@@ -343,11 +365,7 @@ impl ResidentPool {
                 "resident pool complete layout/max sets exceeds envelope".into(),
             ));
         }
-        let metadata = require_metadata(
-            &service,
-            metadata,
-            Self::metadata_bytes(layout.len(), max_sets)?,
-        )?;
+        let metadata = require_metadata(&service, metadata, metadata_bytes)?;
         Ok(Arc::new(Self {
             state: Mutex::new(PoolState {
                 created: 0,
@@ -439,7 +457,9 @@ impl ResidentPagePool {
         reason = "page-pool construction is selected by the next resident KV integration slice"
     )]
     pub(crate) fn metadata_bytes(max_pages: usize) -> Result<usize> {
-        ResidentPool::metadata_bytes(1, max_pages)
+        // Large page populations are constrained by their exact original host
+        // reservation and physical envelope, not the small dense-root limit.
+        metadata_extent(1, max_pages, 0)
     }
 
     #[allow(
@@ -452,7 +472,13 @@ impl ResidentPagePool {
         page: ResidentPlaneLayout,
         max_pages: usize,
     ) -> Result<Arc<Self>> {
-        let pool = ResidentPool::prepare(service, metadata, &[page], max_pages)?;
+        let pool = ResidentPool::prepare_exact(
+            service,
+            metadata,
+            &[page],
+            max_pages,
+            Self::metadata_bytes(max_pages)?,
+        )?;
         Ok(Arc::new(Self { pool, page }))
     }
 

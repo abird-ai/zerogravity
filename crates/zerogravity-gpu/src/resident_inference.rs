@@ -77,7 +77,7 @@ pub(crate) use paged_state::ResidentPagedKvAppend;
 #[cfg(all(test, feature = "qwen-source-qualification", target_os = "linux"))]
 pub(crate) use paged_state::direct_hip::{direct_kv_catalogue, direct_kv_witness};
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-pub(crate) use state_pool::HybridStateInventoryPlan;
+pub(crate) use state_pool::{DirectStatePoolAdmission, HybridStateInventoryPlan};
 
 #[cfg(all(
     test,

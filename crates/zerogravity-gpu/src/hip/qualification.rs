@@ -428,7 +428,19 @@ async fn run(unknown: bool, sealed_miss: bool, rocblas: bool, direct_pages: bool
                 .map_err(|e| Error::State(format!("actual native prepare: {e}")))?;
         assert_eq!(native.inventory().modules, kernel_count);
         if direct_pages {
-            crate::resident_inference::direct_kv_witness(&service, &native).await?;
+            crate::resident_inference::direct_kv_witness(&service, &native, unknown).await?;
+            if unknown {
+                drop(slot);
+                assert!(service.ensure_usable().is_err());
+                assert!(native.require_live(service.client()).is_err());
+                assert!(native.retire().is_err());
+                assert_eq!(
+                    arbiter.snapshot(&service.physical_key())?.reserved,
+                    PROVIDER_CAP as u64
+                );
+                observe("direct-page-unknown-retained", &service)?;
+                return Ok(());
+            }
             native
                 .retire()
                 .map_err(|e| Error::State(format!("direct KV native unload: {e}")))?;
@@ -891,4 +903,10 @@ fn actual_native_rocblas_lifecycle() {
 #[ignore = "owned X2 gfx1151 direct compact page append/attention differential"]
 fn actual_direct_compact_paged_attention() {
     futures_lite::future::block_on(run(false, false, false, true)).unwrap();
+}
+
+#[test]
+#[ignore = "owned X2 gfx1151 direct compact page indirect-read unknown completion"]
+fn actual_direct_compact_paged_unknown() {
+    futures_lite::future::block_on(run(true, false, false, true)).unwrap();
 }

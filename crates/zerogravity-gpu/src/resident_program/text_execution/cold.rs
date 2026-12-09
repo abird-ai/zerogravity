@@ -41,10 +41,16 @@ pub struct ResidentTextInventory {
     pub host_upper_bytes: usize,
 }
 
-struct DirectPagedAdmission {
+struct DirectPagedPlan {
     pool: crate::resident_inference::HybridStateInventoryPlan,
     table_bytes: usize,
     host_bytes: usize,
+}
+
+struct DirectPagedAdmission {
+    pool: Option<crate::resident_inference::DirectStatePoolAdmission>,
+    table_bytes: usize,
+    host: Arc<zerogravity_core::resource_arbiter::HostWorkspace>,
 }
 
 pub(super) struct DirectPagedWorkspace {
@@ -54,7 +60,6 @@ pub(super) struct DirectPagedWorkspace {
 
 pub(crate) struct Admission {
     direct: Option<DirectPagedAdmission>,
-    direct_host: Option<Arc<zerogravity_core::resource_arbiter::HostWorkspace>>,
     pub(super) budget: crate::hip::native::HipSourceBudget,
     pub(super) native_policy: crate::hip::native::HipSourceNativePolicy,
     guarded_triangular: bool,
@@ -270,7 +275,7 @@ impl Admission {
                     )?;
                 layout.preflight.workspace_bytes =
                     layout::sum([layout.preflight.workspace_bytes, table_bytes])?;
-                Some(DirectPagedAdmission {
+                Some(DirectPagedPlan {
                     pool,
                     table_bytes,
                     host_bytes,
@@ -621,19 +626,23 @@ impl Admission {
             context_device_bytes,
             host_upper_bytes,
         };
-        let direct_host = direct
-            .as_ref()
+        let direct = direct
             .map(|d| -> Result<_> {
-                Ok(Arc::new(
+                let pool = d.pool.admit_direct(&source)?;
+                let host = Arc::new(
                     source
-                        .reserve_workspace(d.host_bytes)?
+                        .reserve_backend_workspace(d.host_bytes)?
                         .into_host_workspace()?,
-                ))
+                );
+                Ok(DirectPagedAdmission {
+                    pool: Some(pool),
+                    table_bytes: d.table_bytes,
+                    host,
+                })
             })
             .transpose()?;
         Ok(Self {
             direct,
-            direct_host,
             budget,
             native_policy,
             guarded_triangular: native_policy.prefers_guarded_triangular(),
@@ -651,10 +660,10 @@ impl Admission {
             metadata,
         })
     }
-    pub(crate) fn direct_pool(
-        &self,
-    ) -> Option<&crate::resident_inference::HybridStateInventoryPlan> {
-        self.direct.as_ref().map(|d| &d.pool)
+    pub(crate) fn take_direct_pool(
+        &mut self,
+    ) -> Option<crate::resident_inference::DirectStatePoolAdmission> {
+        self.direct.as_mut().and_then(|d| d.pool.take())
     }
 
     pub(crate) fn inventory(&self) -> &ResidentTextInventory {
@@ -948,18 +957,21 @@ impl Admission {
                 ])
             })
             .transpose()?;
-        let direct = match (self.direct.take(), self.direct_host.take()) {
-            (Some(d), Some(host)) => Some(DirectPagedWorkspace {
-                table: init.allocate_empty(d.table_bytes, BufferRole::Scratch)?,
-                host,
-            }),
-            (None, None) => None,
-            _ => {
-                return Err(Error::State(
-                    "direct paged workspace admission differs".into(),
-                ));
-            }
-        };
+        let direct = self
+            .direct
+            .take()
+            .map(|d| -> Result<_> {
+                if d.pool.is_some() {
+                    return Err(Error::State(
+                        "direct page pool admission not transferred".into(),
+                    ));
+                }
+                Ok(DirectPagedWorkspace {
+                    table: init.allocate_empty(d.table_bytes, BufferRole::Scratch)?,
+                    host: d.host,
+                })
+            })
+            .transpose()?;
         let mut accesses = Vec::new();
         accesses.extend(
             direct

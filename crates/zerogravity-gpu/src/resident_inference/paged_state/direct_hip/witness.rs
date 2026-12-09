@@ -89,6 +89,7 @@ fn sample(i: usize, salt: usize) -> f32 {
 pub(crate) async fn direct_kv_witness(
     service: &Arc<ResidentService>,
     native: &Arc<PreparedHipNative>,
+    unknown: bool,
 ) -> Result<()> {
     let g = geometry()?;
     let page_bytes = PAGE * WIDTH * 2;
@@ -207,6 +208,29 @@ pub(crate) async fn direct_kv_witness(
                 Some(&packed_q.handle()),
             )?
         };
+        if unknown && base == 32 {
+            // An inherited complete prefix and private new page have both
+            // participated in a real indirect-read submission. No completion
+            // observation: the address guards must follow the original flight.
+            let host_owner = Arc::downgrade(&host);
+            let before = crate::physical_quarantine::quarantined_handles_for(service.client())?;
+            let writes = candidate.outputs()?;
+            assert!(writes.iter().all(|lease| !lease.is_initialized()));
+            drop(host);
+            drop(flight);
+            assert!(host_owner.upgrade().is_some());
+            assert!(service.ensure_usable().is_err());
+            assert!(pool.checkout().is_err());
+            assert!(candidate.into_candidate(&domain).is_err());
+            assert!(
+                crate::physical_quarantine::quarantined_handles_for(service.client())?
+                    >= before + accesses.len()
+            );
+            eprintln!(
+                "DIRECT_COMPACT_KV_UNKNOWN retained=true fenced=true unpublished=true frontier={base}"
+            );
+            return Ok(());
+        }
         rows::launch_active(
             service.client(),
             g,

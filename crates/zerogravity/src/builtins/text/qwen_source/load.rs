@@ -776,22 +776,39 @@ fn open_source_for_serving(
                 let candidate = seal
                     .build_plan_with_rows(context, region)
                     .map_err(ServiceError::inference)?;
-                match crate::gpu::ResidentModel::admit_hip_forward_source(
-                    Device::Hip(Default::default()),
-                    candidate.source().clone(),
-                    candidate.plan().clone(),
-                    profile.active,
-                    profile.cohort_width,
-                    budget,
-                    None,
-                ) {
-                    Ok(admitted) => {
-                        selected = Some((candidate, admitted));
-                        break;
+                use zerogravity_core::provider::ResidentStatePolicy;
+                // The qualified 2B R256 singleton long-context route benefits
+                // from avoiding history copies. Keep short-capacity and cohort
+                // policies unchanged until their measured paths justify paging.
+                let paged = (region == 256 && context >= 16 * 1024 && context.is_multiple_of(128))
+                    .then_some(ResidentStatePolicy::Paged {
+                        page_tokens: 128,
+                        max_append_tokens: region,
+                    });
+                for state in paged.into_iter().chain([ResidentStatePolicy::Contiguous]) {
+                    match crate::gpu::ResidentModel::admit_hip_forward_source_with_state_policy(
+                        Device::Hip(Default::default()),
+                        candidate.source().clone(),
+                        candidate.plan().clone(),
+                        profile.active,
+                        profile.cohort_width,
+                        budget,
+                        state,
+                        None,
+                    ) {
+                        Ok(admitted) => {
+                            selected = Some((candidate, admitted));
+                            break;
+                        }
+                        // Preserve this region if paging's extra host/table
+                        // resources do not fit. Only a cold typed refusal may
+                        // choose another physical policy or a smaller plan.
+                        Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
+                        Err(error) => return Err(ServiceError::inference(error)),
                     }
-                    // Retry only before physical preparation.
-                    Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
-                    Err(error) => return Err(ServiceError::inference(error)),
+                }
+                if selected.is_some() {
+                    break;
                 }
             }
         }
