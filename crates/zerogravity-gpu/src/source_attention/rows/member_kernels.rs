@@ -3,6 +3,19 @@ use super::active::{score_body, value_body};
 use crate::{program_kernels::NONFINITE_VALUE, source_arithmetic::source_bf16};
 use cubecl::prelude::*;
 
+#[cube]
+fn finite_pair(x: u32) -> bool {
+    (x & 0x00007f80u32) != 0x00007f80u32 && (x & 0x7f800000u32) != 0x7f800000u32
+}
+
+#[cube]
+fn pack_pair(a: f32, b: f32, status: &[Atomic<u32>]) -> u32 {
+    if !source_bf16(a) || !source_bf16(b) {
+        status[0].fetch_or(NONFINITE_VALUE);
+    }
+    (u32::reinterpret(a) >> 16u32) | (u32::reinterpret(b) & 0xffff0000u32)
+}
+
 /// Also used by the private prefill/decode append. Future capacity is written
 /// even when the prior and candidate tails contain arbitrary stale data.
 #[cube]
@@ -21,8 +34,34 @@ pub(crate) fn append_row(
     #[comptime] width: usize,
     #[comptime] packed_stride: usize,
     #[comptime] capacity: usize,
+    #[comptime] compact: bool,
 ) {
-    if i < capacity * width {
+    if comptime!(compact) {
+        let words = width / 2usize;
+        if i < capacity * words {
+            let t = i / words;
+            let c = i % words * 2usize;
+            let mut k = 0u32;
+            let mut v = 0u32;
+            if t < base {
+                k = u32::reinterpret(prior_key[i]);
+                v = u32::reinterpret(prior_value[i]);
+                // The committed plane was already certified on publication.
+                // Retain the original finite-state fault check, now on bits.
+                if !finite_pair(k) || !finite_pair(v) {
+                    status[0].fetch_or(NONFINITE_VALUE);
+                }
+            } else if t < base + rows {
+                let row = t - base;
+                let ki = row * width + c;
+                let vi = row * packed_stride + value_offset + c;
+                k = pack_pair(key[ki], key[ki + 1usize], status);
+                v = pack_pair(packed[vi], packed[vi + 1usize], status);
+            }
+            next_key[i] = f32::reinterpret(k);
+            next_value[i] = f32::reinterpret(v);
+        }
+    } else if i < capacity * width {
         let t = i / width;
         let c = i % width;
         let mut k = 0.0f32;
@@ -57,6 +96,7 @@ pub(super) fn append_members(
     #[comptime] width: usize,
     #[comptime] packed_stride: usize,
     #[comptime] capacity: usize,
+    #[comptime] compact: bool,
 ) {
     let member = usize::cast_from(CUBE_POS_Y);
     let i =
@@ -65,7 +105,12 @@ pub(super) fn append_members(
     for b in 0..prior_keys.len() {
         if member == b {
             let p = &prior_keys[b];
-            let base = p.len() / width;
+            let base = p.len()
+                / if comptime!(compact) {
+                    width / 2usize
+                } else {
+                    width
+                };
             let rows = rows as usize;
             append_row(
                 p,
@@ -82,6 +127,7 @@ pub(super) fn append_members(
                 width,
                 packed_stride,
                 capacity,
+                compact,
             );
         }
     }
@@ -95,6 +141,7 @@ fn tokens(
     more: &Sequence<Box<[f32]>>,
     member: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) -> u32 {
     let mut n = first.len();
     #[unroll]
@@ -103,7 +150,12 @@ fn tokens(
             n = more[b].len();
         }
     }
-    (n / (kv_heads * 256usize)) as u32
+    (n / (kv_heads
+        * if comptime!(compact) {
+            128usize
+        } else {
+            256usize
+        })) as u32
 }
 
 #[cube(launch_unchecked)]
@@ -118,10 +170,11 @@ pub(super) fn score_members(
     tile: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let m = usize::cast_from(CUBE_POS_Z);
     let plane = scores.len() / (more.len() + 1usize);
-    let n = tokens(keys, more, m, kv_heads);
+    let n = tokens(keys, more, m, kv_heads, compact);
     score_body(
         query,
         keys,
@@ -135,6 +188,7 @@ pub(super) fn score_members(
         n - rows + tile + 1u32,
         heads,
         kv_heads,
+        compact,
     );
 }
 
@@ -150,10 +204,11 @@ pub(super) fn value_members(
     tile: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let m = usize::cast_from(CUBE_POS_Z);
     let plane = scores.len() / (more.len() + 1usize);
-    let n = tokens(values, more, m, kv_heads);
+    let n = tokens(values, more, m, kv_heads, compact);
     value_body(
         &mut scores[m * plane..(m + 1usize) * plane],
         values,
@@ -166,5 +221,6 @@ pub(super) fn value_members(
         m as u32 * rows + tile,
         heads,
         kv_heads,
+        compact,
     );
 }

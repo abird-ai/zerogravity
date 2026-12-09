@@ -1,5 +1,99 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — X2-07: canonical compact BF16 KV, direct attention
+
+Control7c3aa372. Native V2 original8Q/2KV and24Q/4KV select the
+existing typed BF16 physical state requirement for KV only.
+Canonical token-major order, little-endian BF16 word pairs; the
+existing logical state/readback, generation, private candidate,
+publication and retirement owners are unchanged. Conv/recurrent
+and other numerical/geometry routes keep original F32 storage.
+Append certifies both new BF16 source words before packing;
+copies/validates finite prior pairs and writes the original
+canonical +0 tail. No duplicate cache, persistent shadow or
+in-place mutation of committed state. Singleton and member paths
+share the same append and compile-time compact load. Native
+grouped scores read compact K directly, optional query packing;
+PV consumes canonical compact V pairs with the original temporal
+probability and stripe fold. Portable small-call/member
+arithmetic retains its original order. Direct diagnostic logical
+readback reuses typed plane conversion/tail validation. Removed
+the redundant production transient K/V scratch selector; keep
+the original widened/packed primitives and scratch sizing for
+other consumers. No prefix copy elimination yet: next use
+existing immutable pages/private append tail ownership rather
+than duplicate caching.
+
+Existing physical attention differential extended to compact
+KV for both geometries (invalid low-bit BF16 producer case still
+belongs to append); exact finite outputs, masked overflow, guard
+and sticky flags. Run-local existing operator screen, all seven
+geometry/frontier cells exact. Old transient packed versus
+compact with optional query pack median microseconds:
+8Q64rows/128tokens195.92->69.19;128/1024 459.13->449.60;
+256/2048 1709.38->1788.86 (small loss);
+256/8192 7452.10->7394.12;256/16384 19750.03->19182.28;
+24Q128/1024 1286.80->1309.55;128/2048 2759.09->2741.40.
+Direct compact without query pack also exact, generally slower
+at medium/long; retain as fit fallback. Two history pack launches
+and the history-sized scratch eliminated; not a universal operator
+speedup. Actual seven small-model full-state/terminal-logit/
+next-decode witnesses exact against retained previous results.
+Direct2B R256 Long6.757093->6.536123s, Everyday.235853->.213217;
+0.8B R128 Everyday.285101->.208395, Standard.461409->.427879.
+Single retained diagnostics, not matched service medians.
+Actual2B singleton and ragged C2/4/8,0.8B C32 pass existing
+full/compact state oracle including withheld work.
+
+At context18432 /24GiB: root473628672->247136256B per root;
+four-root reserve1894514688->988545024B (864MiB saved);
+2B model8143633076->7199914676B,0.8B5768792756->4825074356B
+(both save900MiB including eliminated K/V scratch); host upper
+2B16596362012->15010915100,0.8B16595759900->15010312988B.
+Resident weights/context budget unchanged. Initial strict Clippy
+flag on CubeCL modulo corrected with existing lint convention;
+source/GPU gates pass including final removal of dead selector.
+Actual small-model paths unchanged by final selector cleanup.
+Actual final27B R128/context2560/75GiB all3 original
+full-state/terminal-logit/next-decode witnesses exact against
+7c3aa372. Model58697568948->58015994548B (-650MiB),
+root494403584->326631424B,4-root reserve1977614336->1306525696
+(-640MiB); host16767273756->15592868636B. Weights/context
+unchanged. Direct Short.435869->.541707s (single negative cell),
+Everyday3.260399->3.235241,Standard6.713660->6.736592.
+No claimed27B serving improvement; exact state and memory win.
+Final original model test retires.
+Final native serving, context18432/24GiB,2B R256 ABBA
+(two observations/arm),0.8B R128 A/B (one observation/arm).
+All24 prompt/text/complete IDs/usage/finish exact, no error/refusal.
+TTFT seconds / effective delivered tok/s:
+
+|Model/profile|TTFT A->B|tok/s A->B|
+|---|---:|---:|
+|2B Micro|.036921->.035293|38.5432->40.1299|
+|2B Short|.048204->.045086|38.1487->41.16885|
+|2B Everyday|.223971->.224941|31.86635->33.0666|
+|2B Long|6.964476->6.798417|8.07305->8.45585|
+|0.8B Micro|.026879->.023924|50.4381->55.415|
+|0.8B Short|.033028->.031386|53.4855->56.9392|
+|0.8B Everyday|.220531->.213159|42.65->45.5652|
+|0.8B Long|7.165381->6.594770|10.6944->11.5015|
+
+2B Short effective+7.92%,Long TTFT -2.38%,rate+4.74%,
+Long commands176225->175457.0.8B Long single pair TTFT -7.96%,
+rate+7.55%, commands276322->274786. Micro/Short commands
+unchanged, Everyday2B TTFT near-flat. All6 servers retire;
+X2 idle, no new context admission or wide throughput claim.
+Accepted architecture: smaller canonical state, lower traffic
+and removal of K/V scratch, measured small-model net gains.
+
+No full workspace rerun, new broad matrix or fresh vLLM comparator.
+No actual new tight-budget capacity, 27B wide-cohort or Long fit
+claim. Keep original page ownership work separate; next address
+capacity-wide append/copies using the existing paged-state
+foundation, then exact tiled attention and GDN/scheduler plan.
+Run-local artifacts tmp/zg-compact-kv.
+
 ## 9 Dec — X2-07: six-head native attention for 27B
 
 Control9df3402c. Extend the shared exact packed PV template and

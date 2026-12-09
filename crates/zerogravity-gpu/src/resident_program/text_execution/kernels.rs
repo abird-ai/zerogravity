@@ -729,6 +729,7 @@ pub(super) fn append_kv(
     #[comptime] width: usize,
     #[comptime] packed_stride: usize,
     #[comptime] capacity: usize,
+    #[comptime] compact: bool,
 ) {
     crate::source_attention::rows::append_row(
         prior_key,
@@ -745,5 +746,6 @@ pub(super) fn append_kv(
         width,
         packed_stride,
         capacity,
+        compact,
     );
 }

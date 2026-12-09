@@ -16,6 +16,7 @@ pub(crate) fn append_kernels(
     stride: usize,
     capacity: usize,
     limit: usize,
+    compact_kv: bool,
 ) -> Vec<Box<dyn CubeKernel>> {
     let b = || BufferCompilationArg { inplace: None };
     widths(client, limit, members::Operation::Append)
@@ -41,6 +42,7 @@ pub(crate) fn append_kernels(
                 width,
                 stride,
                 capacity,
+                compact_kv,
             )) as Box<dyn CubeKernel>
         })
         .collect()
@@ -75,7 +77,8 @@ pub(crate) fn kernels(
             (),
             (),
             g.heads,
-            g.kv_heads
+            g.kv_heads,
+            g.compact_kv
         );
         add!(
             active::normalized_values::NormalizedValues,
@@ -88,18 +91,31 @@ pub(crate) fn kernels(
             (),
             (),
             g.heads,
-            g.kv_heads
+            g.kv_heads,
+            g.compact_kv
         );
         if g.prefers_grouped_prefill() {
             let selected = g.grouped_tiles();
             let widths = |tile| std::iter::once(1).chain((tile != 1).then_some(tile));
             use crate::hip::ordered_attention::OrderedAttention;
             if let Some(keys) = selected.native_score_keys {
-                if packed_scores {
-                    kernels.push(Box::new(OrderedAttention::PackScores));
-                    kernels.push(Box::new(OrderedAttention::PackedScores { keys }));
+                if g.compact_kv {
+                    if packed_scores {
+                        kernels.push(Box::new(OrderedAttention::PackScores));
+                        kernels.push(Box::new(OrderedAttention::CompactScores {
+                            packed_query: true,
+                        }));
+                    }
+                    kernels.push(Box::new(OrderedAttention::CompactScores {
+                        packed_query: false,
+                    }));
+                } else {
+                    if packed_scores {
+                        kernels.push(Box::new(OrderedAttention::PackScores));
+                        kernels.push(Box::new(OrderedAttention::PackedScores { keys }));
+                    }
+                    kernels.push(Box::new(OrderedAttention::Scores { keys }));
                 }
-                kernels.push(Box::new(OrderedAttention::Scores { keys }));
             } else {
                 if g.shared_head_tile() > 1 {
                     for tile_rows in widths(selected.score_rows) {
@@ -122,7 +138,8 @@ pub(crate) fn kernels(
                     }
                 }
             }
-            let temporal = packed_values && selected.native_value_dimensions.is_some();
+            let temporal =
+                (g.compact_kv || packed_values) && selected.native_value_dimensions.is_some();
             for temporal in std::iter::once(false).chain(temporal.then_some(true)) {
                 add!(
                     grouped_values::probability_rows::ProbabilityRows,
@@ -135,7 +152,14 @@ pub(crate) fn kernels(
                     temporal
                 );
             }
-            if packed_values && selected.native_value_dimensions.is_some() {
+            if g.compact_kv {
+                for temporal in [false, true] {
+                    kernels.push(Box::new(OrderedAttention::DirectValues {
+                        heads: g.shared_head_tile(),
+                        temporal,
+                    }));
+                }
+            } else if packed_values && selected.native_value_dimensions.is_some() {
                 kernels.push(Box::new(OrderedAttention::PackValues));
                 for rows in widths(selected.value_rows) {
                     for temporal in [false, true] {
@@ -148,7 +172,9 @@ pub(crate) fn kernels(
                     }
                 }
             }
-            if let Some(dimensions) = selected.native_value_dimensions {
+            if g.compact_kv {
+                // Native direct PV above is the complete compact consumer.
+            } else if let Some(dimensions) = selected.native_value_dimensions {
                 for rows in widths(selected.value_rows) {
                     kernels.push(Box::new(OrderedAttention::Values {
                         heads: g.shared_head_tile(),
@@ -191,7 +217,8 @@ pub(crate) fn kernels(
                 (),
                 (),
                 g.heads,
-                g.kv_heads
+                g.kv_heads,
+                g.compact_kv
             );
             add!(
                 member_kernels::value_members::ValueMembers,
@@ -205,7 +232,8 @@ pub(crate) fn kernels(
                 (),
                 (),
                 g.heads,
-                g.kv_heads
+                g.kv_heads,
+                g.compact_kv
             );
         }
         return kernels;

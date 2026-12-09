@@ -131,8 +131,7 @@ fn compact_attention_case(client: &Client, g: Geometry) {
             &scratch,
             &flags[1],
             &zero,
-            None,
-            None,
+            Packing::default(),
         )
         .unwrap();
         let n = launch_active_ordered(
@@ -153,8 +152,7 @@ fn compact_attention_case(client: &Client, g: Geometry) {
                 packed_probabilities: true,
                 ..GroupedTiles::SINGLE
             }),
-            None,
-            None,
+            Packing::default(),
         )
         .unwrap();
         let batch = (g.active_words() / (tokens * g.heads)).min(rows);
@@ -189,8 +187,7 @@ fn compact_attention_case(client: &Client, g: Geometry) {
                 native_value_dimensions: Some(2),
                 ..GroupedTiles::SINGLE
             }),
-            None,
-            None,
+            Packing::default(),
         )
         .unwrap();
         let pv = client.empty(
@@ -220,11 +217,75 @@ fn compact_attention_case(client: &Client, g: Geometry) {
                 packed_probabilities: true,
                 ..GroupedTiles::SINGLE
             }),
-            Some(&pv),
-            Some([&pq, &pk]),
+            Packing {
+                value: Some(&pv),
+                query: Some(&pq),
+                key: Some(&pk),
+            },
         )
         .unwrap();
         let [expected, actual, grouped, native, packed] = outs.map(read);
+        // Canonical compact roots retain the same logical BF16 words.
+        // Fault2 is a non-BF16 producer input, rejected at append before storage.
+        if fault != 2 {
+            let narrow = |src: &[f32]| {
+                client.create_from_slice(u16::as_bytes(
+                    &src[..tokens * kw]
+                        .iter()
+                        .map(|v| (v.to_bits() >> 16) as u16)
+                        .collect::<Vec<_>>(),
+                ))
+            };
+            let ck = narrow(&k);
+            let cv = narrow(&v);
+            let flag = client.create_from_slice(u32::as_bytes(&[64]));
+            let dst = upload(&vec![poison; rows * qw + 32]);
+            let view = dst.clone().offset_end(128);
+            for grouped in [
+                None,
+                Some(GroupedTiles {
+                    score_rows: 2,
+                    native_score_keys: Some(4),
+                    native_probabilities: true,
+                    native_value_dimensions: Some(2),
+                    ..GroupedTiles::SINGLE
+                }),
+            ] {
+                let packing = if grouped.is_some() {
+                    Packing {
+                        query: Some(&pq),
+                        ..Packing::default()
+                    }
+                } else {
+                    Packing::default()
+                };
+                launch_active_ordered(
+                    client,
+                    g.with_compact_kv(true),
+                    base,
+                    rows,
+                    &query,
+                    &ck,
+                    &cv,
+                    &view,
+                    &scratch,
+                    &flag,
+                    &zero,
+                    grouped,
+                    packing,
+                )
+                .unwrap();
+                let got = read(dst.clone());
+                if fault == 0 {
+                    assert_eq!(expected, got, "compact KV base={base} rows={rows}");
+                }
+                assert!(got[rows * qw..].iter().all(|&w| w == poison.to_bits()));
+            }
+            assert_eq!(
+                read(flag),
+                vec![64 | if fault == 0 { 0 } else { NONFINITE_VALUE }]
+            );
+        }
         if fault == 0 {
             assert_eq!(actual, expected, "base={base} rows={rows}");
             assert_eq!(grouped, expected, "grouped base={base} rows={rows}");

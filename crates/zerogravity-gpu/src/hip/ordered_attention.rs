@@ -25,6 +25,9 @@ pub(crate) enum OrderedAttention {
     Scores {
         keys: usize,
     },
+    CompactScores {
+        packed_query: bool,
+    },
     PackScores,
     PackedScores {
         keys: usize,
@@ -34,6 +37,10 @@ pub(crate) enum OrderedAttention {
         heads: usize,
         rows: usize,
         packed_probabilities: bool,
+        temporal: bool,
+    },
+    DirectValues {
+        heads: usize,
         temporal: bool,
     },
     Values {
@@ -49,6 +56,26 @@ impl OrderedAttention {
             Self::Scores { keys: 1 } => Some("zg_ordered_scores_1"),
             Self::Scores { keys: 2 } => Some("zg_ordered_scores_2"),
             Self::Scores { keys: 4 } => Some("zg_ordered_scores_4"),
+            Self::CompactScores {
+                packed_query: false,
+            } => Some("zg_compact_scores"),
+            Self::CompactScores { packed_query: true } => Some("zg_compact_packed_q_scores"),
+            Self::DirectValues {
+                heads: 4,
+                temporal: false,
+            } => Some("zg_direct_pv_4_1"),
+            Self::DirectValues {
+                heads: 4,
+                temporal: true,
+            } => Some("zg_direct_temporal_pv_4_1"),
+            Self::DirectValues {
+                heads: 6,
+                temporal: false,
+            } => Some("zg_direct_pv_6_1"),
+            Self::DirectValues {
+                heads: 6,
+                temporal: true,
+            } => Some("zg_direct_temporal_pv_6_1"),
             Self::PackScores => Some("zg_pack_score_vectors"),
             Self::PackedScores { keys: 2 } => Some("zg_packed_scores_2"),
             Self::PackedScores { keys: 4 } => Some("zg_packed_scores_4"),
@@ -195,9 +222,10 @@ impl OrderedAttention {
         visible: usize,
         [query, keys, scores, zero, status]: [&Handle; 5],
     ) -> Result<()> {
-        let (kt, packed) = match self {
-            Self::Scores { keys } => (keys, false),
-            Self::PackedScores { keys } => (keys, true),
+        let (kt, packed, compact_kv) = match self {
+            Self::Scores { keys } => (keys, false, false),
+            Self::PackedScores { keys } => (keys, true, false),
+            Self::CompactScores { packed_query } => (4, packed_query, true),
             _ => return Err(Error::State("native QK kind".into())),
         };
         if self.entry().is_none()
@@ -216,7 +244,7 @@ impl OrderedAttention {
         ];
         let width = if packed { 128 } else { 256 };
         let q_words = rows * heads * width;
-        let k_words = tokens * kv_heads * width;
+        let k_words = tokens * kv_heads * if compact_kv { 128 } else { width };
         if packed {
             check_launch(
                 client,
@@ -307,14 +335,15 @@ impl OrderedAttention {
         tokens: usize,
         [p, v, y, zero, status]: [&Handle; 5],
     ) -> Result<()> {
-        let Self::PackedValues {
-            heads: ht,
-            rows: rt,
-            temporal,
-            ..
-        } = self
-        else {
-            return Err(Error::State("packed attention PV kind".into()));
+        let (ht, rt, temporal, direct) = match self {
+            Self::PackedValues {
+                heads,
+                rows,
+                temporal,
+                ..
+            } => (heads, rows, temporal, false),
+            Self::DirectValues { heads, temporal } => (heads, 1, temporal, true),
+            _ => return Err(Error::State("packed attention PV kind".into())),
         };
         if self.entry().is_none()
             || !valid(heads, kv_heads, ht, rt, rows, batch, row, tokens)
@@ -322,7 +351,11 @@ impl OrderedAttention {
         {
             return Err(Error::State("packed attention PV geometry".into()));
         }
-        let words = Self::packed_value_words(tokens, kv_heads)?;
+        let words = if direct {
+            tokens * kv_heads * 128
+        } else {
+            Self::packed_value_words(tokens, kv_heads)?
+        };
         let grid = [batch / rt * (heads / ht), 4];
         if temporal {
             if !tokens.is_multiple_of(16) {
@@ -420,7 +453,10 @@ impl KernelMetadata for OrderedAttention {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             *self,
             source_hash(SOURCE),
-            if matches!(self, Self::PackValues | Self::PackedValues { .. }) {
+            if matches!(
+                self,
+                Self::PackValues | Self::PackedValues { .. } | Self::DirectValues { .. }
+            ) {
                 source_hash(include_str!("packed_pv.hip"))
             } else {
                 0
@@ -443,7 +479,10 @@ impl CubeKernel for OrderedAttention {
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: if matches!(self, Self::PackValues | Self::PackedValues { .. }) {
+            source: if matches!(
+                self,
+                Self::PackValues | Self::PackedValues { .. } | Self::DirectValues { .. }
+            ) {
                 concat!(
                     include_str!("ordered.hip"),
                     include_str!("ordered_attention.hip"),

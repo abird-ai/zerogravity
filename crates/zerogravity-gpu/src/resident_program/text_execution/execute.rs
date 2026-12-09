@@ -988,17 +988,19 @@ impl Cold {
                 let prior = b.prior.handles();
                 let next = b.candidate.handles();
                 let cap = d.invocation().tokens().capacity();
+                let compact = self.layout.compact_kv();
+                let words = cap * key_width / if compact { 2 } else { 1 };
                 unsafe {
                     kernels::append_kv::launch_unchecked(
                         client,
-                        grid(cap * key_width),
+                        grid(words),
                         dim(),
-                        arg(&prior[0], cap * key_width),
-                        arg(&prior[1], cap * key_width),
+                        arg(&prior[0], words),
+                        arg(&prior[1], words),
                         arg(&inputs[0], rows * key_width),
                         arg(&inputs[1], input_lengths[1]),
-                        arg(&next[0], cap * key_width),
-                        arg(&next[1], cap * key_width),
+                        arg(&next[0], words),
+                        arg(&next[1], words),
                         arg(&status, 1),
                         base as u32,
                         rows as u32,
@@ -1006,6 +1008,7 @@ impl Cold {
                         key_width,
                         packed_value.row_stride,
                         cap,
+                        compact,
                     );
                 }
                 Ok(1)
@@ -1018,29 +1021,21 @@ impl Cold {
                 let b = states[&StateSlot::Kv(domain)];
                 let next = b.candidate.handles();
                 let tokens = d.invocation().tokens().frontier();
-                let kv = g.kv_heads * 256;
                 let geometry = crate::source_attention::rows::Geometry::new(
                     g.query_heads,
                     g.kv_heads,
                     d.invocation().tokens().capacity(),
-                )?;
+                )?
+                .with_compact_kv(self.layout.compact_kv());
+                let kv = g.kv_heads * geometry.kv_words();
                 let keys = subview(&next[0], 0, tokens * kv * 4)?;
                 let values = subview(&next[1], 0, tokens * kv * 4)?;
                 if self.layout.native_row_regions() {
-                    let packed = self.layout.packed_attention.filter(|p| {
-                        geometry.native_grouped()
-                            && rows >= 32
-                            && (128..=p.frontier).contains(&tokens)
-                    });
-                    let packed_values = packed
-                        .map(|p| self.s(p.values, geometry.packed_value_words(tokens)?))
-                        .transpose()?;
-                    let packed_scores = packed
-                        .map(|p| -> Result<[Handle; 2]> {
-                            let [qw, kw] = geometry.packed_score_words(rows, tokens)?;
-                            let [q, k] = p.scores;
-                            Ok([self.s(q, qw)?, self.s(k, kw)?])
-                        })
+                    let packed_query = self
+                        .layout
+                        .packed_query
+                        .filter(|_| rows >= 32 && tokens >= 128)
+                        .map(|slot| self.s(slot, geometry.packed_query_words(rows)))
                         .transpose()?;
                     return crate::source_attention::rows::launch_active(
                         client,
@@ -1054,8 +1049,10 @@ impl Cold {
                         &self.s(layout::ATTENTION.start, geometry.active_words())?,
                         &status,
                         &self.zero_view()?,
-                        packed_values.as_ref(),
-                        packed_scores.as_ref().map(|[q, k]| [q, k]),
+                        crate::source_attention::rows::Packing {
+                            query: packed_query.as_ref(),
+                            ..Default::default()
+                        },
                     );
                 }
                 let scratch = geometry

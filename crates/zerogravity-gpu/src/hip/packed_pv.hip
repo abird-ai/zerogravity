@@ -35,7 +35,7 @@ __device__ __forceinline__ void pv_accumulate(float (&carry)[2],float a,float b,
 // Four source stripes, each in original order. Adjacent dimension pairs
 // and four consecutive temporal steps arrive in one vector load. Each
 // query/head retains its own two independent FP32 carries.
-template<unsigned HT,unsigned RT,bool PackedP,bool Temporal=false>
+template<unsigned HT,unsigned RT,bool PackedP,bool Temporal=false,bool Direct=false>
 __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float* output,
     const float* zero,unsigned* status,const unsigned long long* info) {
     constexpr unsigned D=2;
@@ -45,6 +45,10 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
     const unsigned group=attention_group(blockIdx.x,heads,HT,RT);
     const unsigned dim=blockIdx.y*64+lane*2,pair=dim/2;
     const unsigned head=(group%heads)/(heads/kh);
+    auto load=[&](unsigned t) {
+        if constexpr(Direct) return v[(t*kh+head)*128+pair];
+        else return v[pv_pair_index(t,head,pair,blocks)];
+    };
     const float z=zero[0];
     float carry[RT*HT][D];
     #pragma unroll
@@ -63,9 +67,12 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
         }
     };
     for(unsigned block=0;block<tokens/16;++block) {
-        const unsigned at=pv_pair_index(block*16+stripe,head,pair,blocks);
-        const uint4 words=*reinterpret_cast<const uint4*>(v+at);
         const unsigned first=block*16+stripe;
+        uint4 words;
+        if constexpr(Direct)
+            words=make_uint4(load(first),load(first+4),load(first+8),load(first+12));
+        else
+            words=*reinterpret_cast<const uint4*>(v+pv_pair_index(first,head,pair,blocks));
         if constexpr(Temporal) {
             // Source stripe-major P tiles. One uniform vector read per
             // head for the same four temporal steps as the packed V.
@@ -97,10 +104,10 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
     if constexpr(!Temporal) {
         for(unsigned b=tokens/16*4;b<tokens/4;++b) {
             const unsigned t=b*4+stripe;
-            step(t,v[pv_pair_index(t,head,pair,blocks)]);
+            step(t,load(t));
         }
         if(stripe==0)for(unsigned t=tokens/4*4;t<tokens;++t)
-            step(t,v[pv_pair_index(t,head,pair,blocks)]);
+            step(t,load(t));
     }
     pv_store<HT,RT,D,true>(carry,output,status,tokens,row,heads,group,dim,false);
 }
@@ -125,3 +132,19 @@ PACKED_PV(H,2,1) \
 PACKED_PV(H,4,1)
 PV_HEAD_TILE(4)
 PV_HEAD_TILE(6)
+
+
+// Canonical BF16 V is already certified by the state append.
+#define DIRECT_PV(H,R) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_direct_pv_##H##_##R(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<H,R,false,false,true>(p,v,y,z,status,info); \
+} \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_direct_temporal_pv_##H##_##R(const float* p,const unsigned* v,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    packed_pv<H,R,false,true,true>(p,v,y,z,status,info); \
+}
+DIRECT_PV(4,1)
+DIRECT_PV(6,1)

@@ -487,7 +487,7 @@ impl Admission {
         let resident_weight_bytes = layout.preflight.source_bytes;
         layout.preflight.source_bytes = layout::sum([resident_weight_bytes, weight_padding_bytes])?;
         layout.consume_headroom(weight_padding_bytes);
-        let packed_attention_bytes = layout.prepare_packed_attention(
+        let packed_query_bytes = layout.prepare_packed_query(
             cohort_width,
             max_sessions,
             available - weight_padding_bytes,
@@ -514,7 +514,7 @@ impl Admission {
             weight_padding_bytes,
             cohort_gdn_scratch_bytes,
             lookup * SILU_TABLE_BYTES,
-            packed_attention_bytes,
+            packed_query_bytes,
         ])?;
         let layout = Arc::new(layout);
         let (context_device_bytes, physical_device_upper_bytes) =

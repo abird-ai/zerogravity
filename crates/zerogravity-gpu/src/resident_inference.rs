@@ -2124,18 +2124,27 @@ impl ResidentModel {
             let mut cursor = domain_start;
             for domain in &candidate {
                 let mut flat = Vec::new();
-                for l in &domain.leases {
-                    let data = words(&read[cursor])?;
+                if matches!(domain.buffers, StateBuffers::PagedKv) {
+                    return Err(Error::State(
+                        "resident diagnostic readback requires explicit paged KV reader".into(),
+                    ));
+                }
+                for buffer in domain.buffers.buffers() {
+                    let layout = buffer.physical_layout();
                     match domain.buffers {
-                        StateBuffers::Vector(_) => flat.extend(data),
+                        StateBuffers::Vector(_) => flat.extend(resident_plane_values(
+                            &read[cursor],
+                            layout,
+                            layout.elements(),
+                        )?),
                         StateBuffers::Kv { .. } => {
-                            let active = l.bytes() / 4 / self.capacity * (position + 1);
-                            if data[active..].iter().any(|x| x.to_bits() != 0) {
+                            let active = layout.elements() / self.capacity * (position + 1);
+                            if !resident_plane_tail_zero(&read[cursor], layout, active)? {
                                 return Err(Error::State(
                                     "resident canonical KV tail is not +0".into(),
                                 ));
                             }
-                            flat.extend_from_slice(&data[..active]);
+                            flat.extend(resident_plane_values(&read[cursor], layout, active)?);
                         }
                         StateBuffers::PagedKv => {
                             return Err(Error::State(

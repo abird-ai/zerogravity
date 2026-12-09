@@ -86,15 +86,6 @@ impl PackedGdn {
     }
 }
 
-/// One cold-admitted private packed attention scratch region. The
-/// original widened KV roots and complete score plane remain authoritative.
-#[derive(Clone, Copy)]
-pub(super) struct PackedAttention {
-    pub frontier: usize,
-    pub values: usize,
-    pub scores: [usize; 2],
-}
-
 pub(super) struct Layout {
     pub plan: Arc<ForwardPlan>,
     pub region_rows: usize,
@@ -112,7 +103,7 @@ pub(super) struct Layout {
     pub silu_lookup: bool,
     pub ordered_f32_products: bool,
     attention: crate::source_attention::rows::Geometry,
-    pub packed_attention: Option<PackedAttention>,
+    pub packed_query: Option<usize>,
     pub preflight: ResidentPreflight,
 }
 
@@ -170,6 +161,10 @@ fn insert<T: PartialEq + Clone>(
 impl Layout {
     pub(super) fn native_row_regions(&self) -> bool {
         self.plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
+    }
+
+    pub(super) fn compact_kv(&self) -> bool {
+        self.attention.compact_kv()
     }
 
     pub(super) fn gdn_geometries(&self) -> impl Iterator<Item = SourceGdnGeometry> + '_ {
@@ -234,33 +229,26 @@ impl Layout {
         immutable_room(headroom, extensions, arena, max_sessions)
     }
 
-    /// Keep the original mandatory long-region scratch, and fill additional
-    /// packed scratch only out of spare room after prior optional selections.
-    pub(super) fn prepare_packed_attention(
+    /// Optional query-only packing; committed BF16 KV is read directly.
+    pub(super) fn prepare_packed_query(
         &mut self,
         width: usize,
         max_sessions: usize,
         headroom: usize,
     ) -> Result<usize> {
-        if !self.native_row_regions() || self.packed_attention.is_some() {
+        if !self.compact_kv() {
             return Ok(0);
         }
         let room = self.optional_room(width, max_sessions, headroom)?;
-        let Some((frontier, words)) = self.attention.packed_scratch(self.region_rows, room)? else {
+        let bytes = aligned(self.attention.packed_query_words(self.region_rows) * 4)?;
+        if bytes > room {
             return Ok(0);
-        };
-        let bytes = words.map(|n| n * 4);
-        let size = sum(bytes)?;
-        let slot = self.scratch.len();
-        self.scratch.extend(bytes);
-        self.packed_attention = Some(PackedAttention {
-            frontier,
-            values: slot,
-            scores: [slot + 1, slot + 2],
-        });
-        self.preflight.workspace_bytes = sum([self.preflight.workspace_bytes, size])?;
-        self.consume_headroom(size);
-        Ok(size)
+        }
+        self.packed_query = Some(self.scratch.len());
+        self.scratch.push(bytes);
+        self.preflight.workspace_bytes = sum([self.preflight.workspace_bytes, bytes])?;
+        self.consume_headroom(bytes);
+        Ok(bytes)
     }
 
     pub(super) fn enable_silu_lookup(&mut self) -> Result<()> {
@@ -527,10 +515,23 @@ impl Layout {
                 }
             }
         }
+        // Canonical compact KV on the complete native producer/consumer route.
+        // Vector and non-native states retain their original physical format.
+        let compact_kv = plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
+            && matches!((qheads, kvheads), (8, 2) | (24, 4));
         let ordered = plan
             .source_state_domains()?
             .into_iter()
-            .map(|domain| StateRequirement::from_source_domain(domain, ResidentPhysicalType::F32))
+            .map(|domain| {
+                StateRequirement::from_source_domain(
+                    domain,
+                    if compact_kv && matches!(domain.slot(), StateSlot::Kv(_)) {
+                        ResidentPhysicalType::Bf16
+                    } else {
+                        ResidentPhysicalType::F32
+                    },
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
         if heads == 0 || qheads == 0 || channels == 0 || rms == 0 || matrices.is_empty() {
             return Err(Error::Unsupported(
@@ -597,7 +598,8 @@ impl Layout {
         scratch.extend(g.output_words());
         scratch.extend(g.scratch_words());
         let attention =
-            crate::source_attention::rows::Geometry::new(qheads, kvheads, plan.prefix_capacity())?;
+            crate::source_attention::rows::Geometry::new(qheads, kvheads, plan.prefix_capacity())?
+                .with_compact_kv(compact_kv);
         if scratch.len() != ATTENTION.start {
             return Err(Error::State("text-execution scratch schema".into()));
         }
@@ -612,27 +614,6 @@ impl Layout {
         } else {
             scratch.extend(attention.scratch_words());
         }
-        // Preserve the existing mandatory roomy-plan charge; newly
-        // supported geometries use only the optional cold scratch room.
-        let packed_attention = if (qheads, kvheads) == (8, 2)
-            && region_rows >= 256
-            && plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2
-            && plan.prefix_capacity() >= 8192
-        {
-            attention
-                .packed_scratch(region_rows, usize::MAX)?
-                .map(|(frontier, words)| {
-                    let slot = scratch.len();
-                    scratch.extend(words);
-                    PackedAttention {
-                        frontier,
-                        values: slot,
-                        scores: [slot + 1, slot + 2],
-                    }
-                })
-        } else {
-            None
-        };
         let scratch = scratch
             .into_iter()
             .map(|n| aligned(n * 4))
@@ -703,7 +684,7 @@ impl Layout {
             silu_lookup: false,
             ordered_f32_products: false,
             attention,
-            packed_attention,
+            packed_query: None,
             preflight,
         })
     }

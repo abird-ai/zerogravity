@@ -123,7 +123,8 @@ fn cached_members_match_private_histories() {
                 &order.map(|id| next[id].planes.each_ref()),
                 &key,
                 &packed_input,
-                &append_status
+                &append_status,
+                false
             )
             .unwrap(),
             Some(1)

@@ -42,7 +42,7 @@ void zg_pack_score_vectors(const float* input,unsigned* packed,unsigned* status,
 
 // Share one arithmetic body. Packing changes only the physical loads and
 // moves input validation to the producer, not the dot's rounding boundaries.
-template<bool Packed>
+template<bool Packed,bool Compact=false>
 __device__ __forceinline__ void score_vector(const void* input,unsigned vector,
     unsigned lane,float (&out)[8],bool& invalid) {
     if constexpr(Packed) {
@@ -52,6 +52,13 @@ __device__ __forceinline__ void score_vector(const void* input,unsigned vector,
         for(unsigned i=0;i<4;++i) {
             out[2*i]=__uint_as_float(words[i]<<16);
             out[2*i+1]=__uint_as_float(words[i]&0xffff0000u);
+        }
+    } else if constexpr(Compact) {
+        const unsigned short* p=reinterpret_cast<const unsigned short*>(input)+vector*256+lane;
+        #pragma unroll
+        for(unsigned i=0;i<8;++i) {
+            out[i]=__uint_as_float(unsigned(p[i*32])<<16);
+            invalid |= !finite_word(out[i]);
         }
     } else {
         #pragma unroll
@@ -84,7 +91,7 @@ __device__ __forceinline__ float score_reduce(float dot) {
     return dot;
 }
 
-template<unsigned KT,bool Packed>
+template<unsigned KT,bool Packed,bool CompactKv=false>
 __device__ __forceinline__ void ordered_scores(const void* query,const void* keys,float* scores,
     const float* zero,unsigned* status,const unsigned long long* info) {
     const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],
@@ -97,7 +104,7 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
     float k[KT][8]; bool invalid=false;
     #pragma unroll
     for(unsigned t=0;t<KT;++t) {
-        if(token+t<tokens)score_vector<Packed>(keys,(token+t)*kh+head,lane,k[t],invalid);
+        if(token+t<tokens)score_vector<Packed&&!CompactKv,CompactKv>(keys,(token+t)*kh+head,lane,k[t],invalid);
         else {
             #pragma unroll
             for(unsigned i=0;i<8;++i)k[t][i]=0.0f;
@@ -155,6 +162,14 @@ SCORE_KERNEL(4,false,ordered_scores)
 SCORE_KERNEL(2,true,packed_scores)
 SCORE_KERNEL(4,true,packed_scores)
 SCORE_KERNEL(8,true,packed_scores)
+extern "C" __global__ __launch_bounds__(128)
+void zg_compact_scores(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {
+    ordered_scores<4,false,true>(q,k,y,z,status,info);
+}
+extern "C" __global__ __launch_bounds__(128)
+void zg_compact_packed_q_scores(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {
+    ordered_scores<4,true,true>(q,k,y,z,status,info);
+}
 
 // Common ordered stripe fold and BF16 store for both physical V layouts.
 template<unsigned HT,unsigned RT,unsigned D,bool Adjacent>

@@ -784,7 +784,8 @@ pub(super) fn kernels(
                     (),
                     key_width,
                     packed_value.row_stride,
-                    l.plan.prefix_capacity()
+                    l.plan.prefix_capacity(),
+                    l.compact_kv()
                 );
                 out.extend(crate::source_attention::rows::append_kernels(
                     client,
@@ -792,6 +793,7 @@ pub(super) fn kernels(
                     packed_value.row_stride,
                     l.plan.prefix_capacity(),
                     greedy_width.unwrap_or(0),
+                    l.compact_kv(),
                 ));
             }
             SourceOperatorKind::Attention { geometry: g, .. } => {
@@ -801,10 +803,11 @@ pub(super) fn kernels(
                         g.query_heads,
                         g.kv_heads,
                         l.plan.prefix_capacity(),
-                    )?,
+                    )?
+                    .with_compact_kv(l.compact_kv()),
                     l.native_row_regions(),
-                    l.packed_attention.is_some(),
-                    l.packed_attention.is_some(),
+                    false,
+                    l.packed_query.is_some(),
                     greedy_width.unwrap_or(0),
                 ));
             }

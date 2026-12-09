@@ -104,6 +104,7 @@ pub(crate) fn launch_append_members<'a>(
     key: &Handle,
     packed: &Handle,
     status: &Handle,
+    compact: bool,
 ) -> Result<Option<usize>> {
     let Launch { client, limits } = on.into();
     let members = priors.len();
@@ -124,7 +125,8 @@ pub(crate) fn launch_append_members<'a>(
             "source attention member append geometry".into(),
         ));
     }
-    let words = capacity * width;
+    let state_width = if compact { width / 2 } else { width };
+    let words = capacity * state_width;
     let cubes = words.div_ceil(32) as u32;
     if cubes > limits.grid.0 || members as u32 > limits.grid.1 {
         return Ok(None);
@@ -153,11 +155,11 @@ pub(crate) fn launch_append_members<'a>(
             CubeDim::new_1d(32),
             priors
                 .iter()
-                .map(|p| p.prefix(p.keys, width, capacity, 0))
+                .map(|p| p.prefix(p.keys, state_width, capacity, 0))
                 .collect(),
             priors
                 .iter()
-                .map(|p| p.prefix(p.values, width, capacity, 0))
+                .map(|p| p.prefix(p.values, state_width, capacity, 0))
                 .collect(),
             arg(key, members * rows * width),
             arg(packed, members * rows * packed_stride),
@@ -169,6 +171,7 @@ pub(crate) fn launch_append_members<'a>(
             width,
             packed_stride,
             capacity,
+            compact,
         );
     }
     Ok(Some(1))
@@ -218,7 +221,7 @@ pub(crate) fn launch_active_members<'a>(
     let words = one_row * tile_rows;
     let scores = scores.clone().offset_end(available - (words * 4) as u64);
     let q = members * rows * g.heads * 256;
-    let width = g.kv_heads * 256;
+    let width = g.kv_heads * g.kv_words();
     let kv = width * g.capacity;
     validate_ranges(
         client,
@@ -249,6 +252,7 @@ pub(crate) fn launch_active_members<'a>(
                 tile as u32,
                 g.heads,
                 g.kv_heads,
+                g.compact_kv,
             );
             k::value_members::launch_unchecked(
                 client,
@@ -267,6 +271,7 @@ pub(crate) fn launch_active_members<'a>(
                 tile as u32,
                 g.heads,
                 g.kv_heads,
+                g.compact_kv,
             );
         }
     }

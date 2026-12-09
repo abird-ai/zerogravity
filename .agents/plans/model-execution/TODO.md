@@ -1578,11 +1578,28 @@ weights, trust or device-configuration changes implied.
   A/B all8 requests exact. Everyday4.124->3.326s, Standard
   10.166->6.846s (-32.7%), effective rate +5.4%, scratch+11.5MiB.
   Micro flat; source/GPU gates pass. No fresh wide/Long fit claim.
-  Next producer-side packed KV and exact tiled attention: current
-  append copies/validates complete capacity and attention repacks
-  visible history. Share physical storage/append/read primitives;
-  preserve logical state, private publication/fault and retirement
-  contracts. Then independent GDN and shape-stable scheduling.
+  Canonical compact BF16 KV selected: existing typed
+  physical state, shared singleton/member append (certify source,
+  pack new, retain original +0 tail), direct compact K/V loads,
+  optional query-only packing. No extra cache; logical state and
+  private publication/retirement unchanged. Remove redundant
+  production scratch selector, retain reusable widened/packed
+  primitives. Ten original full state/logits/next-decode witnesses
+  exact, ragged2B C2/4/8 and0.8B C32 pass. Actual admitted model
+  -900MiB each small model at context18432,27B -650MiB at2560;
+  existing root reserve -864/-640MiB respectively, host upper lower.
+  Existing physical attention differential and seven screens exact,
+  direct path near-flat or better except modest2K operator loss.
+  Source/GPU gates pass after final selector cleanup. Native
+  2B ABBA16 and0.8B A/B8 exact;2B Long6.964->6.798s,
+  effective8.073->8.456tok/s,0.8B Long7.165->6.595s,
+  10.694->11.502tok/s (single pair). 27B direct full state
+  exact but Short negative single sample, medium near-flat;
+  no new27B service gain claim. All owned tests/servers retire.
+  Next remove capacity-wide copy/validation and tail writes using
+  existing immutable paged-state/private append ownership; no
+  duplicate canonical cache. Then exact tiled attention,
+  independent GDN and shape-stable scheduling.
 
 
 

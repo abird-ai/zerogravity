@@ -371,6 +371,14 @@ fn require_states(plan: &ForwardPlan, requirements: &[StateRequirement]) -> Resu
     }
     for requirement in requirements {
         require_storage(requirement)?;
+        if requirement.physical == crate::resident_program::ResidentPhysicalType::Bf16
+            && plan.numerical_profile()
+                != zerogravity_core::accelerator::program::NumericalProfile::HipRocBlasBf16MixedV2
+        {
+            return Err(Error::State(
+                "compact source KV requires native numerical route".into(),
+            ));
+        }
         if matches!(requirement.layout, StateLayout::Kv { capacity, .. } if capacity != plan.prefix_capacity())
         {
             return Err(Error::State(
@@ -435,14 +443,9 @@ fn require_states(plan: &ForwardPlan, requirements: &[StateRequirement]) -> Resu
     Ok(())
 }
 fn require_storage(requirement: &StateRequirement) -> Result<()> {
-    let (planes, words) = requirement.layout.planes()?;
-    let bytes = planes
-        .checked_mul(words)
-        .and_then(|n| n.checked_mul(4))
-        .filter(|n| *n > 0)
-        .ok_or_else(|| Error::Limit("source F32 state storage extent".into()))?;
-    if requirement.physical != crate::resident_program::ResidentPhysicalType::F32
-        || requirement.bytes != bytes
+    requirement.plane_layout()?;
+    if (requirement.physical != crate::resident_program::ResidentPhysicalType::F32
+        && !matches!(requirement.slot, StateSlot::Kv(_)))
         || !matches!(
             (requirement.slot, requirement.layout),
             (

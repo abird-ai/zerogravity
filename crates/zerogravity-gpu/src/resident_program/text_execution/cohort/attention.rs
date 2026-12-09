@@ -90,6 +90,7 @@ impl Cold {
                     &value(*key, rows * key_width)?,
                     &value(*packed, rows * packed_value.row_stride)?,
                     &status,
+                    self.layout.compact_kv(),
                 )
             }
             SourceOperatorKind::Attention { geometry: g, .. } => {
@@ -99,7 +100,8 @@ impl Cold {
                 let Some(scores) = self.scratch.get(layout::ATTENTION.start) else {
                     return Ok(None);
                 };
-                let geometry = Geometry::new(g.query_heads, g.kv_heads, capacity)?;
+                let geometry = Geometry::new(g.query_heads, g.kv_heads, capacity)?
+                    .with_compact_kv(self.layout.compact_kv());
                 let q = rows * g.query_heads * g.width;
                 members::launch_active_members(
                     launch,

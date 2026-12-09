@@ -21,6 +21,29 @@ fn ordinary(x: f32) -> bool {
     (b == 0u32) | ((b & 0xffffu32 == 0u32) & (b >= 0x27800000u32) & (b <= 0x57800000u32))
 }
 
+/// Read canonical BF16 storage without expanding a history plane. The
+/// compile-time widened route is unchanged for portable consumers.
+#[allow(clippy::manual_is_multiple_of)] // CubeCL expands scalar comparisons.
+#[cube]
+fn kv_load(
+    first: &[f32],
+    more: &Sequence<Box<[f32]>>,
+    member: usize,
+    at: usize,
+    #[comptime] compact: bool,
+) -> f32 {
+    if comptime!(compact) {
+        let pair = u32::reinterpret(private_load(first, more, member, at / 2usize));
+        f32::reinterpret(if at % 2usize == 0usize {
+            pair << 16u32
+        } else {
+            pair & 0xffff0000u32
+        })
+    } else {
+        private_load(first, more, member, at)
+    }
+}
+
 #[cube]
 fn partial(
     q: &[f32],
@@ -31,13 +54,14 @@ fn partial(
     ki: usize,
     zero: f32,
     status: &[Atomic<u32>],
+    #[comptime] compact: bool,
 ) -> f32 {
     let mut sum = zero;
     let mut bounded = true;
     #[unroll]
     for chunk in 0..4usize {
         let a = q[qi + 64usize * chunk];
-        let b = private_load(k, more, member, ki + 64usize * chunk);
+        let b = kv_load(k, more, member, ki + 64usize * chunk, compact);
         bounded &= ordinary(a) && ordinary(b);
         sum = fma(a, b, sum);
     }
@@ -45,7 +69,7 @@ fn partial(
         sum = zero;
         for chunk in 0..4usize {
             let a = q[qi + 64usize * chunk];
-            let b = private_load(k, more, member, ki + 64usize * chunk);
+            let b = kv_load(k, more, member, ki + 64usize * chunk, compact);
             if !source_bf16(a) || !source_bf16(b) {
                 status[0].fetch_or(NONFINITE_VALUE);
             }
@@ -67,10 +91,12 @@ pub(super) fn active_scores(
     visible: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let more = Sequence::<Box<[f32]>>::new();
     score_body(
         query, keys, &more, 0usize, scores, status, zero, tokens, row, visible, heads, kv_heads,
+        compact,
     );
 }
 
@@ -88,6 +114,7 @@ pub(super) fn score_body(
     visible: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let group = usize::cast_from(CUBE_POS_Y);
     let lane = usize::cast_from(UNIT_POS);
@@ -98,7 +125,7 @@ pub(super) fn score_body(
         let ki =
             (token * kv_heads + group % heads / (heads / kv_heads)) * 256usize + lane % 32usize;
         let z = zero[0];
-        let a = partial(query, keys, more, member, qi, ki, z, status);
+        let a = partial(query, keys, more, member, qi, ki, z, status, compact);
         let b = partial(
             query,
             keys,
@@ -108,6 +135,7 @@ pub(super) fn score_body(
             ki + 32usize,
             z,
             status,
+            compact,
         );
         let dot = score_dot(a, b, false);
         store_score(
@@ -290,8 +318,14 @@ fn accumulate(
     p: f32,
     carry: f32,
     status: &[Atomic<u32>],
+    #[comptime] compact: bool,
 ) -> f32 {
-    accumulate_value(private_load(values, more, member, index), p, carry, status)
+    accumulate_value(
+        kv_load(values, more, member, index, compact),
+        p,
+        carry,
+        status,
+    )
 }
 
 #[allow(clippy::manual_range_contains)] // CubeCL expands scalar comparisons.
@@ -465,10 +499,11 @@ pub(super) fn normalized_values(
     row: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let more = Sequence::<Box<[f32]>>::new();
     value_body(
-        scores, values, &more, 0usize, output, status, zero, tokens, row, heads, kv_heads,
+        scores, values, &more, 0usize, output, status, zero, tokens, row, heads, kv_heads, compact,
     );
 }
 
@@ -486,6 +521,7 @@ pub(super) fn value_body(
     row: u32,
     #[comptime] heads: usize,
     #[comptime] kv_heads: usize,
+    #[comptime] compact: bool,
 ) {
     let tokens = usize::cast_from(tokens);
     let group = usize::cast_from(CUBE_POS_X);
@@ -515,7 +551,7 @@ pub(super) fn value_body(
         for k in 0..n / 4usize {
             let t = k * 4usize;
             let i = (first + t) * stride + index;
-            p0 = accumulate(values, more, member, i, tile[t], p0, status);
+            p0 = accumulate(values, more, member, i, tile[t], p0, status, compact);
             p1 = accumulate(
                 values,
                 more,
@@ -524,6 +560,7 @@ pub(super) fn value_body(
                 tile[t + 1usize],
                 p1,
                 status,
+                compact,
             );
             p2 = accumulate(
                 values,
@@ -533,6 +570,7 @@ pub(super) fn value_body(
                 tile[t + 2usize],
                 p2,
                 status,
+                compact,
             );
             p3 = accumulate(
                 values,
@@ -542,6 +580,7 @@ pub(super) fn value_body(
                 tile[t + 3usize],
                 p3,
                 status,
+                compact,
             );
         }
         for t in n / 4usize * 4usize..n {
@@ -553,6 +592,7 @@ pub(super) fn value_body(
                 tile[t],
                 p0,
                 status,
+                compact,
             );
         }
         sync_cube();
