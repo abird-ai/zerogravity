@@ -1,5 +1,107 @@
 # Current performance baseline — selected results through 9 Dec 2026
 
+## 9 Dec — compound recovery of exact attention and projection primitives
+
+Control c97864be (selected idle fill in both arms). Restored compiler-
+visible packed QK explicit FMA and packed/temporal PV separate RN mul/add
+(no contraction/reassociation), original reduction/fault behavior. Narrow
+singleton two-activation-tile weight reuse on authenticated original
+linear stock shapes and pitches,33..128 only when Stock region>128;
+Reference64 limited to64 and partial region. Do not enable on cohorts. Recovered paired compact
+placement of adjacent dense siblings using two distinct aligned views of
+the existing accumulation arena, only if both fit and no native pair or
+direct route applies. Same cold prepared catalogue/flight, no allocation,
+authoritative state or projection arithmetic change.
+
+Existing physical attention/fault/guard, paired placement, native WMMA
+and fused gate/up differential passed. Fresh direct full-state/logits/
+following decode A/B, 2B R256 Short122/Everyday1016/Standard2042/Long16386
+and 0.8B R128 Short/Everyday/Standard: all7 exact. Long digest
+30a85046e8203028063963f5812f9aa8ff30732e2bc214bea267bc4c2badc8de.
+Direct2B Short.069299->.068299, Everyday.369539->.327999,
+Standard.515679->.513452, Long7.238194->6.946787s. Single direct
+samples, not isolated component or matched serving speed claims.
+
+Actual native singleton warmed ABBA,24GiB/context18432, one request/
+profile/load, all36 complete IDs/prompt/text/usage/finish exact,
+zero errors/refusals,8 clean retirements. Median TTFT seconds,
+effective output rate, physical forward command counts:
+
+|Model/profile|TTFT A->B|tok/s A->B|Dispatch A->B|
+|---|---:|---:|---:|
+|2B Micro|.037234->.038227|38.4217->38.3647|3513->3513|
+|2B Short|.049826->.050440|39.0822->39.1103|17589->17547|
+|2B Everyday|.326939->.328322|29.8474->29.6867|26073->26001|
+|2B Standard|.524638->.520651|29.5977->29.6932|63323->63179|
+|2B Long|7.347441->7.027043|7.83025->8.0365|178253->177101|
+|0.8B Micro|.025868->.026118|51.9079->52.5105|4535->4367|
+|0.8B Short|.035732->.035394|53.1483->53.0099|29453->28421|
+|0.8B Everyday|.321582->.321084|40.5011->40.5439|50231->48491|
+|0.8B Standard|.561354->.562049|38.8805->38.8527|139439->134591|
+
+2B Long TTFT -4.36%, effective rate +2.63%, latency15.4524->15.0549s.
+Both candidate Long samples faster than both controls. Short/medium
+and small-model service near-flat;0.8B dispatches -3.48..3.70% with
+no new allocations. No isolated attribution of individual changes.
+
+Wide ABBA context512/active32/24GiB, 2B+0.8B, Micro C8/C32 four
+waves/arm, Short C8 two/arm:40 waves/704 requests, all complete.
+339/352 B requests with matching observable width/frontier histories
+exact all IDs/hashes/usage/finish,13 unmatched; no claim of full
+shape-invariant equivalence. Both arms all Micro waves fully aligned.
+Pooled tok/s and median p95 TTFT:
+2B MicroC8 232.932->233.764,79.428->79.360ms,3484->3466 dispatches;
+C32 366.480->369.179,311.093->307.668ms,4602->4566;
+ShortC8 148.180->148.155,500.946->501.319ms,55470->55398.
+0.8B MicroC8 294.417->298.905,65.075->63.451ms,4416->4272;
+C32 470.316->471.738,234.718->234.929ms,4896->4728;
+ShortC8 175.165->175.325,340.818->342.163ms,91208.5->87325.5
+dispatch medians with differing shape histories. All8 wide processes
+retired. No new vLLM comparator; retained fresh2B Long5.292s reference
+ratio1.328x, not current matched parity.
+
+Other retained candidates screened against CURRENT selected operator:
+old fused gate/up (current streaming vector pair + native table SiLU)
+D1 210.366->259.300us, D4 208.422->259.960, D8 209.361->259.654;
+all exact, three rotating6144x2048 pairs, warm matched events.
+Two-pass RMS width128 now loses to native direct: groups1024
+18.799->43.098us,4096 34.399->140.482,6016 46.855->195.447,
+16384 117.909->498.374. Exact. Bounded portable Gram now loses
+against selected IEEE path; heads128 74.798->203.435us and512
+129.836->1046.912;16 cold-first events dominated, retained not
+a warm comparison. All exact. Keep primitives, do not restore
+superseded selectors. These are current operator measurements,
+not whole-model losses for every possible future consumer.
+
+Broad reuse first tight11800MiB R128 candidate Long14.655s vs
+historical12.323s and fewer commands; full-R128 reuse not a good
+default. Excluding full regions restored matched Long12.280572
+->12.256827s (single pair), but Short.050118->.067945s and
+rate39.1573->38.4408. Keep measured small wins without this
+uncompensated tight Short penalty: final Stock reuse requires
+prepared region>128, Reference64 <=64/partial region. Normal
+2B R256 and0.8B R128 and both wide scopes unchanged by correction.
+Final physical11800MiB R128 replay (one candidate sample against
+the fresh control above): all3 complete IDs/prompt/text/usage/finish
+exact. Micro38.144->37.821ms, Short50.118->50.838ms,
+Long12.280572->12.307144s; rate37.662->37.6438,
+39.1573->38.9556,5.9621->5.9511. Dispatches3513 unchanged,
+17589->17547,221161->215785. Final tight fallback essentially
+flat; no claimed speedup from single samples. Model8053087156B,
+host16596362012B, roots/weights unchanged. Normal2B model8143567796B,
+0.8B5730487220B, unchanged host upper/resident/root inventories.
+All4 tight candidate/control processes retired cleanly.
+Full13 workspace phases passed on broad assembled batch; relevant
+source/GPU phases passed on partial-region-only narrowing and
+again on final Stock region>128 selection.
+No additional permanent fixtures. All L5 source/scripts and X2
+raw records under tmp/zg-compound-recover. Retain broad patch
+and binary only as run-local evidence. 27B fresh physical scope,
+remaining head-prep/stock pair and CUDA-dependent screens remain
+open; no generalized performance claim. Next recover remaining
+surviving cheap producer/rotary edges, then medium attention
+and architectural roadmap.
+
 ## 9 Dec — compound gains: bounded idle-ingress fill
 
 User re-evaluated the earlier rejected bounded-fill scheduler: modest

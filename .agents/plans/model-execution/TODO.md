@@ -1530,6 +1530,23 @@ weights, trust or device-configuration changes implied.
   decode head-prep, bounded exp/two-pass RMS on actual residual work.
   Reuse existing physical tests; validate coherent batch once, not
   per-helper. Retain true losses and correct actual numerical faults.
+  First compound recovery: packed QK/PV compiler-visible exact
+  schedules, narrow singleton two-activation-tile partial regions,
+  adjacent compact placement in existing aligned disjoint arena.
+  Actual7 state/logit/next decode witnesses exact;36 singleton
+  ABBA requests exact. 2B Long7.347->7.027s (-4.36%), commands
+  178253->177101;0.8B dispatches -3.5..3.7%, rate near-flat.
+  Wide40 waves/704 complete,339/352 B matched observable histories
+  exact,13 unmatched; Micro fully aligned in both arms.
+  Tight full-R128 reuse lost; partial-only still slowed Short.
+  Restrict Stock reuse to prepared region>128 and Reference64
+  to original partial<=64, leaving other recovered paths unchanged.
+  Old fused gate/up, two-pass RMS and bounded portable Gram all
+  exact but now substantially slower than current native operator;
+  keep primitives, don't restore superseded consumers. See baseline.
+  Remaining cheap head-prep/stock pair and CUDA screens stay scoped;
+  return to medium attention/producer reuse and architecture plan.
+
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare

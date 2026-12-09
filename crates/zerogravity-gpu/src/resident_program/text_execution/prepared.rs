@@ -40,6 +40,29 @@ pub(super) fn kernels(
             (),
             ()
         );
+        add!(
+            super::super::bf16_projection::widen_columns_pair::WidenColumnsPair,
+            32,
+            b(),
+            b(),
+            b(),
+            b(),
+            (),
+            (),
+            (),
+            ()
+        );
+    }
+    if operands.values().any(|p| p.uses_prefill_reuse()) {
+        use crate::hip::wmma::{Bf16VectorPair, Bf16Wmma, REUSE_WEIGHTS};
+        out.push(Box::new(
+            Bf16Wmma::<true, false, true, 128, 4, 1, REUSE_WEIGHTS>,
+        ));
+        out.push(Box::new(
+            Bf16Wmma::<false, true, true, 128, 4, 1, REUSE_WEIGHTS>,
+        ));
+        out.push(Box::new(Bf16VectorPair::<true, 128, 4, 1, REUSE_WEIGHTS>));
+        out.push(Box::new(Bf16VectorPair::<false, 128, 4, 1, REUSE_WEIGHTS>));
     }
     if operands.values().any(|p| p.uses_streaming_k64()) {
         out.push(Box::new(

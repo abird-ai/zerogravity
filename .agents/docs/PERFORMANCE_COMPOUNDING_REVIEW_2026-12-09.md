@@ -61,6 +61,24 @@ Raw X2 fill-27b-64-*-* in tmp/zg-parity-localize; L5 smoke
 runner tmp/zg-compound-gains. No new source or wider fit claim. All13 assembled workspace phases
 passed (L5 tmp/zg-compound-gains/full-gate.log).
 
+## Follow-up: first compound recovery
+
+Restored exact packed QK/PV compiler-visible schedules, narrow singleton
+two-activation-tile reuse and disjoint compact sibling placement in one
+batch; 2B Long TTFT7.347->7.027s, 1152 fewer commands; 0.8B singleton
+dispatches3.5..3.7% lower, service near-flat. All7 actual state witnesses
+and36 singleton requests exact. Wide40 waves/704 requests;339/352
+candidate requests match control observed execution histories exactly,
+13 unmatched, no demonstrated same-history discrepancy. Full-region
+reuse regressed tight R128; partial-only still regressed Short.
+Restrict Stock reuse to larger prepared regions instead of rejecting
+all reuse; keep qualified Reference64 partials. See current baseline for final tight replay.
+Re-screened old fused gate/up, two-pass RMS and bounded portable Gram:
+all exact but slower than current selected native implementations.
+Those gains are superseded, not further opportunities to stack unchanged.
+Remaining surviving duplicate head preparation, narrow stock pair and
+CUDA-dependent work stay scoped. No broad matrix restart.
+
 ## 2. Reopen low-cost positives with scoped selection
 
 These are actual earlier measurements, not additive projected speedups.

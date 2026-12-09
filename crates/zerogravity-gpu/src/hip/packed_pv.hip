@@ -23,6 +23,15 @@ void zg_pack_pv_values(const float* values,unsigned* packed,unsigned* status,
     packed[i]=word;
 }
 
+// Separate RN product and add, with compiler-visible independent carries.
+__device__ __forceinline__ void pv_accumulate(float (&carry)[2],float a,float b,float p) {
+    #pragma clang fp contract(off)
+    #pragma clang fp reassociate(off)
+    const float pa=a*p,pb=b*p;
+    carry[0]=carry[0]+pa;
+    carry[1]=carry[1]+pb;
+}
+
 // Four source stripes, each in original order. Adjacent dimension pairs
 // and four consecutive temporal steps arrive in one vector load. Each
 // query/head retains its own two independent FP32 carries.
@@ -50,8 +59,7 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
                 const unsigned w=reinterpret_cast<const unsigned*>(p)[g*tokens+t/2];
                 probability=__uint_as_float(t%2?w&0xffff0000u:w<<16);
             } else probability=p[g*tokens+t];
-            carry[h][0]=ordered_add(carry[h][0],ordered_mul(a,probability));
-            carry[h][1]=ordered_add(carry[h][1],ordered_mul(b,probability));
+            pv_accumulate(carry[h],a,b,probability);
         }
     };
     for(unsigned block=0;block<tokens/16;++block) {
@@ -79,8 +87,7 @@ __device__ __forceinline__ void packed_pv(const float* p,const unsigned* v,float
                 #pragma unroll
                 for(unsigned j=0;j<4;++j) {
                     const float a=__uint_as_float(vw[j]<<16),b=__uint_as_float(vw[j]&0xffff0000u);
-                    carry[h][0]=ordered_add(carry[h][0],ordered_mul(a,probs[j]));
-                    carry[h][1]=ordered_add(carry[h][1],ordered_mul(b,probs[j]));
+                    pv_accumulate(carry[h],a,b,probs[j]);
                 }
             }
         } else {

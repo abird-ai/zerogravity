@@ -116,8 +116,13 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
             for(unsigned i=0;i<4;++i) {
                 #pragma unroll
                 for(unsigned t=0;t<KT;++t) {
-                    a[t]=attention_fma(q[2*i],k[t][2*i],a[t]);
-                    b[t]=attention_fma(q[2*i+1],k[t][2*i+1],b[t]);
+                    if constexpr(Packed) {
+                        a[t]=__builtin_fmaf(q[2*i],k[t][2*i],a[t]);
+                        b[t]=__builtin_fmaf(q[2*i+1],k[t][2*i+1],b[t]);
+                    } else {
+                        a[t]=attention_fma(q[2*i],k[t][2*i],a[t]);
+                        b[t]=attention_fma(q[2*i+1],k[t][2*i+1],b[t]);
+                    }
                 }
             }
             #pragma unroll

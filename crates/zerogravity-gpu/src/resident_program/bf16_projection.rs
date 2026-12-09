@@ -49,6 +49,8 @@ pub(crate) struct PreparedBf16Projection {
     hoist_packed_indices: bool,
     #[cfg(feature = "hip-source")]
     full_k: FullKProjection,
+    #[cfg(feature = "hip-source")]
+    prefill_reuse_limit: usize,
     resident: OnceLock<Arc<ResidentMatrix>>,
 }
 #[derive(Clone, Copy)]
@@ -89,6 +91,7 @@ impl PreparedBf16Projection {
             false,
             0,
             FullKProjection::Disabled,
+            0,
         )
     }
     /// Resident full-K64 projection with hoisted packed indices.
@@ -98,6 +101,7 @@ impl PreparedBf16Projection {
         matrix: VerifiedMatrix,
         row_padding: usize,
         full_k: FullKProjection,
+        prefill_reuse_limit: usize,
     ) -> Result<Arc<Self>> {
         Self::new_with_traversal(
             source,
@@ -107,8 +111,10 @@ impl PreparedBf16Projection {
             true,
             row_padding,
             full_k,
+            prefill_reuse_limit,
         )
     }
+    #[allow(clippy::too_many_arguments)]
     fn new_with_traversal(
         source: VerifiedTensorSource,
         matrix: VerifiedMatrix,
@@ -117,6 +123,7 @@ impl PreparedBf16Projection {
         hoist_packed_indices: bool,
         row_padding: usize,
         #[allow(unused_variables)] full_k: FullKProjection,
+        #[allow(unused_variables)] prefill_reuse_limit: usize,
     ) -> Result<Arc<Self>> {
         if launch_row_cap.is_some_and(|n| n == 0 || n > 8192) {
             return Err(Error::Limit(
@@ -169,6 +176,8 @@ impl PreparedBf16Projection {
             hoist_packed_indices,
             #[cfg(feature = "hip-source")]
             full_k,
+            #[cfg(feature = "hip-source")]
+            prefill_reuse_limit,
             resident: OnceLock::new(),
         }))
     }
@@ -418,6 +427,35 @@ impl PreparedBf16Projection {
                 && (self.matrix.rows(), self.matrix.columns()) == (6144, 2048))
     }
 
+    /// Reuse a weight fragment over two activation tiles only where the
+    /// inspected stock traversal is linear. The cold owner limits the
+    /// admitted rows to the original reference partition when necessary.
+    #[cfg(feature = "hip-source")]
+    pub(crate) fn uses_prefill_reuse(&self) -> bool {
+        self.prefill_reuse_limit != 0
+            && matches!(
+                (
+                    self.matrix.rows(),
+                    self.matrix.columns(),
+                    self.weight_pitch()
+                ),
+                (2048, 1024, 1088)
+                    | (2048 | 4096 | 6144 | 1024, 2048, 2112)
+                    | (2048, 6144, 6208)
+                    | (1024, 3584, 3584)
+            )
+    }
+    #[cfg(feature = "hip-source")]
+    fn reuses_prefill(&self, rows: usize) -> bool {
+        self.uses_prefill_reuse()
+            && rows <= self.prefill_reuse_limit
+            && match (self.matrix.rows(), self.matrix.columns()) {
+                (4096, 2048) => (33..=96).contains(&rows),
+                (6144, 2048) => (65..=128).contains(&rows),
+                _ => (33..=128).contains(&rows),
+            }
+    }
+
     #[cfg(feature = "hip-source")]
     fn full_k_geometry(
         &self,
@@ -447,11 +485,13 @@ impl PreparedBf16Projection {
                     && (192..=384).contains(&input_rows)
             }
         };
-        selected.then(|| crate::hip::wmma::PackedGeometry {
-            requests: input_rows,
-            rows: self.matrix.rows(),
-            columns: self.matrix.columns(),
-            weight_pitch: self.weight_stride_bytes / 2,
+        (selected || (!decode && self.reuses_prefill(input_rows))).then(|| {
+            crate::hip::wmma::PackedGeometry {
+                requests: input_rows,
+                rows: self.matrix.rows(),
+                columns: self.matrix.columns(),
+                weight_pitch: self.weight_stride_bytes / 2,
+            }
         })
     }
 
@@ -464,7 +504,10 @@ impl PreparedBf16Projection {
         decode: bool,
         order: crate::hip::dense::ProjectionOrder,
     ) -> Option<[crate::hip::wmma::PackedGeometry; 2]> {
-        if self.full_k != peer.full_k || self.matrix.columns() != peer.matrix.columns() {
+        if self.full_k != peer.full_k
+            || self.matrix.columns() != peer.matrix.columns()
+            || self.reuses_prefill(rows) != peer.reuses_prefill(rows)
+        {
             return None;
         }
         Some([
@@ -480,7 +523,16 @@ impl PreparedBf16Projection {
         handles: [&Handle; 4],
         output: crate::hip::wmma::PairOutput<'_>,
     ) -> Result<()> {
-        if self.uses_streaming_cyclic_k128() {
+        if self.reuses_prefill(geometry[0].requests) {
+            unsafe {
+                crate::hip::wmma::enqueue_vector_pair::<
+                    128,
+                    4,
+                    1,
+                    { crate::hip::wmma::REUSE_WEIGHTS },
+                >(client, geometry, handles, output)
+            }
+        } else if self.uses_streaming_cyclic_k128() {
             unsafe {
                 crate::hip::wmma::enqueue_vector_pair::<
                     128,
@@ -532,7 +584,11 @@ impl PreparedBf16Projection {
         offset: usize,
     ) -> Result<()> {
         unsafe {
-            if self.uses_streaming_cyclic_k128() {
+            if self.reuses_prefill(geometry.requests) {
+                geometry.enqueue_widened::<true, 128, 4, 1, { crate::hip::wmma::REUSE_WEIGHTS }>(
+                    client, handles, stride, offset,
+                )
+            } else if self.uses_streaming_cyclic_k128() {
                 geometry.enqueue_widened::<true, 128, 4, 1, { crate::hip::wmma::STREAM_CYCLIC }>(
                     client, handles, stride, offset,
                 )
@@ -564,7 +620,11 @@ impl PreparedBf16Projection {
     ) -> Result<usize> {
         if let Some(geometry) = self.full_k_geometry(rows, decode, dense.projection_order()) {
             unsafe {
-                if self.uses_streaming_cyclic_k128() {
+                if self.reuses_prefill(geometry.requests) {
+                    geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::REUSE_WEIGHTS }>(
+                        client, weights, input, output, status,
+                    )
+                } else if self.uses_streaming_cyclic_k128() {
                     geometry.enqueue::<true, 128, 4, 1, { crate::hip::wmma::STREAM_CYCLIC }>(
                         client, weights, input, output, status,
                     )
@@ -865,6 +925,63 @@ impl PreparedBf16Projection {
                     member.native_widened(service.client(), geometry, handles, stride, offset)?;
                     dispatches += usize::from(offset == 0 && pack_input) + 1;
                     offset += rows;
+                    continue;
+                }
+                // Both compact outputs fit the already-admitted arena.
+                // Do not consume a sibling that has a native pair/direct route.
+                let peer_rows = members.peek().and_then(|peer| {
+                    let n = peer.matrix.rows();
+                    let bytes = input_rows * n * 2;
+                    (peer.matrix.columns() == columns
+                        && n.is_multiple_of(2)
+                        && n <= stride - offset - rows
+                        && !peer.uses_staggered_pair()
+                        && peer
+                            .full_k_geometry(input_rows, decode, projection_order)
+                            .is_none()
+                        && (elements * 2).is_multiple_of(
+                            service.client().properties().memory.alignment as usize,
+                        )
+                        && bytes <= b.accumulation.bytes().saturating_sub(elements * 2))
+                    .then_some(n)
+                });
+                if let Some(peer_rows) = peer_rows {
+                    let peer = members.next().expect("checked compact sibling");
+                    let second = peer.native_weight(service, flight, &owners)?;
+                    let next_elements = input_rows * peer_rows;
+                    let next = view(b.accumulation, elements * 2, next_elements * 2)?;
+                    dispatches += member.native_compact(
+                        &dense,
+                        service.client(),
+                        input_rows,
+                        [&packed, &weight_handle, &rounded, &status],
+                        false,
+                    )? + peer.native_compact(
+                        &dense,
+                        service.client(),
+                        input_rows,
+                        [&packed, &second, &next, &status],
+                        false,
+                    )?;
+                    widen_columns_pair::launch_unchecked(
+                        service.client(),
+                        CubeCount::Static(
+                            ((rows + peer_rows) as u32).div_ceil(32),
+                            input_rows as u32,
+                            1,
+                        ),
+                        threads(),
+                        arg(&rounded, elements / 2),
+                        arg(&next, next_elements / 2),
+                        arg(b.output, outputs),
+                        arg(&status, 1),
+                        rows as u32,
+                        peer_rows as u32,
+                        stride as u32,
+                        offset as u32,
+                    );
+                    dispatches += usize::from(offset == 0 && pack_input) + 1;
+                    offset += rows + peer_rows;
                     continue;
                 }
                 dispatches += member.native_compact(
@@ -1476,7 +1593,6 @@ pub(crate) fn widen_columns(
 
 /// Place two independently rounded compact results into adjacent output columns.
 #[cfg(feature = "hip-source")]
-#[allow(dead_code)] // Retained for other projection consumers.
 #[cube(launch_unchecked)]
 pub(crate) fn widen_columns_pair(
     first: &[u32],

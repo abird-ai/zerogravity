@@ -465,6 +465,18 @@ impl Admission {
                     } else {
                         FullKProjection::Disabled
                     },
+                    if full_k && max_sessions == 1 && cohort_width == 0 {
+                        // Stock R128 fallback favors the original dense
+                        // projection even on short tails. Reference64 may
+                        // reuse only a partial original reference region.
+                        match projection_order {
+                            ProjectionOrder::Reference64 => 64.min(layout.region_rows - 1),
+                            _ if layout.region_rows > 128 => 128,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    },
                 )?
             } else {
                 PreparedBf16Projection::new(source.clone(), m, storage)?
