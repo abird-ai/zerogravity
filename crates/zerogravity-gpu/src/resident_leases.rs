@@ -178,16 +178,42 @@ fn disjoint_ranges(ranges: &mut [DeviceBufferIdentity]) -> bool {
     ranges.windows(2).all(|pair| !pair[0].overlaps(pair[1]))
 }
 
-fn access_positions(
-    ids: impl IntoIterator<Item = BufferLeaseId>,
-) -> Result<BTreeMap<BufferLeaseId, usize>> {
-    let mut positions = BTreeMap::new();
-    for (index, id) in ids.into_iter().enumerate() {
-        if positions.insert(id, index).is_some() {
+/// Compact sorted index over the original retained access order.
+/// Sorted cohort inputs require no additional sort or tree allocations.
+struct AccessPositions(Vec<(BufferLeaseId, usize)>);
+
+impl AccessPositions {
+    fn new(ids: impl IntoIterator<Item = BufferLeaseId>) -> Result<Self> {
+        let mut positions = ids
+            .into_iter()
+            .enumerate()
+            .map(|(index, id)| (id, index))
+            .collect::<Vec<_>>();
+        if !positions.is_sorted_by_key(|&(id, _)| id) {
+            positions.sort_unstable_by_key(|&(id, _)| id);
+        }
+        if positions.windows(2).any(|pair| pair[0].0 == pair[1].0) {
             return Err(Error::State("duplicate resident access identity".into()));
         }
+        Ok(Self(positions))
     }
-    Ok(positions)
+
+    fn get(&self, id: BufferLeaseId) -> Option<usize> {
+        self.0
+            .binary_search_by_key(&id, |&(id, _)| id)
+            .ok()
+            .map(|index| self.0[index].1)
+    }
+
+    fn event_accesses(
+        &self,
+        accesses: &[(ResidentLease, DeviceAccess)],
+    ) -> Vec<(BufferLeaseId, DeviceAccess)> {
+        self.0
+            .iter()
+            .map(|&(id, index)| (id, accesses[index].1))
+            .collect()
+    }
 }
 
 fn issue(counter: &AtomicU64) -> Result<u64> {
@@ -772,7 +798,7 @@ impl ResidentService {
         accesses: &[(ResidentLease, DeviceAccess)],
     ) -> Result<ResidentSubmission<'a>> {
         self.ensure_usable()?;
-        let access_index = access_positions(accesses.iter().map(|(lease, _)| lease.id()))?;
+        let access_index = AccessPositions::new(accesses.iter().map(|(lease, _)| lease.id()))?;
         let mut workspace_runs = BTreeMap::<usize, Arc<backing_pool::ResidentWorkspaceRun>>::new();
         for (lease, access) in accesses {
             self.check_lease(lease)?;
@@ -806,13 +832,7 @@ impl ResidentService {
             .ledger
             .lock()
             .map_err(|_| Error::State("resident event ledger poisoned".into()))?
-            .submit(
-                expected_root,
-                &accesses
-                    .iter()
-                    .map(|(l, a)| (l.id(), *a))
-                    .collect::<Vec<_>>(),
-            )?;
+            .submit_owned(expected_root, access_index.event_accesses(accesses))?;
         // A write consumes any previous backing certificate before enqueue.
         for (lease, access) in accesses {
             if *access == DeviceAccess::Write {
@@ -1122,7 +1142,7 @@ pub(crate) struct ResidentSubmission<'a> {
     cohort: Option<ResidentCohortRoots>,
     accesses: Vec<(ResidentLease, DeviceAccess)>,
     // Positions in the original retained cohort; never substitutes its owners.
-    access_index: BTreeMap<BufferLeaseId, usize>,
+    access_index: AccessPositions,
     work: Option<PhysicalWork<'a>>,
     armed: bool,
     completion_owners: Vec<crate::physical_quarantine::CompletionOwner>,
@@ -1190,8 +1210,8 @@ impl ResidentSubmission<'_> {
             self.service.check_lease(lease)?;
             let actual = self
                 .access_index
-                .get(&lease.id())
-                .and_then(|&i| self.accesses.get(i));
+                .get(lease.id())
+                .and_then(|i| self.accesses.get(i));
             if !actual.is_some_and(|(actual, submitted)| {
                 Arc::ptr_eq(&actual.0, &lease.0)
                     && actual.allocation_generation() == lease.allocation_generation()
@@ -1267,7 +1287,7 @@ impl ResidentSubmission<'_> {
             // Exported roots/packets use independent storage, never these views.
             if output.0.workspace.is_some()
                 || !unique.insert(output.id())
-                || !self.access_index.get(&output.id()).is_some_and(|&index| {
+                || !self.access_index.get(output.id()).is_some_and(|index| {
                     let (lease, access) = &self.accesses[index];
                     Arc::ptr_eq(&lease.0, &output.0) && *access == DeviceAccess::Write
                 })
@@ -2025,11 +2045,11 @@ mod tests {
         let a = ledger.admit(4, BufferRole::Activation).unwrap();
         let b = ledger.admit(4, BufferRole::Scratch).unwrap();
         let absent = ledger.admit(4, BufferRole::Output).unwrap();
-        let positions = access_positions([b, a]).unwrap();
-        assert_eq!(positions[&b], 0);
-        assert_eq!(positions[&a], 1);
-        assert!(!positions.contains_key(&absent));
-        assert!(access_positions([a, b, a]).is_err());
+        let positions = AccessPositions::new([b, a]).unwrap();
+        assert_eq!(positions.get(b), Some(0));
+        assert_eq!(positions.get(a), Some(1));
+        assert_eq!(positions.get(absent), None);
+        assert!(AccessPositions::new([a, b, a]).is_err());
     }
 
     #[test]

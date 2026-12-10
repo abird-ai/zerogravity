@@ -14,7 +14,7 @@
 use crate::state::{CommittedOutput, PreparedDomain, TaskCoordinator};
 use crate::{Error, Result};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -151,9 +151,9 @@ pub struct DeviceEventLedger {
     resident_bytes: usize,
     next_lease: u64,
     next_backing: u64,
-    backings: BTreeMap<DeviceBackingId, BackingAllocation>,
+    backings: HashMap<DeviceBackingId, BackingAllocation>,
     next_event: u64,
-    leases: BTreeMap<BufferLeaseId, Lease>,
+    leases: HashMap<BufferLeaseId, Lease>,
     events: BTreeMap<DeviceEventId, Event>,
 }
 
@@ -175,9 +175,9 @@ impl DeviceEventLedger {
             resident_bytes: 0,
             next_lease: 1,
             next_backing: 1,
-            backings: BTreeMap::new(),
+            backings: HashMap::new(),
             next_event: 1,
-            leases: BTreeMap::new(),
+            leases: HashMap::new(),
             events: BTreeMap::new(),
         })
     }
@@ -187,6 +187,13 @@ impl DeviceEventLedger {
     }
     pub fn pending_events(&self) -> usize {
         self.events.len()
+    }
+
+    /// Cold model retirement releases unused identity-map capacity without
+    /// changing the remaining live leases, physical identities or event pins.
+    pub fn compact_storage(&mut self) {
+        self.leases.shrink_to_fit();
+        self.backings.shrink_to_fit();
     }
 
     /// Canonical physical storage identity for one currently live logical lease.
@@ -230,18 +237,32 @@ impl DeviceEventLedger {
         expected_root: u64,
         accesses: &[(BufferLeaseId, DeviceAccess)],
     ) -> Result<DeviceEventId> {
+        self.submit_owned(expected_root, accesses.to_vec())
+    }
+
+    /// Transfer the event's access list into the ledger. Canonical ordering
+    /// permits duplicate and alias checks without another uniqueness map.
+    /// Callers may supply arbitrary order; admission still validates every
+    /// lease before pinning any of them.
+    pub fn submit_owned(
+        &mut self,
+        expected_root: u64,
+        mut accesses: Vec<(BufferLeaseId, DeviceAccess)>,
+    ) -> Result<DeviceEventId> {
         if accesses.is_empty() {
             return Err(Error::State(
                 "device submission requires buffer leases".into(),
             ));
         }
-        let mut unique = BTreeMap::new();
-        for &(id, access) in accesses {
-            if unique.insert(id, access).is_some() {
-                return Err(Error::State(
-                    "duplicate buffer lease in one device event".into(),
-                ));
-            }
+        if !accesses.is_sorted_by_key(|&(id, _)| id) {
+            accesses.sort_unstable_by_key(|&(id, _)| id);
+        }
+        if accesses.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(Error::State(
+                "duplicate buffer lease in one device event".into(),
+            ));
+        }
+        for &(id, access) in &accesses {
             let lease = self
                 .leases
                 .get(&id)
@@ -250,8 +271,8 @@ impl DeviceEventLedger {
             {
                 return Err(Error::State("device lease not safely available".into()));
             }
+            self.require_backing_access(id, access, lease, &accesses)?;
         }
-        self.require_backing_accesses(accesses, &unique)?;
         let next = self
             .next_event
             .checked_add(1)
@@ -261,7 +282,7 @@ impl DeviceEventLedger {
             sequence: self.next_event,
         };
         self.next_event = next;
-        for &(lease_id, access) in accesses {
+        for &(lease_id, access) in &accesses {
             let lease = self
                 .leases
                 .get_mut(&lease_id)
@@ -275,7 +296,7 @@ impl DeviceEventLedger {
             id,
             Event {
                 expected_root,
-                accesses: accesses.to_vec(),
+                accesses,
                 phase: EventPhase::Submitted,
             },
         );

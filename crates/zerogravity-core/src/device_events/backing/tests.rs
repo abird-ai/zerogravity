@@ -109,8 +109,24 @@ fn overlapping_geometry_views_conflict_across_distinct_ids_and_disjoint_ranges_d
             .is_err()
     );
     assert_eq!(ledger.pending_events(), 0);
+    assert!(
+        ledger
+            .submit_owned(
+                0,
+                vec![
+                    (tail, DeviceAccess::Write),
+                    (a, DeviceAccess::Read),
+                    (tail, DeviceAccess::Read)
+                ]
+            )
+            .is_err()
+    );
+    assert_eq!(ledger.pending_events(), 0);
     let event = ledger
-        .submit(0, &[(a, DeviceAccess::Write), (tail, DeviceAccess::Write)])
+        .submit_owned(
+            0,
+            vec![(tail, DeviceAccess::Write), (a, DeviceAccess::Write)],
+        )
         .unwrap();
     assert!(ledger.submit(0, &[(overlap, DeviceAccess::Read)]).is_err());
     ledger.report_physical_ready(event).unwrap();

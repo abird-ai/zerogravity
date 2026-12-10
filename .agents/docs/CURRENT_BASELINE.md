@@ -3,11 +3,49 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse plus compact ledger indexing described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — compact resident/device ledger indexing
+
+Control0a08902a. Original2B C8 R64/page128/context18432,
+24GiB/16GiB, clean ABBA real1K/2K/8K/16K cap64. Sorted
+contiguous access positions preserve original retained caller
+order; owned canonical event vector avoids repeated tree
+uniqueness maps. Standard HashMap live identity lookup in
+resident/core ledger, one resolved lease for alias validation,
+sole-view fence checked, overlapping selected/inflight aliases
+unchanged. Original namespace/service/generation/init/owner,
+all-or-nothing admission, pin/Ready/fault and publication
+contracts unchanged. Cold model close compacts identity maps
+after original zero-bytes/no-events check; serving binary
+predates that cold-only refinement, final physical source
+qualified including retirement. No device allocation/math change.
+TTFT-.023/-.718/-1.357/-1.376%, rate+.801/+.982/+1.580/+1.643%
+(117.092→118.030,93.110→94.025,22.300→22.653,8.527→8.667tok/s).
+Both B rates beat both A all cells, same width/dispatch/output.
+All128 complete,55/64 cross-arm exact (48/48 through8K, Long
+4/8+3/8; unchanged Long A/A5/8 and B/B4/8). Actual final
+candidate48/48 complete state/readout/next-decode digests
+exact,760/760 normal/reverse ordered calls and16/16 output
+sequences exact to retained accepted witness. Same five lanes
+change with reversal; X2-09 remains open, no forensic claim.
+Profile normal/reverse339 actual cohort laps, same forward and
+corresponding physical kernel records. Boundary5.716/5.308s,
+gaps8.543/8.389s vs prior normal6.387/9.221s; separate
+trace observations. Index.00595/.00702s, ledger.5686/.6781s
+(prior normal.2175/1.1316s). Residual allocation1.388/1.055s,
+physical union.393/.449s. Next localize actual transient
+allocator/check/retirement, price reusable workspace under full
+configured root reserve and current optional GDN fit. Existing
+workspace geometry/run owner; independent escaped outputs,
+no changed staging count or early reuse. All X2 retired.
+All13 assembled workspace phases passed (initial deadline after9;
+remaining4 recovered on unchanged source). Selected.
+[Details](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-compact-canonical-resident-and-device-ledger-indexing-10-dec).
 
 ## 10 Dec — borrowed state access reuse / canonical access list
 

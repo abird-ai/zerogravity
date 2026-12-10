@@ -112,42 +112,50 @@ impl DeviceEventLedger {
         Ok(())
     }
 
-    pub(super) fn require_backing_accesses(
+    /// Check aliases for an already resolved lease against the sorted
+    /// complete submission and existing pins. A sole live view has no
+    /// aliases, but still must pass the backing-wide fence check.
+    pub(super) fn require_backing_access(
         &self,
-        accesses: &[(BufferLeaseId, DeviceAccess)],
-        selected: &BTreeMap<BufferLeaseId, DeviceAccess>,
+        id: BufferLeaseId,
+        access: DeviceAccess,
+        lease: &Lease,
+        selected: &[(BufferLeaseId, DeviceAccess)],
     ) -> Result<()> {
-        for &(id, access) in accesses {
-            let lease = &self.leases[&id];
-            let Some(range) = lease.backing else { continue };
-            let backing = &self.backings[&range.id];
-            let identity = physical_identity(self.identity, id, lease);
-            if backing.fenced {
-                return Err(Error::State("device backing completion uncertain".into()));
+        let Some(range) = lease.backing else {
+            return Ok(());
+        };
+        let backing = &self.backings[&range.id];
+        if backing.fenced {
+            return Err(Error::State("device backing completion uncertain".into()));
+        }
+        if backing.views.len() == 1 {
+            return Ok(());
+        }
+        let identity = physical_identity(self.identity, id, lease);
+        for alias in &backing.views {
+            if *alias == id {
+                continue;
             }
-            for alias in &backing.views {
-                if *alias == id {
-                    continue;
-                }
-                let other = &self.leases[alias];
-                if !identity.overlaps(physical_identity(self.identity, *alias, other)) {
-                    continue;
-                }
-                if selected.get(alias).is_some_and(|&other_access| {
-                    access == DeviceAccess::Write || other_access == DeviceAccess::Write
-                }) {
-                    return Err(Error::State(
-                        "overlapping device backing aliases in submission".into(),
-                    ));
-                }
-                if other.fenced
-                    || other.writer
-                    || (access == DeviceAccess::Write && other.readers != 0)
-                {
-                    return Err(Error::State(
-                        "overlapping device backing access in flight".into(),
-                    ));
-                }
+            let other = &self.leases[alias];
+            if !identity.overlaps(physical_identity(self.identity, *alias, other)) {
+                continue;
+            }
+            if selected
+                .binary_search_by_key(alias, |&(id, _)| id)
+                .is_ok_and(|index| {
+                    access == DeviceAccess::Write || selected[index].1 == DeviceAccess::Write
+                })
+            {
+                return Err(Error::State(
+                    "overlapping device backing aliases in submission".into(),
+                ));
+            }
+            if other.fenced || other.writer || (access == DeviceAccess::Write && other.readers != 0)
+            {
+                return Err(Error::State(
+                    "overlapping device backing access in flight".into(),
+                ));
             }
         }
         Ok(())

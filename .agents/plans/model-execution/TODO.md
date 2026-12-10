@@ -1874,10 +1874,34 @@ weights, trust or device-configuration changes implied.
   .258s. Workspace allocation1.286/.959s, union .501/.568s,
   call/state .306/.306s; ledger submit1.132/1.554s, index
   .218/.269s. All physical owners retired, all13 final assembled
-  workspace phases passed. Selected. Next localize transient allocation/retirement and
-  ledger admission, reuse canonical access indices. Retain exact
-  backing conflicts, initialized reads, service/generation,
-  original ownership, no early publication or relaxed validation.
+  workspace phases passed. Selected. Compact canonical ledger
+  index follow-up: sorted contiguous original positions, owned
+  event access vector, single live lease lookup plus original
+  backing/fence check; standard HashMap identity lookups, cold
+  close compacts unused metadata. No changed device capacity or
+  namespace/identity/init/pin/fault/publication semantics. Actual
+  clean ABBA2B C8 R64/page128/context18432 cap64 all128 complete;
+  TTFT-.023/-.718/-1.357/-1.376%, rate+.801/+.982/+1.580/+1.643%;
+  both B rates beat both A, same work. 55/64 paired output IDs
+  exact (all48 through8K), Long A/A5/8; final-source48/48 state
+  and760/760 actual ordered calls/16/16 outputs exact to retained
+  0a08902a witness; same five lanes change with reversed order.
+  Cold close-only refinement physically qualified, not measured
+  HTTP binary. Profile normal/reverse339 laps: boundary5.716/
+  5.308s, gaps8.543/8.389s; prior normal6.387/9.221s. Index
+  .00595/.00702s, ledger.5686/.6781s, prior normal.2175/1.1316s.
+  Actual residual allocation1.388/1.055s, union.393/.449s.
+  Separate diagnostics, unchanged math/dispatches; all13 assembled
+  workspace phases passed (9+4 deadline recovery, unchanged source).
+  Selected. Next isolate mandatory scratch/activation
+  reservations, optional GDN allocation/check and actual release
+  costs; reuse existing workspace geometry/run or explicitly
+  priced cold cohort workspace only where complete configured root
+  capacity, smaller-width fallback and GDN fit are preserved.
+  No arbitrary persistent scratch cache or aliased raw handles
+  treated as independent leases. Keep independent escaped outputs,
+  original init, backing/owner/fault checks and physical retirement.
+  [Ledger results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-compact-canonical-resident-and-device-ledger-indexing-10-dec).
   [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
   [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
   [Detailed staging/boundary follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).

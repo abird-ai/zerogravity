@@ -1,6 +1,6 @@
 //! Opaque provider allocations subdivide the SAME prepaid resident envelope.
 use super::*;
-use std::ops::Deref;
+use std::{collections::HashMap, ops::Deref};
 
 /// One lock linearizes managed-buffer and opaque-provider admission.
 pub(crate) struct ResidentLedger {
@@ -8,8 +8,8 @@ pub(crate) struct ResidentLedger {
     foreign_bytes: usize,
     cap: usize,
     models: BTreeMap<u64, ModelUsage>,
-    leases: BTreeMap<BufferLeaseId, (u64, usize)>,
-    backings: BTreeMap<zerogravity_core::device_events::DeviceBackingId, (u64, usize)>,
+    leases: HashMap<BufferLeaseId, (u64, usize)>,
+    backings: HashMap<zerogravity_core::device_events::DeviceBackingId, (u64, usize)>,
     event_models: BTreeMap<DeviceEventId, u64>,
 }
 struct ModelUsage {
@@ -23,8 +23,8 @@ impl ResidentLedger {
             foreign_bytes: 0,
             cap,
             models: BTreeMap::new(),
-            leases: BTreeMap::new(),
-            backings: BTreeMap::new(),
+            leases: HashMap::new(),
+            backings: HashMap::new(),
             event_models: BTreeMap::new(),
         })
     }
@@ -75,6 +75,11 @@ impl ResidentLedger {
         self.models
             .remove(&model)
             .ok_or_else(|| Error::State("model namespace already closed".into()))?;
+        // The physical service may outlive this model. Don't keep its
+        // retired identity-map capacity after its metadata owner is gone.
+        self.leases.shrink_to_fit();
+        self.backings.shrink_to_fit();
+        self.events.compact_storage();
         Ok(())
     }
     pub(super) fn model_bytes(&self, model: u64) -> Result<usize> {
@@ -196,6 +201,14 @@ impl ResidentLedger {
         root: u64,
         accesses: &[(BufferLeaseId, DeviceAccess)],
     ) -> Result<DeviceEventId> {
+        self.submit_owned(root, accesses.to_vec())
+    }
+
+    pub(super) fn submit_owned(
+        &mut self,
+        root: u64,
+        accesses: Vec<(BufferLeaseId, DeviceAccess)>,
+    ) -> Result<DeviceEventId> {
         let first = accesses
             .first()
             .ok_or_else(|| Error::State("empty model event".into()))?;
@@ -210,7 +223,7 @@ impl ResidentLedger {
         {
             return Err(Error::State("event mixes source/model namespaces".into()));
         }
-        let id = self.events.submit(root, accesses)?;
+        let id = self.events.submit_owned(root, accesses)?;
         self.event_models.insert(id, model);
         Ok(id)
     }

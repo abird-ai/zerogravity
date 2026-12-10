@@ -789,3 +789,164 @@ qualify-profile.sh/profile.sh/detail-summary.py. All actual physical
 and serving jobs completed/acknowledged; X2 clean, busy0, VRAM
 259768320B, no KFD owners. All13 final assembled workspace phases pass on L5
 (tmp/zg-borrow-access/full-gate.log). Select this simpler shared path.
+
+## Follow-up: compact canonical resident and device ledger indexing (10 Dec)
+
+Control 0a08902a, upstream last authorized fa45f8cf. Original 2B
+native C8 R64/page128/context18432, 24GiB device/16GiB host, same
+frozen Everyday/Standard/Extended/Long prompts cap64. Clean release
+ABBA, all four independent processes retire.
+
+The resident submission retains its actual original access vector and
+caller positions, but its index is now a sorted contiguous vector
+(IDs, original positions), no temporary tree allocation. Already sorted
+inputs require no sort; arbitrary order accepted, duplicate IDs refused.
+The same index supplies an owned sorted device access list, transferred
+through the original ResidentLedger source/model namespace check into
+DeviceEventLedger. Public borrowed-submit remains a wrapper; core still
+validates arbitrary input order, nonempty and unique IDs independently.
+One resolved lease performs its own live reader/writer/fenced checks
+and its backing check. A sole live view still checks the backing-wide
+fence; other aliases preserve exact overlapping-range, selected write,
+existing readers/writer and uncertain-completion checks. Selected
+access lookup uses the sorted list. No pin or event mutation before
+whole submission validated. Event still retains exact original
+lease/access IDs until physical Ready/cancel retirement or unknown
+quarantine. Original GPU exact Arc identity, generation, service,
+initialized read, workspace/run, zero-suffix, namespace, budget,
+fault and publication checks preserved. No math, dispatch or fit
+selector changes. Device/core and resident live identity maps use
+standard HashMap point lookups (no order-dependent iteration in
+these maps); model/event ordering maps unchanged. No new dependency.
+Cold model close compacts all four identity maps after original
+zero-bytes/no-events model close proof, keeping live leases/pins
+unchanged and avoiding capacity retention across retired models.
+No persistent request cache or unpriced device allocation.
+Measured serving binary predates cold close compaction only;
+retained measured.patch and final candidate.patch distinguish them.
+Physical final-source qualification exercises compaction on retirement.
+No independent peak host allocation measurement or physical CUDA claim.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Forward dispatch each|Output each|
+|---|---:|---:|---:|---:|---:|---:|
+|Everyday|1.889328|1.888886|117.09200|118.03000|59746|497|
+|Standard|3.688885|3.662388|93.10985|94.02465|62117|512|
+|Extended|20.412861|20.135892|22.30015|22.65255|181071|511|
+|Long|56.127951|55.355899|8.52710|8.66720|397642|512|
+
+Means of two per-wave p95 TTFT/rate samples per arm. TTFT
+-.023/-.718/-1.357/-1.376%, rate+.801/+.982/+1.580/+1.643%.
+Both B rates beat both A in all four cells. Exact same actual
+cohort width/forward counts and delivered token counts. All128
+measured requests complete. All48 paired outputs through 8K exact
+(IDs, prompt hashes, usage, finish). Long A0/B1 4/8 (lanes1/3/6/7
+differ), A3/B2 3/8 (0/3/4/6/7), A/A5/8, B/B4/8. 55/64 cross-arm
+outputs exact overall, no same-history assertion from HTTP.
+Known baseline order sensitivity remains relevant; original full
+state/ordered histories reused for final physical qualification.
+No new vLLM or model/capacity comparison. All four serving
+processes retire. Raw X2 tmp/zg-ledger-index/{build.log,abba.log,
+serving/,candidate-cli}, L5-authored measured.patch/candidate.patch,
+prepare.py/build.sh/bench.py. Final-source physical qualification
+and all13 assembled workspace phases pass as recorded below.
+
+Workspace allocation follow-up: current cold headroom prices all
+configured roots first; optional GDN/padding/Q and mandatory width
+extensions interact with actual remaining capacity. Do not retain
+arbitrary per-flight extras or outputs as a persistent cache, or
+reuse multiple `empty_tensors` views as distinct physical allocations.
+Existing ResidentWorkspace and backing geometry/run mechanism can
+support properly admitted reusable scratch, but cold-fit and actual
+scope must be reconciled. Current `Client::empty` is queued/lazy;
+`reserve_gdn_scratch` checks allocation via original actor. Separate
+allocator/check/retirement timing before changing the allocation
+strategy. Preserve original root capacity, exact readout ownership,
+optional tile selection, full host and device pricing, smaller width
+fallback, cancellation and unknown completion. No workspace storage
+policy change in this indexing slice.
+
+### Final-source physical qualification and residual attribution
+
+Candidate including cold model-close compaction: original2B C8
+R64/page128/context18432/24GiB/16GiB, eight real prompts truncated
+16017,250x64+17 and next decode. All48 complete state/readout
+digests match retained0a08902a oracle at1024/4096/8192/16000/
+16017/16018. Withheld terminal preserves prior binding, following
+full-logit decode exact, original model shutdown passes (90.80s
+includes cold/readback, not serving). No need to rerun unchanged oracle.
+
+Actual normal/reverse SDK Long replay all760 ordered physical calls
+(380 each), membership/order, phase/readout, frontiers/row counts and
+all16 matched output sequences exact to retained0a08902a. Same
+397642 forward dispatches and512 actual outputs/wave. Reversing
+arrival order changes the same five lanes0/1/2/4/6 in both arms.
+Existing SDK lifecycle passes (149.56s both waves incl cold/trace),
+native retired, tokenizer final reader, no fence. This establishes
+same-history evidence, not a forensic explanation of old untraced
+HTTP differences or universal shape invariance (X2-09 remains open).
+
+Same run-local boundary/substage probe on final source, with ordered
+logging and rocprof. All339 actual cohort laps each wave; singleton
+tails excluded from laps. Compared to previous retained0a08902a
+trace, separate observations rather than counterbalanced timing.
+Actual physical records/forward counts identical for corresponding
+orders. No new device kernel performance claim.
+
+|Metric|Prior normal|New normal|New reverse|
+|---|---:|---:|---:|
+|Window s|59.862624|59.295126|60.037741|
+|Device active union s|50.641687|50.752053|51.648993|
+|Device gaps s|9.220937|8.543073|8.388748|
+|Physical kernel records|435976|435976|433434|
+|Forward dispatches|397642|397642|397642|
+|Binding/materialization|.476246|.559943|.741180|
+|Initial geometry/root check|.001629|.001746|.002025|
+|Domains/attempts|.086267|.088580|.092102|
+|Private candidate planning|.816104|.894333|.296542|
+|Bindings/workspace/proof|2.139616|2.150070|1.872760|
+|Queue/workspace acquisition|.005201|.005708|.006827|
+|Access-list construction|.213838|.226931|.273376|
+|Submission/ledger/scopes|1.407762|.637507|.761375|
+|Body entry|.309069|.220746|.261628|
+|Ready after readback|.309320|.278131|.302254|
+|Finish/prepared domains|.217854|.225031|.233707|
+|Commit/publication|.403995|.426785|.464610|
+|Total boundary|6.386901|5.715511|5.308386|
+
+New normal/reverse submit substage seconds: index/ensure
+.005949/.007020, lease/workspace/read validation.025623/.030555,
+ledger submit .568628/.678062, zero-suffix .003304/.004831,
+physical work/retained accesses .024130/.028731. Prior normal
+index.217513 and ledger1.131591; both substantially reduced.
+Normal combined index+ledger1.349104→.574577s; total host
+boundary6.386901→5.715511s, device gap9.220937→8.543073s.
+These nested inclusive spans are not additive to parent or
+device-active measurements. Actual clean serving result above.
+
+New workspace detail normal/reverse seconds: call/state/direct
+host validation .319923/.317174, node geometry sizing
+.034309/.037896, transient allocation1.387569/1.054729,
+physical union proof .393201/.448873. Prior normal allocation
+1.286262s. Allocation/retirement now strongest measured host
+opportunity. Next localize mandatory scratch/activation
+reservations versus optional GDN actor check, original allocator
+and completion/release costs; use existing admitted workspace
+geometry/run owner where valid, or an explicitly priced cold
+cohort arena that does not displace configured root capacity
+or optional GDN lane fit. Keep escaped logits/packets and root
+outputs independent. No blind persistent high-water cache,
+no reinterpreting physically aliased raw allocator views as
+independent leases, no early reuse or changed staging pacing.
+Retain exact QK/PV/projection scaling work alongside host work.
+
+Raw X2 tmp/zg-ledger-index/{state-B.log,B.log,A.log,compare.txt,
+qualify-profile.log,boundary/run.log,boundary/laps.txt,
+boundary/summary.jsonl,boundary/trace*csv}. L5-authored final
+candidate.patch, measured.patch, detail.patch, qualify-profile.sh.
+All owned X2 jobs terminal/acknowledged, clean checkout, idle
+VRAM259768320B, no KFD owners. Final assembled workspace
+all13 phases passed: initial900s gate reached deadline after9
+passed due broader core recompilation; unchanged source recovery
+passed native-ui/acquisition/portable-release/tooling. Both jobs
+terminal/acknowledged, logs L5 tmp/zg-ledger-index/{full-gate,
+remaining-gate}.log. No failed source checks. Selected.
