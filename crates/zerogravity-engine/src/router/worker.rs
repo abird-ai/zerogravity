@@ -80,7 +80,7 @@ impl<A: Executor> Active<A> {
             events,
             cancelled,
             cancel,
-            prompt_charge,
+            prompt_admission,
             transport,
             model_reader,
         } = job;
@@ -94,9 +94,15 @@ impl<A: Executor> Active<A> {
         let request = &lease.request;
         let prefix_sharing = lease.prefix_sharing;
         let tokenizer = model.model().tokenizer();
-        let prompt = tokenizer
-            .semantic_prompt_tokens(&request.input)
-            .map_err(ServiceError::inference)?;
+        let prompt = if let Some(admission) = &prompt_admission {
+            admission.tokenize(host, &request.model, tokenizer.as_ref(), &request.input)?
+        } else {
+            // The existing direct diagnostic Scheduled fixtures own their
+            // storage outside router admission.
+            tokenizer
+                .semantic_prompt_tokens(&request.input)
+                .map_err(ServiceError::inference)?
+        };
         if request.max_tokens == 0
             || request.max_tokens > config.output
             || prompt.is_empty()
@@ -156,7 +162,7 @@ impl<A: Executor> Active<A> {
             context: config.context,
             policy: config.policy,
             _active: active,
-            _prompt_charge: prompt_charge,
+            _prompt_charge: prompt_admission.map(|admission| admission.retained),
             _transport: transport,
             _source_lease: source_lease,
             _cancel: cancel,

@@ -322,7 +322,7 @@ impl Rig {
                 events,
                 cancelled: cancel.flag().clone(),
                 cancel,
-                prompt_charge: None,
+                prompt_admission: None,
                 transport: None,
                 model_reader: None,
             };

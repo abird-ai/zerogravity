@@ -9,7 +9,9 @@ use zerogravity_core::identity::SourceIdentity;
 /// conversations must report the exact rendered bytes.
 pub struct PromptBounds {
     pub input_bytes: usize,
+    /// Maximum retained prompt Vec<u32> capacity, not just its length.
     pub tokens: usize,
+    /// Transient storage while the tokenizer encodes this prompt.
     pub scratch_bytes: u64,
 }
 

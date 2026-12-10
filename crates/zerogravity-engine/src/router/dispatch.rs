@@ -605,13 +605,47 @@ pub struct MetricsLease {
     pub metrics: Option<TokenMetricsRequest>,
     pub _charges: Option<Arc<Vec<ServingCharge>>>,
 }
+/// Durable prompt storage is admitted at ingress. The tokenizer's full
+/// temporary bound is acquired only by the worker actually encoding it.
+pub struct PromptAdmission {
+    bounds: crate::model_instance::PromptBounds,
+    pub(super) retained: ServingCharge,
+}
+impl PromptAdmission {
+    pub(super) fn tokenize(
+        &self,
+        host: &HostPool,
+        alias: &str,
+        tokenizer: &dyn TextTokenizer,
+        input: &TextInput,
+    ) -> Result<Vec<u32>, ServiceError> {
+        let _scratch = host.charge(
+            alias,
+            "prompt-encode",
+            AllocationClass::Scratch,
+            self.bounds.scratch_bytes,
+        )?;
+        let prompt = tokenizer
+            .semantic_prompt_tokens(input)
+            .map_err(ServiceError::inference)?;
+        if prompt.capacity() > self.bounds.tokens {
+            return Err(ServiceError::new(
+                500,
+                "tokenizer_bound",
+                "tokenizer exceeded its admitted prompt storage bound",
+            ));
+        }
+        Ok(prompt)
+    }
+}
+
 pub struct Scheduled {
     pub payload: Option<RequestLease>,
     pub metrics: MetricsLease,
     pub events: mpsc::SyncSender<ResponseEvent>,
     pub cancelled: Arc<AtomicBool>,
     pub cancel: CancelToken,
-    pub prompt_charge: Option<ServingCharge>,
+    pub prompt_admission: Option<PromptAdmission>,
     pub transport: Option<Arc<ServingCharge>>,
     /// Only direct diagnostic row construction may omit the registry reader.
     pub model_reader: Option<ModelRead>,
@@ -1728,7 +1762,7 @@ impl Router {
         let tokenizer = model.tokenizer();
         let bounds = prompt_bounds(tokenizer.as_ref(), &request.input, input_limit)?;
         let prompt_bytes = pending::checked_sum(&[
-            prompt_backing_bytes(&bounds)?,
+            pending::vec_bytes::<u32>(bounds.tokens)?,
             // The presenter decodes the whole committed prefix.
             u64::try_from(tokenizer.decode_scratch_bound(max_tokens)).map_err(|_| {
                 ServiceError::new(400, "size_overflow", "decode scratch bound overflow")
@@ -1790,7 +1824,10 @@ impl Router {
             events: events_tx,
             cancelled,
             cancel: cancel.clone(),
-            prompt_charge: Some(prompt_charge),
+            prompt_admission: Some(PromptAdmission {
+                bounds,
+                retained: prompt_charge,
+            }),
             transport: Some(Arc::clone(&transport)),
             model_reader: Some(model_reader),
         };
@@ -2012,6 +2049,45 @@ mod scheduler_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prompt_encoding_scratch_is_scoped_and_refused_before_encoding() {
+        let host = HostPool::isolated(1).unwrap();
+        let admission = PromptAdmission {
+            bounds: crate::model_instance::PromptBounds {
+                input_bytes: 3,
+                tokens: 3,
+                scratch_bytes: 512 * 1024,
+            },
+            retained: host
+                .charge("mock", "prompt-tokens", AllocationClass::RecurrentState, 12)
+                .unwrap(),
+        };
+        let tokenizer = output_tokenizer(false);
+        let input = TextInput::Raw("abc".into());
+        let before = host.snapshot().unwrap();
+        assert_eq!(
+            admission
+                .tokenize(&host, "mock", tokenizer.as_ref(), &input)
+                .unwrap(),
+            vec![2; 3]
+        );
+        assert_eq!(host.snapshot().unwrap(), before);
+
+        let pressure = host
+            .charge("mock", "other", AllocationClass::Scratch, 600 * 1024)
+            .unwrap();
+        let constrained = host.snapshot().unwrap();
+        let error = admission
+            .tokenize(&host, "mock", tokenizer.as_ref(), &input)
+            .unwrap_err();
+        assert_eq!((error.status, error.code), (503, "host_budget"));
+        assert_eq!(host.snapshot().unwrap(), constrained);
+        drop(pressure);
+        assert_eq!(host.snapshot().unwrap(), before);
+        drop(admission);
+        assert_eq!(host.serving_bytes(), 0);
+    }
 
     #[test]
     fn transport_context_bound_does_not_imply_source_or_output_capacity() {

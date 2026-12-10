@@ -229,7 +229,7 @@ impl Fixture {
                 events: sender,
                 cancelled: Arc::clone(&cancelled),
                 cancel,
-                prompt_charge: None,
+                prompt_admission: None,
                 transport: None,
                 model_reader: None,
             },
