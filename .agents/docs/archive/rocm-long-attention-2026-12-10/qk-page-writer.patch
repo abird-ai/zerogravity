@@ -1,0 +1,76 @@
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.hip
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+@@ -118,13 +118,25 @@
+     if(token>=tokens)return;
+     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
+     const unsigned head=(group%heads)/(heads/kh);
++    // Native paged tiles are aligned and entirely within one admitted page.
++    const void* tile_page=keys;
++    unsigned tile_first=0;
++    if constexpr(Paged) {
++        static_assert(KT<=16 && (KT&(KT-1))==0);
++        tile_page=compact_page<true>(keys,token,shift);
++        tile_first=compact_token<true>(token,shift)*kh+head;
++    }
+     float k[KT][8]; bool invalid=false;
+     #pragma unroll
+     for(unsigned t=0;t<KT;++t) {
+         if(token+t<tokens) {
+             const unsigned at=token+t;
+-            score_vector<Packed&&!CompactKv,CompactKv>(compact_page<Paged>(keys,at,shift),
+-                compact_token<Paged>(at,shift)*kh+head,lane,k[t],invalid);
++            if constexpr(Paged)
++                score_vector<Packed&&!CompactKv,CompactKv>(tile_page,
++                    tile_first+t*kh,lane,k[t],invalid);
++            else
++                score_vector<Packed&&!CompactKv,CompactKv>(keys,
++                    at*kh+head,lane,k[t],invalid);
+         }
+         else {
+             #pragma unroll
+@@ -153,18 +165,33 @@
+                     }
+                 }
+             }
+-            #pragma unroll
+-            for(unsigned t=0;t<KT;++t) {
+-                float dot=score_reduce<Packed>(ordered_add(a[t],b[t]));
+-                if(lane==0 && token+t<tokens) {
+-                    dot=bf16_round(ordered_add(dot,z));
+-                    invalid |= !finite_word(dot);
+-                    float y=__uint_as_float(0xff800000u);
+-                    if(token+t<visible+g/heads) {
+-                        y=bf16_round(ordered_mul(dot,0.0625f));
+-                        invalid |= !finite_word(y);
+-                    }
+-                    scores[g*tokens+token+t]=y;
++            auto store_score=[&](unsigned t,float dot) {
++                dot=bf16_round(ordered_add(dot,z));
++                invalid |= !finite_word(dot);
++                float y=__uint_as_float(0xff800000u);
++                if(token+t<visible+g/heads) {
++                    y=bf16_round(ordered_mul(dot,0.0625f));
++                    invalid |= !finite_word(y);
++                }
++                scores[g*tokens+token+t]=y;
++            };
++            if constexpr(Paged && Packed) {
++                // Independent reductions run with the complete wave active.
++                // Narrow execution to the score writer once per key tile.
++                float dots[KT];
++                #pragma unroll
++                for(unsigned t=0;t<KT;++t)
++                    dots[t]=score_reduce<Packed>(ordered_add(a[t],b[t]));
++                if(lane==0) {
++                    #pragma unroll
++                    for(unsigned t=0;t<KT;++t)
++                        if(token+t<tokens)store_score(t,dots[t]);
++                }
++            } else {
++                #pragma unroll
++                for(unsigned t=0;t<KT;++t) {
++                    float dot=score_reduce<Packed>(ordered_add(a[t],b[t]));
++                    if(lane==0 && token+t<tokens)store_score(t,dot);
+                 }
+             }
+         }

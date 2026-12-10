@@ -3,11 +3,35 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: profile actual accepted C8 Long and optimize the largest measured residual; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; isolated QK candidate has repeatable Long gains but remains unselected pending ragged numerical attribution; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — X2-07: actual C8 Long trace
+
+[Physical attribution and isolated QK screen](ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md).
+Accepted db77d1d8, original Qwen3.5-2B C8 R64/page128/context18432,
+24GiB device/16GiB host, same real Long corpus and cap64. Fresh
+HTTP58.218s p95 TTFT/8.217tok/s, all8x64 output,397642 dispatches.
+SDK physical trace62.936s, all8 IDs exact to fresh HTTP, same
+dispatches. CLI profiler startup SIGSEGV; stale SDK retirement
+assertion after completed wave, GPU physically idle. Device kernels
+52.277s, QK16.794, FFN9.089, PV8.127, other projection5.706,
+normalization3.322, GDN carry2.991/prep2.758, convolution.725,
+rotary/input-QK.115, append.018. Gap10.658s;9.214 outside traced
+HIP calls. Table transfer correlation .020 device/.384 host HIP
+enqueue, not total host binding. No new vLLM or host budget.
+QK first, no dispatch-only hypothesis. One-file page-address hoist
+and combined four-score lane-zero write section passes all48
+retained fixed-shape C8 Long digests. Actual BAAB Long mean TTFT59.171->56.893s (-3.85%),
+rate8.092->8.393 (+3.72%); both candidates faster than both controls,
+same397642 dispatches. All96 requests complete; paired Micro/Short
+32/32 exact. Long5/8 and8/8 exact; unchanged A/A6/8, B/B6/8;
+one A/B differing result has matching visible history. Promising
+but unselected pending actual ragged shape/state replay. Runtime
+db77d1d8 unchanged. No new full gate or new vLLM run.
 
 ## 10 Dec — X2-07: grouped-tile and direct temporal PV screen
 

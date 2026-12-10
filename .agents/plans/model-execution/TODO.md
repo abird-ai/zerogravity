@@ -1670,6 +1670,27 @@ weights, trust or device-configuration changes implied.
   or host budget change. Do not repeat unchanged witnesses merely
   for evidence.
 
+  10 Dec actual accepted C8 Long attribution:
+  [trace and QK screen](../../docs/ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md).
+  Same real Long corpus/cap64, R64/page128/context18432/24GiB/16GiB.
+  Fresh HTTP58.218s/8.217tok/s; SDK trace all8 exact IDs to HTTP,
+  same397642 dispatches,52.277s GPU kernels. QK16.794s first,
+  FFN9.089, PV8.127, other projections5.706, softmax3.322,
+  GDN ordered carry2.991/preparation2.758, conv.725, rotary.115,
+  append.018; GPU gap10.658, outside HIP9.214. Correlated launch
+  costs overlap GPU; full CPU-side table validation/scheduling
+  attribution remains open. Isolated QK page hoist + combined
+  lane-zero write section passes all48 fixed-shape state/readout
+  digests; actual BAAB Long TTFT59.171->56.893s (-3.85%),
+  rate8.092->8.393 (+3.72%), same397642 dispatches. All96
+  requests complete; paired Micro/Short32/32 exact; Long5/8 and8/8,
+  unchanged A/A6/8, B/B6/8. One cross-arm mismatch with matching
+  visible history. Preserve promising unselected QK patch; recover
+  actual ragged prefill/member shape and exact same-history state,
+  isolate hoist if needed. No runtime change/full gate yet.
+  Continue exact tiled attention and shape-stable execution without
+  reapplying rejected subgroup/PV changes. Retain X2-08–13.
+
 
 
 
