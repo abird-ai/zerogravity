@@ -1643,9 +1643,22 @@ weights, trust or device-configuration changes implied.
   Long p95 TTFT58.526746 vs58.522644s, rate8.1729 vs8.1672, saves8784
   commands, all6 matching-visible-history requests exact, 2 different
   histories remain unmatched. No new six-head multiquery selection.
-  Next: preserve grouped K reuse at large frontiers via bounded member
-  groups/query tiles, exact tiled attention/materialization, independent
-  GDN, wider projections and shape-stable scheduling. C8 Long
+  Grouped member subtiles + direct temporal PV R4 + aligned K page
+  address hoist screen: actual fixed-shape C8 16017/next decode all48
+  complete state/readout digests exact. Actual Long A/B rate-7.83%,
+  p95 TTFT+7.49%, dispatch-6804; four output differences, one with
+  same visible history. R4 rejected. R2 fixed C8 all48 digests
+  exact, reversed BA Long7.7445->7.6771tok/s (-0.87%),
+  TTFT61.262554->61.693745s, same -6804 commands. Four output
+  differences, two matching visible histories. R2 rejected too.
+  Keep db77d1d8 runtime; retain both run-local candidate patches
+  and raw results in tmp/zg-grouped-long. Source/GPU gates pass
+  for both candidates, no new runtime selection.
+  Previous pending native-ui/acquisition/portable-release/tooling
+  phases passed on resume. Next target actual Long stage cost and
+  exact tiled attention/materialization, independent GDN, wider
+  projections and shape-stable scheduling; do not keep an unmeasured
+  or regressing variant merely because dispatch counts decrease. C8 Long
   host-admission recovered: scope
   PromptBounds.scratch_bytes to actual worker tokenization, keep
   original durable prompt/presentation and source owner, validate
@@ -3602,10 +3615,10 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
   visible histories exact, two different histories/output unmatched.
   No complete cross-shape equivalence proof or six-head multiquery
   qualification. Retain scoped candidate and investigate.
-- [ ] Full final assembled gate: source/GPU/CPU/SDK/cache/references/
-  CPU-product/serving/native-protocol passed in combined run; UI
-  remained pending at deadline. Final narrowed X2 build and scoped
-  Rust check passed. Finish remaining workspace phases next.
+- [x] Remaining gate phases native-ui, acquisition, portable-release
+  and tooling passed on resume (tmp/zg-grouped-long/pending-gate.log).
+  Original combined run passed first9; final narrowed X2 build and
+  scoped Rust check passed. Split validation, not one fresh full run.
   Evidence tmp/zg-paged-prefill and tmp/zg-prompt-lifetime.
 
 ### 10 Dec — automatic C8 direct paging and batched member decode

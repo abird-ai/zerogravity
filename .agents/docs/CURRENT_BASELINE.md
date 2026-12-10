@@ -8,6 +8,83 @@ from actual retained state/tests and all88 exact serving requests.
 Current direct HIP paging and automatic selection checkpoints below.
 
 
+## 10 Dec — X2-07: grouped-tile and direct temporal PV screen
+
+Recovery at db77d1d8: outstanding native-ui, acquisition,
+portable-release and tooling phases all passed (L5
+tmp/zg-grouped-long/pending-gate.log). The old job record expired;
+retained log has each phase PASS and overall selected-phase PASS.
+The interrupted eight-file PV/QK experiment survived unchanged on L5.
+X2 clean/idle at db77d1d8. No new weights or host policy changes.
+
+Combined R4 candidate: hoist page resolution across the existing
+aligned QK key tile; choose the largest unpadded power-of-two member
+subgroup fitting a complete preferred grouped score tile. Bind one
+original actor page table and partition exact member activation/table
+views; pack Q once, reuse the original score arena across subgroups.
+Width1 retains original per-member lowering. For native8Q/2KV,
+temporal frontiers>=1024 and rows>=32, share each direct V load across
+four query rows with independent exact carries/stripe folds.
+No new canonical storage, physical/host charge or reduction order.
+Source/GPU gates passed.
+
+Actual native2B C8 page128/context18432/24GiB fixed same-shape model
+witness: original Long corpus truncated16017 per member,250x64+17,
+withheld terminal and following full-logit decode. All48 complete
+state/readout digests exact across 8 lanes at 1024/4096/8192/
+16000/16017/16018. Original control100.04s, candidate101.02s total
+fixture time (includes cold and complete readback, not a serving speed
+measurement). Both retired. Prior aligned C8 model-state coverage
+was short; this witness directly covers the long subgroup and
+singleton fallback transitions.
+
+Actual C8 same budget/context one fresh A/B serving pair:
+
+|Workload|Control tok/s|R4 candidate tok/s|Rate change|p95 TTFT A->B s|Dispatches A->B|
+|---|---:|---:|---:|---:|---:|
+|Micro|221.4328|236.5995|+6.85%|.082887->.081045|3522->3522|
+|Short|142.3064|149.4599|+5.03%|.620244->.475586|56377->56377|
+|Long cap64|7.9337|7.3127|-7.83%|60.398807->64.921257|397642->390838|
+
+All48 requests complete, width counts identical per profile; Micro
+and Short all8 pairs exact. Long only4/8 exact: long-1/6/7 different
+visible execution histories and outputs; long-4 same visible history
+but different output. Do not equate visible decode history with
+hidden prefill/member partition identity. Fixed-shape model state
+passed but does not excuse HTTP mismatch. R4 combined candidate
+rejected for Long regression and unmatched output, not selected.
+Short inputs do not use wider PV; no causal claim from short rates.
+
+R2 screen uses the same subgroup/table/K hoist and two-query direct
+temporal PV reuse, removes unselected R4 cold modules. Retained
+run-local patches and raw evidence:
+L5/X2 tmp/zg-grouped-long/{candidate.patch,witness.patch,gate.log,
+state-A.log,state-B.log,bench.log,serving/,r2/}; L5
+interrupted-pv.patch. R2 source/GPU gates pass; same fixed-shape
+C8 witness all48 digests exact (105.01s including cold/readback).
+Fresh reversed BA pair:
+
+|Workload|Control tok/s|R2 candidate tok/s|Rate change|p95 TTFT A->B s|Dispatches A->B|
+|---|---:|---:|---:|---:|---:|
+|Micro|219.8456|226.2786|+2.93%|.086422->.082232|3522->3522|
+|Short|140.1967|139.1184|-0.77%|.511686->.523282|56377->56377|
+|Long cap64|7.7445|7.6771|-0.87%|61.262554->61.693745|397642->390838|
+
+All48 complete, same width counts. Micro/Short all8 pairs exact;
+Long4/8 exact, long-3/4 different outputs with matching observable
+histories, long-6/7 different histories/output. Reject R2 as well:
+no meaningful Long speedup, unresolved serving exactness. Neither
+candidate selected; original runtime db77d1d8 retained. Both
+exact code patches and actual binaries/raw receipts kept under
+tmp/zg-grouped-long (R4) and r2/; reverse only verified owned
+experiment diff on L5, unrelated AGENTS.md untouched.
+Next profile actual C8 Long on accepted runtime, distinguish QK,
+normalization, PV and independent GDN/projection time; prioritize
+largest measured remaining stage. Reuse fixed-shape C8 Long oracle
+for changed arithmetic. Recover exact member partition/order evidence
+only where needed to resolve the existing HTTP variation; no new
+vLLM comparison or broader numerical equivalence claim.
+
 ## 10 Dec — X2-07: scope tokenizer scratch to actual encoding
 
 Original router/dispatch request_from_reader reserved PromptBounds.scratch_bytes
