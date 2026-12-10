@@ -1,0 +1,11 @@
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -291,7 +291,7 @@
+                 plan,
+                 rows,
+                 width,
+-                width, // Retain the selected full-width-or-serial policy.
++                2, // Largest admitted prepared tile; retain serial fallback.
+                 layout::sum([extra_bytes, packet_reserve])?,
+             )?
+         } else {

@@ -1,0 +1,239 @@
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
+@@ -505,3 +505,195 @@
+     }
+     closed.unwrap();
+ }
++
++#[test]
++#[ignore = "isolated original model reference-region comparison"]
++fn native_hip_paged_region_screen() {
++    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
++        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
++    }
++    let context = 18432;
++    let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
++    let arbiter = ResourceArbiter::process_shared();
++    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
++    arbiter
++        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
++        .unwrap();
++    let admission = TransferAdmission {
++        arbiter,
++        resource,
++        owner: ResourceOwner::new("source-feedback", "reference-region").unwrap(),
++    };
++    let host = ServingHost::from_process_admission(&admission).unwrap();
++    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
++    let parts = open_source_for_serving(
++        "source-feedback",
++        CacheOptions::new(
++            std::env::var_os("ZG_QWEN_CACHE_ROOT").map(Into::into),
++            96 * 1024 * 1024 * 1024,
++        ),
++        select_snapshot(&std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap()).unwrap(),
++        context,
++        &host,
++        NumericalContract::HipRocBlasBf16MixedV2,
++        Some((
++            QwenServingProfile {
++                active: 1,
++                context,
++                output: 256,
++                max_pending: None,
++                cohort_width: 0,
++            },
++            SourceBackend::Hip(budget, NumericalContract::HipRocBlasBf16MixedV2),
++        )),
++    )
++    .unwrap();
++    let plan = &parts.source.plan;
++    let expected = std::env::var("ZG_SCREEN_REGION").unwrap().parse::<usize>().unwrap();
++    assert_eq!(plan.max_chunk_rows(), expected);
++    let model = match parts.hip_admission {
++        Some(admission) => block_on(admission.prepare(parts.source.clone(), None)).unwrap(),
++        None => block_on(
++            ResidentModel::load_hip_forward_source_with_budget_and_cohort(
++                Device::Hip(Default::default()),
++                plan.source().clone(),
++                parts.source.clone(),
++                plan.plan().clone(),
++                1,
++                0,
++                budget,
++                None,
++            ),
++        )
++        .unwrap(),
++    };
++    eprintln!("REFERENCE_REGION_ADMISSION {:?}", model.admission());
++    assert_eq!(model.state_policy(), zerogravity_core::provider::ResidentStatePolicy::Paged {
++        page_tokens: 128, max_append_tokens: expected,
++    });
++    let root = std::path::PathBuf::from(std::env::var_os("ZG_REAL_REGION_WORKLOADS").unwrap());
++    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++        block_on(async {
++            for name in ["everyday", "standard", "extended", "long"] {
++                let data: serde_json::Value = serde_json::from_slice(
++                    &std::fs::read(if name == "extended" {
++                        std::path::PathBuf::from("tmp/zg-real-workload-policy/explicit/extended.json")
++                    } else { root.join(format!("{name}.json")) }).unwrap(),
++                )
++                .unwrap();
++                let ids = parts
++                    .tokenizer
++                    .prompt_tokens(data["requests"][0]["prompt"].as_str().unwrap(), false)
++                    .unwrap();
++                let mut session = model.session().await.unwrap();
++                let mut digest = Sha256::new();
++                let mut next_id = 0;
++                let mut dispatches = 0usize;
++                let start = std::time::Instant::now();
++                for (i, chunk) in ids.chunks(expected).enumerate() {
++                    let base = i * expected;
++                    let terminal = base + chunk.len() == ids.len();
++                    let phase = if base > 0 && chunk.len() == 1 {
++                        InvocationPhase::Decode
++                    } else {
++                        InvocationPhase::Prefill
++                    };
++                    let call = plan
++                        .bind_invocation(phase, base, Arc::from(chunk), terminal)
++                        .unwrap();
++                    if terminal {
++                        let before = session.binding();
++                        let prior = domains(&session, base, plan).await;
++                        let ResidentTextPreparation::Ready(discard) = session
++                            .prepare(call.bound_invocation(), phase, ResidentOutput::Logits, None)
++                            .await.unwrap()
++                        else { panic!("withheld terminal refused"); };
++                        drop(discard);
++                        assert_eq!(session.binding(), before);
++                        assert_eq!(domains(&session, base, plan).await, prior);
++                    }
++                    let ResidentTextPreparation::Ready(pending) = session
++                        .prepare(
++                            call.bound_invocation(),
++                            phase,
++                            if terminal {
++                                ResidentOutput::Logits
++                            } else {
++                                ResidentOutput::StateOnly
++                            },
++                            None,
++                        )
++                        .await
++                        .unwrap()
++                    else {
++                        panic!("reference region refused")
++                    };
++                    dispatches += pending.readback().dispatches;
++                    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
++                    else {
++                        panic!("reference region discarded")
++                    };
++                    if terminal {
++                        let (id, max) = selected(&read, false);
++                        next_id = id;
++                        for v in &read.logits {
++                            digest.update(v.to_bits().to_le_bytes());
++                        }
++                        digest.update(id.to_le_bytes());
++                        digest.update(max.to_le_bytes());
++                    }
++                }
++                eprintln!(
++                    "REAL_REGION_TIME profile={name} region={expected} input={} witness_s={:.6} dispatches={dispatches}",
++                    ids.len(),
++                    start.elapsed().as_secs_f64()
++                );
++                for v in domains(&session, ids.len(), plan).await.values() {
++                    digest.update(v);
++                }
++                let call = plan
++                    .bind_invocation(
++                        InvocationPhase::Decode,
++                        ids.len(),
++                        Arc::from([next_id]),
++                        true,
++                    )
++                    .unwrap();
++                let ResidentTextPreparation::Ready(pending) = session
++                    .prepare(
++                        call.bound_invocation(),
++                        InvocationPhase::Decode,
++                        ResidentOutput::Logits,
++                        None,
++                    )
++                    .await
++                    .unwrap()
++                else {
++                    panic!("reference decode refused")
++                };
++                let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
++                else {
++                    panic!("reference decode discarded")
++                };
++                for v in &read.logits {
++                    digest.update(v.to_bits().to_le_bytes());
++                }
++                drop(read);
++                for v in domains(&session, ids.len() + 1, plan).await.values() {
++                    digest.update(v);
++                }
++                eprintln!(
++                    "REAL_REGION_EXACT profile={name} region={expected} input={} state_logits={:x}",
++                    ids.len(),
++                    digest.finalize()
++                );
++            }
++        })
++    }));
++    let closed = block_on(model.shutdown());
++    if let Err(failure) = checked {
++        eprintln!("reference region shutdown after failure: {closed:?}");
++        std::panic::resume_unwind(failure);
++    }
++    closed.unwrap();
++}
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+@@ -803,8 +803,9 @@
+                 && profile.cohort_width == 0
+                 && geometry.supports_hip_prefill128()
+             {
+-                for region in [256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
+-                    if (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
++                for region in [512, 256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
++                    if (region == 512 && (!long_pages || std::env::var("ZG_SCREEN_REGION").ok().as_deref() != Some("512")))
++                        || (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
+                         || !geometry.supports_hip_prefill_rows(region)
+                     {
+                         continue;
+@@ -813,11 +814,13 @@
+                         .build_plan_with_rows(context, region)
+                         .map_err(ServiceError::inference)?;
+                     let paged =
+-                        (long_pages && region == 256).then_some(ResidentStatePolicy::Paged {
++                        (long_pages && region >= 256).then_some(ResidentStatePolicy::Paged {
+                             page_tokens: 128,
+                             max_append_tokens: region,
+                         });
+-                    for state in paged.into_iter().chain([ResidentStatePolicy::Contiguous]) {
++                    for state in paged.into_iter().chain(
++                        (region != 512).then_some(ResidentStatePolicy::Contiguous),
++                    ) {
+                         match admit(&candidate, state) {
+                             Ok(admitted) => {
+                                 selected = Some((candidate, admitted));
+--- a/crates/zerogravity-gpu/vendor/cubecl-hip/src/rocblas/full_k.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-hip/src/rocblas/full_k.rs
+@@ -49,7 +49,7 @@
+     }
+     // Original 2B projection shapes: the same linear/cyclic K16 order
+     // at larger physical widths; unlisted tails retain the original tiling.
+-    if matches!(op.requests, 65..=256 | 512 | 1024) {
++    if matches!(op.requests, 65..=512 | 1024) {
+         match (op.rows, op.columns, op.weight_pitch) {
+             (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(-1162084922),
+             (512, 2048, 2112) => return Some(-1162084928),

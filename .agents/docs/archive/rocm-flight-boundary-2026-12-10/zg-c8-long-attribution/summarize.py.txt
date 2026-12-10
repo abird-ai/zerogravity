@@ -1,0 +1,29 @@
+import csv,json,collections,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+log=d/'run.log'
+w=next(json.loads(l.split('WINDOW ',1)[1]) for l in log.open() if 'WINDOW ' in l)
+start,end=w['start'],w['end']
+def window(rows):
+    for r in rows:
+        a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+        if start<=a<=b<=end:yield r,a,b
+def union(xs):
+    n=0;tail=0
+    for a,b in sorted(xs):
+        n+=max(0,b-max(a,tail));tail=max(tail,b)
+    return n
+def agg(filename,key):
+    s=collections.defaultdict(lambda:[0,0]); intervals=[]
+    with (d/filename).open() as f:
+        for r,a,b in window(csv.DictReader(f)):
+            k=r[key];s[k][0]+=1;s[k][1]+=b-a;intervals.append((a,b))
+    print(filename,'records',sum(v[0] for v in s.values()),'sum_ms',round(sum(v[1] for v in s.values())/1e6,3),'union_ms',round(union(intervals)/1e6,3))
+    for k,(n,t) in sorted(s.items(),key=lambda kv:-kv[1][1]):
+        print(f'{n:7} {t/1e6:11.3f} {k}')
+    return intervals
+print('WINDOW',json.dumps({k:v for k,v in w.items() if k not in ('output','widths')}),'output_lengths',[len(x) for x in w['output']],'publication_width_histogram',collections.Counter(w['widths'].values()))
+a=agg('trace_kernel_trace.csv','Kernel_Name')
+b=agg('trace_memory_copy_trace.csv','Direction')
+c=agg('trace_hip_api_trace.csv','Function')
+print('DEVICE_ACTIVE_UNION_MS',union(a+b)/1e6,'DEVICE_GAP_MS',(end-start-union(a+b))/1e6,'HIP_API_UNION_MS',union(c)/1e6)

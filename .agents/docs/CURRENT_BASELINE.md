@@ -1,8 +1,10 @@
 # Current performance baseline — selected results through 10 Dec 2026
 
-[Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
-[Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
-[Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
+[Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) ·
+[Full new history and owning work](ROCM_FLIGHT_BOUNDARY_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
+[Next-agent prompt](NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md).
+Accepted runtime418f49f7; this handoff is documentation-only. Original source, actual results and owning TODOs outrank dated prose.
+[Preceding direct-paged handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) remains integral historical context.
 Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse plus compact ledger indexing and bounded packed GDN scratch retention described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.

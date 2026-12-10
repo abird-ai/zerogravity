@@ -1,0 +1,210 @@
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
+@@ -127,18 +127,22 @@
+     })
+ }
+ 
++fn cohort_reserve(extensions: usize, arena: usize, max_sessions: usize) -> Result<usize> {
++    // Every configured session can retain its committed greedy input and its
++    // next prepared output concurrently, independent of this launch's width.
++    let packets = max_sessions
++        .checked_mul(2 * 12)
++        .ok_or_else(|| Error::Limit("text feedback extent".into()))?;
++    sum([extensions, arena, packets])
++}
++
+ fn immutable_room(
+     headroom: usize,
+     extensions: usize,
+     arena: usize,
+     max_sessions: usize,
+ ) -> Result<usize> {
+-    // Every configured session can retain its committed greedy input and its
+-    // next prepared output concurrently, independent of this launch's width.
+-    let packets = max_sessions
+-        .checked_mul(2 * 12)
+-        .ok_or_else(|| Error::Limit("text feedback extent".into()))?;
+-    Ok(headroom.saturating_sub(sum([extensions, arena, packets])?))
++    Ok(headroom.saturating_sub(cohort_reserve(extensions, arena, max_sessions)?))
+ }
+ 
+ fn insert<T: PartialEq + Clone>(
+@@ -210,9 +214,9 @@
+         Ok(bytes <= self.optional_room(width, max_sessions, headroom)?)
+     }
+ 
+-    fn optional_room(&self, width: usize, max_sessions: usize, headroom: usize) -> Result<usize> {
+-        let extensions = if width == 0 {
+-            0 // singleton uses the cold slots, logits and projection buffers
++    fn cohort_extension_bound(&self, width: usize) -> Result<usize> {
++        if width == 0 {
++            Ok(0) // singleton uses the cold slots, logits and projection buffers
+         } else {
+             let per_lane = sum([
+                 self.preflight.value_bytes,
+@@ -223,10 +227,37 @@
+             ])?;
+             per_lane
+                 .checked_mul(width)
+-                .ok_or_else(|| Error::Limit("text cohort extension bound".into()))?
++                .ok_or_else(|| Error::Limit("text cohort extension bound".into()))
++        }
++    }
++
++    fn optional_room(&self, width: usize, max_sessions: usize, headroom: usize) -> Result<usize> {
++        let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
++        immutable_room(
++            headroom,
++            self.cohort_extension_bound(width)?,
++            arena,
++            max_sessions,
++        )
++    }
++
++    /// Retention uses the same conservative cold bound as immutable extras,
++    /// after all configured roots and other optional storage have been priced.
++    /// A tight model continues to allocate only the actual per-flight tile.
++    pub(super) fn retain_packed_gdn(
++        &self,
++        width: usize,
++        max_sessions: usize,
++        headroom: usize,
++    ) -> Result<bool> {
++        let Some(plan) = self.packed_gdn else {
++            return Ok(false);
+         };
+-        let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
+-        immutable_room(headroom, extensions, arena, max_sessions)
++        Ok(cohort_reserve(
++            self.cohort_extension_bound(width)?,
++            plan.arena_bytes,
++            max_sessions,
++        )? <= headroom)
+     }
+ 
+     /// Optional query-only packing; committed BF16 KV is read directly.
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
+@@ -30,7 +30,7 @@
+     pub resident_weight_bytes: usize,
+     pub weight_padding_bytes: usize,
+     pub workspace_bytes: usize,
+-    /// Optional packed prefill high-water mark. Not owned by cold initialization.
++    /// Optional packed prefill high-water mark, possibly retained after a successful flight allocation.
+     pub cohort_gdn_scratch_bytes: usize,
+     pub root_bytes: usize,
+     pub root_count: usize,
+@@ -69,6 +69,7 @@
+     guarded_triangular: bool,
+     greedy_width: Option<usize>,
+     factored_capacity: usize,
++    retain_packed_gdn: bool,
+     rocblas_workspace_bytes: usize,
+     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
+     projection_order: crate::hip::dense::ProjectionOrder,
+@@ -595,6 +596,11 @@
+             max_sessions,
+             available - weight_padding_bytes,
+         )?;
++        let retain_packed_gdn = layout.retain_packed_gdn(
++            cohort_width,
++            max_sessions,
++            available - weight_padding_bytes - packed_query_bytes,
++        )?;
+         use crate::resident_leases::resident_matrix::UploadWindow;
+         let weight_upload_window = if native_gemm {
+             UploadWindow::new(24 * 1024 * 1024)?.fit(
+@@ -664,6 +670,7 @@
+             guarded_triangular: native_policy.prefers_guarded_triangular(),
+             greedy_width,
+             factored_capacity,
++            retain_packed_gdn,
+             rocblas_workspace_bytes,
+             stock_bbs,
+             projection_order,
+@@ -1106,6 +1113,7 @@
+             guarded_triangular: self.guarded_triangular,
+             chunk_solve,
+             packed_solves,
++            retained_gdn: self.retain_packed_gdn.then(std::sync::OnceLock::new),
+             source: self.source,
+             layout: self.layout,
+             service,
+@@ -1143,6 +1151,9 @@
+     pub(super) guarded_triangular: bool,
+     pub(super) chunk_solve: NativeSolve,
+     pub(super) packed_solves: BTreeMap<usize, NativeSolve>,
++    // One already-priced, physically admitted full arena. The model workspace
++    // serializes its consumers; each actual flight still pins the exact lease.
++    pub(super) retained_gdn: Option<std::sync::OnceLock<ResidentLease>>,
+     pub(super) frame: Arc<crate::resident_leases::frame_checkpoint::ResidentFrameCheckpoint>,
+     pub(super) source: VerifiedTensorSource,
+     pub(super) layout: Arc<layout::Layout>,
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -34,6 +34,7 @@
+ struct PackedGdnFlight {
+     lease: ResidentLease,
+     members: usize,
++    bytes: usize,
+ }
+ 
+ /// Transient activation/scratch extensions of the original cold arena.
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/gdn.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/gdn.rs
+@@ -42,17 +42,42 @@
+         {
+             return Err(Error::State("packed GDN minimum tile width".into()));
+         }
++        let retained = self.retained_gdn.as_ref().and_then(|slot| slot.get());
+         for &members in zerogravity_core::provider::cohort_widths(width.min(plan.max_width))
+             .iter()
+             .take_while(|&&members| members >= minimum_members)
+         {
+-            let Some(bytes) =
+-                plan.flight_bytes(rows, members, mandatory, self.service.remaining_capacity()?)?
+-            else {
++            let available = self
++                .service
++                .remaining_capacity()?
++                .checked_add(retained.map_or(0, ResidentLease::bytes))
++                .ok_or_else(|| Error::Limit("retained GDN capacity extent".into()))?;
++            let Some(bytes) = plan.flight_bytes(rows, members, mandatory, available)? else {
+                 continue;
+             };
++            if let Some(lease) = retained {
++                if bytes > lease.bytes() {
++                    return Err(Error::State("retained GDN arena extent".into()));
++                }
++                return Ok(Some(PackedGdnFlight {
++                    lease: lease.clone(),
++                    members,
++                    bytes,
++                }));
++            }
+             if let Some(lease) = self.reserve_gdn_scratch(bytes)? {
+-                return Ok(Some(PackedGdnFlight { lease, members }));
++                // Retain only the original full arena after its normal physical
++                // reservation check. No separate cold allocation or retry.
++                if bytes == plan.arena_bytes
++                    && let Some(slot) = &self.retained_gdn
++                {
++                    let _ = slot.set(lease.clone());
++                }
++                return Ok(Some(PackedGdnFlight {
++                    lease,
++                    members,
++                    bytes,
++                }));
+             }
+         }
+         Ok(None)
+@@ -185,7 +210,7 @@
+             .get(&(members * geometry.value_heads))
+             .copied()
+             .ok_or_else(|| Error::State("packed GDN solve was not prepared".into()))?;
+-        let arena = scratch.lease.handle();
++        let arena = view(&scratch.lease, 0, scratch.bytes)?;
+         let enqueue = |a: &Handle,
+                        gate: &Handle,
+                        ba: &Handle,

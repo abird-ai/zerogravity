@@ -10,6 +10,8 @@ this handoff `5a34f8d84ec66e54e8bbe71fe2a91557217a8295`.**
 [Owning X2 queue](../plans/model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue) ·
 [Previous master through compact KV](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md).
 
+**Later continuation:** [Current flight-boundary master](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) and [new starting prompt](NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md) supersede this snapshot’s operational starting state. Keep this whole original master and its history as required historical reading.
+
 **Later 10 Dec continuation:** selected QK runtime5bc2cb8a and the
 [real-workload policy/retest review](REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
 supersede this snapshot's starting checkpoint and benchmark selection policy.

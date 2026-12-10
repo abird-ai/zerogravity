@@ -1,0 +1,48 @@
+"""Device-gap intersection and trace-correlated page table transfer, not full host attribution."""
+import csv,json,collections,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+windows=[json.loads(l.split("WINDOW ",1)[1]) for l in (d/"run.log").open() if 'WINDOW ' in l]
+def rows(file,lo,hi):
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if lo<=a<=b<=hi:yield r,a,b
+def merged(intervals):
+    out=[]
+    for a,b in sorted(intervals):
+        if out and a<=out[-1][1]:out[-1]=(out[-1][0],max(b,out[-1][1]))
+        else:out.append((a,b))
+    return out
+def intersection(a,b):
+    i=j=total=0
+    while i<len(a) and j<len(b):
+        x,y=a[i];u,v=b[j];total+=max(0,min(y,v)-max(x,u))
+        if y<=v:i+=1
+        else:j+=1
+    return total
+for w in windows:
+    lo,hi=w['start'],w['end']
+    ks=sorted(rows('trace_kernel_trace.csv',lo,hi),key=lambda x:x[1])
+    ap=list(rows('trace_hip_api_trace.csv',lo,hi))
+    by_id={r['Correlation_Id']:(r,a,b) for r,a,b in ap}
+    table=[]
+    for i,(r,a,b) in enumerate(ks):
+        if i==0:continue
+        n=r['Kernel_Name']
+        if n!='zg_pack_score_vectors' and not(n.startswith("zg_paged_") and 'scores' in n):continue
+        prev,x,y=ks[i-1];hit=by_id.get(prev['Correlation_Id'])
+        if prev['Kernel_Name']=='__amd_rocclr_copyBuffer' and hit and hit[0]['Function']=='hipMemcpyHtoDAsync':
+            table.append((x,y,hit[1],hit[2]))
+    device=merged([(a,b) for _,a,b in ks]+[(a,b) for _,a,b in rows('trace_memory_copy_trace.csv',lo,hi)])
+    gaps=[];end=lo
+    for a,b in device:
+        if end<a:gaps.append((end,a))
+        end=max(end,b)
+    if end<hi:gaps.append((end,hi))
+    total=sum(b-a for a,b in gaps)
+    inside=intersection(gaps,merged([(a,b) for _,a,b in ap]))
+    by_api=collections.defaultdict(list)
+    for r,a,b in ap:by_api[r['Function']].append((a,b))
+    per={k:intersection(gaps,merged(v))/1e9 for k,v in by_api.items()}
+    print(json.dumps(dict(profile=w["profile"],width=w["width"],gap_s=total/1e9,inside_HIP_s=inside/1e9,outside_HIP_s=(total-inside)/1e9,api_intersections=dict(sorted(per.items(),key=lambda x:-x[1])[:8]),table_copy_records=len(table),table_device_s=sum(y-x for x,y,_,_ in table)/1e9,table_enqueue_API_s=sum(b-a for _,_,a,b in table)/1e9)),flush=True)

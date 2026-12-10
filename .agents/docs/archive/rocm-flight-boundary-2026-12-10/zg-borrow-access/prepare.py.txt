@@ -1,0 +1,177 @@
+from pathlib import Path
+import difflib, tempfile, subprocess
+d=Path("tmp/zg-borrow-access")
+files={}
+def edit(p,fn):
+    p=Path(p)
+    a=p.read_text()
+    b=fn(a)
+    assert a!=b,p
+    files[p]=b
+def once(s,a,b):
+    assert s.count(a)==1,(a,s.count(a))
+    return s.replace(a,b,1)
+base='crates/zerogravity-gpu/src/resident_program/text_execution/'
+def states(s):
+    s=once(s,'''        let workspace = self
+            .accesses
+            .iter()
+            .map(|(lease, _)| lease.clone())
+            .collect::<Vec<_>>();
+        if !self
+            .service
+            .pairwise_disjoint_extension(&workspace, &roots)?''','''        if !self.service.pairwise_disjoint_iter(
+            self.accesses.iter().map(|(lease, _)| lease)
+                .chain(roots.iter().map(|(lease, _)| *lease)),
+        )?''')
+    s=once(s,'physical: &mut Vec<ResidentLease>,','physical: &mut Vec<(&\'a ResidentLease, DeviceAccess)>,')
+    i=s.index('    pub(super) fn collect_states')
+    j=s.index('    pub(in crate::resident_program) async fn execute(',i)
+    body=s[i:j]
+    assert body.count('physical.push(lease.clone());')==2
+    body=body.replace('physical.push(lease.clone());','physical.push((lease, *access));',1)
+    body=body.replace('physical.push(lease.clone());','physical.push((lease, if prior { DeviceAccess::Read } else { DeviceAccess::Write }));',1)
+    return s[:i]+body+s[j:]
+edit(base+'execute.rs',states)
+def cohort(s):
+    s=once(s,"\n    states: &'a [Vec<StateBinding>],","\n    state_accesses: Vec<(&'a ResidentLease, DeviceAccess)>,")
+    s=once(s,"        states: &'a [Vec<StateBinding>],","        states: &[&'a [StateBinding]],")
+    s=once(s,'''        self.extra
+            .iter()
+            .cloned()
+            .map(|lease| (lease, DeviceAccess::Write))''','''        self.state_accesses.iter().map(|&(lease, access)| (lease.clone(), access))
+            .chain(self.extra.iter().cloned().map(|lease| (lease, DeviceAccess::Write)))''')
+    s=once(s,'self.require_direct_host(states.iter().flatten())?;','self.require_direct_host(states.iter().copied().flatten())?;')
+    s=once(s,'''        roots.extend(extra.iter().cloned());
+        let workspace = self
+            .accesses
+            .iter()
+            .map(|(lease, _)| lease.clone())
+            .collect::<Vec<_>>();
+        if !self
+            .service
+            .pairwise_disjoint_extension(&workspace, &roots)?''','''        if !self.service.pairwise_disjoint_iter(
+            self.accesses.iter().map(|(lease, _)| lease)
+                .chain(roots.iter().map(|(lease, _)| *lease))
+                .chain(extra.iter()),
+        )?''')
+    s=once(s,'''            requests,
+            states,
+            calls,''','''            requests,
+            state_accesses: roots,
+            calls,''')
+    s=once(s,'        let states = buffers.states;\n','')
+    i=s.index('        flight.require_accesses(self.accesses.iter()',s.index('pub(crate) async fn execute_cohort'))
+    j=s.index('        flight.retain_completion_owner(self.clone())?',i)
+    s=s[:i]+'''        // These are the same validated original state accesses retained by
+        // the plan, not a separately reconstructed list of physical owners.
+        flight.require_accesses(
+            self.accesses.iter().map(|(lease, access)| (lease, *access))
+                .chain(buffers.state_accesses.iter().copied())
+                .chain(buffers.extra.iter().map(|lease| (lease, DeviceAccess::Write))),
+        )?;
+'''+s[j:]
+    return s
+edit(base+'cohort.rs',cohort)
+edit('crates/zerogravity-gpu/src/resident_program/forward_source.rs',lambda s:once(s,"        states: &'a [Vec<StateBinding>],","        states: &[&'a [StateBinding]],"))
+def alias(s):
+    return once(s,'''        self.pairwise_disjoint_extension(&[], leases)
+    }
+
+    /// Check the complete union, including the retained base. Resolve each live
+    /// identity once under the ledger lock; compare the pinned ranges outside it.
+    pub(crate) fn pairwise_disjoint_extension(
+        self: &Arc<Self>,
+        base: &[ResidentLease],
+        added: &[ResidentLease],
+    ) -> Result<bool> {
+        for lease in base.iter().chain(added) {
+            self.check_lease(lease)?;
+        }
+        let mut ranges = Vec::with_capacity(base.len() + added.len());
+        {
+            let ledger = self
+                .ledger
+                .lock()
+                .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
+            for lease in base.iter().chain(added) {
+                ranges.push(ledger.buffer_identity(lease.id())?);
+            }
+        }
+        Ok(disjoint_ranges(&mut ranges))
+    }''','''        self.pairwise_disjoint_iter(leases.iter())
+    }
+
+    /// Resolve each live identity once under the ledger lock, then compare
+    /// the retained ranges outside it. Borrow the original lease owners.
+    pub(crate) fn pairwise_disjoint_iter<'a>(
+        self: &Arc<Self>,
+        leases: impl Iterator<Item = &'a ResidentLease> + Clone,
+    ) -> Result<bool> {
+        for lease in leases.clone() {
+            self.check_lease(lease)?;
+        }
+        let mut ranges = Vec::with_capacity(leases.size_hint().0);
+        {
+            let ledger = self
+                .ledger
+                .lock()
+                .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
+            for lease in leases {
+                ranges.push(ledger.buffer_identity(lease.id())?);
+            }
+        }
+        Ok(disjoint_ranges(&mut ranges))
+    }''')
+edit('crates/zerogravity-gpu/src/resident_leases.rs',alias)
+def model(s):
+    s=once(s,'.map(|candidate| candidate.bindings().to_vec())','.map(|candidate| candidate.bindings())')
+    s=once(s,'''        for (session, candidate) in sessions.iter().zip(&candidates) {
+            accesses.extend(candidate.state_accesses(&session.domains)?);
+        }
+''','')
+    return s
+edit('crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs',model)
+# The common canonical access list already needs sorted IDs for existing
+# consumers. Preserve first duplicate owner and original conflict checks
+# while avoiding a separate per-entry map allocation.
+def dedupe(s):
+    i=s.index('fn dedupe_resident_accesses(')
+    j=s.index('\n#[cfg(all(',i)
+    a=s[i:j]
+    b='''fn dedupe_resident_accesses(
+    mut accesses: Vec<(ResidentLease, DeviceAccess)>,
+) -> Result<Vec<(ResidentLease, DeviceAccess)>> {
+    // Stable ordering retains the first original owner for duplicate IDs.
+    // Merge write authority only after the exact same identity checks.
+    accesses.sort_by_key(|(lease, _)| lease.id());
+    let mut conflict = false;
+    accesses.dedup_by(|(lease, access), (existing, existing_access)| {
+        if lease.id() != existing.id() {
+            return false;
+        }
+        conflict |= existing.allocation_generation() != lease.allocation_generation()
+            || existing.bytes() != lease.bytes()
+            || existing.role() != lease.role()
+            || !Arc::ptr_eq(existing.service(), lease.service());
+        if *access == DeviceAccess::Write {
+            *existing_access = DeviceAccess::Write;
+        }
+        true
+    });
+    if conflict {
+        return Err(Error::State("forward resident access identity aliases".into()));
+    }
+    Ok(accesses)
+}
+'''
+    assert 'let mut unique = std::collections::BTreeMap::new();' in a
+    return s[:i]+b+s[j:]
+edit('crates/zerogravity-gpu/src/resident_inference.rs',dedupe)
+with tempfile.TemporaryDirectory(prefix='zg-borrow-access-') as t:
+    root=Path(t)
+    for p,b in files.items():
+        (root/p).parent.mkdir(parents=True,exist_ok=True)
+        (root/p).write_text(b)
+    subprocess.run(['rustfmt','--edition','2024','--config','skip_children=true',*[str(root/p) for p in files]],check=True)
+    (d/'candidate.patch').write_text(''.join(''.join(difflib.unified_diff(p.read_text().splitlines(True),(root/p).read_text().splitlines(True),fromfile='a/'+str(p),tofile='b/'+str(p))) for p in files))

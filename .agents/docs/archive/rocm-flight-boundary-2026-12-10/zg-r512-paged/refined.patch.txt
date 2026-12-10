@@ -1,0 +1,41 @@
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+@@ -803,8 +803,9 @@
+                 && profile.cohort_width == 0
+                 && geometry.supports_hip_prefill128()
+             {
+-                for region in [256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
+-                    if (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
++                for region in [512, 256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
++                    if (region == 512 && !long_pages)
++                        || (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
+                         || !geometry.supports_hip_prefill_rows(region)
+                     {
+                         continue;
+@@ -813,11 +814,13 @@
+                         .build_plan_with_rows(context, region)
+                         .map_err(ServiceError::inference)?;
+                     let paged =
+-                        (long_pages && region == 256).then_some(ResidentStatePolicy::Paged {
++                        (long_pages && region >= 256).then_some(ResidentStatePolicy::Paged {
+                             page_tokens: 128,
+                             max_append_tokens: region,
+                         });
+-                    for state in paged.into_iter().chain([ResidentStatePolicy::Contiguous]) {
++                    for state in paged.into_iter().chain(
++                        (region != 512).then_some(ResidentStatePolicy::Contiguous),
++                    ) {
+                         match admit(&candidate, state) {
+                             Ok(admitted) => {
+                                 selected = Some((candidate, admitted));
+--- a/crates/zerogravity-gpu/vendor/cubecl-hip/src/rocblas/full_k.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-hip/src/rocblas/full_k.rs
+@@ -49,7 +49,7 @@
+     }
+     // Original 2B projection shapes: the same linear/cyclic K16 order
+     // at larger physical widths; unlisted tails retain the original tiling.
+-    if matches!(op.requests, 65..=256 | 512 | 1024) {
++    if matches!(op.requests, 65..=512 | 1024) {
+         match (op.rows, op.columns, op.weight_pitch) {
+             (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(-1162084922),
+             (512, 2048, 2112) => return Some(-1162084928),

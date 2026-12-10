@@ -1,0 +1,112 @@
+--- a/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
++++ b/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
+@@ -423,10 +423,10 @@
+         Ok(())
+     }
+ 
+-    /// One table transfer for an independent member query tile traversal.
+-    /// The per-member score extents remain compact and disjoint.
+-    /// Return None only before enqueue when the prepared table/scratch
+-    /// cannot hold the actual members.
++    /// One table transfer for the original independent member traversals.
++    /// Group queries when their score tile fits; otherwise reuse the
++    /// singleton scratch in member order with disjoint table slices.
++    /// Return None only before enqueue if the prepared extent cannot fit.
+     ///
+     /// # Safety
+     /// Same original flight, private append completed in queue order,
+@@ -445,6 +445,7 @@
+         status: &Handle,
+         zero: &Handle,
+         packed_query: Option<&Handle>,
++        serial_packed_query: Option<&Handle>,
+     ) -> Result<Option<usize>> {
+         let Some(first) = members.first() else {
+             return Ok(None);
+@@ -496,11 +497,22 @@
+             frontiers.iter().copied().max().unwrap_or(0),
+             packed_query.is_some(),
+         );
+-        if table_bytes > table.bytes()
+-            || table_bytes / 8 > 4096
+-            || score_words as u64 * 4 * score_rows as u64 > scores.size_in_used()
+-        {
++        if table_bytes > table.bytes() || table_bytes / 8 > 4096 {
+             return Ok(None);
++        }
++        let grouped = score_words as u64 * 4 * score_rows as u64 <= scores.size_in_used();
++        if !grouped && std::env::var_os("ZG_SCREEN_COALESCE_TABLES").is_none() {
++            return Ok(None);
++        }
++        let packed_query = if grouped { packed_query } else { serial_packed_query };
++        let serial_score_bytes = (geometry.active_words() * 4) as u64;
++        if !grouped {
++            let extent = (first.tokens * query_heads * 256 * 4 * members.len()) as u64;
++            if query.size_in_used() != extent || output.size_in_used() != extent
++                || scores.size_in_used() < serial_score_bytes
++            {
++                return Ok(None);
++            }
+         }
+         if host_bytes > host.bytes() {
+             return Err(Error::State(
+@@ -528,6 +540,32 @@
+                     .into_iter()
+                     .chain(packed_query),
+             )?;
++            if !grouped {
++                // The same ordered singleton lowering, with each member's
++                // K/V addresses in a disjoint slice of the already-bound table.
++                // Reuse exactly the singleton score and Q scratch.
++                let q_bytes = (first.tokens * query_heads * 256 * 4) as u64;
++                let count = members.len() as u64;
++                let scratch = scores.clone().offset_end(scores.size_in_used() - serial_score_bytes);
++                let mut offset = 0;
++                let mut dispatches = 1;
++                for (index, (member, &tokens)) in members.iter().zip(&frontiers).enumerate() {
++                    let plane = member.direct_table_bytes()? / 2;
++                    let key_table = table.view(offset, plane)?;
++                    let value_table = table.view(offset + plane, plane)?;
++                    offset += 2 * plane;
++                    let start = index as u64 * q_bytes;
++                    let end = (count - index as u64 - 1) * q_bytes;
++                    let q = query.clone().offset_start(start).offset_end(end);
++                    let out = output.clone().offset_start(start).offset_end(end);
++                    dispatches += rows::launch_active_paged(
++                        service.client(), geometry, tokens - first.tokens, first.tokens,
++                        page_tokens, &q, &key_table, &value_table, &out,
++                        &scratch, status, zero, packed_query,
++                    )?;
++                }
++                return Ok(Some(dispatches));
++            }
+             Ok(Some(
+                 1 + rows::members::launch_paged_members(
+                     service.client(),
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs
+@@ -125,6 +125,16 @@
+                     } else {
+                         None
+                     };
++                    let serial_packed_query = self
++                        .layout
++                        .packed_query
++                        .filter(|_| rows >= 32 && first.invocation().tokens().frontier() >= 128)
++                        .map(|slot| {
++                            let geometry = Geometry::new(g.query_heads, g.kv_heads, capacity)?
++                                .with_compact_kv(true);
++                            self.s(slot, geometry.packed_query_words(rows))
++                        })
++                        .transpose()?;
+                     unsafe {
+                         ResidentPagedKvAppend::enqueue_attention_members_hip(
+                             &members,
+@@ -139,6 +149,7 @@
+                             &status,
+                             &zero,
+                             packed_query.as_ref(),
++                            serial_packed_query.as_ref(),
+                         )
+                     }
+                 }

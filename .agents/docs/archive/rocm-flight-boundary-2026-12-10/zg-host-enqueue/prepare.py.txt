@@ -1,0 +1,138 @@
+from pathlib import Path
+import difflib
+d=Path("tmp/zg-host-enqueue")
+parts=[]
+def change(path, transform):
+ p=Path(path); a=p.read_text(); b=transform(a); assert a!=b,path
+ parts.append(''.join(difflib.unified_diff(a.splitlines(True),b.splitlines(True),fromfile="a/"+str(p),tofile="b/"+str(p))))
+def once(s,a,b):
+ assert s.count(a)==1,(a,s.count(a))
+ return s.replace(a,b,1)
+common="crates/zerogravity-gpu/vendor/cubecl-common/src/device/handle/"
+change(common+"mod.rs",lambda s:s+"""
+// Run-local host attribution only.
+#[cfg(all(feature = "std", multi_threading))]
+pub mod host_probe {
+    use std::{sync::atomic::{AtomicU64, Ordering::Relaxed}, time::Instant};
+    const N: usize = 13;
+    static COUNT: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+    static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
+    pub struct Span(usize, Instant);
+    pub fn span(i: usize) -> Span { Span(i, Instant::now()) }
+    impl Drop for Span {
+        fn drop(&mut self) {
+            COUNT[self.0].fetch_add(1, Relaxed);
+            NS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
+        }
+    }
+    pub fn snapshot() -> [[u64; 2]; N] {
+        std::array::from_fn(|i| [COUNT[i].load(Relaxed), NS[i].load(Relaxed)])
+    }
+}
+""")
+change("crates/zerogravity-gpu/vendor/cubecl-common/src/lib.rs",lambda s:once(s,
+    "pub mod device_handle {",
+    "pub mod device_handle {\n    #[cfg(all(feature = \"std\", multi_threading))]\n    pub use super::device::handle::host_probe;"))
+change(common+"channel.rs",lambda s:once(once(s,'''        type Outcome<R> = Result<R, Box<dyn Any + Send>>;''','''        let inline = is_device_runner_thread(self.state.client.runner_id());
+        let _probe = super::host_probe::span(if inline { 2 } else { 0 });
+        let task = move || {
+            let _probe = super::host_probe::span(if inline { 3 } else { 1 });
+            task()
+        };
+        type Outcome<R> = Result<R, Box<dyn Any + Send>>;'''),'''        let func_init = move || {
+            state.act_on(|state| current.executes(|| task(state.as_mut())));
+        };''','''        let inline = is_device_runner_thread(self.state.client.runner_id());
+        let _probe = super::host_probe::span(if inline { 5 } else { 4 });
+        let func_init = move || {
+            state.act_on(|state| current.executes(|| task(state.as_mut())));
+        };'''))
+change("crates/zerogravity-gpu/src/lib.rs",lambda s:s+'''
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub use cubecl_common::device_handle::host_probe::snapshot as host_probe_snapshot;
+''')
+change("crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs",lambda s:once(s,'''        let table_range = BufferRange::new(&whole)?;''','''        let _probe = cubecl_common::device_handle::host_probe::span(6);
+        let table_range = BufferRange::new(&whole)?;'''))
+change("crates/zerogravity-gpu/vendor/cubecl-hip/src/compute/server/indirect.rs",lambda s:once(s,'''        self.require_native(key)?;''','''        let _probe = cubecl_common::device_handle::host_probe::span(7);
+        self.require_native(key)?;'''))
+change("crates/zerogravity-gpu/src/resident_leases.rs",lambda s:once(once(s,'''    ) -> Result<bool> {
+        for lease in base.iter().chain(added) {''','''    ) -> Result<bool> {
+        let _probe = cubecl_common::device_handle::host_probe::span(8);
+        for lease in base.iter().chain(added) {'''),'''        if !self.armed || self.work.is_none() {
+            return Err(Error::State(
+                "resident access needs original armed flight".into(),''','''        let _probe = cubecl_common::device_handle::host_probe::span(9);
+        if !self.armed || self.work.is_none() {
+            return Err(Error::State(
+                "resident access needs original armed flight".into(),'''))
+change("crates/zerogravity-gpu/src/resident_leases/enqueue.rs",lambda s:s.replace(
+    "mod diagnostic;", '#[cfg(feature = "cuda-native-qualification")]\nmod diagnostic;').replace(
+    "pub(crate) use diagnostic::{", '#[cfg(feature = "cuda-native-qualification")]\npub(crate) use diagnostic::{').replace(
+    "#[derive(Clone, Copy, Debug, PartialEq, Eq)]", '#[cfg(feature = "cuda-native-qualification")]\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]',1))
+# Combine the earlier resident_leases diagnostic hunk and widen its module gate
+# in the same diff (no overlapping patches).
+idx=next(i for i,x in enumerate(parts) if x.startswith("--- a/crates/zerogravity-gpu/src/resident_leases.rs\n"))
+p0=Path("crates/zerogravity-gpu/src/resident_leases.rs")
+a0=p0.read_text()
+# Replace the already generated patch with the complete intended edit.
+b0=once(once(a0, '    ) -> Result<bool> {\n        for lease in base.iter().chain(added) {',
+    '    ) -> Result<bool> {\n        let _probe = cubecl_common::device_handle::host_probe::span(8);\n        for lease in base.iter().chain(added) {'),
+    '        if !self.armed || self.work.is_none() {\n            return Err(Error::State(\n                "resident access needs original armed flight".into(),',
+    '        let _probe = cubecl_common::device_handle::host_probe::span(9);\n        if !self.armed || self.work.is_none() {\n            return Err(Error::State(\n                "resident access needs original armed flight".into(),')
+b0=once(b0,'#[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]\nmod enqueue;',
+    '#[cfg(all(any(feature = "cuda-native-qualification", feature = "hip-source"), target_os = "linux"))]\nmod enqueue;')
+parts[idx]=''.join(difflib.unified_diff(a0.splitlines(True),b0.splitlines(True),fromfile="a/"+str(p0),tofile="b/"+str(p0)))
+p="crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs"
+def wrap(s):
+ old="""    pub(crate) async fn execute_cohort(
+        self: &Arc<Self>,
+        flight: &mut Flight<'_>,
+        requests: &[ForwardPlan],
+        states: &[Vec<StateBinding>],
+        buffers: &CohortBuffers,
+        device_tokens: Option<&[Handle]>,
+    ) -> Result<CohortSubmission> {"""
+ new=old+"""
+        let _probe = cubecl_common::device_handle::host_probe::span(10);
+        if std::env::var_os("ZG_SCREEN_ACTOR_ENQUEUE").is_some()
+            && self.rocblas_workspace.is_some()
+            && self.operands.values().all(|p| p.storage() == Bf16ProjectionStorage::Resident)
+        {
+            let _probe = cubecl_common::device_handle::host_probe::span(11);
+            return flight.ordered_enqueue(|flight| {
+                use std::future::Future;
+                let mut body = std::pin::pin!(self.execute_cohort_inner(
+                    flight, requests, states, buffers, device_tokens,
+                ));
+                match body.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                    std::task::Poll::Ready(result) => result,
+                    std::task::Poll::Pending => Err(Error::State("resident actor screen unexpectedly suspended".into())),
+                }
+            });
+        }
+        self.execute_cohort_inner(flight, requests, states, buffers, device_tokens).await
+    }
+
+"""+old.replace("pub(crate) async fn execute_cohort","async fn execute_cohort_inner")
+ return once(s,old,new)
+change(p,wrap)
+p=Path("crates/zerogravity/tests/support/qwen_hip_population.rs")
+a=p.read_text()
+prior=Path("tmp/zg-refresh-20261210/trace.patch").read_text().splitlines()
+i=next(i for i,l in enumerate(prior) if l.startswith('+// Run-local real-workload physical attribution'))
+body='\n'.join(l[1:] for l in prior[i:] if l.startswith('+'))+'\n'
+b=a.replace("ObservationSupport::AtProducer\n","ObservationSupport::None\n",1).replace("assert_eq!(details.state_policy, Some(ResidentStatePolicy::Contiguous));","assert_eq!(details.state_policy, Some(ResidentStatePolicy::Paged { page_tokens:128, max_append_tokens:64 }));",1)
+body=once(body,'        let before=h.admission();\n        let start=clock();','        let before=h.admission();\n        let host_before=zerogravity_gpu::host_probe_snapshot();\n        let start=clock();')
+body=once(body,'        let end=clock();\n        let after=h.admission();','''        let end=clock();
+        let host_after=zerogravity_gpu::host_probe_snapshot();
+        println!("HOST_COUNTERS {}",serde_json::json!({"profile":profile,"actor":std::env::var_os("ZG_SCREEN_ACTOR_ENQUEUE").is_some(),"delta":host_after.iter().zip(host_before).map(|(a,b)|[a[0]-b[0],a[1]-b[1]]).collect::<Vec<_>>() }));
+        let after=h.admission();''')
+b+='\n'+body
+parts.append(''.join(difflib.unified_diff(a.splitlines(True),b.splitlines(True),fromfile='a/'+str(p),tofile='b/'+str(p))))
+(d/"screen.patch").write_text(''.join(parts))
+s=Path("tmp/zg-refresh-20261210/build-profile.sh").read_text().replace("zg-refresh-20261210","zg-host-enqueue").replace("apply_owned trace","apply_owned screen").replace("undo_owned trace","undo_owned screen").replace("REFRESH_PROFILE_BUILD_PASS","HOST_SCREEN_BUILD_PASS")
+(d/"build.sh").write_text(s)
+s=Path("tmp/zg-refresh-20261210/profile-native.sh").read_text().replace("zg-refresh-20261210","zg-host-enqueue")
+start=s.index('private /nix/store/wg0wl')
+end=s.index('\nsettle',start)
+s=s[:start]+'''private "$d/sdk-test" population::real_profile_trace --ignored --nocapture --test-threads=1 > "$d/$name/run.log" 2>&1 || { tail -30 "$d/$name/run.log"; exit 1; }
+grep -E 'HOST_COUNTERS|NATIVE_FINITE_TRACE_PASS|test result:' "$d/$name/run.log"'''+s[end:]
+(d/"run.sh").write_text(s)

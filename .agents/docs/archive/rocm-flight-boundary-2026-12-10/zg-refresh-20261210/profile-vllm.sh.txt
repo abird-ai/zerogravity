@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+git diff --quiet 4278f453 HEAD -- crates
+test -z "$(git status --porcelain)"
+gpu=/sys/bus/pci/devices/0000:c6:00.0
+idle(){ test "$(cat "$gpu/mem_info_vram_used")" -le 259776512 && test "$(cat "$gpu/gpu_busy_percent")" = 0 && test -z "$(ls /sys/class/kfd/kfd/proc)"; }
+idle || { echo 'UNMEASURED: GPU occupied'; exit 75; }
+export PATH=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin:$PATH
+export PYTHONDONTWRITEBYTECODE=1 HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0 OMP_NUM_THREADS=4 MKL_NUM_THREADS=4
+unset ZEROGRAVITY_RUNTIME_MANIFEST
+export ZG_VLLM_CACHE_HOME="$PWD/target/p3a-vllm-validation-cache" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1
+export XDG_CACHE_HOME="$ZG_VLLM_CACHE_HOME" VLLM_CACHE_ROOT="$ZG_VLLM_CACHE_HOME/vllm" TRITON_CACHE_DIR="$ZG_VLLM_CACHE_HOME/triton"
+d="$PWD/tmp/zg-refresh-20261210"
+name="$1"; shift
+mkdir -p "$d/$name"
+bwrap --unshare-net --bind / / --dev-bind /dev /dev -- python3 -B scripts/native-gpu.py --require-private-network -- /nix/store/wg0wl54ka1ha9df2i3majyg341ln56mc-rocprofiler-sdk-7.2.3/bin/rocprofv3 --kernel-trace --memory-copy-trace -f csv -d "$d/$name" -o trace -- "$PWD/target/p3a-vllm-rocm/bin/zerogravity-vllm-rocm" check "$d/vllm-trace.py" "$@" > "$d/$name/run.log" 2>&1 || { tail -45 "$d/$name/run.log"; exit 1; }
+grep -E 'VLLM_FINITE_TRACE_PASS' "$d/$name/run.log"
+for i in $(seq 1 60); do idle && exit 0; sleep 1; done
+exit 1

@@ -1,0 +1,37 @@
+"""Compare actual ordered model calls; omit unrelated warmup and process-local IDs."""
+import json,sys
+from pathlib import Path
+def read(path):
+    calls=[];waves=[]
+    for line in path.open():
+        if 'QK_CALL ' in line: calls.append(json.loads(line.split('QK_CALL ',1)[1]))
+        elif 'WINDOW ' in line:
+            w=json.loads(line.split('WINDOW ',1)[1])
+            names=dict(zip(w['sessions'],w['order']))
+            ids=dict(zip(w['order'],w['output']))
+            history=[]
+            lane={i:[] for i in names.values()}
+            for c in calls:
+                if not all(r[0] in names for r in c['rows']): continue
+                members=tuple((names[s],base,n) for s,base,n,feedback in c['rows'])
+                step=(c['phase'],c['readout'],members)
+                history.append(step)
+                for i,b,n in members: lane[i].append(step)
+            assert sum(sum(r[2] for r in step[2]) for step in history)==sum(w['input'])+sum(len(x)-1 for x in ids.values())
+            waves.append((w['order'],history,lane,ids,w['dispatches']))
+            calls=[]
+    return waves
+a,b=[read(Path(sys.argv[1])/f'{arm}.log') for arm in 'AB']
+assert len(a)==len(b)==2
+for wave,(x,y) in enumerate(zip(a,b)):
+    ao,ah,al,ai,ad=x; bo,bh,bl,bi,bd=y
+    assert ao==bo
+    print('wave',wave,'order',ao,'calls',len(ah),len(bh),'dispatches',ad,bd,'entire history exact',ah==bh)
+    for i in sorted(ai):
+        h=al[i]==bl[i]; out=ai[i]==bi[i]
+        print('lane',i,'ordered-call history exact',h,'output exact',out)
+        if not out: print('first token difference',next(j for j,(u,v) in enumerate(zip(ai[i],bi[i])) if u!=v))
+        if not h: print('first shape difference',next(((j,u,v) for j,(u,v) in enumerate(zip(al[i],bl[i])) if u!=v),('length',len(al[i]),len(bl[i]))))
+print('within-arm output variation from changing order:')
+for name,runs in [('A',a),('B',b)]:
+    print(name,[i for i in sorted(runs[0][3]) if runs[0][3][i]!=runs[1][3][i]])

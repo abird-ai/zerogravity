@@ -1,0 +1,81 @@
+"""Physical attribution over recorded warmed windows, not HTTP or per-token oracle."""
+import csv,json,collections,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+native=(d/'trace_hip_api_trace.csv').exists()
+windows=[json.loads(l.split('WINDOW ',1)[1]) for l in (d/'run.log').open() if 'WINDOW ' in l]
+assert windows
+def rows(file, lo, hi):
+    if not (d/file).exists():return
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if lo<=a<=b<=hi:yield r,a,b
+def union(xs):
+    n=0;tail=0
+    for a,b in sorted(xs):
+        n+=max(0,b-max(a,tail));tail=max(tail,b)
+    return n
+def short(n):
+    if n.startswith("Cijk_Alik_Bljk_BBS_BH_"):return "bf16_rocblas"
+    if n.startswith("Cijk_Ailk_"):return "fp32_rocblas"
+    if n.startswith("void rocblas_"):return "rocblas_triangular"
+    return n.rsplit("_",1)[0] if len(n.rsplit("_",1)[-1])==8 and all(c in '0123456789abcdef' for c in n.rsplit("_",1)[-1]) else n
+def proj(n):
+    return n in ("bf16_rocblas","pack","widen","widen_columns","widen_columns_pair","columns","copy_strided_words") or n.startswith("zg_bf16_wmma")
+def classify(n,ffn):
+    if n.startswith("zg_paged_") and "scores" in n:return "QK"
+    if n.startswith("zg_paged_") and "pv" in n:return "PV"
+    if n.startswith("probability_"):return "attention normalization"
+    if n=="zg_pack_score_vectors":return "QK packing"
+    if ffn:return "FFN projections + activation"
+    if proj(n):return "other projections / packing"
+    if n in ("zg_gdn_qkv","zg_f32_nt_pair","gram_decay_epilogue","cumulative","coefficients","normal_vector","decay_rows","rocblas_triangular","fp32_rocblas","zg_f32_panel_pair","__amd_rocclr_fillBufferAligned","__amd_rocclr_fillBufferAligned2D"):return "GDN preparation / solve"
+    if n in ("zg_f32_nn_pair","zg_f32_nn","zg_f32_tn","gather_prior","prior_epilogue","core_epilogue","state_epilogue_members","state_epilogue","zg_gdn_cached","cached_log_shift","normalize_qk_plane32","cached_beta_decay","gated_rows","zg_gated_rms_packed"):return "GDN ordered carry / output"
+    if n.startswith("convolution"):return "convolution"
+    if n in ("zg_attention_qk","prefill_trig","decode_trig"):return "rotary / attention QK normalization"
+    if n.startswith("append_"):return "page append"
+    if n in ("call","call_shift","multiply"):return "sigmoid / multiply (shared)"
+    if "rms" in n or n=="region_residual_row":return "RMS / residual"
+    if n=="__amd_rocclr_copyBuffer":return "device copy (shared)"
+    return "other"
+def vllm_stage(n):
+    l=n.lower()
+    if n=="_fwd_kernel" or "attention" in l or "reshape_and_cache" in l or "paged_attn" in l or "unified_attn" in l or "flash_attn" in l:return "attention-name kernels"
+    if n.startswith("Cijk_") or "gemm" in l or "wvsplitk" in l or "gemv" in l:return "projection-name kernels"
+    if "causal_conv" in l or "post_conv" in l:return "convolution + fused preparation"
+    if any(k in l for k in ("chunk_fwd","chunk_gated","chunk_scaled","recompute_w_u","inverse_kernel","gated_delta","delta_rule")):return "GDN-name kernels"
+    if "rms_norm" in l or "layer_norm" in l:return "normalization-name kernels"
+    return "other / fused"
+for w in windows:
+    lo,hi=w['start'],w['end']
+    ks=sorted(rows('trace_kernel_trace.csv',lo,hi),key=lambda x:x[1])
+    assert ks,(d,w['profile'],w['width'])
+    names=[short(r['Kernel_Name']) if native else r['Kernel_Name'] for r,_,_ in ks]
+    ffn=set()
+    if native:
+        for i,n in enumerate(names):
+            if n not in ('silu_mul_pack','silu_mul'):continue
+            ffn.add(i)
+            for step in [-1,1]:
+                j=i+step
+                while 0<=j<len(names) and proj(names[j]):
+                    ffn.add(j);j+=step
+    groups=collections.defaultdict(lambda:[0,0])
+    corr=collections.defaultdict(set);top=collections.defaultdict(lambda:[0,0])
+    for i,((r,a,b),n) in enumerate(zip(ks,names)):
+        stage=classify(n,i in ffn) if native else vllm_stage(n)
+        groups[stage][0]+=1;groups[stage][1]+=b-a
+        top[n][0]+=1;top[n][1]+=b-a
+        corr[r['Correlation_Id']].add(stage)
+    copies=list(rows('trace_memory_copy_trace.csv',lo,hi))
+    device=[(a,b) for _,a,b in ks+copies]
+    apis=collections.defaultdict(lambda:[0,0]);api_intervals=[];api_kinds=collections.Counter()
+    for r,a,b in rows('trace_hip_api_trace.csv',lo,hi):
+        api_intervals.append((a,b));api_kinds[r['Function']]+=b-a
+        if r['Function'] in ('hipModuleLaunchKernel','hipExtModuleLaunchKernel','hipLaunchKernel'):
+            gs=corr.get(r['Correlation_Id'],set())
+            stage=next(iter(gs)) if len(gs)==1 else 'unmapped/shared'
+            apis[stage][0]+=1;apis[stage][1]+=b-a
+    active=union(device)
+    print(json.dumps(dict(provider='native' if native else 'vllm',profile=w['profile'],width=w['width'],input=w['input'],output_lengths=[len(x) for x in w['output']],cap=w['cap'],seconds=w['seconds'],forward_dispatches=w.get('dispatches'),kernels=len(ks),kernel_seconds=sum(b-a for _,a,b in ks)/1e9,device_active_seconds=active/1e9,device_gap_seconds=(hi-lo-active)/1e9,hip_api_union_seconds=union(api_intervals)/1e9 if native else None,groups={k:dict(count=n,device_s=t/1e9,launch_api_s=apis[k][1]/1e9 if native else None) for k,(n,t) in sorted(groups.items(),key=lambda x:-x[1][1])},api_top={k:v/1e9 for k,v in api_kinds.most_common(8)},top=[dict(name=k[:180],count=n,seconds=t/1e9) for k,(n,t) in sorted(top.items(),key=lambda x:-x[1][1])[:16]])),flush=True)

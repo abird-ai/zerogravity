@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+d="$PWD/tmp/zg-host-enqueue"
+gpu=/sys/bus/pci/devices/0000:c6:00.0
+idle() {
+    test "$(cat "$gpu/mem_info_vram_used")" -le 259776512 &&
+    test "$(cat "$gpu/gpu_busy_percent")" = 0 &&
+    test -z "$(ls /sys/class/kfd/kfd/proc)"
+}
+settle() {
+    for ((i=0;i<60;i++)); do idle && return 0; sleep 1; done
+    echo "GPU did not return to baseline" >&2; return 1
+}
+idle || { echo 'UNMEASURED: GPU occupied'; exit 75; }
+test -z "$(git status --porcelain)"
+git diff --quiet 4278f453 HEAD -- crates
+applied=()
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    for ((i=${#applied[@]}-1;i>=0;i--)); do
+        git apply --reverse --check "$d/${applied[i]}.patch" &&
+        git apply --reverse "$d/${applied[i]}.patch" || rc=1
+    done
+    git status --short
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+export PATH=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin:$PATH
+export PYTHONDONTWRITEBYTECODE=1 RAYON_NUM_THREADS=4 HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0
+export ROCM_PATH=/nix/store/ysfm5bd7p888jvb4r7gcgxmzw0ygzx6d-clr-7.2.4
+export HIP_PATH="$ROCM_PATH" ROCM_HOME="$ROCM_PATH"
+export HIP_DEVICE_LIB_PATH=/nix/store/88kx5qqxp64kxpkx4mss6fghxj8584cj-rocm-device-libs-22.0.0-rocm/amdgcn/bitcode
+gcc=/nix/store/myhwfdgqm39yms5clinafii9i1nmq43h-gcc-16.2.0-lib/lib
+glibc=/nix/store/r3hvhzl5fxhrgn0rfy5g7rda17702pj4-glibc-2.44-57/lib
+export LD_LIBRARY_PATH=/nix/store/07yql20vr68m903z1dpsvbc98ps1bfj8-rocblas-7.2.4/lib:$ROCM_PATH/lib:/nix/store/8fb1pcwzhwdnjx7gi0fmg52dzr9f5pj0-rocm-runtime-7.2.4/lib:$gcc:/run/opengl-driver/lib
+export PATH="$ROCM_PATH/bin:$PATH"
+unset ZEROGRAVITY_RUNTIME_MANIFEST ZG_R256_EXACT_SCREEN ZG_PREFILL_SCREEN_ROWS ZG_PREFILL_REFERENCE64_SCREEN
+private() {
+    bwrap --unshare-net --bind / / --dev-bind /dev /dev -- python3 -B scripts/native-gpu.py --require-private-network -- "$@"
+}
+echo 'BUILD: actual model and CLI'
+
+apply_owned(){ git apply --check "$d/$1.patch";git apply "$d/$1.patch";applied+=("$1"); }
+undo_owned(){ git apply --reverse --check "$d/$1.patch";git apply --reverse "$d/$1.patch";applied=(); }
+build(){
+    export ZG_LOCALIZE_TARGET="$1"
+    nix --extra-experimental-features 'nix-command flakes' develop --no-write-lock-file .#default -c bash -e -c '
+      export CARGO_BUILD_JOBS=4 RAYON_NUM_THREADS=4 PYTHONDONTWRITEBYTECODE=1 CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+      private(){ bwrap --unshare-net --bind / / --dev-bind /dev /dev -- python3 -B scripts/native-gpu.py --require-private-network -- "$@"; }
+      case "$ZG_LOCALIZE_TARGET" in
+        sdk) private cargo --config "$PWD/tmp/zg-resident-upload-next/cargo.toml" test --locked --offline --release -p zerogravity --features qwen35-hip,serve,acquisition --test qwen_hip_sdk --no-run --message-format=json > tmp/zg-host-enqueue/sdk-build.json;;
+        cli) private cargo --config "$PWD/tmp/zg-resident-upload-next/cargo.toml" build --locked --offline --release -p zerogravity-cli --features qwen35-hip,serve,acquisition --bin zerogravity --message-format=json > tmp/zg-host-enqueue/cli-build.json;;
+      esac
+    '
+    python3 -B - "$d" "$1" <<'PYSCRIPT'
+import json,sys,shutil,pathlib
+d=pathlib.Path(sys.argv[1]); kind=sys.argv[2]
+for l in (d/(kind+"-build.json")).open():
+    x=json.loads(l)
+    if x.get("executable") and x["target"]["name"]==("qwen_hip_sdk" if kind=="sdk" else "zerogravity"):
+        shutil.copy2(x["executable"],d/(kind+"-test" if kind=="sdk" else "candidate-cli"))
+PYSCRIPT
+    local file="$d/$([ "$1" = sdk ] && echo sdk-test || echo candidate-cli)"
+    /nix/store/61x24n3w879ayzpcjzijqsg1pc2lvavy-patchelf-0.15.2/bin/patchelf --set-interpreter "$glibc/ld-linux-x86-64.so.2" --set-rpath "$glibc:$gcc" "$file"
+}
+apply_owned screen
+build sdk
+undo_owned screen
+test -z "$(git status --porcelain)"
+echo HOST_SCREEN_BUILD_PASS

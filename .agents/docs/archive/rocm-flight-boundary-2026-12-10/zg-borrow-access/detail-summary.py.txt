@@ -1,0 +1,21 @@
+"""Aggregate existing cohort boundary and substage elapsed timings per real wave."""
+import collections,json,re,sys
+from pathlib import Path
+waves=[]; spans=collections.defaultdict(list)
+for l in Path(sys.argv[1]).open():
+    if 'WINDOW ' in l:
+        w=json.loads(l.split('WINDOW ',1)[1])
+        waves.append((w,spans));spans=collections.defaultdict(list)
+        continue
+    m=re.search(r'(FLIGHT_BIND|FLIGHT_PRE|FLIGHT_BODY_PRE|FLIGHT_READY|FLIGHT_POST|FLIGHT_COMMIT|WORKSPACE_DETAIL|SUBMIT_DETAIL) (.*)',l)
+    if not m:continue
+    k,v=m.groups()
+    if 'stages=' in v:
+        x=json.loads(re.search(r'stages=(\[.*?\])',v).group(1))
+    else:
+        x=[int(re.search(r'ns=(\d+)',v).group(1))]
+    spans[k].append(x)
+for i,(w,spans) in enumerate(waves):
+    print('WAVE',i,'order',w['order'],'elapsed',w['seconds'],'dispatches',w['dispatches'])
+    for k,rows in spans.items():
+        print(k,len(rows),[round(sum(col)/1e9,6) for col in zip(*rows)])

@@ -1,0 +1,22 @@
+import json,sys,statistics as s
+from pathlib import Path
+d=Path(sys.argv[1])
+arms='BAAB'
+def load(i,p):return json.loads((d/f'suffix-wide-2b-8-{i}-{arms[i]}'/f'{p}-c8-r0.json').read_text())
+def ids(r):return r['wire_token_observation']['token_ids']
+def history(r):
+ return [(t['gpu']['producer_frontier'],t['gpu']['fused_cohort']) for t in r['wire_token_observation']['provider_token_records']]
+for p in ('micro','short','long'):
+ runs=[load(i,p) for i in range(4)]
+ aa=[runs[i]['summary'] for i in (1,2)]; bb=[runs[i]['summary'] for i in (0,3)]
+ print(p,'TTFT A', [round(x['ttft'],6) for x in aa], 'B',[round(x['ttft'],6) for x in bb], 'delta%',round((s.mean(x['ttft'] for x in bb)/s.mean(x['ttft'] for x in aa)-1)*100,3))
+ print('rate A',[x['rate'] for x in aa],'B',[x['rate'] for x in bb],'delta%',round((s.mean(x['rate'] for x in bb)/s.mean(x['rate'] for x in aa)-1)*100,3),'dispatches',[r['summary']['dispatches'] for r in runs])
+ for a,b in ((1,2),(0,3),(1,0),(2,3)):
+  x=runs[a]['sample']['requests'];y=runs[b]['sample']['requests']
+  same=[i for i,(r,t) in enumerate(zip(x,y)) if ids(r)==ids(t)]
+  diff=[i for i in range(len(x)) if i not in same]
+  print(f'{arms[a]}{a}/{arms[b]}{b}: {len(same)}/8 IDs exact, differing {diff}, matching-visible-history diff {[i for i in diff if history(x[i])==history(y[i])]}')
+ for i in range(8):
+  av=[ids(runs[j]['sample']['requests'][i]) for j in (1,2)]
+  bv=[ids(runs[j]['sample']['requests'][i]) for j in (0,3)]
+  if p=='long' and not all(v==av[0] for v in av+bv):print('long lane',i,'A stable',av[0]==av[1],'B stable',bv[0]==bv[1],'B0 matches A',any(bv[0]==v for v in av),'B3 matches A',any(bv[1]==v for v in av))

@@ -1,0 +1,38 @@
+import csv,json,collections,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+w=next(json.loads(l.split("WINDOW ",1)[1]) for l in (d/"run.log").open() if 'WINDOW ' in l)
+lo,hi=w['start'],w['end']
+def rows(file):
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if lo<=a<=b<=hi:yield r,a,b
+ks=sorted(rows('trace_kernel_trace.csv'),key=lambda x:x[1])
+ap={r['Correlation_Id']:(r,a,b) for r,a,b in rows('trace_hip_api_trace.csv')}
+table=[]
+for i,(r,a,b) in enumerate(ks):
+    if i==0:continue
+    if r['Kernel_Name']!='zg_pack_score_vectors' and not (r['Kernel_Name'].startswith("zg_paged_") and 'scores' in r['Kernel_Name']):continue
+    prev,x,y=ks[i-1]
+    if prev['Kernel_Name']=='__amd_rocclr_copyBuffer' and ap.get(prev['Correlation_Id'],({},0,0))[0].get('Function')=='hipMemcpyHtoDAsync':
+        table.append((prev,x,y))
+print('table transfer correlation (copy immediately before first packed-Q producer or paged QK)',len(table),'device_s',sum(y-x for _,x,y in table)/1e9,'host_HIP_enqueue_s',sum(ap[r['Correlation_Id']][2]-ap[r['Correlation_Id']][1] for r,_,_ in table)/1e9)
+device=sorted([(a,b) for _,a,b in ks]+[(a,b) for _,a,b in rows('trace_memory_copy_trace.csv')])
+gaps=[];end=lo
+for a,b in device:
+    if end<a:gaps.append((end,a))
+    end=max(end,b)
+if end<hi:gaps.append((end,hi))
+# HIP API intervals are nonoverlapping for this captured actor.
+# Intersections with GPU gaps, not added to total host API time.
+gap_by=collections.defaultdict(int);i=0
+for r,a,b in sorted(ap.values(),key=lambda x:x[1]):
+    while i<len(gaps) and gaps[i][1]<=a:i+=1
+    j=i
+    while j<len(gaps) and gaps[j][0]<b:
+        x,y=gaps[j]
+        gap_by[r['Function']]+=max(0,min(b,y)-max(a,x))
+        j+=1
+for k,v in sorted(gap_by.items(),key=lambda x:-x[1])[:12]:print('GPU gap during',k,round(v/1e9,6))
+print('total GPU gaps',sum(y-x for x,y in gaps)/1e9,'inside traced HIP',sum(gap_by.values())/1e9,'outside traced HIP',(sum(y-x for x,y in gaps)-sum(gap_by.values()))/1e9)

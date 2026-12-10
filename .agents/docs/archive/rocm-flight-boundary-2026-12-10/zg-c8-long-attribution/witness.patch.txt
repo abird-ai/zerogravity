@@ -1,0 +1,211 @@
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+@@ -1027,47 +1027,41 @@
+             "source-prefill",
+             CacheOptions::new(root, 96 * 1024 * 1024 * 1024),
+             select_snapshot(&snapshot).unwrap(),
+-            512,
++            18432,
+             &host,
+-            NumericalContract::TorchCpuAvx2Bf16MixedV1,
++            NumericalContract::HipRocBlasBf16MixedV2,
+         )
+         .unwrap();
+         let plan = &parts.source.plan;
+-        let tokens = [
+-            "A red bird follows the river. ",
+-            "The blue train climbs a mountain. ",
+-        ]
+-        .map(|p| {
+-            let mut ids = parts.tokenizer.prompt_tokens(&p.repeat(32), false).unwrap();
+-            assert!(ids.len() >= 81);
+-            ids.truncate(81);
++        let workload: serde_json::Value = serde_json::from_slice(
++            &std::fs::read(std::env::var("ZG_GROUPED_LONG_WORKLOAD").unwrap()).unwrap()
++        ).unwrap();
++        let tokens = workload["requests"].as_array().unwrap().iter().map(|r| {
++            let mut ids = parts.tokenizer.prompt_tokens(r["prompt"].as_str().unwrap(), false).unwrap();
++            assert!(ids.len() >= 16017);
++            ids.truncate(16017);
+             ids
+-        });
+-        assert_ne!(tokens[0], tokens[1]);
++        }).collect::<Vec<_>>();
++        assert_eq!(tokens.len(), 8);
+         block_on(async {
+-            let model = ResidentModel::load_cpu_forward_source_with_budget_and_cohort(
++            let model = ResidentModel::admit_hip_forward_source_with_state_policy(
+                 Device::Hip(Default::default()),
+                 plan.source().clone(),
+-                parts.source.clone(),
+                 plan.plan().clone(),
+-                4,
+-                4,
+-                crate::gpu::HipSourceBudget::default(),
++                8,
++                8,
++                crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
++                zerogravity_core::provider::ResidentStatePolicy::Paged {
++                    page_tokens: 128, max_append_tokens: plan.max_chunk_rows(),
++                },
+                 None,
+-            )
+-            .await
+-            .unwrap();
+-            let mut singles = [
+-                model.session().await.unwrap(),
+-                model.session().await.unwrap(),
+-            ];
+-            let mut cohort = [
+-                model.session().await.unwrap(),
+-                model.session().await.unwrap(),
+-            ];
++            ).unwrap().prepare(parts.source.clone(), None).await.unwrap();
++            let mut cohort = Vec::new();
++            for _ in 0..8 { cohort.push(model.session().await.unwrap()); }
+             let mut base = 0;
+             let mut compared = 0usize;
+-            for (rows, emit) in [(64usize, false), (17, true)] {
++            let mut feedback = Vec::new();
++            for (rows, emit) in std::iter::repeat_n((64usize, false), 250).chain([(17, true)]) {
+                 let calls = tokens
+                     .iter()
+                     .map(|ids| {
+@@ -1080,33 +1074,8 @@
+                         .unwrap()
+                     })
+                     .collect::<Vec<_>>();
+-                let output = if emit {
+-                    ResidentOutput::Logits
+-                } else {
+-                    ResidentOutput::StateOnly
+-                };
+-                let mut expected = Vec::new();
+-                for (session, call) in singles.iter_mut().zip(&calls) {
+-                    let ResidentTextPreparation::Ready(pending) = session
+-                        .prepare(
+-                            call.bound_invocation(),
+-                            InvocationPhase::Prefill,
+-                            output,
+-                            None,
+-                        )
+-                        .await
+-                        .unwrap()
+-                    else {
+-                        panic!("singleton prefill refused")
+-                    };
+-                    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
+-                    else {
+-                        panic!("singleton prefill discarded")
+-                    };
+-                    expected.push(read);
+-                }
+                 if emit {
+-                    let before = cohort.each_ref().map(|session| session.binding());
++                    let before = cohort.iter().map(|session| session.binding()).collect::<Vec<_>>();
+                     let inputs = cohort
+                         .iter()
+                         .zip(&calls)
+@@ -1121,7 +1090,7 @@
+                     };
+                     assert!(discard.fused_dispatches() > 0);
+                     drop(discard);
+-                    assert_eq!(cohort.each_ref().map(|session| session.binding()), before);
++                    assert_eq!(cohort.iter().map(|session| session.binding()).collect::<Vec<_>>(), before);
+                 }
+                 let inputs = cohort
+                     .iter()
+@@ -1140,45 +1109,27 @@
+                     .commit(&mut cohort.iter_mut().collect::<Vec<_>>())
+                     .unwrap();
+                 base += rows;
+-                for lane in 0..2 {
++                if !emit && !matches!(base, 1024 | 4096 | 8192 | 16000) { continue; }
++                for lane in 0..8 {
++                    use sha2::{Digest, Sha256};
+                     assert_eq!(cohort[lane].binding().frontier(), base as u64);
+-                    assert_eq!(singles[lane].binding().frontier(), base as u64);
+-                    assert_ne!(
+-                        cohort[lane].binding().session(),
+-                        singles[lane].binding().session()
+-                    );
+                     assert_eq!(reads[lane].logit_steps, usize::from(emit));
+                     assert_eq!(reads[lane].state_only_steps, usize::from(!emit));
+-                    let bits_equal = |a: &[f32], b: &[f32]| {
+-                        a.len() == b.len()
+-                            && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+-                    };
+-                    assert!(
+-                        bits_equal(&reads[lane].logits, &expected[lane].logits),
+-                        "logits lane={lane} base={base}"
+-                    );
+-                    let actual = cohort[lane]
+-                        .snapshot()
+-                        .unwrap()
+-                        .read_domains()
+-                        .await
+-                        .unwrap();
+-                    let expected = singles[lane]
+-                        .snapshot()
+-                        .unwrap()
+-                        .read_domains()
+-                        .await
+-                        .unwrap();
+-                    assert_eq!(actual.len(), expected.len());
+-                    for ((slot, a), (expected_slot, b)) in actual.iter().zip(expected.iter()) {
+-                        assert_eq!(slot, expected_slot);
+-                        assert!(
+-                            bits_equal(a, b),
+-                            "state lane={lane} base={base} slot={slot:?}"
+-                        );
+-                        compared += a.len();
++                    let actual = cohort[lane].snapshot().unwrap().read_domains().await.unwrap();
++                    let mut hash = Sha256::new();
++                    for (slot, words) in actual.iter() {
++                        hash.update(format!("{slot:?}"));
++                        // All compared arrays are the original f32 words on the same host.
++                        hash.update(unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(&words[..])) });
++                        compared += words.len();
+                     }
+-                    compared += reads[lane].logits.len();
++                    if emit {
++                        let token = reads[lane].device_token.as_ref().unwrap();
++                        hash.update(token.id.to_le_bytes());
++                        hash.update(token.max_bits.to_le_bytes());
++                        feedback.push(token.id);
++                    }
++                    println!("PAGED_PREFILL_EXACT lane={lane} frontier={base} digest={:x}", hash.finalize());
+                 }
+                 assert_ne!(cohort[0].binding().session(), cohort[1].binding().session());
+                 println!(
+@@ -1186,7 +1137,29 @@
+                     !emit
+                 );
+             }
+-            drop((singles, cohort, model));
++            let calls = feedback.iter().map(|&id| plan.bind_invocation(
++                InvocationPhase::Decode, base, Arc::from([id]), true,
++            ).unwrap()).collect::<Vec<_>>();
++            let inputs = cohort.iter().zip(&calls)
++                .map(|(session, call)| (session, call.bound_invocation())).collect::<Vec<_>>();
++            let ResidentTextCohortPreparation::Ready(pending) = model.prepare_decode_cohort_admitted(&inputs).await.unwrap() else {
++                panic!("cohort decode refused");
++            };
++            let reads = pending.commit(&mut cohort.iter_mut().collect::<Vec<_>>()).unwrap();
++            for lane in 0..8 {
++                use sha2::{Digest, Sha256};
++                let mut hash = Sha256::new();
++                assert_eq!(cohort[lane].binding().frontier(), (base+1) as u64);
++                for word in &reads[lane].logits { hash.update(word.to_bits().to_le_bytes()); }
++                let actual = cohort[lane].snapshot().unwrap().read_domains().await.unwrap();
++                for (slot, words) in actual.iter() {
++                    hash.update(format!("{slot:?}"));
++                    // All compared arrays are the original f32 words on the same host.
++                        hash.update(unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(&words[..])) });
++                }
++                println!("PAGED_PREFILL_EXACT lane={lane} frontier={} digest={:x}",base+1,hash.finalize());
++            }
++            drop((cohort, model));
+         });
+         let device = arbiter
+             .snapshot(&PhysicalDeviceKey::new("pci", "0000:c6:00.0").unwrap())

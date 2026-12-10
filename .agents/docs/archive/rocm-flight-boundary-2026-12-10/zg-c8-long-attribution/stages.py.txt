@@ -1,0 +1,68 @@
+import csv,json,collections,sys
+from pathlib import Path
+d=Path(sys.argv[1])
+w=next(json.loads(l.split('WINDOW ',1)[1]) for l in (d/'run.log').open() if 'WINDOW ' in l)
+def rows(file):
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if w['start']<=a<=b<=w['end']:yield r,a,b
+def short(n):
+    if n.startswith("Cijk_Alik_Bljk_BBS_BH_"): return "bf16_rocblas"
+    if n.startswith("Cijk_Ailk_"): return "fp32_rocblas"
+    if n.startswith("void rocblas_"): return "rocblas_triangular"
+    return n.rsplit("_",1)[0] if len(n.rsplit("_",1)[-1])==8 and all(c in '0123456789abcdef' for c in n.rsplit("_",1)[-1]) else n
+def proj(n):
+    return n in ("bf16_rocblas","pack","widen","widen_columns","widen_columns_pair","columns","copy_strided_words") or n.startswith("zg_bf16_wmma")
+ks=list(rows('trace_kernel_trace.csv'))
+ks.sort(key=lambda x:x[1])
+names=[short(r['Kernel_Name']) for r,_,_ in ks]
+ffn=set()
+for i,n in enumerate(names):
+    if n not in ('silu_mul_pack','silu_mul'):continue
+    ffn.add(i)
+    for step in [-1,1]:
+        j=i+step
+        while 0<=j<len(names) and proj(names[j]):
+            ffn.add(j)
+            j+=step
+groups=collections.defaultdict(lambda:[0,0])
+corr=collections.defaultdict(set)
+other=collections.defaultdict(lambda:[0,0])
+for i,((r,a,b),n) in enumerate(zip(ks,names)):
+    if n.startswith("zg_paged_") and "scores" in n: stage="QK"
+    elif n.startswith("zg_paged_") and "pv" in n: stage="PV"
+    elif n.startswith("probability_"):stage="attention normalization"
+    elif n=="zg_pack_score_vectors":stage="QK packing"
+    elif i in ffn:stage="FFN projections + activation"
+    elif proj(n):stage="other projections / packing"
+    elif n in ("zg_gdn_qkv","zg_f32_nt_pair","gram_decay_epilogue","cumulative","coefficients","normal_vector","decay_rows","rocblas_triangular","fp32_rocblas","zg_f32_panel_pair","__amd_rocclr_fillBufferAligned","__amd_rocclr_fillBufferAligned2D"):stage="GDN preparation / solve"
+    elif n in ("zg_f32_nn_pair","zg_f32_nn","zg_f32_tn","gather_prior","prior_epilogue","core_epilogue","state_epilogue_members","state_epilogue","zg_gdn_cached","cached_log_shift","normalize_qk_plane32","cached_beta_decay","gated_rows","zg_gated_rms_packed"):stage="GDN ordered carry / output"
+    elif n.startswith("convolution"):stage="convolution"
+    elif n in ("zg_attention_qk","prefill_trig","decode_trig"):stage="rotary / attention QK normalization"
+    elif n.startswith("append_"):stage="page append"
+    elif n in ("call","call_shift","multiply"):stage="sigmoid / multiply (shared)"
+    elif "rms" in n or n=="region_residual_row":stage="RMS / residual"
+    elif n=="__amd_rocclr_copyBuffer":stage="device copy (shared)"
+    else:stage="other";other[n][0]+=1;other[n][1]+=b-a
+    groups[stage][0]+=1;groups[stage][1]+=b-a
+    corr[r['Correlation_Id']].add(stage)
+apis=collections.defaultdict(lambda:[0,0])
+for r,a,b in rows('trace_hip_api_trace.csv'):
+    if r['Function'] not in ('hipModuleLaunchKernel','hipExtModuleLaunchKernel','hipLaunchKernel'):continue
+    gs=corr.get(r['Correlation_Id'],set())
+    stage=next(iter(gs)) if len(gs)==1 else "unmapped/shared"
+    apis[stage][0]+=1;apis[stage][1]+=b-a
+print('Stage | kernels | device seconds | correlated HIP launch seconds (overlap)')
+for k,(n,t) in sorted(groups.items(),key=lambda x:-x[1][1]):
+    print(f'{k:40} {n:7} {t/1e9:9.6f} {apis[k][1]/1e9:9.6f}')
+print('unmapped/shared launch seconds',apis['unmapped/shared'][1]/1e9)
+print('other',[(k,n,round(t/1e9,6)) for k,(n,t) in other.items()])
+print('FFN adjacency counts',collections.Counter(names[i] for i in ffn))
+# Compare all output IDs to actual HTTP control, not just a dispatch counter.
+http=d.parent/'serving/suffix-wide-2b-8-0-A/long-raw.json'
+if http.exists():
+    req=json.loads(http.read_text())['sample']['requests']
+    print('wire token observation keys',list(req[0]['wire_token_observation']))
+    print('sdk first',w['output'][0][:12])
+    print('wire first',str(req[0]['wire_token_observation'])[:350])

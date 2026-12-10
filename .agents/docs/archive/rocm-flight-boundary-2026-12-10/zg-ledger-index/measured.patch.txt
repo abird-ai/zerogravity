@@ -1,0 +1,397 @@
+--- a/crates/zerogravity-core/src/device_events.rs
++++ b/crates/zerogravity-core/src/device_events.rs
+@@ -14,7 +14,7 @@
+ use crate::state::{CommittedOutput, PreparedDomain, TaskCoordinator};
+ use crate::{Error, Result};
+ use std::{
+-    collections::{BTreeMap, BTreeSet},
++    collections::{BTreeMap, BTreeSet, HashMap},
+     sync::atomic::{AtomicU64, Ordering},
+ };
+ 
+@@ -151,9 +151,9 @@
+     resident_bytes: usize,
+     next_lease: u64,
+     next_backing: u64,
+-    backings: BTreeMap<DeviceBackingId, BackingAllocation>,
++    backings: HashMap<DeviceBackingId, BackingAllocation>,
+     next_event: u64,
+-    leases: BTreeMap<BufferLeaseId, Lease>,
++    leases: HashMap<BufferLeaseId, Lease>,
+     events: BTreeMap<DeviceEventId, Event>,
+ }
+ 
+@@ -175,9 +175,9 @@
+             resident_bytes: 0,
+             next_lease: 1,
+             next_backing: 1,
+-            backings: BTreeMap::new(),
++            backings: HashMap::new(),
+             next_event: 1,
+-            leases: BTreeMap::new(),
++            leases: HashMap::new(),
+             events: BTreeMap::new(),
+         })
+     }
+@@ -230,18 +230,32 @@
+         expected_root: u64,
+         accesses: &[(BufferLeaseId, DeviceAccess)],
+     ) -> Result<DeviceEventId> {
++        self.submit_owned(expected_root, accesses.to_vec())
++    }
++
++    /// Transfer the event's access list into the ledger. Canonical ordering
++    /// permits duplicate and alias checks without another uniqueness map.
++    /// Callers may supply arbitrary order; admission still validates every
++    /// lease before pinning any of them.
++    pub fn submit_owned(
++        &mut self,
++        expected_root: u64,
++        mut accesses: Vec<(BufferLeaseId, DeviceAccess)>,
++    ) -> Result<DeviceEventId> {
+         if accesses.is_empty() {
+             return Err(Error::State(
+                 "device submission requires buffer leases".into(),
+             ));
+         }
+-        let mut unique = BTreeMap::new();
+-        for &(id, access) in accesses {
+-            if unique.insert(id, access).is_some() {
+-                return Err(Error::State(
+-                    "duplicate buffer lease in one device event".into(),
+-                ));
+-            }
++        if !accesses.is_sorted_by_key(|&(id, _)| id) {
++            accesses.sort_unstable_by_key(|&(id, _)| id);
++        }
++        if accesses.windows(2).any(|pair| pair[0].0 == pair[1].0) {
++            return Err(Error::State(
++                "duplicate buffer lease in one device event".into(),
++            ));
++        }
++        for &(id, access) in &accesses {
+             let lease = self
+                 .leases
+                 .get(&id)
+@@ -250,8 +264,8 @@
+             {
+                 return Err(Error::State("device lease not safely available".into()));
+             }
+-        }
+-        self.require_backing_accesses(accesses, &unique)?;
++            self.require_backing_access(id, access, lease, &accesses)?;
++        }
+         let next = self
+             .next_event
+             .checked_add(1)
+@@ -261,7 +275,7 @@
+             sequence: self.next_event,
+         };
+         self.next_event = next;
+-        for &(lease_id, access) in accesses {
++        for &(lease_id, access) in &accesses {
+             let lease = self
+                 .leases
+                 .get_mut(&lease_id)
+@@ -275,7 +289,7 @@
+             id,
+             Event {
+                 expected_root,
+-                accesses: accesses.to_vec(),
++                accesses,
+                 phase: EventPhase::Submitted,
+             },
+         );
+--- a/crates/zerogravity-core/src/device_events/backing.rs
++++ b/crates/zerogravity-core/src/device_events/backing.rs
+@@ -112,42 +112,50 @@
+         Ok(())
+     }
+ 
+-    pub(super) fn require_backing_accesses(
++    /// Check aliases for an already resolved lease against the sorted
++    /// complete submission and existing pins. A sole live view has no
++    /// aliases, but still must pass the backing-wide fence check.
++    pub(super) fn require_backing_access(
+         &self,
+-        accesses: &[(BufferLeaseId, DeviceAccess)],
+-        selected: &BTreeMap<BufferLeaseId, DeviceAccess>,
++        id: BufferLeaseId,
++        access: DeviceAccess,
++        lease: &Lease,
++        selected: &[(BufferLeaseId, DeviceAccess)],
+     ) -> Result<()> {
+-        for &(id, access) in accesses {
+-            let lease = &self.leases[&id];
+-            let Some(range) = lease.backing else { continue };
+-            let backing = &self.backings[&range.id];
+-            let identity = physical_identity(self.identity, id, lease);
+-            if backing.fenced {
+-                return Err(Error::State("device backing completion uncertain".into()));
++        let Some(range) = lease.backing else {
++            return Ok(());
++        };
++        let backing = &self.backings[&range.id];
++        if backing.fenced {
++            return Err(Error::State("device backing completion uncertain".into()));
++        }
++        if backing.views.len() == 1 {
++            return Ok(());
++        }
++        let identity = physical_identity(self.identity, id, lease);
++        for alias in &backing.views {
++            if *alias == id {
++                continue;
+             }
+-            for alias in &backing.views {
+-                if *alias == id {
+-                    continue;
+-                }
+-                let other = &self.leases[alias];
+-                if !identity.overlaps(physical_identity(self.identity, *alias, other)) {
+-                    continue;
+-                }
+-                if selected.get(alias).is_some_and(|&other_access| {
+-                    access == DeviceAccess::Write || other_access == DeviceAccess::Write
+-                }) {
+-                    return Err(Error::State(
+-                        "overlapping device backing aliases in submission".into(),
+-                    ));
+-                }
+-                if other.fenced
+-                    || other.writer
+-                    || (access == DeviceAccess::Write && other.readers != 0)
+-                {
+-                    return Err(Error::State(
+-                        "overlapping device backing access in flight".into(),
+-                    ));
+-                }
++            let other = &self.leases[alias];
++            if !identity.overlaps(physical_identity(self.identity, *alias, other)) {
++                continue;
++            }
++            if selected
++                .binary_search_by_key(alias, |&(id, _)| id)
++                .is_ok_and(|index| {
++                    access == DeviceAccess::Write || selected[index].1 == DeviceAccess::Write
++                })
++            {
++                return Err(Error::State(
++                    "overlapping device backing aliases in submission".into(),
++                ));
++            }
++            if other.fenced || other.writer || (access == DeviceAccess::Write && other.readers != 0)
++            {
++                return Err(Error::State(
++                    "overlapping device backing access in flight".into(),
++                ));
+             }
+         }
+         Ok(())
+--- a/crates/zerogravity-gpu/src/resident_leases/foreign_provider.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/foreign_provider.rs
+@@ -1,6 +1,6 @@
+ //! Opaque provider allocations subdivide the SAME prepaid resident envelope.
+ use super::*;
+-use std::ops::Deref;
++use std::{collections::HashMap, ops::Deref};
+ 
+ /// One lock linearizes managed-buffer and opaque-provider admission.
+ pub(crate) struct ResidentLedger {
+@@ -8,8 +8,8 @@
+     foreign_bytes: usize,
+     cap: usize,
+     models: BTreeMap<u64, ModelUsage>,
+-    leases: BTreeMap<BufferLeaseId, (u64, usize)>,
+-    backings: BTreeMap<zerogravity_core::device_events::DeviceBackingId, (u64, usize)>,
++    leases: HashMap<BufferLeaseId, (u64, usize)>,
++    backings: HashMap<zerogravity_core::device_events::DeviceBackingId, (u64, usize)>,
+     event_models: BTreeMap<DeviceEventId, u64>,
+ }
+ struct ModelUsage {
+@@ -23,8 +23,8 @@
+             foreign_bytes: 0,
+             cap,
+             models: BTreeMap::new(),
+-            leases: BTreeMap::new(),
+-            backings: BTreeMap::new(),
++            leases: HashMap::new(),
++            backings: HashMap::new(),
+             event_models: BTreeMap::new(),
+         })
+     }
+@@ -196,6 +196,14 @@
+         root: u64,
+         accesses: &[(BufferLeaseId, DeviceAccess)],
+     ) -> Result<DeviceEventId> {
++        self.submit_owned(root, accesses.to_vec())
++    }
++
++    pub(super) fn submit_owned(
++        &mut self,
++        root: u64,
++        accesses: Vec<(BufferLeaseId, DeviceAccess)>,
++    ) -> Result<DeviceEventId> {
+         let first = accesses
+             .first()
+             .ok_or_else(|| Error::State("empty model event".into()))?;
+@@ -210,7 +218,7 @@
+         {
+             return Err(Error::State("event mixes source/model namespaces".into()));
+         }
+-        let id = self.events.submit(root, accesses)?;
++        let id = self.events.submit_owned(root, accesses)?;
+         self.event_models.insert(id, model);
+         Ok(id)
+     }
+--- a/crates/zerogravity-gpu/src/resident_leases.rs
++++ b/crates/zerogravity-gpu/src/resident_leases.rs
+@@ -178,16 +178,42 @@
+     ranges.windows(2).all(|pair| !pair[0].overlaps(pair[1]))
+ }
+ 
+-fn access_positions(
+-    ids: impl IntoIterator<Item = BufferLeaseId>,
+-) -> Result<BTreeMap<BufferLeaseId, usize>> {
+-    let mut positions = BTreeMap::new();
+-    for (index, id) in ids.into_iter().enumerate() {
+-        if positions.insert(id, index).is_some() {
++/// Compact sorted index over the original retained access order.
++/// Sorted cohort inputs require no additional sort or tree allocations.
++struct AccessPositions(Vec<(BufferLeaseId, usize)>);
++
++impl AccessPositions {
++    fn new(ids: impl IntoIterator<Item = BufferLeaseId>) -> Result<Self> {
++        let mut positions = ids
++            .into_iter()
++            .enumerate()
++            .map(|(index, id)| (id, index))
++            .collect::<Vec<_>>();
++        if !positions.is_sorted_by_key(|&(id, _)| id) {
++            positions.sort_unstable_by_key(|&(id, _)| id);
++        }
++        if positions.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+             return Err(Error::State("duplicate resident access identity".into()));
+         }
+-    }
+-    Ok(positions)
++        Ok(Self(positions))
++    }
++
++    fn get(&self, id: BufferLeaseId) -> Option<usize> {
++        self.0
++            .binary_search_by_key(&id, |&(id, _)| id)
++            .ok()
++            .map(|index| self.0[index].1)
++    }
++
++    fn event_accesses(
++        &self,
++        accesses: &[(ResidentLease, DeviceAccess)],
++    ) -> Vec<(BufferLeaseId, DeviceAccess)> {
++        self.0
++            .iter()
++            .map(|&(id, index)| (id, accesses[index].1))
++            .collect()
++    }
+ }
+ 
+ fn issue(counter: &AtomicU64) -> Result<u64> {
+@@ -772,7 +798,7 @@
+         accesses: &[(ResidentLease, DeviceAccess)],
+     ) -> Result<ResidentSubmission<'a>> {
+         self.ensure_usable()?;
+-        let access_index = access_positions(accesses.iter().map(|(lease, _)| lease.id()))?;
++        let access_index = AccessPositions::new(accesses.iter().map(|(lease, _)| lease.id()))?;
+         let mut workspace_runs = BTreeMap::<usize, Arc<backing_pool::ResidentWorkspaceRun>>::new();
+         for (lease, access) in accesses {
+             self.check_lease(lease)?;
+@@ -806,13 +832,7 @@
+             .ledger
+             .lock()
+             .map_err(|_| Error::State("resident event ledger poisoned".into()))?
+-            .submit(
+-                expected_root,
+-                &accesses
+-                    .iter()
+-                    .map(|(l, a)| (l.id(), *a))
+-                    .collect::<Vec<_>>(),
+-            )?;
++            .submit_owned(expected_root, access_index.event_accesses(accesses))?;
+         // A write consumes any previous backing certificate before enqueue.
+         for (lease, access) in accesses {
+             if *access == DeviceAccess::Write {
+@@ -1122,7 +1142,7 @@
+     cohort: Option<ResidentCohortRoots>,
+     accesses: Vec<(ResidentLease, DeviceAccess)>,
+     // Positions in the original retained cohort; never substitutes its owners.
+-    access_index: BTreeMap<BufferLeaseId, usize>,
++    access_index: AccessPositions,
+     work: Option<PhysicalWork<'a>>,
+     armed: bool,
+     completion_owners: Vec<crate::physical_quarantine::CompletionOwner>,
+@@ -1190,8 +1210,8 @@
+             self.service.check_lease(lease)?;
+             let actual = self
+                 .access_index
+-                .get(&lease.id())
+-                .and_then(|&i| self.accesses.get(i));
++                .get(lease.id())
++                .and_then(|i| self.accesses.get(i));
+             if !actual.is_some_and(|(actual, submitted)| {
+                 Arc::ptr_eq(&actual.0, &lease.0)
+                     && actual.allocation_generation() == lease.allocation_generation()
+@@ -1267,7 +1287,7 @@
+             // Exported roots/packets use independent storage, never these views.
+             if output.0.workspace.is_some()
+                 || !unique.insert(output.id())
+-                || !self.access_index.get(&output.id()).is_some_and(|&index| {
++                || !self.access_index.get(output.id()).is_some_and(|index| {
+                     let (lease, access) = &self.accesses[index];
+                     Arc::ptr_eq(&lease.0, &output.0) && *access == DeviceAccess::Write
+                 })
+@@ -2025,11 +2045,11 @@
+         let a = ledger.admit(4, BufferRole::Activation).unwrap();
+         let b = ledger.admit(4, BufferRole::Scratch).unwrap();
+         let absent = ledger.admit(4, BufferRole::Output).unwrap();
+-        let positions = access_positions([b, a]).unwrap();
+-        assert_eq!(positions[&b], 0);
+-        assert_eq!(positions[&a], 1);
+-        assert!(!positions.contains_key(&absent));
+-        assert!(access_positions([a, b, a]).is_err());
++        let positions = AccessPositions::new([b, a]).unwrap();
++        assert_eq!(positions.get(b), Some(0));
++        assert_eq!(positions.get(a), Some(1));
++        assert_eq!(positions.get(absent), None);
++        assert!(AccessPositions::new([a, b, a]).is_err());
+     }
+ 
+     #[test]
+--- a/crates/zerogravity-core/src/device_events/backing/tests.rs
++++ b/crates/zerogravity-core/src/device_events/backing/tests.rs
+@@ -109,8 +109,24 @@
+             .is_err()
+     );
+     assert_eq!(ledger.pending_events(), 0);
++    assert!(
++        ledger
++            .submit_owned(
++                0,
++                vec![
++                    (tail, DeviceAccess::Write),
++                    (a, DeviceAccess::Read),
++                    (tail, DeviceAccess::Read)
++                ]
++            )
++            .is_err()
++    );
++    assert_eq!(ledger.pending_events(), 0);
+     let event = ledger
+-        .submit(0, &[(a, DeviceAccess::Write), (tail, DeviceAccess::Write)])
++        .submit_owned(
++            0,
++            vec![(tail, DeviceAccess::Write), (a, DeviceAccess::Write)],
++        )
+         .unwrap();
+     assert!(ledger.submit(0, &[(overlap, DeviceAccess::Read)]).is_err());
+     ledger.report_physical_ready(event).unwrap();

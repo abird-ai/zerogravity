@@ -1,0 +1,96 @@
+from pathlib import Path
+import difflib, tempfile, subprocess
+d=Path('tmp/zg-borrow-access')
+old=Path('tmp/zg-flight-plan')
+base='crates/zerogravity-gpu/src/'
+paths=[base+'resident_inference/resident_text/hip_cohort.rs',base+'resident_program/text_execution/cohort.rs',base+'resident_leases.rs',base+'resident_inference.rs']
+candidate=(d/'candidate.patch').read_text()
+def once(s,a,b):
+    assert s.count(a)==1,(a,s.count(a))
+    return s.replace(a,b,1)
+with tempfile.TemporaryDirectory(prefix='zg-borrow-profile-') as t:
+    root=Path(t)
+    for p in set(paths+[l[6:] for l in candidate.splitlines() if l.startswith('--- a/')]):
+        (root/p).parent.mkdir(parents=True,exist_ok=True)
+        (root/p).write_bytes(Path(p).read_bytes())
+    subprocess.run(['patch','-p1','--batch'],cwd=root,input=candidate,text=True,check=True,stdout=subprocess.DEVNULL)
+    before={p:(root/p).read_text() for p in paths}
+    # Reuse original boundary spans. Only two nearby context lines changed.
+    boundary=(old/'boundary.patch').read_text().replace('.map(|candidate| candidate.bindings().to_vec())','.map(|candidate| candidate.bindings())')
+    subprocess.run(['patch','-p1','--batch','--fuzz=2'],cwd=root,input=boundary,text=True,check=True,stdout=subprocess.DEVNULL)
+    p=paths[1]
+    s=(root/p).read_text()
+    s=once(s,'''    ) -> Result<Option<CohortBuffers<'a>>> {
+        let calls =''','''    ) -> Result<Option<CohortBuffers<'a>>> {
+        let mut ws_mark = std::time::Instant::now();
+        let mut ws_stages = [0u64;4];
+        let mut ws_lap = |i:usize| {
+            let now = std::time::Instant::now();
+            ws_stages[i] = now.duration_since(ws_mark).as_nanos() as u64;
+            ws_mark = now;
+        };
+        let calls =''')
+    s=once(s,'''        self.require_direct_host(states.iter().copied().flatten())?;
+        let rows =''','''        self.require_direct_host(states.iter().copied().flatten())?;
+        ws_lap(0);
+        let rows =''')
+    s=once(s,'''        let mut extra = Vec::new();
+        let mut allocate''','''        ws_lap(1);
+        let mut extra = Vec::new();
+        let mut allocate''')
+    s=once(s,'''        extra.extend(gdn.iter().map(|gdn| gdn.lease.clone()));''','''        extra.extend(gdn.iter().map(|gdn| gdn.lease.clone()));
+        ws_lap(2);''')
+    s=once(s,'''        Ok(Some(CohortBuffers {''','''        ws_lap(3);
+        eprintln!("WORKSPACE_DETAIL base={} width={width} rows={rows} stages={ws_stages:?}", calls[0].tokens().base());
+        Ok(Some(CohortBuffers {''')
+    (root/p).write_text(s)
+    p=paths[2]
+    s=(root/p).read_text()
+    i=s.index("    fn submit_bound<'a>(")
+    j=s.index("\n}\n\n/// Immutable metadata",i)
+    b=s[i:j]
+    b=once(b,'''        self.ensure_usable()?;
+        let access_index =''','''        let measure = cohort.is_some();
+        let mut submit_mark = std::time::Instant::now();
+        let mut submit_stages = [0u64;5];
+        let mut submit_lap = |i:usize| {
+            let now = std::time::Instant::now();
+            submit_stages[i] = now.duration_since(submit_mark).as_nanos() as u64;
+            submit_mark = now;
+        };
+        self.ensure_usable()?;
+        let access_index =''')
+    b=once(b,'''        let mut workspace_runs =''','''        submit_lap(0);
+        let mut workspace_runs =''')
+    b=once(b,'''        let event = self''','''        submit_lap(1);
+        let event = self''')
+    b=once(b,'''        // A write consumes any previous backing certificate''','''        submit_lap(2);
+        // A write consumes any previous backing certificate''')
+    b=once(b,'''        let work = match self.budget.begin''','''        submit_lap(3);
+        let work = match self.budget.begin''')
+    b=once(b,'''        Ok(ResidentSubmission {''','''        let submission = ResidentSubmission {''')
+    assert b.endswith('        })\n    }')
+    b=b[:-len('        })\n    }')]+'''        };
+        submit_lap(4);
+        if measure {
+            eprintln!("SUBMIT_DETAIL accesses={} stages={submit_stages:?}", accesses.len());
+        }
+        Ok(submission)
+    }'''
+    (root/p).write_text(s[:i]+b+s[j:])
+    (d/'detail.patch').write_text(''.join(''.join(difflib.unified_diff(before[p].splitlines(True),(root/p).read_text().splitlines(True),fromfile='a/'+p,tofile='b/'+p)) for p in paths))
+    subprocess.run(['patch','-p1','--batch','--reverse','--dry-run'],cwd=root,input=(d/'detail.patch').read_text(),text=True,check=True,stdout=subprocess.DEVNULL)
+# Build only the candidate witnesses. Reuse prior accepted normal/reverse
+# physical call histories; one instrumented replay gives new timing laps.
+s=(d/'qualify.sh').read_text()
+s=s.replace('apply_owned trace\nbuild sdk\nmv "$d/sdk-test" "$d/B-test"\nundo_owned trace','apply_owned trace\napply_owned detail\nbuild sdk\nmv "$d/sdk-test" "$d/B-test"\nundo_owned detail\nundo_owned trace')
+i=s.index('for arm in B; do\n    idle\n    echo "ORDERED')
+j=s.index('cp tmp/zg-flight-plan/B.log "$d/A.log"',i)
+s=s[:i]+'''bash "$d/profile.sh" boundary 2b 18432 8 8 long:8:64,long:8:64
+cp "$d/boundary/run.log" "$d/B.log"
+python3 -B "$d/detail-summary.py" "$d/B.log" | tee "$d/boundary/laps.txt"
+python3 -B tmp/zg-refresh-20261210/trace-summary.py "$d/boundary" > "$d/boundary/summary.jsonl"
+'''+s[j:]
+(d/'qualify-profile.sh').write_text(s)
+s=(old/'profile.sh').read_text().replace('zg-flight-plan','zg-borrow-access').replace('4278f453 HEAD -- crates','fa45f8cf HEAD -- crates').replace('tmp/zg-r512-paged/refined-cli','tmp/zg-borrow-access/candidate-cli').replace('"$d/sdk-test"','"$d/B-test"')
+(d/'profile.sh').write_text(s)

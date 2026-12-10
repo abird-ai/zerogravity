@@ -1,0 +1,87 @@
+"""Real 2B matrices, exact stock partition vs wider candidate solutions.
+Run only on idle X2 under the existing private network harness.
+"""
+from pathlib import Path
+source = Path("tmp/zg-prefill-costs/order.py").read_text().split("def screen(", 1)[0]
+# Reuse existing authenticated source enumeration, including narrow K/V.
+source = source.replace("if rows<1024 or k%32 or k<1024: continue", "if rows<16 or k%32 or k<1024: continue")
+exec(compile(source, "order.py", "exec"))
+
+def compare(h, stream, start, end, w, n, k, pitch, rows):
+    alpha, beta = F(1), F(0)
+    with dev(rows*k*2) as dx, dev(rows*n*2) as dy:
+        def inputs(seed):
+            rng = random.Random(seed+n+k)
+            bits = array("H", ((rng.getrandbits(1)<<15) | ((120+rng.randrange(11))<<7) | rng.randrange(128) for _ in range(rows*k)))
+            for j in range(0,len(bits),17):
+                bits[j] &= 0x8000
+            upload(dx, bytearray(bits.tobytes()))
+        def launch(m, offset, solution):
+            return gemm(h,112,111,n,m,k,c.byref(alpha),w,168,pitch,
+                        P(dx.value+offset*k*2),168,k,c.byref(beta),
+                        P(dy.value+offset*n*2),168,n,P(dy.value+offset*n*2),168,n,151,
+                        int(solution!=0),solution,0)
+        def call(route):
+            if route in ("tile64","tile128"):
+                size=int(route[4:])
+                for offset in range(0,rows,size):
+                    rc=launch(min(size,rows-offset),offset,0)
+                    if rc:return rc
+                return 0
+            return launch(rows,0,route)
+        candidate = -1162084928 if n == 512 else -1162084922
+        exact=[candidate]
+        refusals={}
+        for seed in (0x36f1a,0x6fea4):
+            inputs(seed)
+            assert call("tile64")==0
+            checked(sync,stream)
+            reference=read(dy,rows*n*2)
+            matches=[]
+            for route in exact:
+                rc=call(route)
+                if rc:
+                    refusals[str(route)]=rc
+                    continue
+                checked(sync,stream)
+                if read(dy,rows*n*2)==reference:matches.append(route)
+            assert matches == [candidate], (n,k,rows,seed,matches,refusals)
+            exact=matches
+        samples={route:[] for route in ("tile64",*exact)}
+        # Use one small counterbalanced operator screen, not exhaustive per-solution timing.
+        routes=list(samples)
+        for route in routes+routes[::-1]:
+            checked(record,start,stream)
+            for _ in range(4):
+                assert call(route)==0
+            checked(record,end,stream);checked(event_sync,end)
+            t=F();checked(elapsed,c.byref(t),start,end)
+            samples[route].append(t.value*250)
+        med={str(route):round(statistics.median(ts),3) for route,ts in samples.items()}
+        print(json.dumps(dict(weight_rows=n,k=k,pitch=pitch,input_rows=rows,exact=med,
+                              refused=refusals)),flush=True)
+
+checked(set_device,0)
+with ExitStack() as st:
+    stream,h,start,end=P(),P(),P(),P()
+    checked(stream_create,c.byref(stream));st.callback(checked,stream_destroy,stream)
+    checked(create,c.byref(h));st.callback(checked,destroy,h)
+    checked(event_create,c.byref(start),0);st.callback(checked,event_destroy,start)
+    checked(event_create,c.byref(end),0);st.callback(checked,event_destroy,end)
+    work=st.enter_context(dev(64*1024*1024))
+    checked(bind,h,stream);checked(workspace,h,work,64*1024*1024);checked(pointer_mode,h,0)
+    groups=matrices("88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52")
+    for n,k in [(512,2048),(2048,2048),(2048,6144),(4096,2048),(6144,2048)]:
+        path,off=groups[n,k];pitch=k+64
+        data=bytearray(b"\xc0\x7f"*(n*pitch))
+        with path.open("rb") as f:
+            f.seek(off)
+            for j in range(n):
+                b=f.read(k*2);assert len(b)==k*2
+                data[j*pitch*2:j*pitch*2+len(b)]=b
+        with dev(len(data)) as w:
+            upload(w,data)
+            for rows in (257,320,383,384,449,500,511):
+                compare(h,stream,start,end,w,n,k,pitch,rows)
+    checked(sync,stream)
+print("R512_TAIL_PROJECTION_SCREEN_COMPLETE",flush=True)

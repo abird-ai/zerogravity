@@ -1,0 +1,25 @@
+"""Locate long device-idle intervals by immediately adjacent device events."""
+import csv, json, collections, sys
+from pathlib import Path
+d=Path(sys.argv[1])
+w=next(json.loads(l.split('WINDOW ',1)[1]) for l in (d/'run.log').open() if 'WINDOW ' in l)
+lo,hi=w['start'],w['end']
+api={}
+with (d/'trace_hip_api_trace.csv').open() as f:
+    for r in csv.DictReader(f):
+        api[r['Correlation_Id']]=r['Function']
+events=[]
+for file,label in [('trace_kernel_trace.csv',None),('trace_memory_copy_trace.csv','copy')]:
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if lo<=a<=b<=hi:
+                events.append((a,b,(label or r['Kernel_Name'])[:95],api.get(r.get('Correlation_Id'),'unknown')))
+s=collections.defaultdict(lambda:[0,0])
+tail=lo;prev=('window start','')
+for a,b,name,kind in sorted(events):
+    if a-tail>=1_000_000:
+        k=(*prev,name,kind)
+        v=s[k];v[0]+=1;v[1]+=a-tail
+    if b>tail:tail=b;prev=(name,kind)
+print(json.dumps(dict(top=[(k,n,t/1e9) for k,(n,t) in sorted(s.items(),key=lambda x:-x[1][1])[:20]])))

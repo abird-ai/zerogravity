@@ -1,0 +1,315 @@
+--- a/crates/zerogravity-gpu/vendor/cubecl-common/src/device/handle/mod.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-common/src/device/handle/mod.rs
+@@ -271,3 +271,23 @@
+     include!("./tests.rs");
+     include!("./tests_recursive.rs");
+ }
++
++// Run-local host attribution only.
++#[cfg(all(feature = "std", multi_threading))]
++pub mod host_probe {
++    use std::{sync::atomic::{AtomicU64, Ordering::Relaxed}, time::Instant};
++    const N: usize = 20;
++    static COUNT: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++    static NS: [AtomicU64; N] = [const { AtomicU64::new(0) }; N];
++    pub struct Span(usize, Instant);
++    pub fn span(i: usize) -> Span { Span(i, Instant::now()) }
++    impl Drop for Span {
++        fn drop(&mut self) {
++            COUNT[self.0].fetch_add(1, Relaxed);
++            NS[self.0].fetch_add(self.1.elapsed().as_nanos() as u64, Relaxed);
++        }
++    }
++    pub fn snapshot() -> [[u64; 2]; N] {
++        std::array::from_fn(|i| [COUNT[i].load(Relaxed), NS[i].load(Relaxed)])
++    }
++}
+--- a/crates/zerogravity-gpu/vendor/cubecl-common/src/lib.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-common/src/lib.rs
+@@ -25,6 +25,8 @@
+ 
+ /// Device handle module.
+ pub mod device_handle {
++    #[cfg(all(feature = "std", multi_threading))]
++    pub use super::device::handle::host_probe;
+     pub use super::device::handle::{CallError, CallResultExt, DeviceHandle, ServiceCreationError};
+ }
+ 
+--- a/crates/zerogravity-gpu/vendor/cubecl-common/src/device/handle/channel.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-common/src/device/handle/channel.rs
+@@ -131,6 +131,8 @@
+ 
+         let current = StreamId::current();
+ 
++        let inline = is_device_runner_thread(self.state.client.runner_id());
++        let _probe = super::host_probe::span(if inline { 5 } else { 4 });
+         let func_init = move || {
+             state.act_on(|state| current.executes(|| task(state.as_mut())));
+         };
+@@ -144,6 +146,12 @@
+         &self,
+         task: T,
+     ) -> Result<R, CallError> {
++        let inline = is_device_runner_thread(self.state.client.runner_id());
++        let _probe = super::host_probe::span(if inline { 2 } else { 0 });
++        let task = move || {
++            let _probe = super::host_probe::span(if inline { 3 } else { 1 });
++            task()
++        };
+         type Outcome<R> = Result<R, Box<dyn Any + Send>>;
+ 
+         /// Builds a `'static` shim that consumes `*slot` on the device
+--- a/crates/zerogravity-gpu/src/lib.rs
++++ b/crates/zerogravity-gpu/src/lib.rs
+@@ -348,3 +348,6 @@
+ pub use resident_inference::{CudaForwardSourceInventory, CudaForwardWeightStorage};
+ #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
+ pub use resident_inference::{HipTextAdmission, ResidentTextInventory};
++
++#[cfg(all(feature = "hip-source", target_os = "linux"))]
++pub use cubecl_common::device_handle::host_probe::snapshot as host_probe_snapshot;
+--- a/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
++++ b/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
+@@ -401,6 +401,7 @@
+         whole: Handle,
+         views: impl IntoIterator<Item = &'a Handle>,
+     ) -> Result<()> {
++        let _probe = cubecl_common::device_handle::host_probe::span(6);
+         let table_range = BufferRange::new(&whole)?;
+         for h in views {
+             let range = BufferRange::new(h)?;
+--- a/crates/zerogravity-gpu/vendor/cubecl-hip/src/compute/server/indirect.rs
++++ b/crates/zerogravity-gpu/vendor/cubecl-hip/src/compute/server/indirect.rs
+@@ -13,6 +13,8 @@
+         page_bytes: usize,
+         table: Handle,
+     ) -> Result<Vec<cubecl_server::memory_management::PageGuard>, ServerError> {
++        let _probe = cubecl_common::device_handle::host_probe::span(7);
++        let checks = cubecl_common::device_handle::host_probe::span(12);
+         self.require_native(key)?;
+         self.ctx.native.require_stream(stream)?;
+         self.require_known_storage_retirement()?;
+@@ -39,10 +41,12 @@
+         let pages: Vec<_> = pages.into_iter().map(Handle::binding).collect();
+         let table = table.binding();
+         self.streams.ensure_written(pages.iter())?;
++        drop(checks);
+         let mut written = self.write_set();
+         written.push(table.clone());
+         ExecuteScope::over(self, stream, written)
+             .execute(move |server| {
++                let scope = cubecl_common::device_handle::host_probe::span(13);
+                 let mut command = server.command(stream, pages.iter().chain([&table]))?;
+                 if command.stream().capturing.is_recording() {
+                     return Err(failure("HIP indirect read table during capture"));
+@@ -51,7 +55,11 @@
+                 if target.size != table_bytes as u64 || !(target.ptr as usize).is_multiple_of(8) {
+                     return Err(failure("HIP indirect read table physical extent"));
+                 }
++                drop(scope);
++                let reserve = cubecl_common::device_handle::host_probe::span(14);
+                 let mut data = command.reserve_cpu(table_bytes, None);
++                drop(reserve);
++                let resolve = cubecl_common::device_handle::host_probe::span(15);
+                 let mut ranges = Vec::with_capacity(pages.len() + 1);
+                 let range = |start: usize, bytes: usize| {
+                     start
+@@ -74,10 +82,14 @@
+                     data[i * 8..(i + 1) * 8].copy_from_slice(&(start as u64).to_ne_bytes());
+                     resources.push(actual);
+                 }
++                drop(resolve);
++                let alias = cubecl_common::device_handle::host_probe::span(16);
+                 ranges.sort_unstable();
+                 if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+                     return Err(failure("HIP indirect read bindings overlap"));
+                 }
++                drop(alias);
++                let pin = cubecl_common::device_handle::host_probe::span(17);
+                 let touched: Vec<_> = pages
+                     .iter()
+                     .map(|b| cubecl_server::stream::TouchedPage {
+@@ -89,10 +101,13 @@
+                 if guards.len() != pages.len() {
+                     return Err(failure("HIP indirect read missing backing page"));
+                 }
++                drop(pin);
++                let copy = cubecl_common::device_handle::host_probe::span(18);
+                 command.write_to_gpu(
+                     CopyDescriptor::new(table, [table_bytes].into(), [1].into(), 1),
+                     data,
+                 )?;
++                drop(copy);
+                 Ok(guards)
+             })
+             .into_result()
+--- a/crates/zerogravity-gpu/src/resident_leases.rs
++++ b/crates/zerogravity-gpu/src/resident_leases.rs
+@@ -19,7 +19,7 @@
+ use zerogravity_core::session_root::RootBinding;
+ 
+ pub(crate) mod backing_pool;
+-#[cfg(all(feature = "cuda-native-qualification", target_os = "linux"))]
++#[cfg(all(any(feature = "cuda-native-qualification", feature = "hip-source"), target_os = "linux"))]
+ mod enqueue;
+ #[cfg(all(
+     any(
+@@ -728,6 +728,7 @@
+         base: &[ResidentLease],
+         added: &[ResidentLease],
+     ) -> Result<bool> {
++        let _probe = cubecl_common::device_handle::host_probe::span(8);
+         for lease in base.iter().chain(added) {
+             self.check_lease(lease)?;
+         }
+@@ -1181,6 +1182,7 @@
+         &self,
+         required: impl IntoIterator<Item = (&'a ResidentLease, DeviceAccess)>,
+     ) -> Result<()> {
++        let _probe = cubecl_common::device_handle::host_probe::span(9);
+         if !self.armed || self.work.is_none() {
+             return Err(Error::State(
+                 "resident access needs original armed flight".into(),
+--- a/crates/zerogravity-gpu/src/resident_leases/enqueue.rs
++++ b/crates/zerogravity-gpu/src/resident_leases/enqueue.rs
+@@ -1,13 +1,16 @@
+ //! Execution placement only; original flight/source/dispatch guards stay authoritative.
+ use super::*;
+ 
++#[cfg(feature = "cuda-native-qualification")]
+ mod diagnostic;
++#[cfg(feature = "cuda-native-qualification")]
+ pub(crate) use diagnostic::{
+     ADMISSION_BYTES as ENQUEUE_PROFILE_ADMISSION_BYTES, enabled as enqueue_profile_enabled,
+     head as profile_head_enqueue,
+ };
+ 
+ /// Derived from prepared operation behavior, never a mathematical permission.
++#[cfg(feature = "cuda-native-qualification")]
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(crate) enum EnqueuePlacement {
+     /// Source IO or blocking checkpoint compatibility has not been established.
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -310,6 +310,34 @@
+     }
+ 
+     pub(crate) async fn execute_cohort(
++        self: &Arc<Self>,
++        flight: &mut Flight<'_>,
++        requests: &[ForwardPlan],
++        states: &[Vec<StateBinding>],
++        buffers: &CohortBuffers,
++        device_tokens: Option<&[Handle]>,
++    ) -> Result<CohortSubmission> {
++        let _probe = cubecl_common::device_handle::host_probe::span(10);
++        if std::env::var_os("ZG_SCREEN_ACTOR_ENQUEUE").is_some()
++            && self.rocblas_workspace.is_some()
++            && self.operands.values().all(|p| p.storage() == Bf16ProjectionStorage::Resident)
++        {
++            let _probe = cubecl_common::device_handle::host_probe::span(11);
++            return flight.ordered_enqueue(|flight| {
++                use std::future::Future;
++                let mut body = std::pin::pin!(self.execute_cohort_inner(
++                    flight, requests, states, buffers, device_tokens,
++                ));
++                match body.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
++                    std::task::Poll::Ready(result) => result,
++                    std::task::Poll::Pending => Err(Error::State("resident actor screen unexpectedly suspended".into())),
++                }
++            });
++        }
++        self.execute_cohort_inner(flight, requests, states, buffers, device_tokens).await
++    }
++
++    async fn execute_cohort_inner(
+         self: &Arc<Self>,
+         flight: &mut Flight<'_>,
+         requests: &[ForwardPlan],
+--- a/crates/zerogravity/tests/support/qwen_hip_population.rs
++++ b/crates/zerogravity/tests/support/qwen_hip_population.rs
+@@ -231,9 +231,9 @@
+             assert_eq!(execution.selected.provider, ProviderKind::Hip);
+             assert_eq!(
+                 execution.text_calls.as_ref().unwrap().observations,
+-                ObservationSupport::AtProducer
+-            );
+-            assert_eq!(details.state_policy, Some(ResidentStatePolicy::Contiguous));
++                ObservationSupport::None
++            );
++            assert_eq!(details.state_policy, Some(ResidentStatePolicy::Paged { page_tokens:128, max_append_tokens:64 }));
+             assert_eq!(details.prefix_sharing, Some(false));
+             assert_eq!(
+                 details.artifact.as_ref().unwrap().format,
+@@ -584,3 +584,71 @@
+     h.retire();
+     println!("HIP_BENCH_CLOSED model={label} closed=true replay_match=true");
+ }
++
++// Run-local real-workload physical attribution, not a permanent fixture.
++#[test]
++#[ignore = "approved original source physical trace"]
++fn real_profile_trace() {
++    fn clock() -> u64 {
++        // Linux x86_64 diagnostic: clock used by the ROCm dispatch trace.
++        #[repr(C)] struct Timespec {tv_sec:i64,tv_nsec:i64}
++        unsafe extern "C" {fn clock_gettime(clock:i32,ts:*mut Timespec)->i32;}
++        let mut ts=Timespec{tv_sec:0,tv_nsec:0};
++        assert_eq!(unsafe{clock_gettime(1,&mut ts)},0);
++        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
++    }
++    let label=std::env::var("ZG_QWEN_HIP_SDK_MODEL").unwrap();
++    let active:usize=std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE").unwrap().parse().unwrap();
++    let context:usize=std::env::var("ZG_TRACE_CONTEXT").unwrap().parse().unwrap();
++    let mut h=Harness::open_benchmark(&label,active,context,256,65);
++    let region=if active==1 {512} else {64};
++    let report=h.admission();
++    println!("PROFILE_ADMISSION {}",report);
++    assert_eq!(report["catalog"][0]["capabilities"]["details"]["state_policy"]["paged"]["page_tokens"],128);
++    assert_eq!(report["catalog"][0]["capabilities"]["details"]["state_policy"]["paged"]["max_append_tokens"],region);
++
++    let mut warmed=BTreeSet::new();
++    for spec in std::env::var("ZG_TRACE_CELLS").unwrap().split(',') {
++        let fields=spec.split(':').collect::<Vec<_>>();
++        let (profile,width,cap)=(fields[0],fields[1].parse::<usize>().unwrap(),fields[2].parse::<usize>().unwrap());
++        assert!(width<=active && cap<=256);
++        let work=Path::new(if profile=="extended" {"tmp/zg-real-workload-policy/explicit"} else {"tmp/zg-realistic-bench/selected-workloads"});
++        let manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(work.join("manifest.json")).unwrap()).unwrap();
++        let corpus:serde_json::Value=serde_json::from_slice(&std::fs::read(work.join(format!("{profile}.json"))).unwrap()).unwrap();
++        let rows=corpus["requests"].as_array().unwrap();
++        let prompts=(0..width).map(|i|rows[i%rows.len()]["prompt"].as_str().unwrap()).collect::<Vec<_>>();
++        let lengths=prompts.iter().enumerate().map(|(i,p)|{
++            let n=h.tokenizer.prompt_tokens(p,false).unwrap().len();
++            assert_eq!(n,manifest["profiles"][profile]["input_tokens"][i%rows.len()].as_u64().unwrap() as usize);
++            n
++        }).collect::<Vec<_>>();
++        if warmed.insert(profile.to_owned()) {
++            let warm=std::fs::read_to_string(work.join(format!("{profile}.warmup.txt"))).unwrap();
++            let n=h.tokenizer.prompt_tokens(&warm,false).unwrap().len();
++            let mut req=request("source",&warm);req.max_tokens=8;
++            complete_with_fused(h.runtime.request_text(req).unwrap(),n,h.tokenizer.as_ref(),true);
++        }
++        let before=h.admission();
++        let host_before=zerogravity_gpu::host_probe_snapshot();
++        let start=clock();
++        let outputs=std::thread::scope(|scope|{
++            let handles=prompts.iter().zip(&lengths).map(|(p,&n)|{
++                let mut req=request("source",p);req.max_tokens=cap;
++                let events=h.runtime.request_text(req).unwrap();
++                let tokenizer=h.tokenizer.clone();
++                scope.spawn(move||complete_with_fused(events,n,tokenizer.as_ref(),true))
++            }).collect::<Vec<_>>();
++            handles.into_iter().map(|h|h.join().unwrap()).collect::<Vec<_>>()
++        });
++        let end=clock();
++        let host_after=zerogravity_gpu::host_probe_snapshot();
++        println!("HOST_COUNTERS {}",serde_json::json!({"profile":profile,"actor":std::env::var_os("ZG_SCREEN_ACTOR_ENQUEUE").is_some(),"delta":host_after.iter().zip(host_before).map(|(a,b)|[a[0]-b[0],a[1]-b[1]]).collect::<Vec<_>>() }));
++        let after=h.admission();
++        let counts=|v:&serde_json::Value|v["completed_forward_kernel_dispatches"].as_u64().unwrap_or(0);
++        let widths=outputs.iter().flat_map(|r|r.roots.iter().filter_map(|x|x.fused_cohort.map(|f|(f.publication_sequence,f.width)))).collect::<std::collections::BTreeMap<_,_>>();
++        println!("WINDOW {}",serde_json::json!({"model":label,"context":context,"active":active,"profile":profile,"width":width,"cap":cap,"start":start,"end":end,"seconds":(end-start) as f64/1e9,"input":lengths,"output":outputs.iter().map(|x| &x.ids).collect::<Vec<_>>(),"widths":widths,"dispatches":counts(&after)-counts(&before)}));
++    }
++    drop(h.plan.take());
++    h.retire();
++    println!("NATIVE_FINITE_TRACE_PASS");
++}

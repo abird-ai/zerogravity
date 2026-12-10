@@ -1,0 +1,28 @@
+"""Summarize completed real HTTP cells; no output-ratio claim on guard failure."""
+import json
+from pathlib import Path
+d=Path(__file__).parent
+rs=[json.loads(x) for x in (d/"matrix.jsonl").read_text().splitlines()]
+cells={}
+for r in rs:
+ if r["status"]=="measured":
+  key=(r["tag"],r["model"],r["context"],r["active"],r["budget_mib"],r["profile"],r["c"])
+  cells.setdefault(key,{})[r["provider"]]=r
+n=0
+for key,p in cells.items():
+ tag,m,ctx,active,budget,profile,c=key
+ if set(p)!={"zerogravity","vllm"}:
+  print("UNPAIRED",key,list(p));continue
+ a,b=[p[k] for k in ("zerogravity","vllm")]
+ qa,qb=[json.loads((d/f"{tag}-{m}-ctx{ctx}-a{active}-{k}"/f"{profile}-c{c}.json").read_text())["sample"] for k in ("zerogravity","vllm")]
+ fields=("prompt_sha256","usage_reported_input_tokens","max_tokens")
+ assert [tuple(r[k] for k in fields) for r in qa["requests"]]==[tuple(r[k] for k in fields) for r in qb["requests"]]
+ assert a["completed"]==b["completed"] and a["cap"]==b["cap"]
+ n+=a["completed"]
+ same_lengths=a["output_lengths"]==b["output_lengths"]
+ guard=all(abs(u-v)<=max(2,.2*max(u,v)) for u,v in zip(a["output_lengths"],b["output_lengths"]))
+ print(tag,m,ctx,active,c,profile,"cap",a["cap"],"N",a["completed"],"TTFT",f'{a["ttft"]:.6f}/{b["ttft"]:.6f}',"TPS",f'{a["rate"]:.4f}/{b["rate"]:.4f}',"out",f'{a["output_tokens"]}/{b["output_tokens"]}',"disp",a["dispatches"],"length_guard",guard,"same_lengths",same_lengths,"R",a["region"])
+for r in rs:
+ if r["status"] not in ("ready","measured"):
+  print("OTHER",r["tag"],r["model"],r["provider"],r["status"],r.get("profile"),str(r.get("reason",r.get("error","")))[:300])
+print("PAIR_REQUESTS",n,"COMPLETED_CELLS",sum(map(len,cells.values())))

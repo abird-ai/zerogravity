@@ -1,0 +1,27 @@
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -267,6 +267,7 @@
+         if extra_bytes > self.service.remaining_capacity()? {
+             return Ok(None);
+         }
++        let allocate_start = std::time::Instant::now();
+         let mut extra = Vec::new();
+         let mut allocate = |n, role| {
+             let lease = self.service.allocate_uninitialized(n, role)?;
+@@ -301,6 +302,8 @@
+         let logits = (logits_bytes != 0)
+             .then(|| allocate(logits_bytes, BufferRole::Output))
+             .transpose()?;
++        let mandatory_ns = allocate_start.elapsed().as_nanos();
++        let gdn_start = std::time::Instant::now();
+         // One arena reused between ordered GDN nodes. The original flight pins
+         // it with Write access; neither prior nor candidate borrows its backing.
+         let gdn = if let Some(plan) = self.layout.packed_gdn
+@@ -318,6 +321,7 @@
+         } else {
+             None
+         };
++        eprintln!("ALLOC_DETAIL base={} width={width} rows={rows} mandatory_ns={mandatory_ns} optional_ns={} extras={} gdn_bytes={}", calls[0].tokens().base(), gdn_start.elapsed().as_nanos(), extra.len(), gdn.as_ref().map_or(0, |g| g.lease.bytes()));
+         extra.extend(gdn.iter().map(|gdn| gdn.lease.clone()));
+         // Each row's original source, exact state geometry and live lease
+         // identities were checked above. One proof covers the complete union

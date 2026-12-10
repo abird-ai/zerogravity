@@ -1,5 +1,7 @@
 # Next agent — ZeroGravity direct-paged Long continuation
 
+**Historical prompt; superseded by [current starting prompt](NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md).** Do not execute the earlier continuation task as current work. Read this file for preserved context only.
+
 Take over **p/abird/zerogravity** at /home/pvl/spaces/abird/src/zerogravity.
 
 Use **dotlink---l5 as the ONLY source-authoring connector**. X2 is AMD/ROCm

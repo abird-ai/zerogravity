@@ -1,0 +1,24 @@
+"""Aggregate the run-local cohort boundary laps, grouped by frontier."""
+import re, json, collections, statistics, sys
+from pathlib import Path
+p=Path(sys.argv[1])
+data=collections.defaultdict(list)
+for l in p.open():
+    m=re.search(r'FLIGHT_(BIND|PRE|BODY_PRE|READY|POST|COMMIT) (.*)',l)
+    if not m:continue
+    key,s=m.groups()
+    vals={k:int(v) for k,v in re.findall(r'(base|width|rows|ns)=([0-9]+)',s)}
+    if key=='PRE':vals['stages']=json.loads(re.search(r'stages=(\[.*?\])',s).group(1))
+    data[key].append(vals)
+print("counts",{k:len(v) for k,v in data.items()})
+for k,v in data.items():
+    if k=='PRE':
+        print(k,'stage total seconds',[round(sum(x['stages'][i] for x in v)/1e9,6) for i in range(7)])
+        for lo,hi in [(0,2048),(2048,8192),(8192,16000),(16000,18432)]:
+            group=[x for x in v if lo<=x['base']<hi]
+            if group: print(k,lo,hi,len(group),'mean ms',[round(statistics.mean(x['stages'][i] for x in group)/1e6,4) for i in range(7)])
+    else:
+        print(k,'total seconds',round(sum(x['ns'] for x in v)/1e9,6),'mean ms',round(statistics.mean(x['ns'] for x in v)/1e6,4))
+        for lo,hi in [(0,2048),(2048,8192),(8192,16000),(16000,18432)]:
+            group=[x for x in v if 'base' in x and lo<=x['base']<hi]
+            if group: print(k,lo,hi,len(group),'mean ms',round(statistics.mean(x['ns'] for x in group)/1e6,4))

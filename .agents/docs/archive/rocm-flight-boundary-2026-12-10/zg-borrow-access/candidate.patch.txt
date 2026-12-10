@@ -1,0 +1,318 @@
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/execute.rs
+@@ -178,15 +178,12 @@
+     ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
+         let mut roots = Vec::new();
+         let map = self.collect_states(call, states, &mut roots)?;
+-        let workspace = self
+-            .accesses
+-            .iter()
+-            .map(|(lease, _)| lease.clone())
+-            .collect::<Vec<_>>();
+-        if !self
+-            .service
+-            .pairwise_disjoint_extension(&workspace, &roots)?
+-        {
++        if !self.service.pairwise_disjoint_iter(
++            self.accesses
++                .iter()
++                .map(|(lease, _)| lease)
++                .chain(roots.iter().map(|(lease, _)| *lease)),
++        )? {
+             return Err(Error::State(
+                 "text-execution independent root/workspace owners overlap".into(),
+             ));
+@@ -200,7 +197,7 @@
+         &self,
+         call: &TextInvocation,
+         states: &'a [StateBinding],
+-        physical: &mut Vec<ResidentLease>,
++        physical: &mut Vec<(&'a ResidentLease, DeviceAccess)>,
+     ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
+         if states.len() != self.layout.preflight.states.len() {
+             return Err(Error::State("text-execution root domain count".into()));
+@@ -240,7 +237,7 @@
+                             "text-execution direct paged lease differs".into(),
+                         ));
+                     }
+-                    physical.push(lease.clone());
++                    physical.push((lease, *access));
+                 }
+                 continue;
+             }
+@@ -263,7 +260,14 @@
+                             "text-execution original root lease differs".into(),
+                         ));
+                     }
+-                    physical.push(lease.clone());
++                    physical.push((
++                        lease,
++                        if prior {
++                            DeviceAccess::Read
++                        } else {
++                            DeviceAccess::Write
++                        },
++                    ));
+                 }
+             }
+         }
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -41,7 +41,7 @@
+ pub(crate) struct CohortBuffers<'a> {
+     owner: Arc<Cold>,
+     requests: &'a [ForwardPlan],
+-    states: &'a [Vec<StateBinding>],
++    state_accesses: Vec<(&'a ResidentLease, DeviceAccess)>,
+     calls: Vec<&'a zerogravity_core::accelerator::program::TextInvocation>,
+     maps: Vec<BTreeMap<StateSlot, &'a StateBinding>>,
+     slots: Vec<ResidentLease>,
+@@ -54,10 +54,15 @@
+ }
+ impl CohortBuffers<'_> {
+     pub(crate) fn accesses(&self) -> impl Iterator<Item = (ResidentLease, DeviceAccess)> + '_ {
+-        self.extra
++        self.state_accesses
+             .iter()
+-            .cloned()
+-            .map(|lease| (lease, DeviceAccess::Write))
++            .map(|&(lease, access)| (lease.clone(), access))
++            .chain(
++                self.extra
++                    .iter()
++                    .cloned()
++                    .map(|lease| (lease, DeviceAccess::Write)),
++            )
+     }
+     fn value(
+         &self,
+@@ -147,7 +152,7 @@
+     pub(crate) fn cohort_buffers<'a>(
+         self: &Arc<Self>,
+         requests: &'a [ForwardPlan],
+-        states: &'a [Vec<StateBinding>],
++        states: &[&'a [StateBinding]],
+         emit_logits: bool,
+     ) -> Result<Option<CohortBuffers<'a>>> {
+         let calls = self.cohort_calls(requests, emit_logits)?;
+@@ -161,7 +166,7 @@
+             .zip(states)
+             .map(|(call, states)| self.collect_states(call, states, &mut roots))
+             .collect::<Result<Vec<_>>>()?;
+-        self.require_direct_host(states.iter().flatten())?;
++        self.require_direct_host(states.iter().copied().flatten())?;
+         let rows = calls[0].tokens().len();
+         let nodes = if emit_logits {
+             requests[0].nodes()
+@@ -317,16 +322,13 @@
+         // Each row's original source, exact state geometry and live lease
+         // identities were checked above. One proof covers the complete union
+         // including all new scratch, instead of repeating every subset.
+-        roots.extend(extra.iter().cloned());
+-        let workspace = self
+-            .accesses
+-            .iter()
+-            .map(|(lease, _)| lease.clone())
+-            .collect::<Vec<_>>();
+-        if !self
+-            .service
+-            .pairwise_disjoint_extension(&workspace, &roots)?
+-        {
++        if !self.service.pairwise_disjoint_iter(
++            self.accesses
++                .iter()
++                .map(|(lease, _)| lease)
++                .chain(roots.iter().map(|(lease, _)| *lease))
++                .chain(extra.iter()),
++        )? {
+             return Err(Error::State(
+                 "text-execution cohort physical roots overlap".into(),
+             ));
+@@ -334,7 +336,7 @@
+         Ok(Some(CohortBuffers {
+             owner: self.clone(),
+             requests,
+-            states,
++            state_accesses: roots,
+             calls,
+             maps,
+             slots,
+@@ -358,7 +360,6 @@
+         }
+         let emit_logits = buffers.logits.is_some();
+         let requests = buffers.requests;
+-        let states = buffers.states;
+         let calls = &buffers.calls;
+         let maps = &buffers.maps;
+         let width = calls.len();
+@@ -371,29 +372,19 @@
+         if device_tokens.is_some_and(|tokens| !decode || tokens.len() != width || rows != 1) {
+             return Err(Error::State("HIP cohort device-token extent/phase".into()));
+         }
+-        flight.require_accesses(self.accesses.iter().map(|(lease, access)| (lease, *access)))?;
+-        for row in states {
+-            for binding in row {
+-                if let Some(append) = binding.candidate.direct_append() {
+-                    let accesses = append.direct_accesses()?;
+-                    flight.require_accesses(
+-                        accesses.iter().map(|(lease, access)| (lease, *access)),
+-                    )?;
+-                    continue;
+-                }
+-                for buffer in binding.prior.buffers() {
+-                    flight.require_accesses([(buffer.original_lease()?, DeviceAccess::Read)])?;
+-                }
+-                for buffer in binding.candidate.buffers() {
+-                    flight.require_accesses([(buffer.original_lease()?, DeviceAccess::Write)])?;
+-                }
+-            }
+-        }
++        // These are the same validated original state accesses retained by
++        // the plan, not a separately reconstructed list of physical owners.
+         flight.require_accesses(
+-            buffers
+-                .extra
++            self.accesses
+                 .iter()
+-                .map(|lease| (lease, DeviceAccess::Write)),
++                .map(|(lease, access)| (lease, *access))
++                .chain(buffers.state_accesses.iter().copied())
++                .chain(
++                    buffers
++                        .extra
++                        .iter()
++                        .map(|lease| (lease, DeviceAccess::Write)),
++                ),
+         )?;
+         flight.retain_completion_owner(self.clone())?;
+         self.native
+--- a/crates/zerogravity-gpu/src/resident_program/forward_source.rs
++++ b/crates/zerogravity-gpu/src/resident_program/forward_source.rs
+@@ -122,7 +122,7 @@
+     pub(crate) fn text_execution_cohort_buffers<'a>(
+         &self,
+         requests: &'a [ForwardPlan],
+-        states: &'a [Vec<StateBinding>],
++        states: &[&'a [StateBinding]],
+         emit_logits: bool,
+     ) -> Result<Option<super::text_execution::CohortBuffers<'a>>> {
+         match &self.body {
+--- a/crates/zerogravity-gpu/src/resident_leases.rs
++++ b/crates/zerogravity-gpu/src/resident_leases.rs
+@@ -718,26 +718,25 @@
+ 
+     /// Canonical physical alias check for one retained resident lease set.
+     pub(crate) fn pairwise_disjoint(self: &Arc<Self>, leases: &[ResidentLease]) -> Result<bool> {
+-        self.pairwise_disjoint_extension(&[], leases)
+-    }
+-
+-    /// Check the complete union, including the retained base. Resolve each live
+-    /// identity once under the ledger lock; compare the pinned ranges outside it.
+-    pub(crate) fn pairwise_disjoint_extension(
++        self.pairwise_disjoint_iter(leases.iter())
++    }
++
++    /// Resolve each live identity once under the ledger lock, then compare
++    /// the retained ranges outside it. Borrow the original lease owners.
++    pub(crate) fn pairwise_disjoint_iter<'a>(
+         self: &Arc<Self>,
+-        base: &[ResidentLease],
+-        added: &[ResidentLease],
++        leases: impl Iterator<Item = &'a ResidentLease> + Clone,
+     ) -> Result<bool> {
+-        for lease in base.iter().chain(added) {
++        for lease in leases.clone() {
+             self.check_lease(lease)?;
+         }
+-        let mut ranges = Vec::with_capacity(base.len() + added.len());
++        let mut ranges = Vec::with_capacity(leases.size_hint().0);
+         {
+             let ledger = self
+                 .ledger
+                 .lock()
+                 .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
+-            for lease in base.iter().chain(added) {
++            for lease in leases {
+                 ranges.push(ledger.buffer_identity(lease.id())?);
+             }
+         }
+--- a/crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs
+@@ -239,7 +239,7 @@
+         }
+         let bindings = candidates
+             .iter()
+-            .map(|candidate| candidate.bindings().to_vec())
++            .map(|candidate| candidate.bindings())
+             .collect::<Vec<_>>();
+         let (packets, buffers) = {
+             let workspace = self.workspace.lock().await;
+@@ -311,9 +311,6 @@
+                 .map(|token| token.lease.handle().offset_end(8))
+                 .collect::<Vec<_>>()
+         });
+-        for (session, candidate) in sessions.iter().zip(&candidates) {
+-            accesses.extend(candidate.state_accesses(&session.domains)?);
+-        }
+         let accesses = dedupe_resident_accesses(accesses)?;
+         drop(allocation);
+ 
+--- a/crates/zerogravity-gpu/src/resident_inference.rs
++++ b/crates/zerogravity-gpu/src/resident_inference.rs
+@@ -2297,32 +2297,31 @@
+     any(feature = "cuda-cublas", all(feature = "hip-source", feature = "hip"))
+ ))]
+ fn dedupe_resident_accesses(
+-    accesses: Vec<(ResidentLease, DeviceAccess)>,
++    mut accesses: Vec<(ResidentLease, DeviceAccess)>,
+ ) -> Result<Vec<(ResidentLease, DeviceAccess)>> {
+-    let mut unique = std::collections::BTreeMap::new();
+-    for (lease, access) in accesses {
+-        match unique.entry(lease.id()) {
+-            std::collections::btree_map::Entry::Vacant(entry) => {
+-                entry.insert((lease, access));
+-            }
+-            std::collections::btree_map::Entry::Occupied(mut entry) => {
+-                let (existing, existing_access) = entry.get_mut();
+-                if existing.allocation_generation() != lease.allocation_generation()
+-                    || existing.bytes() != lease.bytes()
+-                    || existing.role() != lease.role()
+-                    || !Arc::ptr_eq(existing.service(), lease.service())
+-                {
+-                    return Err(Error::State(
+-                        "forward resident access identity aliases".into(),
+-                    ));
+-                }
+-                if access == DeviceAccess::Write {
+-                    *existing_access = DeviceAccess::Write;
+-                }
+-            }
+-        }
+-    }
+-    Ok(unique.into_values().collect())
++    // Stable ordering retains the first original owner for duplicate IDs.
++    // Merge write authority only after the exact same identity checks.
++    accesses.sort_by_key(|(lease, _)| lease.id());
++    let mut conflict = false;
++    accesses.dedup_by(|(lease, access), (existing, existing_access)| {
++        if lease.id() != existing.id() {
++            return false;
++        }
++        conflict |= existing.allocation_generation() != lease.allocation_generation()
++            || existing.bytes() != lease.bytes()
++            || existing.role() != lease.role()
++            || !Arc::ptr_eq(existing.service(), lease.service());
++        if *access == DeviceAccess::Write {
++            *existing_access = DeviceAccess::Write;
++        }
++        true
++    });
++    if conflict {
++        return Err(Error::State(
++            "forward resident access identity aliases".into(),
++        ));
++    }
++    Ok(accesses)
+ }
+ 
+ #[cfg(all(

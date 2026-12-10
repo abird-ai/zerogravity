@@ -1,0 +1,154 @@
+--- a/crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs
+@@ -51,6 +51,7 @@
+         compact: bool,
+         device_tokens: Option<&[&ResidentToken]>,
+     ) -> Result<ResidentTextCohortPreparation> {
++        let probe = std::time::Instant::now();
+         if !zerogravity_core::provider::is_cohort_width(self.admission.cohort_width)
+             || !zerogravity_core::provider::is_cohort_width(rows.len())
+             || rows.len() > self.admission.cohort_width
+@@ -106,6 +107,7 @@
+             requests.push(call.materialize()?);
+             sessions.push(&session.inner);
+         }
++        eprintln!("FLIGHT_BIND base={} width={} rows={} ns={}", rows[0].0.binding().frontier(), rows.len(), tokens, probe.elapsed().as_nanos());
+         let Some(inner) = self
+             .inner
+             .prepare_text_execution_cohort(
+@@ -136,6 +138,13 @@
+         device_tokens: Option<&[&ResidentToken]>,
+         unequal_decode: bool,
+     ) -> Result<Option<PreparedResidentCohort>> {
++        let mut mark = std::time::Instant::now();
++        let mut stages = [0u64;7];
++        let mut lap = |i:usize| {
++            let now = std::time::Instant::now();
++            stages[i] = now.duration_since(mark).as_nanos() as u64;
++            mark = now;
++        };
+         let width = sessions.len();
+         let emit_logits = !matches!(readout, Readout::None);
+         let compact = matches!(readout, Readout::Greedy);
+@@ -204,6 +213,7 @@
+             ));
+         }
+ 
++        lap(0);
+         let mut attempts = Vec::with_capacity(width);
+         for (session, call) in sessions.iter().zip(&calls) {
+             self.validate_domains(&session.domains, true)?;
+@@ -217,6 +227,7 @@
+             .state_bytes
+             .checked_mul(width)
+             .ok_or_else(|| Error::Limit("HIP cohort staging bytes".into()))?;
++        lap(1);
+         let allocation = self.allocation.lock().await;
+         let mut candidates = Vec::with_capacity(width);
+         for (session, call) in sessions.iter().zip(&calls) {
+@@ -237,6 +248,7 @@
+                 Err(error) => return Err(error),
+             }
+         }
++        lap(2);
+         let bindings = candidates
+             .iter()
+             .map(|candidate| candidate.bindings().to_vec())
+@@ -269,6 +281,7 @@
+             };
+             (packets, buffers)
+         };
++        lap(3);
+         let ticket = self.service.queue().submit(
+             self.service.budget(),
+             ResourceOwner {
+@@ -288,6 +301,7 @@
+                 "HIP cohort reached another resident model".into(),
+             ));
+         }
++        lap(4);
+         let mut accesses = if emit_logits {
+             workspace.logit_accesses.clone()
+         } else {
+@@ -317,11 +331,14 @@
+         let accesses = dedupe_resident_accesses(accesses)?;
+         drop(allocation);
+ 
++        lap(5);
+         slot.begin_submission()?;
+         let mut flight = self.service.submit_cohort(&bases, &accesses)?;
+         for scope in scopes {
+             flight.retain_completion_owner(scope.clone())?;
+         }
++        lap(6);
++        eprintln!("FLIGHT_PRE base={} width={} rows={} stages={stages:?}", bases[0].frontier(), width, tokens);
+         let submitted = workspace
+             .program
+             .launch_text_execution_cohort(&mut flight, &buffers, token_handles.as_deref())
+@@ -395,6 +412,7 @@
+                 Ok(())
+             })
+             .await?;
++        let post = std::time::Instant::now();
+         slot.finish()?;
+ 
+         let logits = if matches!(readout, Readout::Logits) {
+@@ -447,6 +465,7 @@
+                 },
+             });
+         }
++        eprintln!("FLIGHT_POST base={} width={} rows={} ns={}", bases[0].frontier(), width, tokens, post.elapsed().as_nanos());
+         Ok(Some(PreparedResidentCohort {
+             model: Arc::clone(self),
+             roots,
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort.rs
+@@ -353,6 +353,7 @@
+         buffers: &CohortBuffers<'_>,
+         device_tokens: Option<&[Handle]>,
+     ) -> Result<CohortSubmission> {
++        let probe = std::time::Instant::now();
+         if !Arc::ptr_eq(self, &buffers.owner) {
+             return Err(Error::State("text cohort prepared owner differs".into()));
+         }
+@@ -398,6 +399,7 @@
+         flight.retain_completion_owner(self.clone())?;
+         self.native
+             .require_live(self.service.client(), self.source.source_identity())?;
++        eprintln!("FLIGHT_BODY_PRE base={} width={} rows={} ns={}", calls[0].tokens().base(), width, rows, probe.elapsed().as_nanos());
+         self.service
+             .client()
+             .write(&self.status_view()?, Bytes::from_bytes_vec(vec![0; 4]));
+--- a/crates/zerogravity-gpu/src/resident_leases.rs
++++ b/crates/zerogravity-gpu/src/resident_leases.rs
+@@ -1495,6 +1495,7 @@
+             .collect::<Vec<_>>();
+         self.check_outputs(&outputs)?;
+         let bytes = self.readback_checked(cohort, validate).await?;
++        let ready_probe = std::time::Instant::now();
+         let completion = self.finish_ready(&outputs)?;
+         let ready = rows
+             .iter()
+@@ -1506,6 +1507,7 @@
+                 outputs: outputs.clone(),
+             })
+             .collect();
++        eprintln!("FLIGHT_READY width={} ns={}", rows.len(), ready_probe.elapsed().as_nanos());
+         Ok((ready, bytes))
+     }
+     async fn readback_checked<F>(
+--- a/crates/zerogravity-gpu/src/resident_inference.rs
++++ b/crates/zerogravity-gpu/src/resident_inference.rs
+@@ -388,8 +388,11 @@
+         mut self,
+         sessions: &mut [&mut ResidentSession],
+     ) -> Result<Vec<InferenceReadback>> {
++        let commit_probe = std::time::Instant::now();
+         publish_prepared_cohort(&self.model, &self.roots, sessions, &mut self.prepared)?;
+-        Ok(self.prepared.into_iter().map(|row| row.readback).collect())
++        let result = self.prepared.into_iter().map(|row| row.readback).collect::<Vec<_>>();
++        eprintln!("FLIGHT_COMMIT width={} ns={}", result.len(), commit_probe.elapsed().as_nanos());
++        Ok(result)
+     }
+ }
+ 

@@ -1,0 +1,176 @@
+from pathlib import Path
+import difflib
+d=Path("tmp/zg-flight-plan")
+patches=[]
+def edit(p,fn):
+    p=Path(p);a=p.read_text();b=fn(a);assert a!=b,p
+    patches.append(''.join(difflib.unified_diff(a.splitlines(True),b.splitlines(True),fromfile='a/'+str(p),tofile='b/'+str(p))))
+def once(s,a,b):
+    assert s.count(a)==1,(a,s.count(a))
+    return s.replace(a,b,1)
+base='crates/zerogravity-gpu/src/resident_program/text_execution/'
+def states(s):
+    start=s.index("    pub(in crate::resident_program) fn states<'a>(")
+    end=s.index("    pub(in crate::resident_program) async fn execute(",start)
+    a=s[start:end]
+    old='''        if states.len() != self.layout.preflight.states.len() {'''
+    b=once(a,old,'''        let mut roots = Vec::new();
+        let map = self.collect_states(call, states, &mut roots)?;
+        let workspace = self.accesses.iter().map(|(lease, _)| lease.clone()).collect::<Vec<_>>();
+        if !self.service.pairwise_disjoint_extension(&workspace, &roots)? {
+            return Err(Error::State(
+                "text-execution independent root/workspace owners overlap".into(),
+            ));
+        }
+        Ok(map)
+    }
+
+    /// Validate the original state topology and each live owner. The caller
+    /// proves physical disjointness over the complete set before submission.
+    pub(super) fn collect_states<'a>(
+        &self,
+        call: &TextInvocation,
+        states: &'a [StateBinding],
+        physical: &mut Vec<ResidentLease>,
+    ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
+        if states.len() != self.layout.preflight.states.len() {''')
+    old='''        let base_len = self.accesses.len();
+        let mut physical = self
+            .accesses
+            .iter()
+            .map(|(lease, _)| lease.clone())
+            .collect::<Vec<_>>();
+'''
+    b=once(b,old,'')
+    old='''        let (workspace, roots) = physical.split_at(base_len);
+        if !self.service.pairwise_disjoint_extension(workspace, roots)? {
+            return Err(Error::State(
+                "text-execution independent root/workspace owners overlap".into(),
+            ));
+        }
+'''
+    b=once(b,old,'')
+    return s[:start]+b+s[end:]
+edit(base+'execute.rs',states)
+def cohort(s):
+    # Immutable, owner-bound proof and allocations share one lifetime. No
+    # external caller can construct a validated cohort or exchange its inputs.
+    s=once(s,'pub(crate) struct CohortBuffers {','''pub(crate) struct CohortBuffers<'a> {
+    owner: Arc<Cold>,
+    requests: &'a [ForwardPlan],
+    states: &'a [Vec<StateBinding>],
+    calls: Vec<&'a zerogravity_core::accelerator::program::TextInvocation>,
+    maps: Vec<BTreeMap<StateSlot, &'a StateBinding>>,''')
+    s=once(s,'impl CohortBuffers {',"impl CohortBuffers<'_> {")
+    s=once(s,'''    pub(crate) fn cohort_buffers(
+        &self,
+        requests: &[ForwardPlan],
+        emit_logits: bool,
+    ) -> Result<Option<CohortBuffers>> {
+        let calls = self.cohort_calls(requests, emit_logits)?;
+        let width = calls.len();''','''    pub(crate) fn cohort_buffers<'a>(
+        self: &Arc<Self>,
+        requests: &'a [ForwardPlan],
+        states: &'a [Vec<StateBinding>],
+        emit_logits: bool,
+    ) -> Result<Option<CohortBuffers<'a>>> {
+        let calls = self.cohort_calls(requests, emit_logits)?;
+        let width = calls.len();
+        if states.len() != width {
+            return Err(Error::State("text cohort state count".into()));
+        }
+        let mut roots = Vec::new();
+        let maps = calls.iter().zip(states)
+            .map(|(call, states)| self.collect_states(call, states, &mut roots))
+            .collect::<Result<Vec<_>>>()?;
+        self.require_direct_host(states.iter().flatten())?;''')
+    s=once(s,'''        Ok(Some(CohortBuffers {
+            slots,''','''        // Each row's original source, exact state geometry and live lease
+        // identities were checked above. One proof covers the complete union
+        // including all new scratch, instead of repeating every subset.
+        roots.extend(extra.iter().cloned());
+        let workspace = self.accesses.iter().map(|(lease, _)| lease.clone()).collect::<Vec<_>>();
+        if !self.service.pairwise_disjoint_extension(&workspace, &roots)? {
+            return Err(Error::State("text-execution cohort physical roots overlap".into()));
+        }
+        Ok(Some(CohortBuffers {
+            owner: self.clone(),
+            requests,
+            states,
+            calls,
+            maps,
+            slots,''')
+    s=once(s,'''        requests: &[ForwardPlan],
+        states: &[Vec<StateBinding>],
+        buffers: &CohortBuffers,
+        device_tokens: Option<&[Handle]>,
+    ) -> Result<CohortSubmission> {
+        let emit_logits = buffers.logits.is_some();
+        let calls = self.cohort_calls(requests, emit_logits)?;
+        let width = calls.len();
+        if states.len() != width {
+            return Err(Error::State("text cohort state count".into()));
+        }''','''        buffers: &CohortBuffers<'_>,
+        device_tokens: Option<&[Handle]>,
+    ) -> Result<CohortSubmission> {
+        if !Arc::ptr_eq(self, &buffers.owner) {
+            return Err(Error::State("text cohort prepared owner differs".into()));
+        }
+        let emit_logits = buffers.logits.is_some();
+        let requests = buffers.requests;
+        let states = buffers.states;
+        let calls = &buffers.calls;
+        let maps = &buffers.maps;
+        let width = calls.len();''')
+    i=s.index('        let maps = calls\n',s.index('pub(crate) async fn execute_cohort'))
+    j=s.index('        flight.require_accesses(self.accesses',i)
+    s=s[:i]+s[j:]
+    s=s.replace('buffers: &CohortBuffers,',"buffers: &CohortBuffers<'_>,")
+    s=s.replace('self.convolution_cohort(node, first, &maps, width, buffers)?','self.convolution_cohort(node, first, maps, width, buffers)?')
+    s=s.replace('                    &maps,','                    maps,')
+    s=s.replace('self.member_attention_node(flight, node, &descriptors, &maps, buffers)?','self.member_attention_node(flight, node, &descriptors, maps, buffers)?')
+    return s
+edit(base+'cohort.rs',cohort)
+for f in ['cohort/gdn.rs','cohort/attention.rs']:
+    edit(base+f,lambda s:s.replace('buffers: &CohortBuffers,',"buffers: &CohortBuffers<'_>,"))
+def forward(s):
+    i=s.index('    #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]\n    pub(crate) fn validate_text_execution_cohort_states(')
+    j=s.index('    #[allow(clippy::too_many_arguments)]',i)
+    s=s[:i]+s[j:]
+    s=once(s,'''    pub(crate) fn text_execution_cohort_buffers(
+        &self,
+        requests: &[ForwardPlan],
+        emit_logits: bool,
+    ) -> Result<Option<super::text_execution::CohortBuffers>> {''','''    pub(crate) fn text_execution_cohort_buffers<'a>(
+        &self,
+        requests: &'a [ForwardPlan],
+        states: &'a [Vec<StateBinding>],
+        emit_logits: bool,
+    ) -> Result<Option<super::text_execution::CohortBuffers<'a>>> {''')
+    s=once(s,'body.cohort_buffers(requests, emit_logits)','body.cohort_buffers(requests, states, emit_logits)')
+    s=once(s,'''        requests: &[ForwardPlan],
+        states: &[Vec<StateBinding>],
+        buffers: &super::text_execution::CohortBuffers,''','''        buffers: &super::text_execution::CohortBuffers<'_>,''')
+    s=once(s,'body.execute_cohort(flight, requests, states, buffers, device_tokens)','body.execute_cohort(flight, buffers, device_tokens)')
+    return s
+edit('crates/zerogravity-gpu/src/resident_program/forward_source.rs',forward)
+def model(s):
+    s=once(s,'text_execution_cohort_buffers(requests, emit_logits)?','text_execution_cohort_buffers(requests, &bindings, emit_logits)?')
+    s=once(s,'''        workspace
+            .program
+            .validate_text_execution_cohort_states(requests, &bindings)?;
+''','')
+    s=once(s,'''                &mut flight,
+                requests,
+                &bindings,
+                &buffers,''','''                &mut flight,
+                &buffers,''')
+    s=once(s,'        drop(bindings);\n','')
+    s=once(s,'''        let dispatches = submitted
+            .dispatches''','''        drop(buffers);
+        drop(bindings);
+        let dispatches = submitted
+            .dispatches''')
+    return s
+edit('crates/zerogravity-gpu/src/resident_inference/resident_text/hip_cohort.rs',model)
+(d/'candidate.patch').write_text(''.join(patches))

@@ -1,0 +1,10 @@
+import json
+from pathlib import Path
+from transformers import AutoTokenizer
+p=Path.home()/".cache/abird/zerogravity/models/snapshots/98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e/files"
+tok=AutoTokenizer.from_pretrained(str(p),local_files_only=True,trust_remote_code=False)
+root=Path("tmp/zg-realistic-bench/selected-workloads")
+d={k:[len(tok.encode(r["prompt"],add_special_tokens=False)) for r in json.loads((root/(k+".json")).read_text())["requests"]] for k in ("everyday","standard","long")}
+d["extended"]=[len(tok.encode(r["prompt"],add_special_tokens=False)) for r in json.loads(Path("tmp/zg-real-workload-policy/explicit/extended.json").read_text())["requests"]]
+Path("tmp/zg-refresh-20261210/27b-inputs.json").write_text(json.dumps(d))
+print(d,flush=True)

@@ -1,0 +1,45 @@
+"""Bounded physical vLLM kernel trace, same pinned original models and real prompts.
+Offline engine localizes GPU work, not a public HTTP throughput claim.
+"""
+import hashlib,json,os,sys,time
+from pathlib import Path
+
+def main():
+    from vllm import LLM, SamplingParams
+    model,context,active=sys.argv[1:4]
+    context,active=int(context),int(active)
+    specs=sys.argv[4:]
+    assert {x.split(':')[0].strip() for x in Path('/proc/self/net/dev').read_text().splitlines()[2:]}=={'lo'}
+    digest={"2b":"88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52","08":"d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c"}[model]
+    root=Path.home()/'.cache/abird/zerogravity/models/snapshots'/digest
+    for r in json.loads((root/'manifest.json').read_text())['files']:
+        p=root/'files'/r['path']
+        assert p.stat().st_size==r['bytes']
+        with p.open('rb') as f:assert hashlib.file_digest(f,'sha256').hexdigest()==r['digest']
+    llm=LLM(model=str(root/'files'),dtype='bfloat16',language_model_only=True,max_model_len=context,max_num_seqs=active,gpu_memory_utilization=.25,enable_prefix_caching=False,generation_config='vllm',enforce_eager=False)
+    tok=llm.get_tokenizer()
+    warm=set()
+    try:
+        for spec in specs:
+            profile,width,cap=spec.split(":");width,cap=int(width),int(cap)
+            work=Path("tmp/zg-real-workload-policy/explicit" if profile=="extended" else "tmp/zg-realistic-bench/selected-workloads")
+            manifest=json.loads((work/"manifest.json").read_text())
+            for name,sha in manifest["tokenizer_files"].items():assert hashlib.sha256((root/'files'/name).read_bytes()).hexdigest()==sha
+            cfg=manifest["profiles"][profile];corpus=json.loads((work/(profile+".json")).read_text())["requests"]
+            ids=[tok.encode(corpus[i%len(corpus)]["prompt"],add_special_tokens=False) for i in range(width)]
+            assert [len(x) for x in ids]==[cfg["input_tokens"][i%len(corpus)] for i in range(width)]
+            assert max(map(len,ids))+cap<=context
+            if profile not in warm:
+                w=tok.encode((work/(profile+".warmup.txt")).read_text(),add_special_tokens=False)
+                llm.generate([{'prompt_token_ids':w}],SamplingParams(temperature=0,max_tokens=min(cap,8)),use_tqdm=False)
+                warm.add(profile)
+            # Record both clocks; device dispatch timestamps are normalized to
+            # the clock that actually brackets the observed sequential windows.
+            a=time.monotonic_ns();ar=time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW)
+            results=llm.generate([{'prompt_token_ids':x} for x in ids],SamplingParams(temperature=0,max_tokens=cap),use_tqdm=False)
+            br=time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW);b=time.monotonic_ns()
+            assert len(results)==width and all(x.finished and len(x.outputs)==1 for x in results)
+            print('WINDOW',json.dumps(dict(model=model,context=context,active=active,profile=profile,width=width,cap=cap,start=a,end=b,start_raw=ar,end_raw=br,seconds=(b-a)/1e9,input=[len(x) for x in ids],output=[list(x.outputs[0].token_ids) for x in results],finish=[x.outputs[0].finish_reason for x in results])),flush=True)
+    finally:llm.llm_engine.engine_core.shutdown()
+    print("VLLM_FINITE_TRACE_PASS",flush=True)
+if __name__=="__main__":main()

@@ -1,0 +1,150 @@
+"""Fresh bounded real-prompt matrix on the original owned GPU.
+Run-local only. Each provider retires before another is launched.
+"""
+import hashlib,json,os,runpy,statistics,sys,time,urllib.request
+from pathlib import Path
+ROOT=Path("tmp/zg-r512-paged/refined-serving").resolve()
+ROOT.mkdir(exist_ok=True)
+API=runpy.run_path("tools/serve-compare.py")
+MODELS={"08":"d7c7bf56e176bd70a8190acb9873cc719e65b6b306181039f2896d6f9387b36c","2b":"88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52","27b":"98cea13c169310196c4d8a113765f8fe58ab7a7961f0d1be69212c70dba8015e"}
+SNAPS={m:Path.home()/".cache/abird/zerogravity/models/snapshots"/d for m,d in MODELS.items()}
+BASE=Path("tmp/zg-realistic-bench/selected-workloads").resolve()
+LARGE=Path("tmp/zg-wide-qualification/workloads-27b").resolve()
+WIDTHS=(1,2,4,8,16,32,64)
+PROFILES=("micro","short","everyday","standard","long")
+GPU=Path("/sys/bus/pci/devices/0000:c6:00.0")
+URLS={"zerogravity":"http://127.0.0.1:19384","vllm":"http://127.0.0.1:19385"}
+KEY="wide-local-fixture"
+DEADLINE=time.monotonic()+900
+os.environ.pop("ZEROGRAVITY_RUNTIME_MANIFEST",None)
+def remaining():return DEADLINE-time.monotonic()
+def record(x):
+    x={"runtime_commit":"1d552119","utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),**x}
+    with (ROOT/"matrix.jsonl").open("a") as f:f.write(json.dumps(x,allow_nan=False)+"\n")
+    print("MATRIX",json.dumps(x,allow_nan=False),flush=True)
+def idle():
+    return not list(Path("/sys/class/kfd/kfd/proc").iterdir()) and int((GPU/"gpu_busy_percent").read_text())==0 and int((GPU/"mem_info_vram_used").read_text())<=259776512
+def settled():
+    for _ in range(120):
+        if idle():return
+        time.sleep(.5)
+    raise RuntimeError("GPU not retired")
+def native_env():
+    r="/nix/store/ysfm5bd7p888jvb4r7gcgxmzw0ygzx6d-clr-7.2.4"
+    return dict(ZEROGRAVITY_API_KEY=KEY,ROCM_PATH=r,HIP_PATH=r,ROCM_HOME=r,HIP_DEVICE_LIB_PATH="/nix/store/88kx5qqxp64kxpkx4mss6fghxj8584cj-rocm-device-libs-22.0.0-rocm/amdgcn/bitcode",
+        LD_LIBRARY_PATH="/nix/store/07yql20vr68m903z1dpsvbc98ps1bfj8-rocblas-7.2.4/lib:"+r+"/lib:/nix/store/8fb1pcwzhwdnjx7gi0fmg52dzr9f5pj0-rocm-runtime-7.2.4/lib:/nix/store/myhwfdgqm39yms5clinafii9i1nmq43h-gcc-16.2.0-lib/lib:/run/opengl-driver/lib",
+        PATH=r+"/bin:"+os.environ["PATH"])
+def vllm_env():
+    cache=str(Path("target/p3a-vllm-validation-cache").resolve())
+    return dict(ZG_VLLM_CACHE_HOME=cache,HF_HUB_OFFLINE="1",TRANSFORMERS_OFFLINE="1",VLLM_NO_USAGE_STATS="1",PYTHONDONTWRITEBYTECODE="1",
+        LD_LIBRARY_PATH=os.environ.get("LD_LIBRARY_PATH",""),XDG_CACHE_HOME=cache,VLLM_CACHE_ROOT=cache+"/vllm",TRITON_CACHE_DIR=cache+"/triton",OMP_NUM_THREADS="4",MKL_NUM_THREADS="4")
+def health():
+    with urllib.request.urlopen(urllib.request.Request(URLS["zerogravity"]+"/health",headers={"Authorization":"Bearer "+KEY}),timeout=5) as f:return json.load(f)
+def find(o,key):
+    if isinstance(o,dict):
+        if key in o:return o[key]
+        for v in o.values():
+            x=find(v,key)
+            if x is not None:return x
+    elif isinstance(o,list):
+        for v in o:
+            x=find(v,key)
+            if x is not None:return x
+    return None
+def sha(p):
+    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+verified=set()
+def verify(m):
+    if m in verified:return
+    snap=SNAPS[m]; manifest=json.loads((snap/"manifest.json").read_text())
+    for f in manifest["files"]:
+        p=snap/"files"/f["path"]
+        assert p.stat().st_size==f["bytes"] and sha(p)==f["digest"],p
+    base=LARGE if m=="27b" else BASE
+    man=json.loads((base/"manifest.json").read_text())
+    for name,digest in man["tokenizer_files"].items():assert sha(snap/"files"/name)==digest
+    verified.add(m);print("SOURCE_VERIFIED",m,MODELS[m],flush=True)
+def workload(m,p):
+    base=(Path("tmp/zg-real-workload-policy/explicit").resolve() if p=="extended" else LARGE if m=="27b" and p in ("micro","short") else BASE)
+    man=json.loads((base/"manifest.json").read_text())
+    cfg=man["profiles"][p].copy()
+    items=json.loads((base/(p+".json")).read_text())["requests"]
+    # For extended 27B use the existing raw corpus; independently retokenized
+    # with its original tokenizer before the campaign, not 2B token counts.
+    if m=="27b" and p not in ("micro","short"):
+        cfg["input_tokens"]=json.loads((ROOT/"27b-inputs.json").read_text())[p]
+    return cfg,items,(base/(p+".warmup.txt")).read_text()
+def spec(m,context,active,budget,maxout):
+    digest=MODELS[m]; tok=sha(SNAPS[m]/"files/tokenizer.json")
+    common=dict(source_sha256=digest,tokenizer_sha256=tok,quantization="original BF16",
+        generation_policy="raw original non-thinking prompts; greedy; natural EOS; no prefix reuse",
+        hardware="X2 gfx1151 96GiB physical GPU partition",resource_limits={"context":context,"active":active,"device_mib":budget,"max_output":maxout})
+    native=[str(Path("tmp/zg-kv-zero-suffix/candidate-cli").resolve()),"serve","--model","source="+digest,
+        "--listen","127.0.0.1:19384","--backend","rocm","--numerical","native","--cohort-width",str(active if active>1 else 0),
+        "--device-mib",str(budget),"--workers","1","--active-per-worker",str(active),"--max-context",str(context),
+        "--max-output",str(maxout),"--offline","--enable-per-request-metrics","--enable-error-details"]
+    vllm=[str(Path("target/p3a-vllm-rocm/bin/zerogravity-vllm-rocm").resolve()),"serve",str(SNAPS[m]/"files"),
+        "--served-model-name","source","--host","127.0.0.1","--port","19385","--dtype","bfloat16","--language-model-only",
+        "--max-model-len",str(context),"--gpu-memory-utilization",str(budget/(96*1024)),"--max-num-seqs",str(active),
+        "--no-enable-prefix-caching","--generation-config","vllm","--enable-request-id-headers"]
+    return dict(schema="zerogravity.serving.provider-lifecycle.v1",policy="warmed_process",
+        startup_timeout_seconds=max(10,min(220,int(remaining()-55))),shutdown_timeout_seconds=35,log_limit_bytes=8*1024*1024,providers={
+        "zerogravity":dict(argv=native,cwd=str(Path.cwd()),env=native_env(),declarations=dict(common,runtime="1d552119 or R512 paged candidate",numerical_profile="native")),
+        "vllm":dict(argv=vllm,cwd=str(Path.cwd()),env=vllm_env(),declarations=dict(common,runtime="pinned optimized vLLM0.33.0 ROCm7.2",numerical_profile="optimized default"))})
+
+def run(m,active,arm,index,profiles):
+    context=int(os.environ.get("ZG_SCREEN_CONTEXT","18432"));budget=int(os.environ.get("ZG_SCREEN_DEVICE_MIB","24576"));maxout=256
+    label="zerogravity";tag=f"{m}-c{active}-ctx{context}-m{budget}-{index}-{arm}"
+    settled()
+    root=ROOT/tag
+    root.mkdir(exist_ok=True)
+    cfg=spec(m,context,active,budget,maxout)
+    cfg["providers"][label]["argv"][0]=str((ROOT.parent/"refined-cli" if arm=="B" else Path("tmp/zg-gdn-retile/candidate-cli")).resolve())
+    prof="/nix/store/wg0wl54ka1ha9df2i3majyg341ln56mc-rocprofiler-sdk-7.2.3/bin/rocprofv3"
+    if os.environ.get("ZG_ATTRIBUTION_TRACE","0")=="1":
+        cfg["providers"][label]["argv"]=[prof,"--kernel-trace","--memory-copy-trace","--hip-runtime-trace","-f","csv","-d",str(root),"-o","trace","--",*cfg["providers"][label]["argv"]]
+    plan=API["LIFECYCLE"]["LifecyclePlan"](cfg,URLS,str(root/"lifecycle"))
+    with plan.sample(label,lambda:API["preflight"](URLS[label],"source",KEY)) as owned:
+        admission=health()["admission"]["source_models"][0]["preparation"]
+        print("ADMISSION",json.dumps(admission),flush=True)
+        expected=512 if arm=="B" and budget==24576 else 256
+        assert admission["max_rows"]==expected, admission
+        assert admission["state_policy"]=={"paged":{"page_tokens":128,"max_append_tokens":expected}}, admission
+        print("READY",tag,flush=True)
+        warmups=[]; samples=[]
+        for profile,widths,reps in profiles:
+            cfg,corpus,warm=workload(m,profile)
+            cap=min(int(os.environ.get("ZG_SCREEN_OUTPUT_CAP","64")),cfg["max_output_tokens"])
+            out=API["stream_one"](URLS[label],"source",(BASE/"micro.warmup.txt").read_text(),8,120,KEY,request_kind="completions")
+            assert out.completed,out.error
+            warmups.append({"profile":profile,"completed":True})
+            for c in widths:
+                count=int(os.environ.get("ZG_SCREEN_COUNT","3")) if c==1 else c
+                requests=[dict(corpus[i%len(corpus)],request_id=f"{profile}-{i}",max_tokens=cap) for i in range(count)]
+                for rep in range(reps):
+                    before=health()
+                    start=time.monotonic_ns()
+                    sample=API["bench"](URLS[label],"source","unused",count,c,cap,360,KEY,workload=requests,closed_loop_workload=True,request_kind="completions",return_token_ids=True)
+                    end=time.monotonic_ns()
+                    after=health()
+                    (root/f"{profile}-raw.json").write_text(json.dumps(dict(start=start,end=end,before=before,after=after,sample=sample),indent=2))
+                    assert sample["completed_requests"]==count and not sample["errors"],sample["errors"]
+                    assert [r["usage_reported_input_tokens"] for r in sample["requests"]]==[cfg["input_tokens"][i%len(corpus)] for i in range(count)]
+                    assert all(r["wire_token_observation"]["status"]=="provider_bound_complete_ids" for r in sample["requests"])
+                    counts=lambda h:find(h,"gpu_fused_batches_by_rows") or {}
+                    bc,ac=counts(before),counts(after)
+                    widthdiff={k:v-bc.get(k,0) for k,v in ac.items()}
+                    refusals=(find(after,"cohort_admission_refusals") or 0)-(find(before,"cohort_admission_refusals") or 0)
+                    assert refusals==0
+                    summary=dict(model=m,active=active,arm=arm,index=index,profile=profile,c=c,rep=rep,ttft=sample["ttft_p95_seconds"],rate=sample["reported_tokens_per_offered_second"],output=sample["usage_reported_completion_tokens"],dispatches=(find(after,"completed_forward_kernel_dispatches") or 0)-(find(before,"completed_forward_kernel_dispatches") or 0),widths=widthdiff)
+                    print("WINDOW",json.dumps(dict(summary,start=start,end=end)),flush=True)
+                    (root/f"{profile}-c{c}-r{rep}.json").write_text(json.dumps(dict(summary=summary,sample=sample),indent=2))
+                    samples.append(summary)
+        owned.record_warmup(warmups);owned.record_measurement(dict(run_id=tag,samples=samples))
+    settled();print("RETIRED",tag,flush=True)
+verify("2b")
+active=int(sys.argv[1])
+profiles=tuple((p,(active,),1) for p in os.environ.get("ZG_SCREEN_PROFILES","everyday,standard,extended").split(","))
+for index,arm in enumerate(os.environ.get("ZG_SCREEN_ARMS","ABBA")):
+    run("2b",active,arm,index,profiles)
+print("GDN_SCREEN_COMPLETE",flush=True)

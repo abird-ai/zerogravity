@@ -1,0 +1,26 @@
+"""Physical inactivity by duration and next device event, not causal attribution."""
+import csv, json, collections, sys
+from pathlib import Path
+d=Path(sys.argv[1])
+w=next(json.loads(l.split('WINDOW ',1)[1]) for l in (d/'run.log').open() if 'WINDOW ' in l)
+lo,hi=w['start'],w['end']
+events=[]
+for file,label in [('trace_kernel_trace.csv',None),('trace_memory_copy_trace.csv','copy')]:
+    with (d/file).open() as f:
+        for r in csv.DictReader(f):
+            a,b=int(r['Start_Timestamp']),int(r['End_Timestamp'])
+            if lo<=a<=b<=hi:
+                events.append((a,b,label or r['Kernel_Name']))
+bands=collections.defaultdict(lambda:[0,0])
+following=collections.defaultdict(lambda:[0,0])
+tail=lo
+def add(gap,name):
+    if not gap:return
+    band=next((s for bound,s in [(10_000,'<10us'),(50_000,'10-50us'),(100_000,'50-100us'),(1_000_000,'0.1-1ms'),(10_000_000,'1-10ms')] if gap<bound),'>=10ms')
+    for v in (bands[band],following[name]):
+        v[0]+=1;v[1]+=gap
+for a,b,n in sorted(events):
+    if a>tail:add(a-tail,n)
+    tail=max(tail,b)
+if tail<hi:add(hi-tail,'window end')
+print(json.dumps(dict(bands={k:[n,t/1e9] for k,(n,t) in bands.items()},following=[(k[:140],n,t/1e9) for k,(n,t) in sorted(following.items(),key=lambda x:-x[1][1])[:15]])))

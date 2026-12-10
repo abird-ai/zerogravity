@@ -8,6 +8,11 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
+New agent: [10 Dec comprehensive handoff — real workloads, flight boundaries and workspace retention](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md) · [complete history and record concordance](../docs/ROCM_FLIGHT_BOUNDARY_HISTORY_AND_OPEN_WORK_2026-12-10.md).
+Accepted runtime 418f49f7; current real workload baseline, scoped QK/R512/GDN and flight proof/access/ledger/retained scratch selected. Interrupted retention recovered, all13 phases and original state/ordered-call/tight-fit checks pass. X2-07/08/09 active: actual residual private candidates and exact attention/projection, then remaining roadmap. Last authorized upstream fa45f8cf. No new push, host/model authorization or vLLM run.
+See [current baseline](../docs/CURRENT_BASELINE.md) and [live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+
+Historical 10 Dec direct-paged entrypoint (superseded continuation):
 New agent: [10 Dec comprehensive handoff — direct paged KV and Long recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md) · [complete new history and preserved-record concordance](../docs/ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md).
 Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: profile actual accepted C8 Long and optimize the largest measured residual; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
 See [current baseline](../docs/CURRENT_BASELINE.md) and [live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
