@@ -3,11 +3,111 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy and refined R512 direct-paged singleton selection described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — X2-07: R512 direct-paged prefill and exact projection tails
+
+Control1d552119. Original2B native ROCm7.2.4 gfx1151, C1,
+context18432/page128, 24GiB device/16GiB host. Reuse existing
+source R512 capacity, original64 ordered GDN chunks, compact FFN,
+exact-reference projection and direct paged KV. Cold candidate
+tries R512 only in existing singleton long-paged eligibility;
+R256 and R128 remain original fallbacks. No new model or resource
+policy. Actual model upper7199916980->7304397748B (+104480768B);
+host upper15026881308B, state/root reserve and original source
+unchanged. No C8 region or new larger-context claim.
+
+Initial clean R256/R512 ABBA, three distinct actual prompts/cell,
+cap64; all48 requests complete, all24 paired IDs/prompt/usage/
+finish exact, all4 native processes retire. Mean per-wave p95
+TTFT/rate across two samples per arm:
+
+|Workload|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatch A->B|
+|---|---:|---:|---:|---:|---:|
+|Everyday|.210758|.287104|39.74305|37.83170|90104->90050|
+|Standard|.453027|.497379|34.71805|34.60195|119910->115044|
+|Extended|2.351760|2.301152|16.55510|16.84405|260850->238650|
+|Long|6.619413|6.394410|7.73470|7.91070|464145->420015|
+
+Long -3.40% TTFT/+2.28% rate, Extended -2.15%/+1.75%.
+Everyday +36.23% TTFT/-4.81% rate, Standard +9.79%/-.33%.
+The real Everyday regression merits improving the implementation
+rather than adding prompt-length heuristics or claiming a blanket
+win. Source review: exact-reference solution covers65..256,
+512,1024 for the original2B shapes; arbitrary R512 terminal
+257..511 falls back to borrowed64 products. Actual short/mid
+prompts near1024/2048 frequently have those tails.
+
+Reused existing physical original-weight projection screen on
+five admitted M/K shapes (512x2048,2048x2048,2048x6144,
+4096x2048,6144x2048), N257/320/383/384/449/500/511,
+K+64 pitches, two signed finite-pattern inputs (including signed zeros),
+poisoned weight padding. All35 cells exact BF16 output versus
+original64 stock partition including terminal tail, two input
+comparisons each. Same authenticated rocBLAS solutions
+-1162084928 cyclic K/V and -1162084922 linear other shapes;
+same K16 order and logical M tiles. Operator speed ratio
+1.92..6.91x vs tiled64, no refusals. At N500, M512 325.319->47.334us,
+M2048/K2048 333.066->127.007us, M2048/K6144 968.705->341.866us,
+M4096 564.980->234.030us, M6144 1040.763->302.055us.
+No general provider/shape identity claim; unlisted geometry
+keeps original tiling. Extend existing exact reference64
+solution range for these shapes through512 only, preserve old
+1024 selection and all other geometry guards. No extra launch
+or scratch; evaluate real refined R512 against current R256.
+
+X2 raw tmp/zg-r512-paged/{abba.log,serving/,tails.log,tail-run.log};
+L5-authored candidate.patch, tails-projection.patch, refined.patch,
+bench.py, bench-refined.py and retained state witness adaptations.
+Refined clean release BAAB, same actual source, context/page,
+cap64 and three distinct prompts/cell. All48 requests complete,
+all24 paired IDs/prompt hashes/usage/finish exact. All4 processes
+retired. Two samples per arm, mean per-wave p95 TTFT/rate:
+
+|Workload|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatch A->B|
+|---|---:|---:|---:|---:|---:|
+|Everyday|.211435|.202190|39.59680|39.92995|90104->87152|
+|Standard|.454614|.436840|34.47660|35.01520|119910->114078|
+|Extended|2.361972|2.237975|16.48280|16.99520|260850->237684|
+|Long|6.642769|6.313008|7.70210|7.98520|464145->418083|
+
+TTFT -4.37/-3.91/-5.25/-4.96%; rate+.84/+1.56/+3.11/+3.68%;
+dispatch-3.28/-4.86/-8.88/-9.92%. Both B faster than both A in
+all cells; actual output177/192/192/192 per wave. Recovered the
+real Everyday/Standard regression without new selector, threshold
+or alternate accumulation. Initial broad R512 without tail
+extension is superseded, not selected. No extra memory over
+initial R512. No new vLLM comparison or C8 claim.
+Raw X2 tmp/zg-r512-paged/refined-baab.log and refined-serving/.
+Complete-state real-region oracle reused in run-local test: actual
+1016/2042/8197/16386-token prompts, same original R256 vs refined
+R512 direct-paged policy, full terminal logits/greedy max bits,
+all42 state-domain digests and following full-logit decode.
+All four aggregate state/readout digests exact; each arm discards
+one terminal proposal per prompt and verifies prior binding and
+all domain digests unchanged before replay. Both original SDK
+model shutdowns pass and retire. Diagnostic R256/R512 witness totals
+24.05/23.31s include cold and readback; not serving speed claims.
+No additional permanent fixtures. Source, ordered64 recurrence,
+page ownership and original completion unchanged.
+
+Tight actual11008MiB total device/16GiB host, context18432:
+candidate automatically selects R256/page128 (model upper
+7199916980B, admitted model capacity7247757312B), not wider
+contiguous R512. Standard and Extended cap64 first prompts
+complete, IDs/prompt/usage/finish exact to retained full-budget
+R256; dispatch39396/87237. One smoke, not comparative timing.
+Both state processes and tight serving process retired; X2
+clean idle250830848B, no KFD owners, owned jobs acknowledged.
+Retained raw witness-run.log/state-{256,512}.log/tight.log and
+refined-serving/. Select refined R512 for existing long-paged
+singleton eligibility only; original smaller/fallback paths remain.
+All13 final assembled workspace phases passed (L5
+tmp/zg-r512-paged/full-gate.log). Refined R512 selected.
 
 ## 10 Dec — X2-07: scratch-bounded GDN lane tiling on real prompts
 

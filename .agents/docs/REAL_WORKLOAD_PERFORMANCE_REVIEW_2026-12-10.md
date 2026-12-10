@@ -173,6 +173,23 @@ not blanket wider selection (X2-07).**
   and tmp/zg-prefill-regions, tmp/zg-prefill-major. Wider explicit
   capability is not a production selector.
 
+  Follow-up: current direct-paged R512 initial ABBA Long
+  TTFT-3.40%/rate+2.28%, but Everyday TTFT+36.23%. Isolated
+  original257..511 projection tails fell back to tiled64;
+  all35 actual original-weight operator shapes exact with
+  retained wider solution (1.92..6.91x vs tiled64). Refined
+  range through512 and same R512 loader BAAB improves all
+  four profiles: TTFT-4.37/-3.91/-5.25/-4.96%,
+  rate+.84/+1.56/+3.11/+3.68%, Long dispatch-9.92%.
+  All48 refined requests/24 pairs exact, all4 complete-state/
+  readout and next-decode comparisons exact, withheld proposals
+  preserve prior state. Tight11008MiB R256 fallback exact.
+  Model upper+104480768B, same host/root upper; no new
+  per-prompt threshold or widened nonpaged policy. See
+  [current baseline](CURRENT_BASELINE.md#10-dec--x2-07-r512-direct-paged-prefill-and-exact-projection-tails).
+  Initial broad R512 superseded; R1024 remains prior measured loss.
+  All13 final assembled workspace phases passed; refined R512 selected.
+
 **C. Surviving shared prefill operations — reattribute before recovering
 anything (X2-07/12).**
 

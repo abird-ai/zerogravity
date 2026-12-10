@@ -803,8 +803,9 @@ fn open_source_for_serving(
                 && profile.cohort_width == 0
                 && geometry.supports_hip_prefill128()
             {
-                for region in [256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
-                    if (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
+                for region in [512, 256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
+                    if (region == 512 && !long_pages)
+                        || (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
                         || !geometry.supports_hip_prefill_rows(region)
                     {
                         continue;
@@ -813,11 +814,14 @@ fn open_source_for_serving(
                         .build_plan_with_rows(context, region)
                         .map_err(ServiceError::inference)?;
                     let paged =
-                        (long_pages && region == 256).then_some(ResidentStatePolicy::Paged {
+                        (long_pages && region >= 256).then_some(ResidentStatePolicy::Paged {
                             page_tokens: 128,
                             max_append_tokens: region,
                         });
-                    for state in paged.into_iter().chain([ResidentStatePolicy::Contiguous]) {
+                    for state in paged
+                        .into_iter()
+                        .chain((region != 512).then_some(ResidentStatePolicy::Contiguous))
+                    {
                         match admit(&candidate, state) {
                             Ok(admitted) => {
                                 selected = Some((candidate, admitted));

@@ -1742,10 +1742,28 @@ weights, trust or device-configuration changes implied.
   workspace phases passed.
   Full-width fit and decode unchanged. 27B C64 larger-row scratch
   fit/economics (old Micro -77.13% commands, Short path unexercised)
-  remain separate; no new wide/27B speed claim. Recheck exact
-  R512 vs selected R256 on current compact/paged path (old direct
-  Long13.821->13.568s, R1024 actually slower); preserve ordered64
-  recurrence and actual provider arithmetic. Reattribute surviving
+  remain separate; no new wide/27B speed claim. R512 current
+  direct paged singleton/context18432/24GiB/16GiB: initial ABBA
+  all48 complete/24 paired exact; Long TTFT-3.40%/rate+2.28%,
+  but Everyday TTFT+36.23%, Standard+9.79%. Root cause large
+  terminal257..511 projection fallback to tiled64. Reuse original
+  exact-reference provider solutions; all35 five-shape operator
+  cells at257/320/383/384/449/500/511 exact on two patterns,
+  1.92..6.91x operator speedup. Extend original2B range65..512,
+  other shapes/order unchanged. Refined BAAB all48 complete/
+  24 matched exact, TTFT-4.37/-3.91/-5.25/-4.96% and
+  rate+.84/+1.56/+3.11/+3.68% on Everyday/Standard/Extended/Long;
+  dispatch-3.28/-4.86/-8.88/-9.92%. Both B beat both A.
+  Same host/root upper, model upper+104480768B. Select only
+  admitted R512 direct-paged singleton with original R256/R128
+  fallback. Existing full-state oracle on actual1016/2042/8197/
+  16386 inputs: all4 terminal state/logits/next-decode digests
+  exact, withheld terminal proposals preserve prior binding and
+  domains, both model retirements pass. Tight11008MiB selects
+  original R256/page128; both Standard/Extended outputs exact
+  to full-budget R256. All13 final assembled workspace phases
+  passed; refined R512 selected.
+  R1024 prior measured loss unchanged. Reattribute surviving
   shared prefill producer/placement work and exact wider projections
   rather than reapply old47-token selectors; isolate stock-equivalent
   geometries and remaining narrow reuse against current native paths.

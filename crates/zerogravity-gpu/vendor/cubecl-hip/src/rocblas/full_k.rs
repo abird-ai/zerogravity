@@ -49,7 +49,7 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
     }
     // Original 2B projection shapes: the same linear/cyclic K16 order
     // at larger physical widths; unlisted tails retain the original tiling.
-    if matches!(op.requests, 65..=256 | 512 | 1024) {
+    if matches!(op.requests, 65..=512 | 1024) {
         match (op.rows, op.columns, op.weight_pitch) {
             (2048 | 4096 | 6144, 2048, 2112) | (2048, 6144, 6208) => return Some(-1162084922),
             (512, 2048, 2112) => return Some(-1162084928),
