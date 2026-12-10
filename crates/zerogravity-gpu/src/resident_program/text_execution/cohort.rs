@@ -546,15 +546,14 @@ impl Cold {
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
-            if self.direct.is_none()
-                && self.layout.native_row_regions()
+            if self.layout.native_row_regions()
                 && width <= self.decode_attention.max_members
                 && matches!(
                     first.kind(),
                     SourceOperatorKind::KvAppend { .. } | SourceOperatorKind::Attention { .. }
                 )
                 && let Some(count) =
-                    self.member_attention_node(node, &descriptors, &maps, buffers)?
+                    self.member_attention_node(flight, node, &descriptors, &maps, buffers)?
             {
                 dispatches = dispatches
                     .checked_add(count)

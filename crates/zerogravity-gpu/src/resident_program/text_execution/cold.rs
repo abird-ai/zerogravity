@@ -45,15 +45,19 @@ struct DirectPagedPlan {
     pool: crate::resident_inference::HybridStateInventoryPlan,
     table_bytes: usize,
     host_bytes: usize,
+    member_limit: usize,
 }
 
 struct DirectPagedAdmission {
     pool: Option<crate::resident_inference::DirectStatePoolAdmission>,
+    page_tokens: usize,
+    member_limit: usize,
     table_bytes: usize,
     host: Arc<zerogravity_core::resource_arbiter::HostWorkspace>,
 }
 
 pub(super) struct DirectPagedWorkspace {
+    pub member_limit: usize,
     pub table: ResidentLease,
     pub host: Arc<zerogravity_core::resource_arbiter::HostWorkspace>,
 }
@@ -267,7 +271,15 @@ impl Admission {
                 // transfer sources survive all layer/member consumers until
                 // physical completion, so price the aggregate, not one table.
                 let page_count = layout.plan.prefix_capacity().div_ceil(page_tokens);
-                let table_bytes = layout::aligned(page_count * 16)?;
+                // Only the bounded actor table is widened. One member at a
+                // time remains available outside the batched decode envelope.
+                let member_limit = zerogravity_core::provider::cohort_widths(cohort_width.min(8))
+                    .iter()
+                    .copied()
+                    .filter(|&width| page_count * 2 * width <= 4096)
+                    .max()
+                    .unwrap_or(1);
+                let table_bytes = layout::aligned(page_count * 16 * member_limit)?;
                 let host_bytes =
                     crate::resident_inference::ResidentPagedKvAppend::binding_host_upper(
                         page_count,
@@ -279,6 +291,7 @@ impl Admission {
                     pool,
                     table_bytes,
                     host_bytes,
+                    member_limit,
                 })
             }
         };
@@ -628,6 +641,7 @@ impl Admission {
         };
         let direct = direct
             .map(|d| -> Result<_> {
+                let page_tokens = d.pool.page_tokens;
                 let pool = d.pool.admit_direct(&source)?;
                 let host = Arc::new(
                     source
@@ -636,6 +650,8 @@ impl Admission {
                 );
                 Ok(DirectPagedAdmission {
                     pool: Some(pool),
+                    page_tokens,
+                    member_limit: d.member_limit,
                     table_bytes: d.table_bytes,
                     host,
                 })
@@ -683,9 +699,11 @@ impl Admission {
             self.guarded_triangular,
             self.greedy_width,
         )?;
-        if self.direct.is_some() {
+        if let Some(direct) = &self.direct {
             use crate::hip::ordered_attention::OrderedAttention;
             let mut tiles = std::collections::BTreeSet::new();
+            let mut append_shapes = std::collections::BTreeSet::new();
+            let mut attention_shapes = std::collections::BTreeSet::new();
             for node in self.layout.plan.nodes() {
                 if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
                     && let SourceOperatorKind::Attention { geometry, .. } = descriptor.kind()
@@ -702,6 +720,41 @@ impl Admission {
                         ));
                     }
                     tiles.insert(geometry.query_heads / geometry.kv_heads);
+                    attention_shapes.insert((geometry.query_heads, geometry.kv_heads));
+                }
+                if let PlanOperation::SourceOperatorTemplate { descriptor, .. } = &node.operation
+                    && let SourceOperatorKind::KvAppend {
+                        key_width,
+                        packed_value,
+                        ..
+                    } = descriptor.kind()
+                {
+                    append_shapes.insert((key_width, packed_value.row_stride));
+                }
+            }
+            if direct.member_limit > 1 {
+                for (width, stride) in append_shapes {
+                    kernels.extend(crate::source_attention::rows::append_kernels(
+                        client,
+                        width,
+                        stride,
+                        direct.page_tokens,
+                        direct.member_limit,
+                        true,
+                    ));
+                }
+                for (heads, kv_heads) in attention_shapes {
+                    let g = crate::source_attention::rows::Geometry::new(
+                        heads,
+                        kv_heads,
+                        self.layout.plan.prefix_capacity(),
+                    )?
+                    .with_compact_kv(true);
+                    kernels.extend(crate::source_attention::rows::paged_decode_kernels(
+                        client,
+                        g,
+                        direct.member_limit,
+                    ));
                 }
             }
             for packed_query in [false, true] {
@@ -967,6 +1020,7 @@ impl Admission {
                     ));
                 }
                 Ok(DirectPagedWorkspace {
+                    member_limit: d.member_limit,
                     table: init.allocate_empty(d.table_bytes, BufferRole::Scratch)?,
                     host: d.host,
                 })

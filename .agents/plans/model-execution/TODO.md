@@ -1620,23 +1620,29 @@ weights, trust or device-configuration changes implied.
   immutable page ownership and partial-page COW, no duplicate
   canonical cache or capacity-wide staging. Then exact tiled
   attention, independent GDN and shape-stable scheduling.
-  Direct compact HIP page primitive, explicit resident execution and
-  scoped automatic 2B C1 R256 aligned >=16K context page128 selected.
-  Original C1 Long ABBA +39.92% exact; unforced auto Long12.3466tok/s
-  exact. C8/context18432/R64 Micro/Short exact near-flat. Standard
-  cap64 C8 ABBA all32 exact, identical width histories, 54.8185->89.8322
-  tok/s (+63.87%), p95 TTFT7.084805->3.649975s (-48.48%). C8 direct
-  remains explicit in this checkpoint; **next select this measured C8
-  long-capacity scope using the same cold policy/admission fallback**,
-  verify unforced serving, then reduce per-member table/append/attention
-  dispatch costs with actual batched direct bindings. Six-head27B
-  full-state/logits/next-decode and physical indirect-read unknown
-  completion pass. Full13 workspace phases pass. C8 Long control host
-  capacity refusal (4/8); unmeasured candidate, not a performance loss.
-  Revisit original host request charge or separately authorized limit.
-  No repeat of unchanged physical witnesses. Continue page-size/metadata
-  costs, exact tiled attention, independent GDN, wider projections and
-  shape-stable scheduling.
+  Direct compact HIP paging selected for native2B long-capacity C1 R256
+  and C8 R64 (active8/cohort8), aligned >=16K page128, original cold
+  contiguous fallback. C8 unforced Micro/Short/Standard all24 exact.
+  Batched single-page append and single-query direct attention reuse
+  original math, one actual page table and member-axis QK/normalization/PV.
+  Actual2B page16/context512 ragged C2/4/8 exact/withheld, boundary
+  temporal and fresh-page cases. Actual27B page16/context512/75GiB
+  C2 six-head oracle exact, withheld/full/packet. C8 page128/context18432 ABBA all96
+  exact same widths; rate +0.87/+1.75/+3.39%, dispatches
+  5202->3690/68689->56659/82361->67901, Micro TTFT+7.30%,
+  Short-1.01%, Standard flat. Preserve measured gains and negatives.
+  Immediate next: batched aligned multi-query prefill with existing
+  grouped exact QK/PV and packed-Q arithmetic, bounded score tiles,
+  reuse original cohort scratch or price bounded query views. Then
+  remaining exact tiled attention/materialization, independent GDN,
+  wider projections, shape-stable scheduling. C8 Long host-admission
+  control refusal remains; router request_from_reader retains transient
+  PromptBounds.scratch_bytes in Scheduled/Active _prompt_charge for
+  entire generation. Split durable prompt/decode backing from actual
+  worker tokenization scope using original ServingHost, keeping full
+  bound during tokenization and typed refusal. No new vLLM or host
+  budget change. Do not repeat unchanged witnesses merely for evidence.
+
 
 
 
@@ -3559,6 +3565,31 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
 - [ ] Choose and independently qualify Gemma26B reference-framework routing/top-k/reduction/scale placement before production execution. Five analytic test-local routing cases are not trained source parity.
 
 ## Committed
+
+### 10 Dec — automatic C8 direct paging and batched member decode
+
+- [x] Select native V2 Qwen2B active8/cohort8 aligned >=16K capacity
+  page128/maxappend64 using original R64 plan and cold typed refusal
+  fallback. Actual unforced context18432/24GiB health confirms paged,
+  all24 Micro/Short/Standard requests exact vs original contiguous.
+- [x] Batch single changed-page append using existing member append
+  and page-local COW prefix (fallback crossing pages); one shared
+  indirect page table and exact native member-axis QK/softmax/PV for
+  rows1, compact actual per-member scores, temporal layout per member.
+  C8 eligible decode40->5 commands/layer including transfers. Device
+  table2304->18432B, original host binding bound/score arena/state
+  reserve unchanged. Actual2B C2/4/8 and27B C2 page16 ragged oracle
+  exact, full/packet/withheld, temporal and new-page boundaries.
+- [x] Fresh unforced C8 page128/context18432/24GiB ABBA selector-only
+  vs batched, all96 exact identical width histories: Micro224.7004
+  ->226.6570tok/s, Short150.9734->153.6122, Standard cap64
+  88.42065->91.41525. Dispatches5202->3690,68689->56659,
+  82361->67901. Micro p95 TTFT+7.30%, Short-1.01%, Standard
+  flat. Keep measured scoped net benefit. All owned providers retired.
+  No new vLLM, no forced cold refusal test. Next prefill batching
+  and host tokenizer charge lifetime as above. Evidence and full gate
+  in CURRENT_BASELINE / tmp/zg-paged-cohort/.
+
 
 ### 10 Dec — scoped automatic direct HIP paging, actual C8 and six-head
 

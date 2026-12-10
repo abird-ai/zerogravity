@@ -18,7 +18,27 @@ pub(super) fn probability_rows(
     #[comptime] temporal: bool,
 ) {
     let tokens = usize::cast_from(tokens);
-    let start = usize::cast_from(CUBE_POS_X) * tokens;
+    probability_body(
+        scores,
+        status,
+        usize::cast_from(CUBE_POS_X) * tokens,
+        tokens,
+        packed,
+        ieee,
+        temporal,
+    );
+}
+
+#[cube]
+fn probability_body(
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    start: usize,
+    tokens: usize,
+    #[comptime] packed: bool,
+    #[comptime] ieee: bool,
+    #[comptime] temporal: bool,
+) {
     let lane = usize::cast_from(UNIT_POS);
     let mut tile = Shared::<[f32]>::new_slice(256usize);
     let (inv, e) = normalize_scores(scores, status, start, tokens, lane, &mut tile, ieee);
@@ -70,6 +90,37 @@ pub(super) fn probability_rows(
         } else if first + lane < tokens {
             scores[start + first + lane] = probability;
         }
+    }
+}
+
+// One exact softmax per original head/member; no padded score participates.
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[allow(clippy::manual_is_multiple_of)] // CubeCL scalar lowering.
+#[cube(launch_unchecked)]
+pub(super) fn probability_members(
+    scores: &mut [f32],
+    status: &[Atomic<u32>],
+    frontiers: &Sequence<u32>,
+    #[comptime] heads: usize,
+) {
+    let member = usize::cast_from(CUBE_POS_Y);
+    let mut tokens = 0usize;
+    let mut offset = 0usize;
+    #[unroll]
+    for m in 0..frontiers.len() {
+        let n = usize::cast_from(frontiers[m]);
+        if m < member {
+            offset += n * heads;
+        }
+        if m == member {
+            tokens = n;
+        }
+    }
+    let start = offset + usize::cast_from(CUBE_POS_X) * tokens;
+    if tokens % 16usize == 0usize {
+        probability_body(scores, status, start, tokens, false, true, true);
+    } else {
+        probability_body(scores, status, start, tokens, false, true, false);
     }
 }
 

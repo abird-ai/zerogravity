@@ -122,6 +122,137 @@ impl ResidentPagedKvAppend {
             .ok_or_else(|| Error::Limit("direct KV host binding extent".into()))
     }
 
+    fn append_pair(
+        &self,
+        index: usize,
+        zero: &Handle,
+        page_bytes: usize,
+    ) -> Result<([Handle; 2], [Handle; 2], usize, usize)> {
+        let k = self
+            .keys
+            .plan
+            .writes()
+            .get(index)
+            .ok_or_else(|| Error::State("direct KV key write absent".into()))?;
+        let v = self
+            .values
+            .plan
+            .writes()
+            .get(index)
+            .ok_or_else(|| Error::State("direct KV value write absent".into()))?;
+        let offset = k.offset();
+        let bytes = k.bytes();
+        if offset != v.offset()
+            || bytes != v.bytes()
+            || !offset.is_multiple_of(self.row_bytes)
+            || !bytes.is_multiple_of(self.row_bytes)
+            || bytes == 0
+            || offset.checked_add(bytes).is_none_or(|n| n > page_bytes)
+        {
+            return Err(Error::State("direct KV page append extent differs".into()));
+        }
+        let prior = |append: &ResidentPagedAppend, target: &ResidentLease| -> Result<Handle> {
+            let copy = append
+                .plan
+                .copies()
+                .iter()
+                .find(|c| same_resident_lease(c.target(), target));
+            match (offset, copy) {
+                (0, None) => Ok(zero.clone()),
+                (n, Some(c)) if n == c.bytes() => Ok(c.source().handle()),
+                _ => Err(Error::State("direct KV COW prefix differs".into())),
+            }
+        };
+        let base = offset / self.row_bytes;
+        let rows = bytes / self.row_bytes;
+        Ok((
+            [
+                prior(&self.keys, k.target())?,
+                prior(&self.values, v.target())?,
+            ],
+            [k.target().handle(), v.target().handle()],
+            base,
+            rows,
+        ))
+    }
+
+    /// Batch the common single-changed-page case with the original compact
+    /// member append arithmetic. Crossing a page boundary remains the
+    /// existing independently validated per-member path.
+    ///
+    /// # Safety
+    /// The original flight owns the aggregate activation/status/zero views.
+    /// Every member is private, and caller preserves member order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn enqueue_append_members_hip(
+        members: &[&Self],
+        flight: &ResidentSubmission<'_>,
+        limits: rows::members::Limits,
+        key: &Handle,
+        packed: &Handle,
+        status: &Handle,
+        zero: &Handle,
+        stride: usize,
+        value_offset: usize,
+    ) -> Result<Option<usize>> {
+        let Some(first) = members.first() else {
+            return Ok(None);
+        };
+        let (page_tokens, _, page_bytes) = first.direct_geometry()?;
+        let service = first.keys.candidate.pool.service();
+        let width = first.row_bytes / 2;
+        let mut bindings = Vec::with_capacity(members.len());
+        for member in members {
+            let (page, _, bytes) = member.direct_geometry()?;
+            if page != page_tokens
+                || bytes != page_bytes
+                || member.tokens != first.tokens
+                || member.capacity != first.capacity
+                || member.slot != first.slot
+                || !Arc::ptr_eq(member.keys.candidate.pool.service(), service)
+            {
+                return Err(Error::State("direct KV append member geometry".into()));
+            }
+            if member.keys.plan.writes().len() != 1 || member.values.plan.writes().len() != 1 {
+                return Ok(None);
+            }
+            let accesses = member.direct_accesses()?;
+            flight.require_accesses(accesses.iter().map(|(lease, access)| (lease, *access)))?;
+            let (prior, next, base, rows) = member.append_pair(0, zero, page_bytes)?;
+            if rows != member.tokens {
+                return Err(Error::State("direct KV member append rows".into()));
+            }
+            bindings.push((prior, next, base));
+        }
+        let priors = bindings
+            .iter()
+            .map(|(p, _, base)| rows::members::MemberKv {
+                base: *base,
+                keys: &p[0],
+                values: &p[1],
+            })
+            .collect::<Vec<_>>();
+        let targets = bindings
+            .iter()
+            .map(|(_, n, _)| [&n[0], &n[1]])
+            .collect::<Vec<_>>();
+        rows::members::launch_append_members(
+            limits.on(service.client()),
+            page_tokens,
+            width,
+            stride,
+            value_offset,
+            first.tokens,
+            &priors,
+            &targets,
+            key,
+            packed,
+            status,
+            true,
+            None,
+        )
+    }
+
     /// Exactly the existing append kernel with a page-local frontier and
     /// source subviews. No prior full page is ever read by the append.
     ///
@@ -187,32 +318,8 @@ impl ResidentPagedKvAppend {
         // original planner has already acquired every private target.
         let mut work = Vec::with_capacity(kwrites.len());
         let mut consumed = 0usize;
-        for (k, v) in kwrites.iter().zip(vwrites) {
-            let offset = k.offset();
-            let bytes = k.bytes();
-            if offset != v.offset()
-                || bytes != v.bytes()
-                || !offset.is_multiple_of(self.row_bytes)
-                || !bytes.is_multiple_of(self.row_bytes)
-                || bytes == 0
-                || offset.checked_add(bytes).is_none_or(|n| n > page_bytes)
-            {
-                return Err(Error::State("direct KV page append extent differs".into()));
-            }
-            let prior = |append: &ResidentPagedAppend, target: &ResidentLease| -> Result<Handle> {
-                let copy = append
-                    .plan
-                    .copies()
-                    .iter()
-                    .find(|c| same_resident_lease(c.target(), target));
-                match (offset, copy) {
-                    (0, None) => Ok(zero.clone()),
-                    (n, Some(c)) if n == c.bytes() => Ok(c.source().handle()),
-                    _ => Err(Error::State("direct KV COW prefix differs".into())),
-                }
-            };
-            let base = offset / self.row_bytes;
-            let rows = bytes / self.row_bytes;
+        for index in 0..kwrites.len() {
+            let (prior, next, base, rows) = self.append_pair(index, zero, page_bytes)?;
             let source_rows = consumed
                 .checked_add(rows)
                 .filter(|n| *n <= self.tokens)
@@ -223,11 +330,8 @@ impl ResidentPagedKvAppend {
                     .offset_end(((self.tokens - source_rows) * pitch * 4) as u64)
             };
             work.push((
-                [
-                    prior(&self.keys, k.target())?,
-                    prior(&self.values, v.target())?,
-                ],
-                [k.target().handle(), v.target().handle()],
+                prior,
+                next,
                 source(key, width),
                 source(packed, stride),
                 base,
@@ -269,6 +373,169 @@ impl ResidentPagedKvAppend {
         }
         debug_assert_eq!(page_tokens * self.row_bytes, page_bytes);
         Ok(dispatches)
+    }
+
+    fn append_page_handles(&self, pages: &mut Vec<Handle>) -> Result<()> {
+        for append in [&self.keys, &self.values] {
+            for i in 0..append.candidate.page_count() {
+                let (lease, _) = append
+                    .candidate
+                    .page(i)
+                    .ok_or_else(|| Error::State("direct KV candidate page absent".into()))?;
+                pages.push(lease.handle());
+            }
+        }
+        Ok(())
+    }
+
+    /// Bind all member page addresses once. The original flight must already
+    /// own the page access plan, table and every supplied activation view.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn bind_page_table<'a>(
+        service: &ResidentService,
+        flight: &mut ResidentSubmission<'_>,
+        native: &Arc<PreparedHipNative>,
+        host: &Arc<HostWorkspace>,
+        pages: Vec<Handle>,
+        page_bytes: usize,
+        whole: Handle,
+        views: impl IntoIterator<Item = &'a Handle>,
+    ) -> Result<()> {
+        let table_range = BufferRange::new(&whole)?;
+        for h in views {
+            let range = BufferRange::new(h)?;
+            if table_range.overlaps(&range)
+                || pages
+                    .iter()
+                    .any(|p| BufferRange::new(p).is_ok_and(|page| page.overlaps(&range)))
+            {
+                return Err(Error::State(
+                    "direct KV attention view aliases page/table".into(),
+                ));
+            }
+        }
+        flight.retain_completion_owner(host.clone())?;
+        flight.retain_completion_owner(native.clone())?;
+        let guards =
+            unsafe { native.bind_read_addresses(service.client(), pages, page_bytes, whole) }
+                .map_err(|e| Error::State(format!("direct KV address table: {e}")))?;
+        flight.retain_completion_owner(Arc::new(guards))?;
+        Ok(())
+    }
+
+    /// One table transfer and three exact attention kernels for a decode
+    /// cohort. The per-member score extents remain compact and disjoint.
+    /// Return None only before enqueue when the prepared table/scratch
+    /// cannot hold the actual members.
+    ///
+    /// # Safety
+    /// Same original flight, private append completed in queue order,
+    /// disjoint admitted activation views in member order.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn enqueue_attention_members_hip(
+        members: &[&Self],
+        flight: &mut ResidentSubmission<'_>,
+        native: &Arc<PreparedHipNative>,
+        host: &Arc<HostWorkspace>,
+        table: &ResidentLease,
+        query_heads: usize,
+        query: &Handle,
+        output: &Handle,
+        scores: &Handle,
+        status: &Handle,
+        zero: &Handle,
+    ) -> Result<Option<usize>> {
+        let Some(first) = members.first() else {
+            return Ok(None);
+        };
+        let (page_tokens, _, page_bytes) = first.direct_geometry()?;
+        let service = first.keys.candidate.pool.service();
+        let kv_heads = first.row_bytes / (2 * 256);
+        let geometry =
+            rows::Geometry::new(query_heads, kv_heads, first.capacity)?.with_compact_kv(true);
+        if !geometry.native_grouped()
+            || !zerogravity_core::provider::is_cohort_width(members.len())
+            || members.len() > 8
+        {
+            return Ok(None);
+        }
+        if host.source_identity() != service.source_identity()
+            || table.role() != BufferRole::Scratch
+        {
+            return Err(Error::State(
+                "direct KV member table admission differs".into(),
+            ));
+        }
+        let mut frontiers = Vec::with_capacity(members.len());
+        let mut table_bytes = 0usize;
+        let mut score_words = 0usize;
+        let mut host_bytes = 0usize;
+        for member in members {
+            let (page, tokens, bytes) = member.direct_geometry()?;
+            if page != page_tokens
+                || bytes != page_bytes
+                || member.capacity != first.capacity
+                || member.slot != first.slot
+                || !Arc::ptr_eq(member.keys.candidate.pool.service(), service)
+            {
+                return Err(Error::State("direct KV attention member geometry".into()));
+            }
+            if member.tokens != 1 {
+                return Ok(None);
+            }
+            frontiers.push(tokens);
+            table_bytes += member.direct_table_bytes()?;
+            score_words += tokens * query_heads;
+            host_bytes += member.direct_binding_host_bytes()?;
+        }
+        if table_bytes > table.bytes()
+            || table_bytes / 8 > 4096
+            || score_words as u64 * 4 > scores.size_in_used()
+        {
+            return Ok(None);
+        }
+        if host_bytes > host.bytes() {
+            return Err(Error::State(
+                "direct KV member host admission differs".into(),
+            ));
+        }
+        flight.require_accesses([(table, DeviceAccess::Write)])?;
+        let mut pages = Vec::with_capacity(table_bytes / 8);
+        for member in members {
+            let accesses = member.direct_accesses()?;
+            flight.require_accesses(accesses.iter().map(|(lease, access)| (lease, *access)))?;
+            member.append_page_handles(&mut pages)?;
+        }
+        let whole = table.view(0, table_bytes)?;
+        let scores = scores
+            .clone()
+            .offset_end(scores.size_in_used() - (score_words * 4) as u64);
+        unsafe {
+            Self::bind_page_table(
+                service,
+                flight,
+                native,
+                host,
+                pages,
+                page_bytes,
+                whole.clone(),
+                [query, output, &scores, status, zero],
+            )?;
+            Ok(Some(
+                1 + rows::members::launch_paged_decode_members(
+                    service.client(),
+                    geometry,
+                    page_tokens,
+                    &frontiers,
+                    query,
+                    &whole,
+                    output,
+                    &scores,
+                    status,
+                    zero,
+                )?,
+            ))
+        }
     }
 
     /// Produce a flight-local address table and immediately consume it with
@@ -317,39 +584,21 @@ impl ResidentPagedKvAppend {
         let key_table = table.view(0, table_bytes / 2)?;
         let value_table = table.view(table_bytes / 2, table_bytes / 2)?;
         let mut pages = Vec::with_capacity(table_bytes / 8);
-        for append in [&self.keys, &self.values] {
-            for i in 0..append.candidate.page_count() {
-                let (lease, _) = append
-                    .candidate
-                    .page(i)
-                    .ok_or_else(|| Error::State("direct KV candidate page absent".into()))?;
-                pages.push(lease.handle());
-            }
+        self.append_page_handles(&mut pages)?;
+        unsafe {
+            Self::bind_page_table(
+                service,
+                flight,
+                native,
+                host,
+                pages,
+                page_bytes,
+                whole,
+                [query, output, scores, status, zero]
+                    .into_iter()
+                    .chain(packed_query),
+            )?;
         }
-        // Input/output/score/metadata cannot be a view of a root page.
-        // Status and other scratch disjointness is also checked in rows.
-        let table_range = BufferRange::new(&whole)?;
-        for h in [query, output, scores, status, zero]
-            .into_iter()
-            .chain(packed_query)
-        {
-            let range = BufferRange::new(h)?;
-            if table_range.overlaps(&range)
-                || pages
-                    .iter()
-                    .any(|p| BufferRange::new(p).is_ok_and(|page| page.overlaps(&range)))
-            {
-                return Err(Error::State(
-                    "direct KV attention view aliases page/table".into(),
-                ));
-            }
-        }
-        flight.retain_completion_owner(host.clone())?;
-        flight.retain_completion_owner(native.clone())?;
-        let guards =
-            unsafe { native.bind_read_addresses(service.client(), pages, page_bytes, whole) }
-                .map_err(|e| Error::State(format!("direct KV address table: {e}")))?;
-        flight.retain_completion_owner(Arc::new(guards))?;
         // Native table producer is one ordered transfer. Count it along with
         // actual attention commands rather than concealing it as a free view.
         Ok(1 + unsafe {

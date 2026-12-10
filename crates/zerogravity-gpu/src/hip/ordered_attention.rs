@@ -31,6 +31,13 @@ pub(crate) enum OrderedAttention {
     PagedCompactScores {
         packed_query: bool,
     },
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    PagedMemberScores,
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    PagedMemberValues {
+        heads: usize,
+    },
+
     PackScores,
     PackedScores {
         keys: usize,
@@ -73,6 +80,12 @@ impl OrderedAttention {
             Self::PagedCompactScores { packed_query: true } => {
                 Some("zg_paged_compact_packed_q_scores")
             }
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedMemberScores => Some("zg_paged_member_scores"),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedMemberValues { heads: 4 } => Some("zg_paged_member_pv_4"),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedMemberValues { heads: 6 } => Some("zg_paged_member_pv_6"),
             Self::PagedValues {
                 heads: 4,
                 temporal: false,
@@ -212,12 +225,25 @@ impl OrderedAttention {
         bindings: &[(&Handle, usize, BufferIOAttr)],
         info: &[usize],
     ) -> Result<()> {
+        self.enqueue_grid(client, [grid[0], grid[1], 1], bindings, info)
+    }
+
+    fn enqueue_grid(
+        self,
+        client: &Client,
+        grid: [usize; 3],
+        bindings: &[(&Handle, usize, BufferIOAttr)],
+        info: &[usize],
+    ) -> Result<()> {
         if self.entry().is_none() || grid.contains(&0) {
             return Err(Error::Unsupported("native ordered attention tile".into()));
         }
+        if grid[2] > client.properties().hardware.max_cube_count.2 as usize {
+            return Err(Error::Limit("native ordered attention member grid".into()));
+        }
         check_launch(
             client,
-            grid,
+            [grid[0], grid[1]],
             bindings.iter().map(|&(h, n, _)| (h, n * 4, 4)),
         )?;
         let mut args = KernelArguments::new();
@@ -226,7 +252,7 @@ impl OrderedAttention {
         }
         client.launch(
             Box::new(self),
-            CubeCount::Static(grid[0] as u32, grid[1] as u32, 1),
+            CubeCount::Static(grid[0] as u32, grid[1] as u32, grid[2] as u32),
             args.with_info(MetadataBindingInfo::custom(
                 info.iter().map(|&n| n as u64).collect(),
             )),
@@ -314,6 +340,72 @@ impl OrderedAttention {
                 (status, 1, ReadWrite),
             ],
             &info[..7 + usize::from(paged)],
+        )
+    }
+
+    /// Decode one actual query per member using a shared table of disjoint
+    /// compact K/V page lists. All source rounding and stripe order are
+    /// unchanged. The caller retains the actual page guards for the flight.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) unsafe fn paged_members(
+        self,
+        client: &Client,
+        heads: usize,
+        kv_heads: usize,
+        page_tokens: usize,
+        frontiers: &[usize],
+        [input, table, output, zero, status]: [&Handle; 5],
+    ) -> Result<()> {
+        if !matches!((heads, kv_heads), (8, 2) | (24, 4))
+            || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+            || frontiers.len() > 8
+        {
+            return Err(Error::State("native paged member geometry".into()));
+        }
+        let mut info = vec![heads, kv_heads, page_tokens.trailing_zeros() as usize];
+        let mut table_entries = 0usize;
+        let mut score_words = 0usize;
+        let mut longest = 0usize;
+        for &tokens in frontiers {
+            let (words, _) = page_geometry(true, Some(page_tokens), tokens)?
+                .ok_or_else(|| Error::State("native paged member table geometry".into()))?;
+            let pages = words / 2;
+            info.extend([tokens, table_entries, table_entries + pages, score_words]);
+            table_entries += 2 * pages;
+            score_words += heads * tokens;
+            longest = longest.max(tokens);
+        }
+        let q = frontiers.len() * heads * 256;
+        use BufferIOAttr::*;
+        let (grid, input_words, output_words, io) = match self {
+            Self::PagedMemberScores => (
+                [longest.div_ceil(16), kv_heads, frontiers.len()],
+                q,
+                score_words,
+                ReadWrite,
+            ),
+            Self::PagedMemberValues { heads: tile } if tile == heads / kv_heads => {
+                ([kv_heads, 4, frontiers.len()], score_words, q, ReadWrite)
+            }
+            _ => return Err(Error::State("native paged member kernel kind".into())),
+        };
+        if table_entries > 4096 {
+            return Err(Error::Limit("native paged member table extent".into()));
+        }
+        check_launch(client, [grid[0], grid[1]], [(table, table_entries * 8, 8)])?;
+        // Scores are packed without padding; qualified head counts are
+        // multiples of four, so each temporal PV slice is aligned.
+        self.enqueue_grid(
+            client,
+            grid,
+            &[
+                (input, input_words, ReadOnly),
+                (table, table_entries * 2, ReadOnly),
+                (output, output_words, io),
+                (zero, 1, ReadOnly),
+                (status, 1, ReadWrite),
+            ],
+            &info,
         )
     }
 
@@ -534,18 +626,28 @@ fn valid(
         && (rows..=32768).contains(&tokens)
 }
 
+impl OrderedAttention {
+    fn uses_packed_pv_source(self) -> bool {
+        #[cfg(all(feature = "hip-source", target_os = "linux"))]
+        if matches!(self, Self::PagedMemberValues { .. }) {
+            return true;
+        }
+        matches!(
+            self,
+            Self::PackValues
+                | Self::PackedValues { .. }
+                | Self::DirectValues { .. }
+                | Self::PagedValues { .. }
+        )
+    }
+}
+
 impl KernelMetadata for OrderedAttention {
     fn id(&self) -> KernelId {
         KernelId::new::<Self>().cube_dim(Dim3::new_1d(128)).info((
             *self,
             source_hash(SOURCE),
-            if matches!(
-                self,
-                Self::PackValues
-                    | Self::PackedValues { .. }
-                    | Self::DirectValues { .. }
-                    | Self::PagedValues { .. }
-            ) {
+            if self.uses_packed_pv_source() {
                 source_hash(include_str!("packed_pv.hip"))
             } else {
                 0
@@ -568,13 +670,7 @@ impl CubeKernel for OrderedAttention {
     }
     fn source(&self) -> Option<PrecompiledSource> {
         Some(PrecompiledSource {
-            source: if matches!(
-                self,
-                Self::PackValues
-                    | Self::PackedValues { .. }
-                    | Self::DirectValues { .. }
-                    | Self::PagedValues { .. }
-            ) {
+            source: if self.uses_packed_pv_source() {
                 concat!(
                     include_str!("ordered.hip"),
                     include_str!("ordered_attention.hip"),

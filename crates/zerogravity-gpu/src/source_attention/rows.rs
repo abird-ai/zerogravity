@@ -10,6 +10,8 @@ pub(crate) mod members;
 pub(crate) use member_kernels::append_row;
 mod prepared;
 pub(crate) mod rotary;
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+pub(crate) use prepared::paged_decode_kernels;
 pub(crate) use prepared::{append_kernels, kernels};
 #[cfg(test)]
 mod tests_active;

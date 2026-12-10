@@ -84,9 +84,8 @@ impl MemberKv<'_> {
     /// descriptor is required. The kernel derives base as words / width.
     fn prefix(&self, h: &Handle, width: usize, capacity: usize, appended: usize) -> BufferArg {
         let words = ((self.base + appended) * width).max(1);
-        let view = h
-            .clone()
-            .offset_end(((capacity * width - words) * 4) as u64);
+        debug_assert!(words <= capacity * width);
+        let view = h.clone().offset_end(h.size_in_used() - (words * 4) as u64);
         arg(&view, words)
     }
 }
@@ -147,6 +146,15 @@ pub(crate) fn launch_append_members<'a>(
     if cubes > limits.grid.0 || members as u32 > limits.grid.1 {
         return Ok(None);
     }
+    // A page-local empty prior may bind the original immutable one-word
+    // zero input. A nonempty prior always binds the exact physical plane.
+    let prior_words = |p: &MemberKv<'_>, h: &Handle| {
+        if compact && p.base == 0 && h.size_in_used() == 4 {
+            1
+        } else {
+            words
+        }
+    };
     validate_ranges(
         client,
         candidates
@@ -155,7 +163,12 @@ pub(crate) fn launch_append_members<'a>(
             .chain([(status, 1)]),
         priors
             .iter()
-            .flat_map(|p| [(p.keys, words), (p.values, words)])
+            .flat_map(|p| {
+                [
+                    (p.keys, prior_words(p, p.keys)),
+                    (p.values, prior_words(p, p.values)),
+                ]
+            })
             .chain([
                 (key, members * rows * width),
                 (packed, members * rows * packed_stride),
@@ -300,6 +313,88 @@ pub(crate) fn launch_active_members<'a>(
         }
     }
     Ok(Some(rows.div_ceil(tile_rows) * 2))
+}
+
+/// Same compact arithmetic as the singleton paged path; one native QK,
+/// one exact grouped normalization and one PV launch for all decode rows.
+/// The caller binds the actual table on the original flight before enqueue.
+///
+/// # Safety
+/// The table consists of each member's complete K list followed by its V
+/// list, in the same order as the frontiers. All indirect pages are guarded.
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn launch_paged_decode_members(
+    client: &Client,
+    g: Geometry,
+    page_tokens: usize,
+    frontiers: &[usize],
+    query: &Handle,
+    table: &Handle,
+    output: &Handle,
+    scores: &Handle,
+    status: &Handle,
+    zero: &Handle,
+) -> Result<usize> {
+    use crate::hip::ordered_attention::{OrderedAttention, page_geometry};
+    if !g.compact_kv
+        || !g.native_grouped()
+        || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+        || frontiers.len() > 8
+    {
+        return Err(Error::State("direct paged decode member geometry".into()));
+    }
+    let mut table_words = 0usize;
+    let mut words = 0usize;
+    for &tokens in frontiers {
+        g.tokens(
+            tokens
+                .checked_sub(1)
+                .ok_or_else(|| Error::State("empty paged member".into()))?,
+            1,
+        )?;
+        let (plane, _) = page_geometry(true, Some(page_tokens), tokens)?
+            .ok_or_else(|| Error::State("direct paged decode table geometry".into()))?;
+        table_words += 2 * plane;
+        words += tokens * g.heads;
+    }
+    let q = frontiers.len() * g.heads * 256;
+    validate_ranges(
+        client,
+        [(scores, words), (output, q), (status, 1)],
+        [(query, q), (table, table_words), (zero, 1)],
+    )?;
+    unsafe {
+        OrderedAttention::PagedMemberScores.paged_members(
+            client,
+            g.heads,
+            g.kv_heads,
+            page_tokens,
+            frontiers,
+            [query, table, scores, zero, status],
+        )?;
+        super::grouped_values::probability_members::launch_unchecked(
+            client,
+            CubeCount::Static(g.heads as u32, frontiers.len() as u32, 1),
+            CubeDim::new_1d(256),
+            arg(scores, words),
+            arg(status, 1),
+            frontiers.iter().map(|&n| n as u32).collect(),
+            g.heads,
+        );
+        OrderedAttention::PagedMemberValues {
+            heads: g.shared_head_tile(),
+        }
+        .paged_members(
+            client,
+            g.heads,
+            g.kv_heads,
+            page_tokens,
+            frontiers,
+            [scores, table, output, zero, status],
+        )?;
+    }
+    Ok(3)
 }
 
 #[cfg(test)]

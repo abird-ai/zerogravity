@@ -8,6 +8,105 @@ from actual retained state/tests and all88 exact serving requests.
 Current direct HIP paging and automatic selection checkpoints below.
 
 
+## 10 Dec — X2-07: automatic C8 paging and batched direct decode
+
+Control a446d53d. Extend the serving loader to the measured native V2
+Qwen2B active8/cohort8 scope, context>=16384 divisible128. Preserve the
+original R64 plan, direct page128/maxappend64; a cold Resource/Unsupported
+refusal leaves the ordinary contiguous plan. Same singleton selector and
+generic explicit/observed paths. No automatic new geometry or physical retry.
+
+Unforced selector-only X2 CLI: context18432/24GiB, actual health paged
+page128/maxappend64. Micro232.4751, Short151.3978, Standard cap64
+89.1332tok/s, p95 TTFT .077859/.473590/3.682907s, dispatch5202/68689/82361.
+All24 exact complete IDs, output/prompt hashes, usage/finish vs original
+contiguous receipts. Provider retired. Retain this binary as the A arm.
+
+Batch changed-page append only when every actual independent member has
+exactly one changed K/V page. Reuse original member append kernel and
+shared append_row arithmetic with page-local prior lengths, actual COW
+proof and unread one-word zero for a fresh page. Cross-page append uses
+the previous per-member path. No inherited full-page writes/copy.
+
+For single-query attention (including ragged decode), group original page
+lists K then V for each member in one actor-local address table. Compact
+score scratch packs each actual frontier; no padded score or reduction.
+One native QK grid with member axis, one probability kernel sharing the
+original normalization body and per-member temporal layout, one native
+PV grid with exact original stripe order. Table transfer plus three
+kernels, one append when eligible: C8 40->5 commands per attention layer.
+Reuse same physical page guard/flight/quarantine and host charge. Existing
+one-member and multi-query attention fallback remains; no new capture
+eligibility. Cold catalogue/actual table extent bound by supported width
+<=8 and4096 actual addresses; C8/context18432/page128 table2304->18432B
+(+16128B); original aggregate host binding charge and score arena unchanged.
+No new canonical state or cohort scheduler.
+
+Actual Qwen2B context512/page16/24GiB existing full-state/logit/packet
+oracle: singleton digest unchanged, withheld work, C2/C4/C8 exact
+aligned-peer comparison at prefixes31/47 then frontiers32/48,33/49
+(partial-page and fresh page, temporal/non-temporal). Test overlay only
+selects explicit page16 policy; no test fixture replacement. Actual Qwen27B 24Q/4KV context512/page16/75GiB, active2/cohort2,
+same original ragged state oracle: singleton and C2 exact aligned-peer
+full/packet/withheld, test51.56s, model57839523432B/host14701908776B.
+Both model test processes retire. Existing single-member
+unknown-completion witness covers the shared binding owner; no new
+batched-specific unknown test or cross-binary27B speed claim.
+
+Fresh actual C8/native2B/context18432/page128/24GiB unforced ABBA
+selector-only vs batched, two repetitions each. All96 complete requests
+exact, identical actual width histories, zero refusals, all providers
+retired. Standard output capped64 as prior; natural EOS for Short.
+
+|Workload|Before tok/s|Batched tok/s|Rate change|Mean p95 TTFT A->B ms|Dispatches A->B|
+|---|---:|---:|---:|---:|---:|
+|Micro|224.7004|226.6570|+0.87%|82.822->88.868|5202->3690|
+|Short|150.9734|153.6122|+1.75%|479.479->474.639|68689->56659|
+|Standard cap64|88.42065|91.41525|+3.39%|3721.454->3721.708|82361->67901|
+
+Dispatch reduction29.07/17.51/17.56%; Micro TTFT +7.30%, Short -1.01%,
+Standard near-flat. Select reusable net-positive batch path within actual
+admission; no claim of universal speedup. Compared to earlier contiguous
+Standard ABBA54.8185tok/s, the new91.41525 is a historical cross-run
+comparison, not a new matched contiguous or vLLM benchmark.
+
+Artifacts L5 tmp/zg-paged-cohort/{selector.patch,batch.patch,batch-final.patch,
+ragged.patch,check.log,gate.log,full-gate.log}. X2 same directory
+selector-cli, batch-cli, ragged-test, selector-bench.log, ragged-2b.log,
+ragged-27b.log, batch-bench.log, batch-abba/ (raw JSON/lifecycle),
+selector-only receipts.
+Initial strict Clippy flagged CubeCL scalar modulo; corrected with same
+existing scalar-lowering allowance (no math/source logic change).
+All13 workspace phases passed on final assembled source (full-gate.log).
+The optional additional ineligible C8 smoke did not start; cold fallback
+logic is implemented but no new physical capacity refusal was induced.
+
+Next biggest: batch aligned multi-query prefill QK/softmax/PV across
+members instead of per-member table/attention calls. Reuse current
+native member-axis bodies and packed-Q mode, price/fit actual score
+tiles in existing scratch; preserve each original row/causal/frontier
+and temporal normalization. Reuse cohort projection packing arena if
+its exact views/liveness and alignment permit; otherwise cold-price
+bounded query scratch or preserve existing fallback. Prefer no extra
+history buffers and no unnecessary contiguous member kernel catalogue
+on direct policy. Then exact tiled attention, independent GDN and
+shape-stable scheduling. C8 16K input host-admission constraint
+remains. Concrete inspection (not implemented): router/dispatch.rs
+request_from_reader combines prompt_backing_bytes (token Vec bound plus
+semantic PromptBounds.scratch_bytes) and decode_scratch_bound into one
+RecurrentState ServingCharge on Scheduled. worker.rs Active::new
+tokenizes once, but retains _prompt_charge through all generation.
+Separate genuinely temporary tokenizer scratch from the pending/active
+durable prompt and presentation charges. Existing ServingHost is already
+passed into Active::new; charge the original exact per-prompt scratch
+only across semantic_prompt_tokens, release before A::open, preserve
+pending durable admission and model/tokenizer/source ownership.
+Bound actual concurrent tokenizers and propagate typed admission failure
+without spin/retry or weaker token bounds. Count-only request already
+has local scratch scope. Verify actual 16K C8 admission and exact
+outputs after the change; this is a proposed lifetime optimization,
+not a measured fit. No host policy increase.
+
 ## 10 Dec — X2-07: select scoped long-context HIP paging; widen admission
 
 Original explicit direct execution bbd6d453. C8/context18432 page128

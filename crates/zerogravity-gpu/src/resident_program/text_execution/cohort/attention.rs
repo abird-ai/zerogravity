@@ -24,6 +24,7 @@ fn kv(buffers: &StateBuffers, base: usize) -> Result<MemberKv<'_>> {
 impl Cold {
     pub(super) fn member_attention_node(
         &self,
+        flight: &mut crate::resident_leases::ResidentSubmission<'_>,
         node: &PlanNode,
         descriptors: &[&SourceOperator],
         maps: &[BTreeMap<StateSlot, &StateBinding>],
@@ -37,6 +38,94 @@ impl Cold {
         };
         let capacity = self.layout.plan.prefix_capacity();
         let rows = first.invocation().tokens().len();
+        if let Some(direct) = &self.direct {
+            if maps.len() > direct.member_limit {
+                return Ok(None);
+            }
+            let mut members = Vec::with_capacity(maps.len());
+            for (map, d) in maps.iter().zip(descriptors) {
+                let b = map
+                    .get(&StateSlot::Kv(domain))
+                    .ok_or_else(|| Error::State("direct cohort KV absent".into()))?;
+                let span = d.invocation().tokens();
+                if span.capacity() != capacity
+                    || span.len() != rows
+                    || span.base() != b.prior_tokens
+                {
+                    return Err(Error::State("direct cohort KV member span".into()));
+                }
+                members.push(
+                    b.candidate
+                        .direct_append()
+                        .ok_or_else(|| Error::State("direct cohort KV append absent".into()))?,
+                );
+            }
+            let status = self.status_view()?;
+            let zero = self.zero_view()?;
+            let value = |id, words: usize| {
+                buffers.value(
+                    self,
+                    id,
+                    words
+                        .checked_mul(maps.len())
+                        .ok_or_else(|| Error::Limit("direct cohort activation extent".into()))?,
+                )
+            };
+            use crate::resident_inference::ResidentPagedKvAppend;
+            return match first.kind() {
+                SourceOperatorKind::KvAppend {
+                    key_width,
+                    packed_value,
+                    ..
+                } => {
+                    let ([key, packed], []) = (node.inputs.as_slice(), node.outputs.as_slice())
+                    else {
+                        return Err(Error::State("direct cohort append operands".into()));
+                    };
+                    unsafe {
+                        ResidentPagedKvAppend::enqueue_append_members_hip(
+                            &members,
+                            flight,
+                            self.decode_attention,
+                            &value(*key, rows * key_width)?,
+                            &value(*packed, rows * packed_value.row_stride)?,
+                            &status,
+                            &zero,
+                            packed_value.row_stride,
+                            packed_value.offset,
+                        )
+                    }
+                }
+                SourceOperatorKind::Attention { geometry: g, .. } if rows == 1 => {
+                    let ([query], [output]) = (node.inputs.as_slice(), node.outputs.as_slice())
+                    else {
+                        return Err(Error::State("direct cohort attention operands".into()));
+                    };
+                    let scores = self
+                        .scratch
+                        .get(layout::ATTENTION.start)
+                        .ok_or_else(|| Error::State("direct cohort score scratch absent".into()))?;
+                    let q = g.query_heads * g.width;
+                    unsafe {
+                        ResidentPagedKvAppend::enqueue_attention_members_hip(
+                            &members,
+                            flight,
+                            self.native.prepared(),
+                            &direct.host,
+                            &direct.table,
+                            g.query_heads,
+                            &value(*query, q)?,
+                            &value(*output, q)?,
+                            &scores.handle(),
+                            &status,
+                            &zero,
+                        )
+                    }
+                }
+                SourceOperatorKind::Attention { .. } => Ok(None),
+                _ => unreachable!("validated direct cohort operator"),
+            };
+        }
         // execute_cohort authenticated all distinct roots/leases and retained
         // their accesses. Never substitute row zero's state or position here.
         let mut priors = Vec::new();

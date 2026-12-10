@@ -172,3 +172,27 @@ void zg_paged_temporal_pv_##H(const float* p,const unsigned* v,float* y, \
 }
 PAGED_PV(4)
 PAGED_PV(6)
+
+// Same independent member address/score pitch as QK. Temporal eligibility
+// is block-uniform and retains the exact per-member probability layout.
+template<unsigned H>
+__device__ __forceinline__ void paged_member_values(const float* p,const unsigned long long* table,float* y,
+    const float* z,unsigned* status,const unsigned long long* info) {
+    const unsigned m=blockIdx.z,heads=info[0],kh=info[1];
+    const auto* member=info+3+4*m;
+    const unsigned tokens=member[0];
+    const unsigned long long local[5]={tokens,0,heads,kh,info[2]};
+    const auto* values=reinterpret_cast<const unsigned*>(table+member[2]);
+    if(tokens%16==0)
+        packed_pv<H,1,false,true,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
+    else
+        packed_pv<H,1,false,false,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
+}
+#define PAGED_MEMBER_PV(H) \
+extern "C" __global__ __launch_bounds__(128) \
+void zg_paged_member_pv_##H(const float* p,const unsigned long long* table,float* y, \
+    const float* z,unsigned* status,const unsigned long long* info) { \
+    paged_member_values<H>(p,table,y,z,status,info); \
+}
+PAGED_MEMBER_PV(4)
+PAGED_MEMBER_PV(6)
