@@ -27,8 +27,8 @@ fn allocation_refusal(error: &ServerError) -> bool {
 
 impl Cold {
     /// Admit a recurrent lane tile without reducing the outer cohort width.
-    /// Full width is the current policy; a caller may explicitly lower
-    /// minimum_members to another prepared power-of-two width.
+    /// Prefer the largest prepared width fitting the original flight, down
+    /// to the caller's minimum power-of-two width.
     pub(super) fn try_gdn_scratch(
         &self,
         plan: layout::PackedGdn,

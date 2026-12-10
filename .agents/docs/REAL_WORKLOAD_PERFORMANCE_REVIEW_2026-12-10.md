@@ -139,6 +139,18 @@ physical performance numbers in this review.
   retained tmp/zg-wide-economics/{tiled.patch,witness.patch} and
   332b3509 current shared code.
 
+  Follow-up: actual2B C8 R64/page128/context18432 at14256MiB
+  recovers four-member GDN tiles from serial fallback. Matched
+  Everyday/Standard/Extended ABBA all96 requests/48 paired exact,
+  rate+.98/+1.09/+1.18%, dispatch-28.28/-44.22/-53.90%.
+  Actual32 complete state/readout comparisons exact, clean
+  uninstrumented BA Standard/Extended all32 requests/16 pairs
+  exact and positive (+1.79/+1.70% rate). See
+  [current baseline](CURRENT_BASELINE.md#10-dec--x2-07-scratch-bounded-gdn-lane-tiling-on-real-prompts).
+  Selected shared prepared fitting tile down to2, not a new
+  per-model selector; all13 final assembled workspace phases passed. Actual27B C64 larger-row and real long
+  fit/economics remain separate. No duplicate recovery campaign.
+
 **B. Wider outer prefill region and exact ordered projection — reopen R512,
 not blanket wider selection (X2-07).**
 

@@ -109,7 +109,9 @@ opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
 The earlier admitted-prefill handoff started from ed7d4854; the packed-QK
 recovery at6ca3a65d/45f7933e and zero-suffix recovery are now closed.
-Current accepted runtime5bc2cb8a includes the selected QK-only optimization. Do not reapply older recovery overlays.
+Accepted QK-only runtime5bc2cb8a is followed by the selected shared
+GDN lane-tiling policy in CURRENT_BASELINE. Verify actual HEAD; do not
+reapply older recovery overlays.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)

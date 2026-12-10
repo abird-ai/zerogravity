@@ -1723,10 +1723,26 @@ weights, trust or device-configuration changes implied.
   reapplying rejected subgroup/PV changes. Retain X2-08–13.
   10 Dec real-workload retest review:
   [specific prior results and rationale](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
-  Reopen scratch-bounded smaller GDN lane tiles where real prefill
-  falls back serial (27B C64 Micro -77.13% commands, larger rows
-  unexercised); shared tile2 primitive already recovered332b3509.
-  Measure relevant 1K/2K and 8K/16K at actual fit. Recheck exact
+  Scratch-bounded smaller GDN lane tiles: actual2B C8 R64/page128/
+  context18432 at tight14256MiB/16GiB host, same cold upper and
+  resource bounds. Full R64 mandatory126943232B + full arena
+  81986048B exceeds cold remaining178539872B; tile4 40993024B fits.
+  Reuse332b3509; largest prepared fitting width down to2, then serial.
+  Actual trace ABBA Everyday/Standard/Extended cap64,96 requests,
+  all48 matched outputs exact and equal width counts. TTFT
+  -2.12/-1.64/-1.37%, rate+.98/+1.09/+1.18%, dispatch
+  124095->88995/164041->91501/551399->254219 (-28/-44/-54%).
+  Actual173 R64 C8 calls per arm serial->tile4, all4 processes retire.
+  Existing real2001-token model witness all32 complete state/
+  readout digests exact, withheld terminal and next decode; both
+  actual retired. Clean uninstrumented BA Standard/Extended,
+  all32 requests complete,16 matched exact, same counts/fit.
+  TTFT-2.62/-1.91%, rate+1.79/+1.70%, same dispatch reductions.
+  Select shared largest admitted tile>=2; all13 final assembled
+  workspace phases passed.
+  Full-width fit and decode unchanged. 27B C64 larger-row scratch
+  fit/economics (old Micro -77.13% commands, Short path unexercised)
+  remain separate; no new wide/27B speed claim. Recheck exact
   R512 vs selected R256 on current compact/paged path (old direct
   Long13.821->13.568s, R1024 actually slower); preserve ordered64
   recurrence and actual provider arithmetic. Reattribute surviving

@@ -291,7 +291,7 @@ impl Cold {
                 plan,
                 rows,
                 width,
-                width, // Retain the selected full-width-or-serial policy.
+                2, // Largest admitted prepared tile; retain serial fallback.
                 layout::sum([extra_bytes, packet_reserve])?,
             )?
         } else {

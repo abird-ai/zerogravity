@@ -3,11 +3,85 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — X2-07: scratch-bounded GDN lane tiling on real prompts
+
+Control runtime5bc2cb8a, docsfd6695ed. Reuse 332b3509's prepared
+smaller-lane GDN primitive, not its historical consumer. Original2B,
+C8 R64/page128/context18432, original16GiB host. Diagnostic14GiB
+probe had fixed10474992288B/headroom262425952B and full tile8
+fit; both R64 C8 1K/2K smoke waves complete. At14256MiB device
+(total model capacity10653532160B +4GiB context), fixed bytes same,
+cold headroom178539872B. Prepared arena81986048B, mandatory full
+R64 flight extra126943232B; full eight-member tile cannot fit after
+mandatory reservation, tile4=40993024B can. Live free reflects lazy
+root backing; keep the complete configured-root bound, not merely
+current free. Padding/SiLU lookup/packed query are absent in BOTH
+arms. Same paged state policy, model upper10556978336B, root
+reserve4448452608B, host upper15324855104B.
+
+Temporarily screen largest admitted prepared GDN tile down to2,
+preserving the original full tile when it fits, serial fallback
+when none fits. No outer cohort split, new persistent allocation,
+arithmetic, provider or ownership. Use one original arena in queue
+order across independent contiguous member views. Existing prepared
+per-width solves and original completion/guard checks remain.
+
+Real original 1K/2K/8K corpus, cap64, C8, same tight envelope,
+same diagnostic binary with run-local policy switch/flight tracing,
+fresh ABBA processes. Two p95 TTFT/rate samples per arm averaged:
+
+|Workload|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatch A->B|
+|---|---:|---:|---:|---:|---:|
+|Everyday|4.473472|4.378516|43.59210|44.01770|124095->88995|
+|Standard|8.222580|8.087480|38.73135|39.15545|164041->91501|
+|Extended|38.063288|37.542430|11.63115|11.76840|551399->254219|
+
+TTFT -2.12/-1.64/-1.37%, rate +.98/+1.09/+1.18%, dispatch
+-28.28/-44.22/-53.90%. Both B faster than both A in all three
+cells. All96 requests complete, all48 paired outputs exact
+(IDs/prompt hashes/usage/finish), actual output497/512/511 per wave,
+zero cohort admission refusals, identical actual width counters.
+Each process has173 full R64 C8 prefills across these workloads;
+A serial GDN for all173, B tile4 for all173; smaller-width/row
+calls retain original fit. All4 processes retired. No fresh vLLM
+or normal24GiB speed claim. The normal full-width fit path is
+unchanged. Larger27B/wide real prefill economics remain open.
+
+Existing full-state witness adapted run-locally to same real
+Standard corpus, eight independent2001-token prompts,31x64+17,
+same device/context/page/host envelope, withheld terminal append,
+compact feedback and following full-logit decode. All32 complete
+state/readout digests match at1024/1984/2001/2002. Both state
+runs pass and retire37.42/36.89s including cold/readback; no serving
+speed inference. Actual R64 serial vs tile4, both use full tile8
+for the17-row terminal/withheld calls. Reuse previous 332b3509
+tile2/full-width and actual packed/serial state evidence; do not
+claim new27B C64 full-model tiling qualification here.
+
+X2 tmp/zg-gdn-retile/{probe-14336.log,tight-abba.log,serving/,
+state-A.log,state-B.log,witness-run.log,screen-cli,lib-test}.
+L5-authored run-local trace.patch, witness.patch and clean
+candidate.patch; no diagnostic knobs in product source.
+Clean release BA pair (actual one-line policy patch vs accepted QK
+CLI), same14256MiB/context18432/cap64, uninstrumented Standard and
+Extended. All32 measured requests complete, all16 paired exact
+IDs/prompt hashes/usage/finish, identical actual cohort counts.
+Standard TTFT8.088899->7.876693s (-2.62%), rate39.1387->39.8381
+(+1.79%); Extended38.120577->37.391634s (-1.91%),
+11.6158->11.8135 (+1.70%); same164041->91501/551399->254219
+dispatches. Both processes retired. X2 clean, busy0, VRAM250830848,
+no KFD owners; all owned physical jobs joined/acknowledged.
+Raw tmp/zg-gdn-retile/clean-ba.log and clean-serving/.
+Select largest prepared fitting tile>=2, retain serial fallback,
+no policy switch or new layout. All13 final assembled workspace
+phases passed (L5 tmp/zg-gdn-retile/full-gate.log). Selected shared
+policy; no new27B/wide serving performance claim or new vLLM run.
 
 ## 10 Dec — real-workload priority and historical retest review
 
