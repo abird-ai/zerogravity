@@ -9,6 +9,33 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 10 Dec — staging fences / actual flight boundary localization
+
+Runtime unchanged4278f453. Real2B C8 R64/page128/context18432 cap64,
+24GiB/16GiB. Scoped actual table uploads Extended2.812125s incl
+2.764592s fence wait; Long11.882244 incl11.725293s fence wait,
+actual copy.041856/.141357s. Coalesce table-only at serial member
+fallback within existing combined table and original queue limit;
+no QK/PV change, same individual math. Long binds10290→2280,
+dispatch397642→389632, fence wait11.725→.001022s, SDK window
+61.015→61.277s. Standard/Extended/Long all24 paired IDs exact.
+Clean HTTP BA all24 paired exact; TTFT-0.62/+0.13/-0.46%,
+rate+.31/-.11/+.39%. Physical traced Long all8 exact, device active
+50.654→50.643s, gaps11.233→10.913s. Neutral, preserve exact
+coalesced serial-table patch unselected; no state-domain run or new
+runtime gate. No increased APU staging count or changed retirement.
+Actual379 gaps >=1ms adjacent DtoH→HtoD total9.122/8.836s.
+Final accepted-path trace all339 actual cohort boundary laps:
+bind/materialize.573s, inner pre5.431s, body-entry1.139s,
+post-readback/commit1.034s (~8.178s host elapsed).
+Largest validation/access/submit/body-entry3.968s; candidate/
+workspace2.503s; queue wait.007s. Reuse immutable validated
+invocation/state/access plans without bypassing original ownership,
+generation, alias and completion checks; measure root/candidate and
+workspace lifetimes. Continue exact tiled QK/PV independently.
+[Detailed follow-up and retained patch](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
+All owned jobs retired, no runtime mutation.
+
 ## 10 Dec — native host submission / table binding localization
 
 Runtime unchanged 4278f453. Original C8 real SDK1K/2K/8K/16K cap64:

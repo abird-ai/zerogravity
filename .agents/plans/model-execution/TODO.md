@@ -1822,6 +1822,24 @@ weights, trust or device-configuration changes implied.
   bypass retirement, or weaken capture legality. Measure actual
   gaps and HTTP2K/8K/16K; no predicted12s recoverable.
   See [host follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-actual-host-submission-and-page-binding-10-dec).
+  Scoped actual table wait measurement: Long write_to_gpu11.882s,
+  11.725s nested fence waits, .141s driver copies. Table-only coalescing
+  within original combined extent and same queue limit reduces bindings
+  10290→2280, wait11.725→.001s; unchanged per-member math. SDK 2K/8K/16K
+  all24 paired outputs exact but neutral elapsed; clean HTTP all24 exact,
+  Long TTFT-.46%/rate+.39%, 8K flat. Traced Long8/8 exact, active
+  50.654→50.643s/gaps11.233→10.913s. No repeatable speedup; preserve
+  tested patch unselected, no new state-domain claim. Do not increase
+  APU count or bypass completion. In actual trace 379 DtoH→HtoD
+  gaps>=1ms sum9.122s/8.836s. Final accepted-path339 cohort lap trace
+  pre7.143s and post1.034s, validation/access/submit/body-entry
+  3.968s, candidate/workspace2.503s, binding.573s, queue.007s.
+  Prioritize reuse of immutable source-bound validated invocation/
+  state/access plans and candidate/workspace lifetime work at flight
+  boundaries. Keep original exact checks, generation/alias proof,
+  prelaunch refusal, Ready/publication and fault retention; no early
+  publish. Measure actual gap, 2K/8K/16K and sustained decode.
+  [Detailed staging/boundary follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
   Make X2-08/09 a co-priority with X2-07 attention scaling.
   HIP vendor compute/server.rs graph_prepare/begin_capture
   explicitly reject an active prepared native cache; do not

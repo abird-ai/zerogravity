@@ -354,3 +354,182 @@ probe reexport and ordered-enqueue cfg fix; both failed build jobs
 reversed/acknowledged, final builds pass. No tracked runtime mutation,
 no runtime gate rerun for this documentation checkpoint. All owned jobs
 retired and acknowledged; X2 clean, no KFD owners, busy0, VRAM250830848B.
+## Follow-up: staging fences and coalesced serial tables (10 Dec)
+
+Accepted runtime4278f453 / checkpoint6c5925b4. Real native2B C8
+R64/page128/context18432, 24GiB device/16GiB host, original corpus
+Standard/Extended/Long cap64, original greedy path. Same run-local SDK
+binary, caller placement, A original binding and B coalesced table
+when the full grouped score tile does not fit. Nested table-upload
+scoped probe measures actual HIP event_wait and driver copy calls;
+wall time includes overlapping GPU work and instrumentation.
+
+|Profile|A SDK s|B SDK s|Forward dispatch A/B|Output tokens each|Paired IDs|
+|---|---:|---:|---:|---:|---:|
+|Standard|5.476587|5.478696|62117/62117|512|8/8|
+|Extended|23.360508|23.478403|181071/178383|511|8/8|
+|Long|61.015034|61.276536|397642/389632|512|8/8|
+
+Both SDK lifecycle/retirement checks pass, all48 requests and24 matched
+ID sequences exact. No same-history state claim from output alone.
+One paired sample per profile; +.039/+.505/+.429% elapsed, essentially
+flat. Standard full grouped fit remains unchanged.
+
+|Table-upload attribution|Extended A|Extended B|Long A|Long B|
+|---|---:|---:|---:|---:|
+|Bindings|3942|1254|10290|2280|
+|Actor binding s|3.017120|.213070|12.547778|.627151|
+|write_to_gpu s|2.812125|.023287|11.882244|.047071|
+|Scoped fence waits|260|100|646|176|
+|Fence wait s|2.764592|.000437|11.725293|.001022|
+|Driver copy s|.041856|.020523|.141357|.040846|
+
+Thus fence waits account for98.3/98.7% of original8K/16K upload-path
+wall time, not raw transfers. Coalescing almost eliminates those
+blocking waits, but they mostly overlap real GPU work and are not
+an equal-sized end-to-end optimization. It moves work into other
+queue/completion intervals. Don't count the disappeared wait time
+as saved request latency.
+
+Implementation screen: same layer, after private append and original
+flight access/host validation, existing prepared combined address table
+fits all members even when score tile doesn't. Bind one original table
+and retain all original page guards and transfer staging; serially
+consume member-specific key/value slices and the original singleton
+query, output, score and packed-Q scratch. No regrouped QK/PV,
+new arithmetic, extra persistent allocation, capture, increased
+staging count/byte limit, or removal of transfer-fence safety.
+One coalesced copy covers at most the admitted eight-member table
+(4096 address entries bound); grouped-fit path and table-refusal
+fallback unchanged. Transfer count/interval between staging rotations
+changes; don't equate unchanged configured16 limit with proof of
+identical device occupancy or universal hardware stability.
+Original actual flight completion, all physical buffer/alias/guard
+checks, deferred drop queue and ordinary fault path retained.
+
+Raw X2 tmp/zg-table-coalesce/{A,B}/run.log, A.log,B.log,
+build-screen.log; L5-authored candidate.patch, screen.patch,
+fence.patch. Temporary overlays reversed before execution.
+
+Clean release BA: exact candidate two-file patch, no counters or runtime
+knobs; original control retained from4278f453. Same real Standard/
+Extended/Long cap64 C8, resource/actual width counts unchanged.
+All48 requests complete and24/24 matched IDs/prompt/usage/finish exact;
+both processes retire.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatch A/B|
+|---|---:|---:|---:|---:|---:|
+|Standard|3.632590|3.609924|92.9291|93.2154|62117/62117|
+|Extended|20.869036|20.896361|21.7283|21.7052|181071/178383|
+|Long|57.268438|57.005708|8.3375|8.3696|397642/389632|
+
+Long TTFT-.459%, rate+.385%; Extended TTFT+.131%, rate-.106%;
+Standard unaffected route (small noise). Neutral clean result; no
+repeatable net win established. Raw X2 clean-serving/, clean-ba.log,
+build-clean.log. Candidate remains local and unselected while checking
+actual device gaps, not rejected for a small-context cost.
+
+Matched physical SDK Long A/B, same diagnostic binary and rocprof
+kernel/copy/HIP API windows, original cap64/8 inputs. Both complete,
+8/8 output sequences exact and lifecycle retirement pass.
+
+|Metric|A|B|
+|---|---:|---:|
+|Window s|61.887010|61.556092|
+|Physical kernel records|434293|426283|
+|Device active union s|50.653869|50.642674|
+|Device gap s|11.233140|10.913418|
+|Gap inside HIP API s|1.559754|1.437770|
+|Gap outside HIP API s|9.673386|9.475648|
+|QK s|14.637025|14.634008|
+|PV s|8.281259|8.282992|
+|Normalization s|3.388801|3.392583|
+|Correlated table transfers device s|.019677|.004484|
+
+Actual active time/stage math essentially unchanged. Reduced idle
+.319723s in one traced pair, not repeatable uninstrumented gain.
+Both arms maintain actual original fit and retirement. No new
+persistent or flight-specific staging arena, no changed queue limit.
+The tested approach coalesces within the existing staging owner, not
+a replacement of the staging retirement protocol.
+
+**Important new localization:** in A,318 gaps >=10ms total8.902218s;
+in B,326 total8.692191s. Gaps >=1ms whose immediately adjacent
+device records are rocCLR copyBuffer correlated to DtoH then HtoD:
+379 intervals,9.122128s A /8.836202s B. Around81% of total idle time,
+strong evidence for flight/readback-to-next-submit boundary costs,
+not inter-kernel launch starvation. This is adjacent-device-event
+classification, not causal CPU attribution or proof every such gap
+is a full cohort boundary. Retain one-device-stream math/ownership
+and investigate next flight materialization, private root/COW planning,
+access construction, physical ledger, retirement/publication and
+scheduler overhead. Do not remove the required readback or publish
+before original completion.
+
+Raw X2 trace-A/trace-B/{run.log,summary.jsonl,gaps.jsonl,bands.json,
+long-gaps.json,trace*csv}; L5-authored gap-bands.py, long-gaps.py,
+profile.sh reuse original trace-summary/gaps helpers.
+
+Disposition: preserve the [coalesced serial-table candidate](archive/rocm-long-attention-2026-12-10/coalesced-serial-tables.patch)
+as exact tested source bytes for subsequent composable staging/capture
+work. Not selected: no repeatable end-to-end speedup in the SDK, clean
+HTTP and physical diagnostic scopes. No large small-context trade-off
+or observed numerical failure. State-domain differential not run for
+this unselected implementation; actual48+48+16 requests/56 pairs
+exact and all six processes retire, no proof beyond tested scopes.
+Do not blindly reapply it or raise integrated staging limits. Revisit
+when a stable capture/table layout or materially reduced device
+compute creates a new submission bottleneck; consider combining
+actor-local enqueue only with an actual measured new residual.
+
+### Actual flight-boundary attribution
+
+Final run-local accepted-path SDK/rocprof Long trace (no table
+candidate, no prior host counters) records every cohort's disjoint
+elapsed host stages, immediately before first status write and after
+original readback. All339 actual cohort calls have matching
+BIND/PRE/BODY_PRE/READY/POST/COMMIT records; singleton tails excluded.
+All8 output IDs sequences exact to trace-A,397642 dispatches,
+window61.511538s/device-active50.374831s/gaps11.136708s.
+Original retirement passes. No claim of strict exclusive idle
+intersection from these host laps or that each duration is avoidable.
+
+|Stage|Total s|
+|---|---:|
+|Bind/reader scope/materialize|.573001|
+|Initial inner geometry/root validation|.002010|
+|Validate domains/begin attempts|.090598|
+|Allocation lock/private candidate planning|.888796|
+|Clone bindings/cohort workspace/packets|1.613845|
+|Queue ticket/workspace acquisition|.006610|
+|Validate cohort states/collect and dedupe accesses|1.441455|
+|Begin original submission/ledger/scopes|1.387693|
+|Body-entry state/access/native checks|1.139294|
+|Ready after physical readback|.350135|
+|Finish slot and build prepared domains|.236170|
+|Commit/publication|.448187|
+
+Pre-body through first write7.143302s, post-readback/commit1.034492s,
+combined8.177794s across measured cohort calls. Validation/access/
+submission/body-entry group3.968442s; candidates and workspace
+2.502641s. At base0..2047 mean inner pre stages (candidate/workspace/
+access/submit) .793/.933/1.578/1.338ms; at8192..15999
+4.424/7.467/6.501/5.855ms, body-entry1.940→3.804ms.
+Binding ~2ms for prefill, not dominant. Queue wait only .006610s.
+Actual source hip_cohort.rs validates state before submission,
+then text_execution/cohort.rs reconstructs and validates states,
+checks root disjointness and all exact flight accesses again.
+Next target reuse a borrowed validated invocation/state/access plan
+with original authority and rechecks at actual mutation boundaries;
+price/measure candidate lease and workspace lifecycle, reuse immutable
+page/access metadata and prevalidated plans, remove only demonstrated
+duplicate construction, not validation/fencing. No early publication,
+unchecked aliasing or relaxed generation/lease identity. Work across
+X2-07/08/09: boundary path first, then exact QK/PV device work.
+Do not expect further generic actor/transfer changes alone to close
+the gap. Original staging policy unchanged and capture still refused.
+Raw X2 boundary/{run.log,laps.txt,summary.jsonl,trace*csv},
+L5/X2 boundary.patch and boundary-summary.py. This is a measurement
+checkpoint, no new runtime selection, no full workspace gate.
+All seven physical/serving processes retire, all owned jobs acknowledged,
+X2 clean idle, VRAM250830848B, no KFD owners.
