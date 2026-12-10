@@ -2297,32 +2297,31 @@ impl ForwardCandidateState {
     any(feature = "cuda-cublas", all(feature = "hip-source", feature = "hip"))
 ))]
 fn dedupe_resident_accesses(
-    accesses: Vec<(ResidentLease, DeviceAccess)>,
+    mut accesses: Vec<(ResidentLease, DeviceAccess)>,
 ) -> Result<Vec<(ResidentLease, DeviceAccess)>> {
-    let mut unique = std::collections::BTreeMap::new();
-    for (lease, access) in accesses {
-        match unique.entry(lease.id()) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert((lease, access));
-            }
-            std::collections::btree_map::Entry::Occupied(mut entry) => {
-                let (existing, existing_access) = entry.get_mut();
-                if existing.allocation_generation() != lease.allocation_generation()
-                    || existing.bytes() != lease.bytes()
-                    || existing.role() != lease.role()
-                    || !Arc::ptr_eq(existing.service(), lease.service())
-                {
-                    return Err(Error::State(
-                        "forward resident access identity aliases".into(),
-                    ));
-                }
-                if access == DeviceAccess::Write {
-                    *existing_access = DeviceAccess::Write;
-                }
-            }
+    // Stable ordering retains the first original owner for duplicate IDs.
+    // Merge write authority only after the exact same identity checks.
+    accesses.sort_by_key(|(lease, _)| lease.id());
+    let mut conflict = false;
+    accesses.dedup_by(|(lease, access), (existing, existing_access)| {
+        if lease.id() != existing.id() {
+            return false;
         }
+        conflict |= existing.allocation_generation() != lease.allocation_generation()
+            || existing.bytes() != lease.bytes()
+            || existing.role() != lease.role()
+            || !Arc::ptr_eq(existing.service(), lease.service());
+        if *access == DeviceAccess::Write {
+            *existing_access = DeviceAccess::Write;
+        }
+        true
+    });
+    if conflict {
+        return Err(Error::State(
+            "forward resident access identity aliases".into(),
+        ));
     }
-    Ok(unique.into_values().collect())
+    Ok(accesses)
 }
 
 #[cfg(all(

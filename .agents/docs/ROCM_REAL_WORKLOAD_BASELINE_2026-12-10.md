@@ -658,3 +658,134 @@ do not presume quadratic alias-view scanning without measurement.
 Measure candidate/workspace allocation and admission; use existing
 proof/owners, not a persistent request- or root-specific cache.
 Continue exact attention/projection device work independently.
+
+## Follow-up: reuse borrowed state accesses throughout HIP cohort preparation (10 Dec)
+
+Control fa45f8cf (also verified pushed upstream before this work).
+Original2B native C8 R64/page128/context18432,24GiB device/16GiB
+host, same frozen Everyday/Standard/Extended/Long real prompts,
+cap64, clean release ABBA with four independently retired processes.
+
+Borrow candidate binding slices rather than clone each StateBinding
+vector. During existing state/topology validation, collect original
+borrowed lease/access pairs, including the canonical direct append
+read/write set, retaining the original candidate and Cold owners.
+Physical union proof uses borrowed lease iterators with the same
+service/identity/ledger/range checks. Reuse the resulting state
+access list to submit and verify exact original armed-flight access,
+instead of reconstructing per-member maps from the candidate bundles.
+Distinct contiguous state planes use original prior Read/candidate
+Write; direct paged appends retain their original complete access
+set, including inherited reads and changed-page writes. Original
+aggregate host admission, root and scratch disjointness, actual
+submission ledger, native capability, ownership, initialization,
+zero-suffix invalidation, fault and physical completion checks remain.
+Common access dedupe stable-sorts by original lease ID and merges
+duplicates in-place with the original allocation generation, bytes,
+role and service equality checks; first owner retained, Write
+dominates only within the same validated identity. No changed
+ledger conflict checking or submission index in this slice.
+No new cache, arithmetic, dispatch, allocation size or selector.
+CUDA/other callers retain existing candidate-access producers;
+common alias iterator/dedupe are shared, no new physical CUDA claim.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatches each|Outputs each|
+|---|---:|---:|---:|---:|---:|---:|
+|Everyday|1.912638|1.896899|115.89505|116.38860|59746|497|
+|Standard|3.720643|3.702364|92.23490|92.73120|62117|512|
+|Extended|20.516244|20.435998|22.15420|22.22315|181071|511|
+|Long|56.320380|56.183882|8.48655|8.51920|397642|512|
+
+Means of two measured p95 TTFT/rates per arm. TTFT -.823/-.491/
+-.391/-.242%, rate+.426/+.538/+.311/+.385%; small positive average
+across all four, overlapping individual samples in some cells, no
+statistical or general speedup claim. Long both B rates beat both
+A; same actual widths/dispatches/tokens. All128 requests complete,
+48/48 Everyday/Standard/Extended matched IDs/prompt/usage/finish
+exact. Long A0/B1 6/8 (lanes6/7 differ), A3/B2 4/8 (1/2/3/6);
+control A0/A3 3/8, B1/B2 6/8. Thus58/64 cross-arm output sequences
+exact. Historical member-order sensitivity not proof of correctness;
+same actual ordered-call and state witness required. All4 serving
+processes retire, X2 clean. Candidate simpler shared ownership
+mechanism with modest positive observed performance; qualification
+and all13 final workspace phases pass on the exact assembled source.
+No new vLLM, wider-cohort/context or other-model claim.
+Raw X2 tmp/zg-borrow-access/{serving/,build.log,abba.log,candidate-cli};
+L5-authored candidate.patch and run-local scripts. Previous accepted
+state and ordered-call controls reused to avoid redundant campaigns.
+
+### Actual physical qualification and residual attribution
+
+Reuse accepted fa45f8cf fixed-shape C8 Long state oracle, eight
+original prompts truncated16017, 250x64+17 and following decode.
+All48 complete state/readout digests exact at frontiers1024/4096/
+8192/16000/16017/16018, withheld terminal preserves prior binding,
+full-logit next decode exact. Candidate lifecycle passes (93.23s
+including cold/readback, not a serving measurement).
+Reuse retained accepted normal/reverse SDK ordered-call histories.
+All760 actual calls (380/wave) match phase, readout, ordered members,
+frontiers and token extents; all16 output sequences exact, same
+397642 forward dispatches/wave. Both orders reproduce the existing
+five differing lanes0/1/2/4/6 when order is reversed. This proves
+equivalence for tested histories, not forensic explanation of old
+untraced HTTP differences or universal order invariance. X2-09
+remains open. Original SDK retirement passes; native retired,
+tokenizer final reader, no fence.
+
+Candidate's same physical replay also records actual boundary laps
+and substage counters, adding ordered-call logging and rocprof to
+the same two normal/reverse windows. All339 cohort laps per wave;
+singleton tails excluded from laps. Prior accepted normal-order
+boundary trace for comparison, separate observation, not strict
+counterbalanced timing (additional instrumentation and reverse
+allocation reuse differ). No claimed physical kernel-count reduction.
+
+|Metric|fa45f8cf prior normal|Candidate normal|Candidate reverse|
+|---|---:|---:|---:|
+|Profile window s|60.533089|59.862624|60.593784|
+|Device active union s|50.552933|50.641687|51.221735|
+|Device gaps s|9.980156|9.220937|9.372049|
+|Physical kernel records|434293|435976|433434|
+|Forward dispatches|397642|397642|397642|
+|Binding/materialization s|.548413|.476246|.568458|
+|Initial geometry/root check|.001773|.001629|.001860|
+|Domains/attempts|.089283|.086267|.089911|
+|Private candidate planning|.811194|.816104|.286114|
+|Bindings/workspace/proof|2.210256|2.139616|1.880440|
+|Queue/workspace acquisition|.005993|.005201|.006215|
+|Access-list construction|.563890|.213838|.257912|
+|Submission/ledger/scopes|1.431650|1.407762|1.892680|
+|Body entry|.395184|.309069|.364404|
+|Ready after readback|.331611|.309320|.336238|
+|Finish/prepared domains|.229238|.217854|.231212|
+|Commit/publication|.440242|.403995|.450607|
+|Total measured boundary|7.058727|6.386901|6.366051|
+
+Normal access construction .564→.214s, with all other original
+checks intact. Whole boundary observed reduction .672s; device
+gap .759s. These elapsed host laps and gaps are not exclusive
+causal attribution. Real HTTP gains remain small as table above.
+
+Residual workspace detail (normal/reverse), seconds: call/state/
+direct host validation .306496/.305590, node geometry/sizing
+.031596/.033746, transient allocation1.286262/.959166, physical
+union proof .501339/.567946. Residual original submit detail:
+ensure usable and index .217513/.269314, lease/workspace/read
+validation .024336/.028264, ledger submit1.131591/1.554206,
+zero-suffix invalidation .002696/.003703, physical work and retained
+access assembly .022268/.025646. Inclusive subspans nested within
+parent laps; not additive. Actual next work: inspect transient
+workspace allocation/retirement and ledger admission separately.
+Avoid constructing multiple canonical indices; keep backing conflict,
+initialized-read, exact lease/generation, cancellation and physical
+ownership. Consider reuse of immutable admitted workspace extents
+with original completion proof (not a persistent root cache).
+Continue exact attention and projection scaling alongside host work.
+
+Raw X2 tmp/zg-borrow-access/{state-B.log,B.log,A.log,compare.txt,
+qualify-profile.log,boundary/run.log,boundary/laps.txt,
+boundary/summary.jsonl,boundary/trace*csv}; L5-authored detail.patch,
+qualify-profile.sh/profile.sh/detail-summary.py. All actual physical
+and serving jobs completed/acknowledged; X2 clean, busy0, VRAM
+259768320B, no KFD owners. All13 final assembled workspace phases pass on L5
+(tmp/zg-borrow-access/full-gate.log). Select this simpler shared path.

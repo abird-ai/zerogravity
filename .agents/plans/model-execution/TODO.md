@@ -1856,11 +1856,29 @@ weights, trust or device-configuration changes implied.
   submission1.432s, candidate.811s, access.564s, body-entry.395s.
   Selected tested borrowed plan; all13 final assembled workspace
   phases passed.
-  Next split residual workspace/proof, borrow actual candidate
-  binding slices, reuse exact read/write accesses and avoid
-  repeated per-member/global map construction where safe. Retain
-  actual ledger backing conflicts, service/generation checks,
+  Borrowed actual candidate binding slices, collect original
+  read/write lease pairs during state validation; reuse for whole
+  physical union, submission and armed-flight check. Common stable
+  sort/dedup retains first exact owner and original identity/Write
+  merge checks. All128 actual clean ABBA real1K/2K/8K/16K cap64
+  complete; TTFT-.823/-.491/-.391/-.242%, rate+.426/+.538/
+  +.311/+.385%, small positive averages with some sample overlap.
+  Same forward dispatches;58/64 matched output sequences,48/48
+  through8K; Long6/8+4/8, unchanged A/A3/8, B/B6/8.
+  Candidate48/48 complete state/readout digests and760/760 ordered
+  calls/16/16 outputs match retained accepted fa45f8cf witnesses;
+  same arrival-order sensitivity remains. Two physical339-lap
+  waves boundary6.387/6.366s vs old7.059s normal; gaps9.221/
+  9.372s vs9.980s, different diagnostic instrumentation/physical
+  record counts, same397642 forward. Access construction .214/
+  .258s. Workspace allocation1.286/.959s, union .501/.568s,
+  call/state .306/.306s; ledger submit1.132/1.554s, index
+  .218/.269s. All physical owners retired, all13 final assembled
+  workspace phases passed. Selected. Next localize transient allocation/retirement and
+  ledger admission, reuse canonical access indices. Retain exact
+  backing conflicts, initialized reads, service/generation,
   original ownership, no early publication or relaxed validation.
+  [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
   [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
   [Detailed staging/boundary follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
   Make X2-08/09 a co-priority with X2-07 attention scaling.

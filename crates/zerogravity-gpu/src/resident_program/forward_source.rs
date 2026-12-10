@@ -122,7 +122,7 @@ impl ResidentProgram {
     pub(crate) fn text_execution_cohort_buffers<'a>(
         &self,
         requests: &'a [ForwardPlan],
-        states: &'a [Vec<StateBinding>],
+        states: &[&'a [StateBinding]],
         emit_logits: bool,
     ) -> Result<Option<super::text_execution::CohortBuffers<'a>>> {
         match &self.body {

@@ -41,7 +41,7 @@ struct PackedGdnFlight {
 pub(crate) struct CohortBuffers<'a> {
     owner: Arc<Cold>,
     requests: &'a [ForwardPlan],
-    states: &'a [Vec<StateBinding>],
+    state_accesses: Vec<(&'a ResidentLease, DeviceAccess)>,
     calls: Vec<&'a zerogravity_core::accelerator::program::TextInvocation>,
     maps: Vec<BTreeMap<StateSlot, &'a StateBinding>>,
     slots: Vec<ResidentLease>,
@@ -54,10 +54,15 @@ pub(crate) struct CohortBuffers<'a> {
 }
 impl CohortBuffers<'_> {
     pub(crate) fn accesses(&self) -> impl Iterator<Item = (ResidentLease, DeviceAccess)> + '_ {
-        self.extra
+        self.state_accesses
             .iter()
-            .cloned()
-            .map(|lease| (lease, DeviceAccess::Write))
+            .map(|&(lease, access)| (lease.clone(), access))
+            .chain(
+                self.extra
+                    .iter()
+                    .cloned()
+                    .map(|lease| (lease, DeviceAccess::Write)),
+            )
     }
     fn value(
         &self,
@@ -147,7 +152,7 @@ impl Cold {
     pub(crate) fn cohort_buffers<'a>(
         self: &Arc<Self>,
         requests: &'a [ForwardPlan],
-        states: &'a [Vec<StateBinding>],
+        states: &[&'a [StateBinding]],
         emit_logits: bool,
     ) -> Result<Option<CohortBuffers<'a>>> {
         let calls = self.cohort_calls(requests, emit_logits)?;
@@ -161,7 +166,7 @@ impl Cold {
             .zip(states)
             .map(|(call, states)| self.collect_states(call, states, &mut roots))
             .collect::<Result<Vec<_>>>()?;
-        self.require_direct_host(states.iter().flatten())?;
+        self.require_direct_host(states.iter().copied().flatten())?;
         let rows = calls[0].tokens().len();
         let nodes = if emit_logits {
             requests[0].nodes()
@@ -317,16 +322,13 @@ impl Cold {
         // Each row's original source, exact state geometry and live lease
         // identities were checked above. One proof covers the complete union
         // including all new scratch, instead of repeating every subset.
-        roots.extend(extra.iter().cloned());
-        let workspace = self
-            .accesses
-            .iter()
-            .map(|(lease, _)| lease.clone())
-            .collect::<Vec<_>>();
-        if !self
-            .service
-            .pairwise_disjoint_extension(&workspace, &roots)?
-        {
+        if !self.service.pairwise_disjoint_iter(
+            self.accesses
+                .iter()
+                .map(|(lease, _)| lease)
+                .chain(roots.iter().map(|(lease, _)| *lease))
+                .chain(extra.iter()),
+        )? {
             return Err(Error::State(
                 "text-execution cohort physical roots overlap".into(),
             ));
@@ -334,7 +336,7 @@ impl Cold {
         Ok(Some(CohortBuffers {
             owner: self.clone(),
             requests,
-            states,
+            state_accesses: roots,
             calls,
             maps,
             slots,
@@ -358,7 +360,6 @@ impl Cold {
         }
         let emit_logits = buffers.logits.is_some();
         let requests = buffers.requests;
-        let states = buffers.states;
         let calls = &buffers.calls;
         let maps = &buffers.maps;
         let width = calls.len();
@@ -371,29 +372,19 @@ impl Cold {
         if device_tokens.is_some_and(|tokens| !decode || tokens.len() != width || rows != 1) {
             return Err(Error::State("HIP cohort device-token extent/phase".into()));
         }
-        flight.require_accesses(self.accesses.iter().map(|(lease, access)| (lease, *access)))?;
-        for row in states {
-            for binding in row {
-                if let Some(append) = binding.candidate.direct_append() {
-                    let accesses = append.direct_accesses()?;
-                    flight.require_accesses(
-                        accesses.iter().map(|(lease, access)| (lease, *access)),
-                    )?;
-                    continue;
-                }
-                for buffer in binding.prior.buffers() {
-                    flight.require_accesses([(buffer.original_lease()?, DeviceAccess::Read)])?;
-                }
-                for buffer in binding.candidate.buffers() {
-                    flight.require_accesses([(buffer.original_lease()?, DeviceAccess::Write)])?;
-                }
-            }
-        }
+        // These are the same validated original state accesses retained by
+        // the plan, not a separately reconstructed list of physical owners.
         flight.require_accesses(
-            buffers
-                .extra
+            self.accesses
                 .iter()
-                .map(|lease| (lease, DeviceAccess::Write)),
+                .map(|(lease, access)| (lease, *access))
+                .chain(buffers.state_accesses.iter().copied())
+                .chain(
+                    buffers
+                        .extra
+                        .iter()
+                        .map(|lease| (lease, DeviceAccess::Write)),
+                ),
         )?;
         flight.retain_completion_owner(self.clone())?;
         self.native

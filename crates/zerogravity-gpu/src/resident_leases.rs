@@ -718,26 +718,25 @@ impl ResidentService {
 
     /// Canonical physical alias check for one retained resident lease set.
     pub(crate) fn pairwise_disjoint(self: &Arc<Self>, leases: &[ResidentLease]) -> Result<bool> {
-        self.pairwise_disjoint_extension(&[], leases)
+        self.pairwise_disjoint_iter(leases.iter())
     }
 
-    /// Check the complete union, including the retained base. Resolve each live
-    /// identity once under the ledger lock; compare the pinned ranges outside it.
-    pub(crate) fn pairwise_disjoint_extension(
+    /// Resolve each live identity once under the ledger lock, then compare
+    /// the retained ranges outside it. Borrow the original lease owners.
+    pub(crate) fn pairwise_disjoint_iter<'a>(
         self: &Arc<Self>,
-        base: &[ResidentLease],
-        added: &[ResidentLease],
+        leases: impl Iterator<Item = &'a ResidentLease> + Clone,
     ) -> Result<bool> {
-        for lease in base.iter().chain(added) {
+        for lease in leases.clone() {
             self.check_lease(lease)?;
         }
-        let mut ranges = Vec::with_capacity(base.len() + added.len());
+        let mut ranges = Vec::with_capacity(leases.size_hint().0);
         {
             let ledger = self
                 .ledger
                 .lock()
                 .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
-            for lease in base.iter().chain(added) {
+            for lease in leases {
                 ranges.push(ledger.buffer_identity(lease.id())?);
             }
         }

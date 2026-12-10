@@ -3,11 +3,42 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — borrowed state access reuse / canonical access list
+
+Control fa45f8cf (verified pushed upstream). Original2B C8 R64/page128/
+context18432,24GiB/16GiB, clean ABBA real1K/2K/8K/16K cap64.
+Borrow exact candidate binding slices, collect validated original
+lease/access pairs once, prove physical union using borrowed iterators,
+reuse original read/write list for submission and armed-flight checks.
+Common stable access sort/dedup retains first owner, exact duplicate
+identity and Write dominance. Original ledger, admission, native
+capability, state init, completion/fault and math unchanged. No new
+cache or allocation extent. TTFT-.823/-.491/-.391/-.242%, rate
++.426/+.538/+.311/+.385%; small average positives, overlapping
+samples in some cells, both Long B rates beat both A. All128 complete,
+58/64 cross-arm outputs exact (48/48 through8K; Long6/8+4/8).
+Long unchanged controls3/8 and candidates6/8 match each other.
+Actual candidate48 complete state/readout digests exact to retained
+fa45f8cf oracle; normal/reverse replay all760 ordered calls and16/16
+outputs exact, same five lanes change with order. Baseline sensitivity
+remains X2-09; no forensic claim for untraced HTTP histories.
+Original lifecycle checks pass. Two profiled339-lap waves:
+boundary6.387/6.366s, gaps9.221/9.372s (prior normal7.059/9.980s);
+same397642 forward dispatches, actual kernel records differ in
+diagnostic traces. Access construction .214/.258s versus prior .564s.
+Residual workspace1.286/.959s allocations, .501/.568s union,
+.306/.306s call/state validation; submit ledger1.132/1.554s,
+index.218/.269s. Separate observations, not strict matched timing.
+Next optimize actual allocation/retirement and ledger admission,
+reuse canonical indices while preserving backing and completion proof.
+All13 final assembled workspace phases passed. All X2 owners retired.
+[Details](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
 
 ## 10 Dec — borrowed validated cohort plan / one physical union proof
 

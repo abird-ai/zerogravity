@@ -178,15 +178,12 @@ impl Cold {
     ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
         let mut roots = Vec::new();
         let map = self.collect_states(call, states, &mut roots)?;
-        let workspace = self
-            .accesses
-            .iter()
-            .map(|(lease, _)| lease.clone())
-            .collect::<Vec<_>>();
-        if !self
-            .service
-            .pairwise_disjoint_extension(&workspace, &roots)?
-        {
+        if !self.service.pairwise_disjoint_iter(
+            self.accesses
+                .iter()
+                .map(|(lease, _)| lease)
+                .chain(roots.iter().map(|(lease, _)| *lease)),
+        )? {
             return Err(Error::State(
                 "text-execution independent root/workspace owners overlap".into(),
             ));
@@ -200,7 +197,7 @@ impl Cold {
         &self,
         call: &TextInvocation,
         states: &'a [StateBinding],
-        physical: &mut Vec<ResidentLease>,
+        physical: &mut Vec<(&'a ResidentLease, DeviceAccess)>,
     ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
         if states.len() != self.layout.preflight.states.len() {
             return Err(Error::State("text-execution root domain count".into()));
@@ -240,7 +237,7 @@ impl Cold {
                             "text-execution direct paged lease differs".into(),
                         ));
                     }
-                    physical.push(lease.clone());
+                    physical.push((lease, *access));
                 }
                 continue;
             }
@@ -263,7 +260,14 @@ impl Cold {
                             "text-execution original root lease differs".into(),
                         ));
                     }
-                    physical.push(lease.clone());
+                    physical.push((
+                        lease,
+                        if prior {
+                            DeviceAccess::Read
+                        } else {
+                            DeviceAccess::Write
+                        },
+                    ));
                 }
             }
         }

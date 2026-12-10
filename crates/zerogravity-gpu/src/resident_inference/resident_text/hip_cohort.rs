@@ -239,7 +239,7 @@ impl ResidentModel {
         }
         let bindings = candidates
             .iter()
-            .map(|candidate| candidate.bindings().to_vec())
+            .map(|candidate| candidate.bindings())
             .collect::<Vec<_>>();
         let (packets, buffers) = {
             let workspace = self.workspace.lock().await;
@@ -311,9 +311,6 @@ impl ResidentModel {
                 .map(|token| token.lease.handle().offset_end(8))
                 .collect::<Vec<_>>()
         });
-        for (session, candidate) in sessions.iter().zip(&candidates) {
-            accesses.extend(candidate.state_accesses(&session.domains)?);
-        }
         let accesses = dedupe_resident_accesses(accesses)?;
         drop(allocation);
 
