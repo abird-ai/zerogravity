@@ -2,8 +2,10 @@
 
 The old 47-input/3-output integer-continuation prompt remains a historical
 exact-dispatch and correctness witness, not a current performance gate.
-**Micro and Short are the default rapid performance profiles.** All five remain
-available; Everyday, Standard and Long require explicit selection:
+**Optimize for real workloads, not Micro/Short scores.** Default corpus
+preparation is Everyday and Standard; all six profiles are available.
+Micro and Short are explicit, cheap diagnostic/rapid-iteration profiles.
+Extended fills the 2K–16K gap with an 8K context case.
 
 | Profile | Input tokens (rendered target) | Output cap |
 |---|---:|---:|
@@ -11,6 +13,7 @@ available; Everyday, Standard and Long require explicit selection:
 | short | 128 | 128 |
 | everyday | 1,024 | 128 |
 | standard | 2,048 | 256 |
+| extended | 8,192 | 256 |
 | long | 16,384 | 256 |
 
 The micro questions are concise natural-language tasks. Other profiles use
@@ -34,9 +37,12 @@ python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
   --output /tmp/zg-workloads-c1 --requests 3
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
   --output /tmp/zg-workloads-c8 --requests 8
-# Explicit extended checkpoint (not part of rapid feedback):
+# Fast iteration / fixed-cost and small-request diagnosis:
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
-  --output /tmp/zg-workloads-extended --requests 3 --profiles everyday standard long
+  --output /tmp/zg-workloads-rapid --requests 3 --profiles micro short
+# Context-scaling checkpoint (select useful cells, not a compulsory matrix):
+python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
+  --output /tmp/zg-workloads-extended --requests 3 --profiles everyday standard extended long
 ```
 
 Each profile writes standard `workload.v1` JSON and a distinct unmeasured
@@ -65,8 +71,8 @@ python tools/serve-compare.py \
   --zg-model source --vllm-model source \
   --zg-endpoint http://127.0.0.1:8000 --vllm-endpoint http://127.0.0.1:8001 \
   --request-kind completions --comparison-mode realistic --closed-loop-workload \
-  --workload /tmp/zg-workloads-c1/short.json \
-  --warmup-prompt-file /tmp/zg-workloads-c1/short.warmup.txt \
+  --workload /tmp/zg-workloads-c1/everyday.json \
+  --warmup-prompt-file /tmp/zg-workloads-c1/everyday.warmup.txt \
   --concurrency 1 --max-tokens 128 --repetitions 1 \
   --zg-source-sha256 VERIFIED_SOURCE_SHA --vllm-source-sha256 VERIFIED_SOURCE_SHA \
   --zg-tokenizer-sha256 VERIFIED_TOKENIZER_SHA --vllm-tokenizer-sha256 VERIFIED_TOKENIZER_SHA
@@ -114,36 +120,74 @@ the same schema with only explicit context cells. Example (replace
     "--request-kind", "completions", "--comparison-mode", "realistic",
     "--closed-loop-workload", "--max-tokens", "256"],
   "context_cells": [
-    {"name": "micro-c1", "workload": "/tmp/zg-workloads-c1/micro.json",
-      "warmup_prompt": "/tmp/zg-workloads-c1/micro.warmup.txt", "concurrency": 1},
-    {"name": "short-c1", "workload": "/tmp/zg-workloads-c1/short.json",
-      "warmup_prompt": "/tmp/zg-workloads-c1/short.warmup.txt", "concurrency": 1},
-    {"name": "micro-c8", "workload": "/tmp/zg-workloads-c8/micro.json",
-      "warmup_prompt": "/tmp/zg-workloads-c8/micro.warmup.txt", "concurrency": 8},
-    {"name": "short-c8", "workload": "/tmp/zg-workloads-c8/short.json",
-      "warmup_prompt": "/tmp/zg-workloads-c8/short.warmup.txt", "concurrency": 8}
+    {"name": "everyday-c1", "workload": "/tmp/zg-workloads-c1/everyday.json",
+      "warmup_prompt": "/tmp/zg-workloads-c1/everyday.warmup.txt", "concurrency": 1},
+    {"name": "standard-c1", "workload": "/tmp/zg-workloads-c1/standard.json",
+      "warmup_prompt": "/tmp/zg-workloads-c1/standard.warmup.txt", "concurrency": 1},
+    {"name": "everyday-c8", "workload": "/tmp/zg-workloads-c8/everyday.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/everyday.warmup.txt", "concurrency": 8},
+    {"name": "standard-c8", "workload": "/tmp/zg-workloads-c8/standard.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/standard.warmup.txt", "concurrency": 8}
   ]
 }
 ```
 
 Run with `python tools/serve-matrix.py --matrix /path/to/matrix.json --output /path/to/results.json`.
-The explicit form does not expand to a compulsory 12-cell concurrency
-campaign. Rapid feedback defaults to Micro32+8 and Short128+128 at C1
-and the active cohort being optimized (C8 for current resident decode;
-C16/C32/C64 during X2-06 when actual fit permits). Use three measured requests
-per C1 sample and one full population at the selected cohort; smaller smoke
-samples are useful but not a general performance claim. Freeze the prepared
-workload and provider settings once per comparison, rather than regenerating
-different excerpts for each implementation. Compare the current candidate
-against a matched native control; refresh the pinned optimized vLLM baseline
-at meaningful checkpoints under identical workload and fit. Keep TTFT,
-reported output throughput, actual output lengths and post-first-text
-generation latency separate. Natural EOS remains allowed; the 128-token
-output cap is not a guarantee of 128 produced tokens.
+The explicit form does not expand to a compulsory concurrency campaign.
+Use C1 and the actual cohort being optimized, not every width/model for
+each change. Three measured requests per C1 sample and one full population
+at the selected cohort are useful bounded defaults. Freeze the prepared
+workload and provider settings once per comparison. Refresh optimized
+vLLM at meaningful checkpoints, not after each helper.
 
-Everyday, Standard and Long are explicit prefill/context or milestone
-measurements, not required after every optimization. The original2B C1
-smoke measured Micro/Short throughput at only 76.0%/75.0% of vLLM and
-Long TTFT at 9.8x vLLM; the historical47+3 results do not establish general
-serving parity. Do not run physical performance workloads during routine
-source-free checks. Existing exact correctness witnesses remain separate.
+## Selection policy (10 Dec user direction)
+
+- **Primary objective:** everyday and substantial-context end-to-end
+  performance, especially TTFT, actual output throughput and decode/ITL
+  under admitted concurrency. Track actual output lengths, latency tails,
+  fair refill/goodput and memory footprint; cold readiness separately.
+  Micro diagnoses fixed costs; Short exercises small requests. Neither
+  establishes realistic context performance by itself. Historical 47+3
+  is a correctness/dispatch witness, not an optimization objective.
+- **Rapid feedback vs selection:** use Micro/Short whenever useful for
+  quick feedback. For a material serving decision, include Everyday and/or
+  Standard that actually exercises the changed path. For a context-scaling
+  change, include the relevant 8K/16K case and a smaller anchor to see the
+  trend, plus 32K/beyond when meaningful and actually admitted. Measure
+  relevant long-output and mixed-arrival cells for decode/scheduler changes.
+  No mandatory matrix or repeated qualification of unchanged mechanisms.
+- **Accept trade-offs:** prefer no loss in any regime, but allow modest
+  documented Micro/Short regressions for repeatable real-context gains or
+  a clean, qualified foundation that enables longer-context improvement.
+  Compare absolute costs and realistic use, not an equal average of tiny
+  and large cells, nor an arbitrary gain floor. Choose the simplest
+  beneficial scope; avoid unnecessary runtime knobs and thresholds.
+  A correct architectural prerequisite may land with its enabling benefit
+  stated, without claiming an unmeasured speedup.
+- **Dispatch economics:** fewer physical launches/graph children, copies,
+  allocations or host work are valuable signals, not proof of faster
+  requests. Measure elapsed/device/host behavior with matched work,
+  admitted fit and actual physical shapes. Do not conflate different
+  output lengths or merely offered concurrency with completed work.
+  Reopen old short-only or unexercised-shape decisions where longer work
+  can amortize fixed costs or multiply repeated savings. Keep real
+  measured losses tied to their scopes, don't retry superseded work.
+- **Correctness unchanged:** original arithmetic and state/ownership/
+  admission/completion contracts remain mandatory. Distinguish baseline
+  shape/order sensitivity from candidate effects using matching actual
+  ordered calls and meaningful state/operation witnesses when needed.
+  vLLM compares serving economics, not universal bitwise arithmetic.
+
+The Extended profile uses the same original natural-text corpus and fits
+the already-qualified 18,432-token capacity when input+output actually
+fit. Do not conflate the prompt-length target with configured capacity.
+A nominal 32K input plus output cap needs more than 32K capacity: the
+current Qwen source/serving cap is 32,768. For an actual 32K-scale study
+use a source-valid admitted capacity with output headroom (or an explicitly
+smaller prompt below the current cap); do not silently truncate or pad a
+prompt, change its framing, or claim larger-context fit. Extend the corpus
+with real local source material if required. X2-11 owns larger capacity
+qualification. No GPU performance workload in routine source-free checks.
+
+See the [retrospective and retest rationale](../../.agents/docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+and the [owning implementation queue](../../.agents/plans/model-execution/TODO.md).

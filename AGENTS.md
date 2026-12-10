@@ -117,6 +117,26 @@ remain part of the implementation wherever needed.
   an arbitrary minimum gain or a full campaign per helper. Preserve numerical,
   ownership, admission and completion contracts; separate pre-existing
   variation and missing evidence from candidate-caused failures.
+- **Optimize real workloads, not microbenchmarks.** Everyday (~1K), Standard
+  (~2K), extended (~8K), Long (~16K) and larger source-valid, admitted contexts
+  drive text-serving optimization. Micro32/8 is a diagnostic for launch,
+  decode, cold/fixed costs and regressions; Short128/128 is a rapid small-request
+  check, not a substitute for real contexts. Prefer no regression even there,
+  but do not veto a repeatable real-workload gain or a clean qualified
+  foundation for longer contexts solely for a modest Micro/Short cost.
+  Consider absolute latency, actual delivered work, TTFT, decode/ITL,
+  throughput, memory/fit, fairness and maintenance, not equally weighted
+  percentages or dispatch counts alone. Verify a meaningful context/shape
+  trend on affected workloads; use scoped selection when it has a clear net
+  benefit without needless complexity. Keep Micro/Short fast iteration,
+  test Everyday/Standard for material serving decisions, add 8K/16K and
+  larger cases for context-scaling changes as fit permits. No mandatory
+  all-profile campaign per helper. Revisit older short-only/shape-limited
+  rejections when longer work, repeated dispatches, current layout or fit
+  can change their economics; distinguish untested, already recovered,
+  actual losses and correctness failures. Preserve original numerical,
+  source, ownership, admission and completion contracts. See
+  [workload policy](tools/serve-workloads/README.md).
 - **Policy limits are not performance results.** A test/runtime software
   refusal leaves a candidate unmeasured. Fix bounded policy constraints
   when authorized while preserving actual admission and ownership; if

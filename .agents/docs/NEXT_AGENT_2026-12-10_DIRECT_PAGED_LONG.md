@@ -13,6 +13,18 @@ synchronization by verified Git bundle and fast-forward only. Inspect actual
 state, ownership and jobs first. Read live AGENTS.md; current source, actual
 executed results and live owning TODOs outrank any historical snapshot.
 
+**Later 10 Dec checkpoint:** 5bc2cb8a selects the isolated QK improvement
+after extended C1/C8 serving, exact ordered Long calls and all13 workspace
+phases. The historical starting task below (accepted C8 Long attribution)
+was completed; use [CURRENT_BASELINE](CURRENT_BASELINE.md) and
+[real-workload priority and retest review](REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+to continue X2-07 and the existing roadmap, not redo the completed trace
+or apply old patches. Optimize Everyday/Standard/Extended8K/Long and
+larger admitted contexts. Micro/Short are rapid diagnostics; modest
+small-prompt costs for realistic gains or a clean qualified foundation
+are acceptable. The live [workload policy](../../tools/serve-workloads/README.md)
+and owning TODO supersede older benchmark selection guidance.
+
 ## Read in order
 
 1. AGENTS.md, .agents/plans/README.md, .agents/plans/TODO.md.
@@ -37,9 +49,9 @@ executed results and live owning TODOs outrank any historical snapshot.
    to reapply or execute old overlays. Known irrecoverable records are
    explicitly identified, not reconstructed by guessing.
 
-## Resume from actual state
+## Historical starting state (reconcile newer descendants)
 
-Last selected runtime db77d1d8; 5a34f8d8 records the rejected R4/R2 variants
+At the original handoff, selected runtime db77d1d8; 5a34f8d8 records the rejected R4/R2 variants
 and recovered remaining workspace phases. Later docs-only commits may exist.
 Reconcile legitimate descendants, actual dirty paths, retained binary and
 owned jobs. X2 was clean and idle at the last verified checkpoint; recheck
@@ -53,7 +65,7 @@ was slower or flat-negative and output differences remained, so neither is
 selected. Prior visible histories are not proof of identical hidden prefill
 partitions. Do not run another blind R2/R4 tile experiment.
 
-## First coherent task
+## Original first coherent task (completed; see update above)
 
 Profile **accepted native Qwen3.5-2B C8 Long**, context18432, R64, page128,
 original24GiB device /16GiB host cap, same actual Long corpus and cap64.

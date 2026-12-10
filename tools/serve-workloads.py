@@ -21,6 +21,7 @@ PROFILES = {
     "short": (128, 128),
     "everyday": (1024, 128),
     "standard": (2048, 256),
+    "extended": (8192, 256),
     "long": (16384, 256),
 }
 MICRO = (
@@ -137,7 +138,7 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, required=True, help="local original model/tokenizer directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for frozen workload JSON and warmup text")
     parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES),
-                        default=["micro", "short"], help="default: micro short; longer profiles are opt-in")
+                        default=["everyday", "standard"], help="default: everyday standard; micro/short diagnostics and extended/long are explicit")
     parser.add_argument("--requests", type=int, default=8, help="distinct measured prompts per profile (1..8)")
     parser.add_argument("--corpus", type=Path, default=CORPUS, help="optional local natural-language source")
     args = parser.parse_args()

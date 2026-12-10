@@ -8,6 +8,11 @@ latency trade-off for materially better concurrent throughput is legitimate.
 Do not treat existing scheduler/shape variation as a new candidate arithmetic
 failure. Genuine numerical/ownership/fit faults still require correction.
 
+10 Dec follow-up: [real-workload policy and retest review](REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+supersedes the earlier Micro/Short-oriented selection policy. Keep them as
+rapid diagnostics; optimize Everyday/Standard/8K/16K and larger admitted
+contexts. Earlier results and recovery dispositions below are historical.
+
 This is a priority retrospective of CURRENT_BASELINE, December ROCm history
 packs, the 8 Dec limits audit, live model-execution/CPU-GPU/memory/serving plans,
 named historical commits and selected current consumers. Not a fresh physical

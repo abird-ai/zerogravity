@@ -10,6 +10,13 @@ this handoff `5a34f8d84ec66e54e8bbe71fe2a91557217a8295`.**
 [Owning X2 queue](../plans/model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue) ·
 [Previous master through compact KV](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md).
 
+**Later 10 Dec continuation:** selected QK runtime5bc2cb8a and the
+[real-workload policy/retest review](REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+supersede this snapshot's starting checkpoint and benchmark selection policy.
+Read live AGENTS.md, plan, CURRENT_BASELINE and that review before proceeding.
+Everyday/Standard/Extended8K/Long and larger admitted contexts are the primary
+optimization objectives; Micro/Short remain rapid diagnostics, not vetoes.
+
 This is the current beginning-to-present continuation entrypoint. It connects
 the original October design, all surviving historical decisions and plans,
 every reachable implementation checkpoint and recent exact results, all

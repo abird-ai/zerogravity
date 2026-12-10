@@ -87,10 +87,18 @@ scope exact on2B C32/C64 and27B C32. **Next:** remaining X2-07
 wider prefill/cohort eligibility and long stage/scratch economics, then
 compact graphs, mixed arrivals, independent streaming and actual
 context/output capacity.
-New rapid performance feedback uses Micro32+8 and Short128+128 at
-C1 and the actual cohort under investigation. Historical47+3 is an
-exact regression witness only. Everyday/Standard/Long are opt-in for
-prefill/context and milestone measurements. Initial2B smoke was
+Real-context performance policy (10 Dec): optimize Everyday1K,
+Standard2K, Extended8K, Long16K and larger admitted source-valid contexts.
+Micro32+8 and Short128+128 remain rapid diagnostics, not selection vetoes;
+47+3 is a historical exact witness. Default corpus preparation is
+Everyday/Standard. For material context changes measure a relevant 8K/16K
+cell and a smaller anchor; use larger cases as fit permits, not a compulsory
+matrix. Prefer no regressions, but accept modest small-prompt costs for
+repeatable realistic gains or a correct longer-context foundation.
+Keep all original numerical/ownership/admission requirements.
+See [workload policy](../../tools/serve-workloads/README.md) and
+[historical retest review](../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
+Initial2B smoke was
 ~76%/~75% of vLLM; corrected C1/C32 ABBA (pre-R128) Micro C1
 90.68%, Short C1 85.10%, Micro C32 46.61%, Short C32 ratio withheld.
 Selected R128 Long native TTFT50.978→44.867s, no fresh matched
@@ -101,7 +109,7 @@ opportunities remain open; measured losers are conditional revisits,
 not blanket retries. No artificial policy refusal counts as a loss.
 The earlier admitted-prefill handoff started from ed7d4854; the packed-QK
 recovery at6ca3a65d/45f7933e and zero-suffix recovery are now closed.
-Current runtime35c8d9d6. Do not reapply older recovery overlays.
+Current accepted runtime5bc2cb8a includes the selected QK-only optimization. Do not reapply older recovery overlays.
 The [preceding 8 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PREFILL_AND_SUBMISSION.md),
 [7 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md)
 and [6 Dec](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md)

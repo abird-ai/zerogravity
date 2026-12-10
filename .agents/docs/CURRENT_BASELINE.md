@@ -9,6 +9,31 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 10 Dec — real-workload priority and historical retest review
+
+User direction: Everyday1K/Standard2K/Extended8K/Long16K and larger
+admitted source-valid contexts drive optimization. Micro/Short are
+rapid diagnostics and guardrails; modest costs can be accepted for
+repeatable real-context gains or a clean qualified foundation. No
+universal no-regression/minimum-gain rule. Actual numerical/state,
+source, admission and completion contracts unchanged. Default workload
+preparation Everyday/Standard; new Extended8192/256 available.
+Original cached2B tokenizer offline generation passes all six
+profiles; Extended8177..8251 actual input tokens, cap256, distinct
+warmup8166. All five existing profile/warmup bytes unchanged.
+Larger contexts need actual input+output fit and source validity;
+32K configured capacity does not establish 32K-input performance.
+[Durable workload policy](../../tools/serve-workloads/README.md);
+[historical review and retest rationale](REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+and owning X2-07/08/09/11/12/Conditional-01 queue updated.
+Prioritize remaining actual bottlenecks, requalify smaller-lane
+GDN and exact R512 where current fit/shape justify it, recover only
+surviving shared prefill/projection work, isolate attention variants.
+Old tiny/short-only dispatch reductions are not blanket losses.
+Already-selected work, real Long losses, superseded kernels and
+numerical/ownership failures distinguished. No new runtime or
+physical serving result from this audit; accepted 5bc2cb8a unchanged.
+
 ## 10 Dec — X2-07: QK trade-off and actual ordered-call replay
 
 [Full results](ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md#user-follow-up-compound-long-wins-extended-workload-qualification).

@@ -1034,9 +1034,9 @@ weights, trust or device-configuration changes implied.
   broaden current host policy or treat this X2 unified-memory screen
   as general PCIe-device economics.
 
-**Serving benchmark policy — rapid Micro/Short; extended opt-in**
+**Serving benchmark policy — real workloads first (10 Dec)**
 
-- [x] Default rapid performance feedback uses Micro32+8 and Short128+128,
+- [x] Historical rapid feedback introduced Micro32+8 and Short128+128,
   not historical47+3. Both at C1 and the actual active cohort under
   investigation; use the same prepared workload/greedy policy/fit
   across control and candidate. Compare TTFT, actual output counts,
@@ -1045,8 +1045,8 @@ weights, trust or device-configuration changes implied.
   Native2B C1 initial Micro/Short achieved75.98%/75.03% of vLLM
   reported throughput; do not claim general parity from older tiny
   prompts. Natural EOS and relaxed reported-work comparison retained.
-  Everyday/Standard/Long remain opt-in for prefill/context/milestones;
-  X2-07 long-context gap is open. No GPU benchmark in routine checks.
+  This historical rapid-feedback policy is superseded for performance
+  selection by the real-workload policy below. No GPU benchmark in routine checks.
 
 - [x] Optional matched workload tooling: Micro32+8, Short128+128,
   Everyday1024+128, Standard2048+256, Long16384+256 (input targets
@@ -1073,9 +1073,25 @@ weights, trust or device-configuration changes implied.
   for five length-divergent request IDs. Actual Micro C32 only four
   C32 commits per run, mixed smaller cohorts also observed.
   [Baseline](../../docs/CURRENT_BASELINE.md#x2-06--corrected-matched-2b-serving-and-packed-gdn-lane-economics).
-- [ ] Extend corrected matched Micro/Short on other actual cohort/model
-  cells at relevant performance checkpoints. Longer profiles remain
-  explicit for X2-07 prefill/context work; no compulsory campaign.
+- [x] 10 Dec user decision: prioritize Everyday/Standard, Extended8K,
+  Long16K and larger source-valid admitted contexts. Micro/Short remain
+  rapid diagnostics and guardrails; modest costs are acceptable for
+  repeatable realistic gains or a clean qualified longer-context
+  foundation. No arbitrary threshold or universal no-regression rule.
+  Default preparation Everyday/Standard; new Extended8192+256 profile.
+  Actual original2B offline generation passes all six profiles, eight
+  distinct measured prompts and warmup each; Extended8177..8251/cap256,
+  five historical workload/warmup files byte-identical.
+  Source math, state/ownership, admission and completion unchanged.
+  [Durable rule](../../../AGENTS.md),
+  [workload policy](../../../tools/serve-workloads/README.md).
+- [ ] At relevant performance checkpoints extend matched current-native/
+  optimized-vLLM comparisons on real Everyday/Standard and 8K/16K
+  contexts at C1/actual target cohort; use Micro/Short for rapid diagnosis.
+  Select only useful cells with matched actual delivered work, fit and
+  output cap; investigate trends at 32K/beyond through X2-11 where admitted.
+  No compulsory campaign. Retest older short-only decisions as linked
+  in X2-07/08/09/12 and Conditional-01.
 
 **X2 next — larger implementation, or fit/semantic preflight**
 
@@ -1705,6 +1721,21 @@ weights, trust or device-configuration changes implied.
   shape-invariance remains X2-09.
   Continue exact tiled attention and shape-stable execution without
   reapplying rejected subgroup/PV changes. Retain X2-08–13.
+  10 Dec real-workload retest review:
+  [specific prior results and rationale](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
+  Reopen scratch-bounded smaller GDN lane tiles where real prefill
+  falls back serial (27B C64 Micro -77.13% commands, larger rows
+  unexercised); shared tile2 primitive already recovered332b3509.
+  Measure relevant 1K/2K and 8K/16K at actual fit. Recheck exact
+  R512 vs selected R256 on current compact/paged path (old direct
+  Long13.821->13.568s, R1024 actually slower); preserve ordered64
+  recurrence and actual provider arithmetic. Reattribute surviving
+  shared prefill producer/placement work and exact wider projections
+  rather than reapply old47-token selectors; isolate stock-equivalent
+  geometries and remaining narrow reuse against current native paths.
+  Group/table and PV-only alternatives may be screened independently
+  if measured residual justifies it; combined R4/R2 Long losses
+  remain rejected. No duplicate recovery of already-selected QK.
 
 
 
@@ -1713,6 +1744,10 @@ weights, trust or device-configuration changes implied.
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare
   real host dispatch and graph children, not launch count alone.
+  Older exact CUDA full-logit width replay only small positive
+  on short workloads; reuse the compact/current capture mechanism
+  and measure actual realistic prefill and sustained decode, including
+  8K/16K where admitted. Capture/provider legality unchanged.
 - [ ] X2-09 — Trace mixed-arrival scheduling, split-wave eligibility
   Follow-up user accepts tested bounded idle-ingress fill trade-off.
   ABBA112 waves/2488 requests; 2B C32 Micro pooled +9.2%, 0.8B
@@ -1742,6 +1777,11 @@ weights, trust or device-configuration changes implied.
   70.210tok/s (same2B SDK workload); actual singleton survivors,
   not B3. Investigate pair-fill/refill fairness before more complex
   width-specific kernels.
+  Revisit actual mixed-arrival/ordered shape and eager-delivery
+  residuals with Everyday/Standard/Extended and sustained output.
+  Old short-only mixed prefill regrouping and CUDA shared-pair/
+  rotary evidence remains scoped; use current trace, no forced
+  grouping or new wait on live decode.
 - [ ] X2-10 — Genuine independently admitted transfer buffers/pages
   and copy/consumer streams; larger authenticated16/32/64MiB pages
   for actual memory-constrained workloads, reuse retirement ring.
@@ -1749,7 +1789,9 @@ weights, trust or device-configuration changes implied.
   Do not force streaming into a fully resident serving default or
   revive the measured-losing one-page same-stream ring.
 - [ ] X2-11 — Context/output eligibility and liveness pricing:
-  current32K/512 caps are software policy. Host-only exact fit,
+  current32K/512 caps are software policy. Actual32K-scale input needs
+  explicit output headroom and source-valid capacity; a short prompt in
+  a32K-configured model is not a32K-input test. Host-only exact fit,
   small-model64K/128K where source positional/state contracts allow,
   then27B/large cohorts where they fit. Bounded retained observations
   and backpressure for longer generation; avoid unreachable duplicate
@@ -1757,9 +1799,14 @@ weights, trust or device-configuration changes implied.
   from admitted execution. Defer only the specific non-fitting cells.
 - [ ] X2-12 — Retained authentic row merge, narrow prefill/attention/GDN
   and other useful dormant primitives on changed shapes/layouts.
-  Review old neutral/inconclusive/negative results in audit §4.
-  Test only on a meaningful new hypothesis; fix real arithmetic
-  differences (including cyclic relocation) before selection.
+  Review the [10 Dec real-workload audit](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
+  for earlier short-only dispatch candidates (recurrent private
+  state, coalesced/certified projection status, prepacked input,
+  RMS cascade/tail, GDN subtotals, projection siblings). Inspect
+  remaining actual hot consumers; many native paths are superseded.
+  Retest on meaningful changed shape/layout or amortization at
+  real context/output, not arbitrary Micro superiority. Fix real
+  arithmetic differences (including cyclic relocation) before selection.
 - [ ] X2-13 — Source-trained MTP and target-authoritative speculation
   where already approved cached source provides the trained tensors;
   verify target/rollback/grammar/state/quality before speed claims.
@@ -1801,8 +1848,11 @@ weights, trust or device-configuration changes implied.
   selectors (including one-page runahead, broad two-tile prefill,
   alternate stock solution, occupancy-limited fusion and historical
   CUDA variants) remain revisitable on materially new geometry,
-  consumer, provider or implementation. Audit §4 is the complete
-  preserved scope, not a mandate to rerun identical losing tests.
+  consumer, provider or implementation. See the [prior limits audit](../../docs/PERFORMANCE_LIMITS_AND_UNTESTED_OPPORTUNITIES_2026-12-08.md#4-preserve-genuine-negatives-retest-only-with-a-reason)
+  and [10 Dec retest review](../../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
+  A meaningful larger-context/output regime is a valid reason to reopen
+  a short-only or unexercised-shape result; not a mandate to rerun
+  identical losing tests.
   Already superseded infrastructure/refusal cases remain historical;
   reopen only if the current path reproduces them.
 
