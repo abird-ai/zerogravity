@@ -1631,17 +1631,31 @@ weights, trust or device-configuration changes implied.
   exact same widths; rate +0.87/+1.75/+3.39%, dispatches
   5202->3690/68689->56659/82361->67901, Micro TTFT+7.30%,
   Short-1.01%, Standard flat. Preserve measured gains and negatives.
-  Immediate next: batched aligned multi-query prefill with existing
-  grouped exact QK/PV and packed-Q arithmetic, bounded score tiles,
-  reuse original cohort scratch or price bounded query views. Then
-  remaining exact tiled attention/materialization, independent GDN,
-  wider projections, shape-stable scheduling. C8 Long host-admission
-  control refusal remains; router request_from_reader retains transient
-  PromptBounds.scratch_bytes in Scheduled/Active _prompt_charge for
-  entire generation. Split durable prompt/decode backing from actual
-  worker tokenization scope using original ServingHost, keeping full
-  bound during tokenization and typed refusal. No new vLLM or host
-  budget change. Do not repeat unchanged witnesses merely for evidence.
+  Aligned multi-query member prefill: original grouped QK/PV,
+  packed-Q in existing projection scratch, compact score tile and one
+  table per invocation. Actual native2B C2 same-shape cross-binary
+  64/128/145/146 complete state/readout digests exact, withheld/following
+  decode. Fresh C8 ABBA all96 exact identical widths: Micro+2.88%,
+  Short-0.12%, Standard+0.10%; Standard commands67901->62117 (-8.52%).
+  Broad Long rejected (TTFT+58.48%, rate-35.27%, two matching-visible-
+  history output differences). Scoped 8Q/2KV route requires whole
+  preferred grouped tile fit, preserves previous per-member fallback;
+  Long p95 TTFT58.526746 vs58.522644s, rate8.1729 vs8.1672, saves8784
+  commands, all6 matching-visible-history requests exact, 2 different
+  histories remain unmatched. No new six-head multiquery selection.
+  Next: preserve grouped K reuse at large frontiers via bounded member
+  groups/query tiles, exact tiled attention/materialization, independent
+  GDN, wider projections and shape-stable scheduling. C8 Long
+  host-admission recovered: scope
+  PromptBounds.scratch_bytes to actual worker tokenization, keep
+  original durable prompt/presentation and source owner, validate
+  returned Vec storage bound, typed deferred scratch refusal.
+  All134 engine tests pass; actual native2B C8 Long cap64 all8/8
+  completed, peak8, complete IDs, no errors/refusals, original16GiB
+  host limit,512 output, pre/post host reservation identical.
+  Host-only control and scoped path all8/8 complete. No new vLLM
+  or host budget change. Do not repeat unchanged witnesses merely
+  for evidence.
 
 
 
@@ -3565,6 +3579,34 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
 - [ ] Choose and independently qualify Gemma26B reference-framework routing/top-k/reduction/scale placement before production execution. Five analytic test-local routing cases are not trained source parity.
 
 ## Committed
+
+### 10 Dec — transient tokenizer host charge and scoped member prefill
+
+- [x] Ingress retains admitted durable prompt Vec/presentation storage;
+  worker reserves full original tokenizer scratch only during encoding.
+  Validate actual returned capacity; typed deferred scratch refusal.
+  All134 engine tests pass. Actual native2B C8 16K cap64, original16GiB
+  host/24GiB device, all8 complete, peak8, complete IDs, no refusals,
+  same pre/post host reservations. Host-only control8.1672tok/s,
+  p95 TTFT58.522644s. No host policy increase.
+- [x] Generalize member-axis QK/PV/normalization to bounded query tiles,
+  reuse projection packed scratch, one page table. Actual same-shape
+  C2 native2B page16 state/readout digests exact at64/128/145/146,
+  withheld and following decode. C8 Micro/Short/Standard ABBA all96
+  exact, Standard dispatch67901->62117; modest measured rate changes.
+- [x] Reject unrestricted Long lowering:5.2867tok/s, TTFT92.747570s,
+  two output differences at matching observable histories. Narrow
+  multi-query to8Q/2KV and require entire preferred grouped score tile
+  fit before table binding; previous path otherwise. Scoped Long
+ 8.1729tok/s/58.526746s/397642 commands vs406426; all6 matching
+  visible histories exact, two different histories/output unmatched.
+  No complete cross-shape equivalence proof or six-head multiquery
+  qualification. Retain scoped candidate and investigate.
+- [ ] Full final assembled gate: source/GPU/CPU/SDK/cache/references/
+  CPU-product/serving/native-protocol passed in combined run; UI
+  remained pending at deadline. Final narrowed X2 build and scoped
+  Rust check passed. Finish remaining workspace phases next.
+  Evidence tmp/zg-paged-prefill and tmp/zg-prompt-lifetime.
 
 ### 10 Dec — automatic C8 direct paging and batched member decode
 

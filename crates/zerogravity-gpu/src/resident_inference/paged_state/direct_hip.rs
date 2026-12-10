@@ -423,8 +423,8 @@ impl ResidentPagedKvAppend {
         Ok(())
     }
 
-    /// One table transfer and three exact attention kernels for a decode
-    /// cohort. The per-member score extents remain compact and disjoint.
+    /// One table transfer for an independent member query tile traversal.
+    /// The per-member score extents remain compact and disjoint.
     /// Return None only before enqueue when the prepared table/scratch
     /// cannot hold the actual members.
     ///
@@ -444,6 +444,7 @@ impl ResidentPagedKvAppend {
         scores: &Handle,
         status: &Handle,
         zero: &Handle,
+        packed_query: Option<&Handle>,
     ) -> Result<Option<usize>> {
         let Some(first) = members.first() else {
             return Ok(None);
@@ -480,7 +481,7 @@ impl ResidentPagedKvAppend {
             {
                 return Err(Error::State("direct KV attention member geometry".into()));
             }
-            if member.tokens != 1 {
+            if member.tokens != first.tokens || member.tokens > 64 {
                 return Ok(None);
             }
             frontiers.push(tokens);
@@ -488,9 +489,16 @@ impl ResidentPagedKvAppend {
             score_words += tokens * query_heads;
             host_bytes += member.direct_binding_host_bytes()?;
         }
+        // Avoid trading the original grouped K reuse for fewer launches.
+        // At large frontiers a complete member tile may no longer fit.
+        let score_rows = geometry.paged_score_tile_rows(
+            first.tokens,
+            frontiers.iter().copied().max().unwrap_or(0),
+            packed_query.is_some(),
+        );
         if table_bytes > table.bytes()
             || table_bytes / 8 > 4096
-            || score_words as u64 * 4 > scores.size_in_used()
+            || score_words as u64 * 4 * score_rows as u64 > scores.size_in_used()
         {
             return Ok(None);
         }
@@ -507,9 +515,6 @@ impl ResidentPagedKvAppend {
             member.append_page_handles(&mut pages)?;
         }
         let whole = table.view(0, table_bytes)?;
-        let scores = scores
-            .clone()
-            .offset_end(scores.size_in_used() - (score_words * 4) as u64);
         unsafe {
             Self::bind_page_table(
                 service,
@@ -519,20 +524,24 @@ impl ResidentPagedKvAppend {
                 pages,
                 page_bytes,
                 whole.clone(),
-                [query, output, &scores, status, zero],
+                [query, output, scores, status, zero]
+                    .into_iter()
+                    .chain(packed_query),
             )?;
             Ok(Some(
-                1 + rows::members::launch_paged_decode_members(
+                1 + rows::members::launch_paged_members(
                     service.client(),
                     geometry,
                     page_tokens,
                     &frontiers,
+                    first.tokens,
                     query,
                     &whole,
                     output,
-                    &scores,
+                    scores,
                     status,
                     zero,
+                    packed_query,
                 )?,
             ))
         }

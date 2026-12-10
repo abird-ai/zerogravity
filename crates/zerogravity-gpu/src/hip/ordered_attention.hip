@@ -293,15 +293,27 @@ VALUE_KERNEL(4,1,4)
 VALUE_KERNEL(4,2,4)
 VALUE_KERNEL(4,1,8)
 
-// Independent single-query members, each with its actual causal frontier.
-// info = heads, kv_heads, page_shift; then tokens, K/V offsets, score offset.
+// Independent member query tiles. Each member uses its actual frontier;
+// only the bounded query tile shares a launch. K/V offsets count addresses,
+// score offsets count FP32 words.
+template<bool Packed>
+__device__ __forceinline__ void paged_member_scores(const void* q,const unsigned long long* table,
+    float* scores,const float* z,unsigned* status,const unsigned long long* info) {
+    const unsigned m=blockIdx.z,heads=info[0],kh=info[1],rows=info[3],row=info[4];
+    const auto* member=info+7+4*m;
+    const unsigned tokens=member[0],rt=info[6];
+    const unsigned long long local[8]={tokens,row,tokens-rows+row+1,heads,kh,heads/kh,rt,info[2]};
+    const auto* query=reinterpret_cast<const unsigned*>(q)+m*rows*heads*(Packed?128:256);
+    ordered_scores<4,Packed,true,true>(query,table+member[1],
+        scores+member[3],z,status,local);
+}
 extern "C" __global__ __launch_bounds__(128)
 void zg_paged_member_scores(const float* q,const unsigned long long* table,float* scores,
     const float* z,unsigned* status,const unsigned long long* info) {
-    const unsigned m=blockIdx.z,heads=info[0],kh=info[1];
-    const auto* member=info+3+4*m;
-    const unsigned tokens=member[0];
-    const unsigned long long local[8]={tokens,0,tokens,heads,kh,heads/kh,1,info[2]};
-    ordered_scores<4,false,true,true>(q+m*heads*256,table+member[1],
-        scores+member[3],z,status,local);
+    paged_member_scores<false>(q,table,scores,z,status,info);
+}
+extern "C" __global__ __launch_bounds__(128)
+void zg_paged_member_packed_q_scores(const unsigned* q,const unsigned long long* table,float* scores,
+    const float* z,unsigned* status,const unsigned long long* info) {
+    paged_member_scores<true>(q,table,scores,z,status,info);
 }

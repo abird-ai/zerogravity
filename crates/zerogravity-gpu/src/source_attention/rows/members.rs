@@ -315,86 +315,132 @@ pub(crate) fn launch_active_members<'a>(
     Ok(Some(rows.div_ceil(tile_rows) * 2))
 }
 
-/// Same compact arithmetic as the singleton paged path; one native QK,
-/// one exact grouped normalization and one PV launch for all decode rows.
-/// The caller binds the actual table on the original flight before enqueue.
+/// Batched direct attention over the existing score arena. Each member
+/// retains its true causal extent and original normalization/stripe order.
+/// Reuse the original packed query producer when admitted.
 ///
 /// # Safety
-/// The table consists of each member's complete K list followed by its V
-/// list, in the same order as the frontiers. All indirect pages are guarded.
+/// Table entries are each member's actual K list then V list, in the same
+/// order as frontiers. Every page and all views are retained by the flight.
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn launch_paged_decode_members(
+pub(crate) unsafe fn launch_paged_members(
     client: &Client,
     g: Geometry,
     page_tokens: usize,
     frontiers: &[usize],
+    rows: usize,
     query: &Handle,
     table: &Handle,
     output: &Handle,
     scores: &Handle,
     status: &Handle,
     zero: &Handle,
+    packed_query: Option<&Handle>,
 ) -> Result<usize> {
     use crate::hip::ordered_attention::{OrderedAttention, page_geometry};
     if !g.compact_kv
         || !g.native_grouped()
         || !zerogravity_core::provider::is_cohort_width(frontiers.len())
         || frontiers.len() > 8
+        || rows > 64
     {
-        return Err(Error::State("direct paged decode member geometry".into()));
+        return Err(Error::State("direct paged member geometry".into()));
     }
     let mut table_words = 0usize;
-    let mut words = 0usize;
+    let mut words_per_row = 0usize;
     for &tokens in frontiers {
         g.tokens(
             tokens
-                .checked_sub(1)
+                .checked_sub(rows)
                 .ok_or_else(|| Error::State("empty paged member".into()))?,
-            1,
+            rows,
         )?;
         let (plane, _) = page_geometry(true, Some(page_tokens), tokens)?
-            .ok_or_else(|| Error::State("direct paged decode table geometry".into()))?;
+            .ok_or_else(|| Error::State("direct paged member table geometry".into()))?;
         table_words += 2 * plane;
-        words += tokens * g.heads;
+        words_per_row += tokens * g.heads;
     }
-    let q = frontiers.len() * g.heads * 256;
+    let longest = frontiers.iter().copied().max().unwrap_or(0);
+    let tiles = g.paged_tiles(rows, longest, packed_query.is_some());
+    let hw = &client.properties().hardware;
+    let batch_rows = tiles.align(
+        rows.min(scores.size_in_used() as usize / 4 / words_per_row)
+            .min(hw.max_cube_count.0 as usize / g.heads)
+            .min(hw.max_cube_count.1 as usize / g.kv_heads),
+    );
+    if batch_rows == 0 {
+        return Err(Error::State("direct paged member score tile absent".into()));
+    }
+    let words = words_per_row * batch_rows;
+    let scores = scores
+        .clone()
+        .offset_end(scores.size_in_used() - (words * 4) as u64);
+    let q = frontiers.len() * rows * g.heads * 256;
     validate_ranges(
         client,
-        [(scores, words), (output, q), (status, 1)],
+        [(&scores, words), (output, q), (status, 1)]
+            .into_iter()
+            .chain(packed_query.map(|h| (h, q / 2))),
         [(query, q), (table, table_words), (zero, 1)],
     )?;
-    unsafe {
-        OrderedAttention::PagedMemberScores.paged_members(
-            client,
-            g.heads,
-            g.kv_heads,
-            page_tokens,
-            frontiers,
-            [query, table, scores, zero, status],
-        )?;
-        super::grouped_values::probability_members::launch_unchecked(
-            client,
-            CubeCount::Static(g.heads as u32, frontiers.len() as u32, 1),
-            CubeDim::new_1d(256),
-            arg(scores, words),
-            arg(status, 1),
-            frontiers.iter().map(|&n| n as u32).collect(),
-            g.heads,
-        );
-        OrderedAttention::PagedMemberValues {
-            heads: g.shared_head_tile(),
+    let mut dispatches = 0;
+    if let Some(packed) = packed_query {
+        unsafe {
+            OrderedAttention::pack_scores(client, q / 256, [query, packed, status])?;
         }
-        .paged_members(
-            client,
-            g.heads,
-            g.kv_heads,
-            page_tokens,
-            frontiers,
-            [scores, table, output, zero, status],
-        )?;
+        dispatches += 1;
     }
-    Ok(3)
+    for row in (0..rows).step_by(batch_rows) {
+        let batch = (rows - row).min(batch_rows);
+        let tile = tiles.fit(batch);
+        let used = words_per_row * batch;
+        let scratch = scores.clone().offset_end(((words - used) * 4) as u64);
+        unsafe {
+            OrderedAttention::PagedMemberScores {
+                packed_query: packed_query.is_some(),
+            }
+            .paged_members(
+                client,
+                g.heads,
+                g.kv_heads,
+                page_tokens,
+                frontiers,
+                rows,
+                row,
+                batch,
+                tile.score_rows,
+                [packed_query.unwrap_or(query), table, &scratch, zero, status],
+            )?;
+            super::grouped_values::probability_members::launch_unchecked(
+                client,
+                CubeCount::Static((batch * g.heads) as u32, frontiers.len() as u32, 1),
+                CubeDim::new_1d(256),
+                arg(&scratch, used),
+                arg(status, 1),
+                frontiers.iter().map(|&n| n as u32).collect(),
+                batch as u32,
+                g.heads,
+            );
+            OrderedAttention::PagedMemberValues {
+                heads: g.shared_head_tile(),
+            }
+            .paged_members(
+                client,
+                g.heads,
+                g.kv_heads,
+                page_tokens,
+                frontiers,
+                rows,
+                row,
+                batch,
+                tile.score_rows,
+                [&scratch, table, output, zero, status],
+            )?;
+        }
+        dispatches += 3;
+    }
+    Ok(dispatches)
 }
 
 #[cfg(test)]

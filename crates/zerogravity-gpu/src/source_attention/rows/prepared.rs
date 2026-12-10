@@ -49,18 +49,26 @@ pub(crate) fn append_kernels(
 }
 
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-pub(crate) fn paged_decode_kernels(
+pub(crate) fn paged_member_kernels(
     client: &Client,
     g: Geometry,
     limit: usize,
+    packed_query: bool,
 ) -> Vec<Box<dyn CubeKernel>> {
     use crate::hip::ordered_attention::OrderedAttention;
     let mut kernels: Vec<Box<dyn CubeKernel>> = vec![
-        Box::new(OrderedAttention::PagedMemberScores),
+        Box::new(OrderedAttention::PagedMemberScores {
+            packed_query: false,
+        }),
         Box::new(OrderedAttention::PagedMemberValues {
             heads: g.shared_head_tile(),
         }),
     ];
+    if packed_query {
+        kernels.push(Box::new(OrderedAttention::PagedMemberScores {
+            packed_query: true,
+        }));
+    }
     for &members in zerogravity_core::provider::cohort_widths(limit) {
         let b = || BufferCompilationArg { inplace: None };
         kernels.push(Box::new(
@@ -75,6 +83,7 @@ pub(crate) fn paged_decode_kernels(
                 b(),
                 b(),
                 (0..members).map(|_| ()).collect(),
+                (),
                 g.heads,
             ),
         ));

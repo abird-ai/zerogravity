@@ -178,15 +178,15 @@ PAGED_PV(6)
 template<unsigned H>
 __device__ __forceinline__ void paged_member_values(const float* p,const unsigned long long* table,float* y,
     const float* z,unsigned* status,const unsigned long long* info) {
-    const unsigned m=blockIdx.z,heads=info[0],kh=info[1];
-    const auto* member=info+3+4*m;
+    const unsigned m=blockIdx.z,heads=info[0],kh=info[1],rows=info[3],row=info[4];
+    const auto* member=info+7+4*m;
     const unsigned tokens=member[0];
-    const unsigned long long local[5]={tokens,0,heads,kh,info[2]};
+    const unsigned long long local[5]={tokens,row,heads,kh,info[2]};
     const auto* values=reinterpret_cast<const unsigned*>(table+member[2]);
     if(tokens%16==0)
-        packed_pv<H,1,false,true,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
+        packed_pv<H,1,false,true,true,true>(p+member[3],values,y+m*rows*heads*256,z,status,local);
     else
-        packed_pv<H,1,false,false,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
+        packed_pv<H,1,false,false,true,true>(p+member[3],values,y+m*rows*heads*256,z,status,local);
 }
 #define PAGED_MEMBER_PV(H) \
 extern "C" __global__ __launch_bounds__(128) \

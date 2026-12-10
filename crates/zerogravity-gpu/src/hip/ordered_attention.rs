@@ -32,7 +32,9 @@ pub(crate) enum OrderedAttention {
         packed_query: bool,
     },
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
-    PagedMemberScores,
+    PagedMemberScores {
+        packed_query: bool,
+    },
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
     PagedMemberValues {
         heads: usize,
@@ -81,7 +83,13 @@ impl OrderedAttention {
                 Some("zg_paged_compact_packed_q_scores")
             }
             #[cfg(all(feature = "hip-source", target_os = "linux"))]
-            Self::PagedMemberScores => Some("zg_paged_member_scores"),
+            Self::PagedMemberScores {
+                packed_query: false,
+            } => Some("zg_paged_member_scores"),
+            #[cfg(all(feature = "hip-source", target_os = "linux"))]
+            Self::PagedMemberScores { packed_query: true } => {
+                Some("zg_paged_member_packed_q_scores")
+            }
             #[cfg(all(feature = "hip-source", target_os = "linux"))]
             Self::PagedMemberValues { heads: 4 } => Some("zg_paged_member_pv_4"),
             #[cfg(all(feature = "hip-source", target_os = "linux"))]
@@ -343,10 +351,10 @@ impl OrderedAttention {
         )
     }
 
-    /// Decode one actual query per member using a shared table of disjoint
-    /// compact K/V page lists. All source rounding and stripe order are
-    /// unchanged. The caller retains the actual page guards for the flight.
+    /// One query tile per member, with compact actual score extents.
+    /// Retain the original causal mask, ordered reductions and page guards.
     #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn paged_members(
         self,
         client: &Client,
@@ -354,15 +362,40 @@ impl OrderedAttention {
         kv_heads: usize,
         page_tokens: usize,
         frontiers: &[usize],
+        rows: usize,
+        row: usize,
+        batch: usize,
+        score_rows: usize,
         [input, table, output, zero, status]: [&Handle; 5],
     ) -> Result<()> {
         if !matches!((heads, kv_heads), (8, 2) | (24, 4))
             || !zerogravity_core::provider::is_cohort_width(frontiers.len())
             || frontiers.len() > 8
+            || frontiers.iter().any(|&tokens| {
+                !valid(
+                    heads,
+                    kv_heads,
+                    heads / kv_heads,
+                    score_rows,
+                    rows,
+                    batch,
+                    row,
+                    tokens,
+                )
+            })
         {
             return Err(Error::State("native paged member geometry".into()));
         }
-        let mut info = vec![heads, kv_heads, page_tokens.trailing_zeros() as usize];
+        let mut info = Vec::with_capacity(7 + 4 * frontiers.len());
+        info.extend([
+            heads,
+            kv_heads,
+            page_tokens.trailing_zeros() as usize,
+            rows,
+            row,
+            batch,
+            score_rows,
+        ]);
         let mut table_entries = 0usize;
         let mut score_words = 0usize;
         let mut longest = 0usize;
@@ -372,20 +405,23 @@ impl OrderedAttention {
             let pages = words / 2;
             info.extend([tokens, table_entries, table_entries + pages, score_words]);
             table_entries += 2 * pages;
-            score_words += heads * tokens;
+            score_words += batch * heads * tokens;
             longest = longest.max(tokens);
         }
-        let q = frontiers.len() * heads * 256;
+        let q = frontiers.len() * rows * heads * 256;
         use BufferIOAttr::*;
-        let (grid, input_words, output_words, io) = match self {
-            Self::PagedMemberScores => (
-                [longest.div_ceil(16), kv_heads, frontiers.len()],
-                q,
+        let (grid, input_words, output_words) = match self {
+            Self::PagedMemberScores { packed_query } => (
+                [
+                    longest.div_ceil(16),
+                    batch / score_rows * kv_heads,
+                    frontiers.len(),
+                ],
+                if packed_query { q / 2 } else { q },
                 score_words,
-                ReadWrite,
             ),
             Self::PagedMemberValues { heads: tile } if tile == heads / kv_heads => {
-                ([kv_heads, 4, frontiers.len()], score_words, q, ReadWrite)
+                ([batch * kv_heads, 4, frontiers.len()], score_words, q)
             }
             _ => return Err(Error::State("native paged member kernel kind".into())),
         };
@@ -393,15 +429,18 @@ impl OrderedAttention {
             return Err(Error::Limit("native paged member table extent".into()));
         }
         check_launch(client, [grid[0], grid[1]], [(table, table_entries * 8, 8)])?;
-        // Scores are packed without padding; qualified head counts are
-        // multiples of four, so each temporal PV slice is aligned.
+        if matches!(self, Self::PagedMemberScores { packed_query: true }) {
+            check_launch(client, [grid[0], grid[1]], [(input, input_words * 4, 16)])?;
+        }
+        // Score offsets are multiples of the qualified head count; temporal
+        // vector views retain their original alignment without padded rows.
         self.enqueue_grid(
             client,
             grid,
             &[
                 (input, input_words, ReadOnly),
                 (table, table_entries * 2, ReadOnly),
-                (output, output_words, io),
+                (output, output_words, ReadWrite),
                 (zero, 1, ReadOnly),
                 (status, 1, ReadWrite),
             ],

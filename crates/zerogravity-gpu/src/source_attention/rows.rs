@@ -11,7 +11,7 @@ pub(crate) use member_kernels::append_row;
 mod prepared;
 pub(crate) mod rotary;
 #[cfg(all(feature = "hip-source", target_os = "linux"))]
-pub(crate) use prepared::paged_decode_kernels;
+pub(crate) use prepared::paged_member_kernels;
 pub(crate) use prepared::{append_kernels, kernels};
 #[cfg(test)]
 mod tests_active;
@@ -134,6 +134,25 @@ impl Geometry {
             1
         }
     }
+    fn paged_tiles(self, rows: usize, tokens: usize, packed: bool) -> GroupedTiles {
+        GroupedTiles {
+            score_rows: if rows < 32 {
+                1
+            } else if tokens >= 4096 {
+                16
+            } else if packed {
+                8
+            } else {
+                4
+            },
+            ..self.grouped_tiles()
+        }
+    }
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn paged_score_tile_rows(self, rows: usize, tokens: usize, packed: bool) -> usize {
+        self.paged_tiles(rows, tokens, packed).score_rows
+    }
+
     /// Measured grouped geometries on the qualified native mode.
     pub(crate) fn native_grouped(self) -> bool {
         matches!((self.heads, self.kv_heads), (8, 2) | (24, 4)) && self.capacity >= 64
@@ -402,18 +421,7 @@ pub(crate) unsafe fn launch_active_paged(
     }
     let tokens = g.tokens(base, rows)?;
     let packed = packed_query.is_some() && rows >= 32 && tokens >= 128;
-    let grouped = GroupedTiles {
-        score_rows: if rows < 32 {
-            1
-        } else if tokens >= 4096 {
-            16
-        } else if packed {
-            8
-        } else {
-            4
-        },
-        ..g.grouped_tiles()
-    };
+    let grouped = g.paged_tiles(rows, tokens, packed);
     launch_active_ordered_with_pages(
         client,
         g,

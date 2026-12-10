@@ -8,6 +8,113 @@ from actual retained state/tests and all88 exact serving requests.
 Current direct HIP paging and automatic selection checkpoints below.
 
 
+## 10 Dec — X2-07: scope tokenizer scratch to actual encoding
+
+Original router/dispatch request_from_reader reserved PromptBounds.scratch_bytes
+together with durable prompt token Vec and decode presentation storage, then
+worker Active retained the combined lease through all generation. This was the
+identified reason to investigate the prior C8 Long host refusals, not a reason
+to reduce the tokenizer's conservative bound.
+
+Ingress still admits durable prompt/presentation storage and exact model-owned
+PromptBounds before enqueue. One PromptAdmission carries that charge and
+bounds. Worker acquires the original full scratch_bytes as a temporary
+ServingHost Scratch charge immediately before semantic_prompt_tokens.
+Release on success/error before executor/session open; keep durable storage,
+source reader and event owners unchanged. Actual returned Vec capacity must
+fit the admitted token storage bound. Deferred scratch admission can fail
+through the existing worker typed error path (not an HTTP pre-queue reserve);
+no retry/spin, no uncharged encode or weakened model bounds. Count-only
+path unchanged; existing direct diagnostic fixtures omit this owner as before.
+New scoped-reservation and pressure refusal test plus all134 engine tests pass.
+Initial test typo on static error code corrected.
+
+Actual X2 native2B C8/context18432/page128/24GiB/R64, original host limit
+17179869184B. Combined batched-prefill + lifetime candidate, prior real Long
+corpus16120..16405 input tokens, cap64. All8 requests complete,512 tokens,
+exact input usage, complete provider IDs, no errors/refusals, peak active8.
+p95 TTFT92.747570s, effective5.2867tok/s,369616 commands, actual width
+counts8:299/4:20/2:20. Before/after same total host reserved13398699149B,
+serving532338B, original remaining3781170035B. Original earlier contiguous
+control admitted only4/8; not a speed comparison. No physical memory or
+host policy increase. Actual matched host-only control also all8/8 completed with peak8,
+512 output tokens, complete IDs, no refusal. p95 TTFT58.522644s,
+rate8.1672tok/s,406426 commands. Broad prefill candidate slower and
+two outputs differ; scoped route restores latency58.526746s and rate
+8.1729tok/s. Six matching visible histories exact, two unmatched,
+see below. No Long parity claim.
+
+Artifacts L5 tmp/zg-prompt-lifetime/{host.patch,prefill.patch,engine-test-v2.log,
+full-gate.log}; X2 same directory candidate-cli, long-c8.log, long-c8/
+raw JSON/lifecycle. Original contiguous host refusal in
+tmp/zg-direct-paged-selection-v2/long-c8-capped/. All candidate providers
+retired. No new weights.
+
+## 10 Dec — X2-07: batched aligned prefill over direct pages
+
+Control 5a3f1bbc. Generalize the member-axis native QK/PV wrappers and
+existing normalization body to a bounded query tile of each actual
+member. One table binding for the whole invocation; original causal
+mask, grouped row selection, packed-Q dot order and temporal PV stripe
+folds retained. Pack each original frontier's score rows into the
+existing arena, tile by aggregate actual words, no padded reduction.
+Use the original cohort projection packing lease only when its
+single-use edge is dead and exact extent fits. Otherwise retain the
+existing per-member path. No new score arena, canonical storage or host
+binding charge. Width<=8, rows<=64, actual4096 address bound as before.
+
+Existing aligned prefill fixture run-local overlay selects native V2
+page16/context512, active4/cohort4, actual C2. Same native cohort
+arithmetic in both builds, not singleton shape equivalence. Distinct
+real prompts, chunks64+64+17, withheld terminal prefill then greedy
+feedback, following full-logit decode. All eight complete domain/readout
+digests at frontiers64/128/145/146 match exactly. Packed-Q frontier128,
+temporal and non-temporal tails, bounded score tiling. Both actual
+model processes retired. Source/GPU gates passed.
+
+Actual native2B C8 page128/context18432/24GiB ABBA previous batched
+decode vs new prefill, all96 requests exact complete provider IDs,
+hashes, usage/finish; identical actual width histories, no refusal.
+
+|Workload|Before tok/s|After tok/s|Change|Mean p95 TTFT A->B ms|Dispatches A->B|
+|---|---:|---:|---:|---:|---:|
+|Micro|234.0932|240.84355|+2.88%|81.785->77.121|3690->3522|
+|Short|153.75225|153.56025|-0.12%|474.283->474.916|56659->56377|
+|Standard cap64|91.6312|91.72735|+0.10%|3715.348->3706.029|67901->62117|
+
+Measured medium-scope net benefit; Standard saves5784 commands
+per wave (-8.52%) but rate essentially flat. Broad candidate NOT
+accepted: newly admitted actual C8 Long cap64 with both arms using
+the tokenizer fix, original attention8.1672tok/s/p95 TTFT58.522644s/
+406426 commands, broad multi-query5.2867tok/s/92.747570s/369616.
+Rate-35.27%, TTFT+58.48%; grouped tile loses K reuse when the aggregate
+arena cannot hold preferred rows. All8 requests completed both arms.
+Six matched complete IDs, two differed (long-3/4) despite equal observed
+decode frontier/width history; underlying cause unresolved, do not
+waive exactness. Two other matching outputs had different visible
+histories. No new vLLM claim. Narrow candidate requires whole preferred
+grouped score tile fit before table binding, preserves per-member path
+otherwise and limits new multi-query selection to 8Q/2KV. New six-head
+multi-query physical qualification deferred; previous decode path remains.
+Scoped Long replay (same tokenizer fix, same corpus/width counts):
+8.1729tok/s, p95 TTFT58.526746s,397642 commands (-8784/-2.16%
+vs host-only control), all8 completed,512 output. Six of eight match
+both observable frontier/width histories and exact IDs/hashes/usage/
+finish; remaining two have different visible histories and output.
+No same-observed-history mismatch in the scoped pair; hidden partitions
+not proven identical and no blanket cross-shape equivalence claim.
+Select only the scoped whole-grouped-tile 8Q/2KV route; broad lowering
+rejected. Final scoped release build on X2 and L5 qwen-source-qualification
+check --tests pass. Full assembled gate before scope adjustment passed
+source, GPU, CPU, SDK, cache, references, CPU product, serving and native
+protocol; native UI was still running at checkpoint deadline. Full final
+workspace gate not established; finish remaining phases at next boundary. Preserve all raw unfavorable results for next investigation.
+Artifacts tmp/zg-prompt-lifetime/{host-only/,scoped/,long-c8/},
+including exact scoped source overlay and final binaries on X2. Evidence L5/X2
+tmp/zg-paged-prefill/{candidate.patch,witness.patch,check.log,gate.log,
+state-A.log,state-B.log,bench.log,abba/}; control/candidate test executables
+and candidate-cli retained on X2. All physical runs retired.
+
 ## 10 Dec — X2-07: automatic C8 paging and batched direct decode
 
 Control a446d53d. Extend the serving loader to the measured native V2

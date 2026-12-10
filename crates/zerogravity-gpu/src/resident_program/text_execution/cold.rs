@@ -750,10 +750,11 @@ impl Admission {
                         self.layout.plan.prefix_capacity(),
                     )?
                     .with_compact_kv(true);
-                    kernels.extend(crate::source_attention::rows::paged_decode_kernels(
+                    kernels.extend(crate::source_attention::rows::paged_member_kernels(
                         client,
                         g,
                         direct.member_limit,
+                        self.layout.packed_query.is_some(),
                     ));
                 }
             }

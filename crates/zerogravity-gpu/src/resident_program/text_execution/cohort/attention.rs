@@ -96,7 +96,12 @@ impl Cold {
                         )
                     }
                 }
-                SourceOperatorKind::Attention { geometry: g, .. } if rows == 1 => {
+                SourceOperatorKind::Attention { geometry: g, .. } => {
+                    // The new multi-query route is physically qualified on
+                    // 8Q/2KV; retain six-head multi-query lowering for now.
+                    if rows > 1 && (g.query_heads, g.kv_heads) != (8, 2) {
+                        return Ok(None);
+                    }
                     let ([query], [output]) = (node.inputs.as_slice(), node.outputs.as_slice())
                     else {
                         return Err(Error::State("direct cohort attention operands".into()));
@@ -105,7 +110,21 @@ impl Cold {
                         .scratch
                         .get(layout::ATTENTION.start)
                         .ok_or_else(|| Error::State("direct cohort score scratch absent".into()))?;
-                    let q = g.query_heads * g.width;
+                    let q = rows * g.query_heads * g.width;
+                    let packed_query = if self.layout.packed_query.is_some()
+                        && rows >= 32
+                        && first.invocation().tokens().frontier() >= 128
+                    {
+                        // Projection's single-use packed input/output edge
+                        // has ended before this attention node.
+                        let bytes = q * maps.len() * 2;
+                        if bytes > buffers.packed.bytes() {
+                            return Ok(None);
+                        }
+                        Some(buffers.packed.view(0, bytes)?)
+                    } else {
+                        None
+                    };
                     unsafe {
                         ResidentPagedKvAppend::enqueue_attention_members_hip(
                             &members,
@@ -119,10 +138,10 @@ impl Cold {
                             &scores.handle(),
                             &status,
                             &zero,
+                            packed_query.as_ref(),
                         )
                     }
                 }
-                SourceOperatorKind::Attention { .. } => Ok(None),
                 _ => unreachable!("validated direct cohort operator"),
             };
         }

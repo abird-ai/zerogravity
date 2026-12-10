@@ -101,6 +101,7 @@ pub(super) fn probability_members(
     scores: &mut [f32],
     status: &[Atomic<u32>],
     frontiers: &Sequence<u32>,
+    batch: u32,
     #[comptime] heads: usize,
 ) {
     let member = usize::cast_from(CUBE_POS_Y);
@@ -110,7 +111,7 @@ pub(super) fn probability_members(
     for m in 0..frontiers.len() {
         let n = usize::cast_from(frontiers[m]);
         if m < member {
-            offset += n * heads;
+            offset += n * heads * batch as usize;
         }
         if m == member {
             tokens = n;
