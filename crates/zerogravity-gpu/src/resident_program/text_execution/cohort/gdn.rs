@@ -42,17 +42,42 @@ impl Cold {
         {
             return Err(Error::State("packed GDN minimum tile width".into()));
         }
+        let retained = self.retained_gdn.as_ref().and_then(|slot| slot.get());
         for &members in zerogravity_core::provider::cohort_widths(width.min(plan.max_width))
             .iter()
             .take_while(|&&members| members >= minimum_members)
         {
-            let Some(bytes) =
-                plan.flight_bytes(rows, members, mandatory, self.service.remaining_capacity()?)?
-            else {
+            let available = self
+                .service
+                .remaining_capacity()?
+                .checked_add(retained.map_or(0, ResidentLease::bytes))
+                .ok_or_else(|| Error::Limit("retained GDN capacity extent".into()))?;
+            let Some(bytes) = plan.flight_bytes(rows, members, mandatory, available)? else {
                 continue;
             };
+            if let Some(lease) = retained {
+                if bytes > lease.bytes() {
+                    return Err(Error::State("retained GDN arena extent".into()));
+                }
+                return Ok(Some(PackedGdnFlight {
+                    lease: lease.clone(),
+                    members,
+                    bytes,
+                }));
+            }
             if let Some(lease) = self.reserve_gdn_scratch(bytes)? {
-                return Ok(Some(PackedGdnFlight { lease, members }));
+                // Retain only the original full arena after its normal physical
+                // reservation check. No separate cold allocation or retry.
+                if bytes == plan.arena_bytes
+                    && let Some(slot) = &self.retained_gdn
+                {
+                    let _ = slot.set(lease.clone());
+                }
+                return Ok(Some(PackedGdnFlight {
+                    lease,
+                    members,
+                    bytes,
+                }));
             }
         }
         Ok(None)
@@ -185,7 +210,7 @@ impl Cold {
             .get(&(members * geometry.value_heads))
             .copied()
             .ok_or_else(|| Error::State("packed GDN solve was not prepared".into()))?;
-        let arena = scratch.lease.handle();
+        let arena = view(&scratch.lease, 0, scratch.bytes)?;
         let enqueue = |a: &Handle,
                        gate: &Handle,
                        ba: &Handle,

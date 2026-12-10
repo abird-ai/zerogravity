@@ -3,11 +3,44 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse plus compact ledger indexing described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse plus compact ledger indexing and bounded packed GDN scratch retention described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — retain already-priced packed GDN scratch
+
+Control426cf95f. Actual2B C8 R64/page128/context18432,
+24GiB/16GiB, allocation split probe Long339 laps mandatory
+.246102s, optional GDN reserve/check1.057417s (81.1%).
+Reuse one full81986048B original scratch lease after successful
+original physical reservation, only when complete configured
+roots, conservative mandatory width extensions, full arena
+and feedback packets fit after other optional storage. No new
+cold allocation, inventory upper or root/host bound. Exact active
+subviews, same tile selection with already charged arena added
+back only to availability, original flight pins/alias/fault/
+completion; no escaped output reuse or general geometry cache.
+Actual clean ABBA real1K/2K/8K/16K cap64 all128 complete;
+TTFT-.200/+.475/-.991/-1.428%, rate+.089/-.189/+1.048/+1.470%.
+Both B beat both A at8K/16K; small Standard cost/overlap.
+Same widths/dispatches/outputs,57/64 matched IDs (48/48 through
+8K, Long6/8+3/8; unchanged A/A4/8). All48 state/readout
+digests and760/760 ordered calls/16/16 outputs exact to accepted
+426cf95f, same five lanes change on reversed arrival.
+Normal/reverse339-lap traces reuse260/261 and261/261 GDN
+requests, optional reserve.000661/.000574s, same active
+extents and actual kernel counts per order. Boundary5.138/
+5.126s, gaps7.984/8.067s; prior normal5.716/8.543s.
+Separate observations, some shifted actor time, not all
+reservation elapsed is recoverable. Tight14256MiB Standard
+actual8 complete/512 outputs/91501 dispatches, no retained
+arena; four-member tiles remain available. All original
+retirements and all13 assembled workspace phases pass.
+Selected. Next private candidate preparation and remaining
+boundary/attention work, not generalized scratch caching.
+[Details](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-retain-the-already-priced-packed-gdn-arena-10-dec).
 
 ## 10 Dec — compact resident/device ledger indexing
 

@@ -34,6 +34,7 @@ pub(crate) struct CohortSubmission {
 struct PackedGdnFlight {
     lease: ResidentLease,
     members: usize,
+    bytes: usize,
 }
 
 /// Transient activation/scratch extensions of the original cold arena.

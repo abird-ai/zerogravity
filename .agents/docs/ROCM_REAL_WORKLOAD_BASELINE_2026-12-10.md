@@ -950,3 +950,156 @@ passed due broader core recompilation; unchanged source recovery
 passed native-ui/acquisition/portable-release/tooling. Both jobs
 terminal/acknowledged, logs L5 tmp/zg-ledger-index/{full-gate,
 remaining-gate}.log. No failed source checks. Selected.
+
+## Follow-up: retain the already-priced packed GDN arena (10 Dec)
+
+Control426cf95f (L5 two commits ahead of last authorized upstream
+fa45f8cf). Original2B native C8 R64/page128/context18432,24GiB
+device/16GiB host. Original frozen real corpus, cap64.
+
+Actual allocation localization on the accepted runtime: original
+SDK finite real-profile probe with rocprof and two run-local elapsed
+spans, no production changes. Mandatory extends/selected/logits
+allocations versus optional GDN reserve+actor check, same original
+allocator and typed refusal handling. Original model shutdown passes.
+
+|Profile|Actual cohort calls|Mandatory allocation s|Optional GDN reserve s|
+|---|---:|---:|---:|
+|Standard|98|.001563876|.014202375|
+|Extended|194|.154942098|.426694328|
+|Long|339|.246102301|1.057416920|
+
+Long optional reservation/check is 81.1% of measured allocation
+spans. Full R64 C8 tiles used251 times (81986048B), R64 C4 five
+times (40993024B), R64 C2 four times (20496640B), R2 C2 once
+(18441216B); 78 decode calls without GDN arena. These spans include
+actor waits, not guaranteed recoverable device idle time.
+Raw X2 tmp/zg-workspace-reuse/allocation/{run.log,trace*csv},
+L5 alloc.patch/probe.sh/profile.sh; all actual processes retired.
+
+Candidate: retain one original, already-priced full GDN scratch lease
+lazily, only after original actual allocator reservation/check passes.
+No independent cold allocation or change to the allocator refusal path.
+Use the existing immutable-extra conservative cohort bound (full
+configured root reserve first, then max mandatory width extensions,
+full GDN arena and two feedback packets per configured session, after
+other optional immutable storage). Only a cold configuration where
+that entire bound fits may retain. Tight configurations retain actual
+flight allocation and smaller admitted tile/serial fallback.
+Existing cold/model workspace serializes consumption; original
+candidate/root and transient scratch accesses prove exact disjointness
+and each original flight pins the whole retained scratch lease with
+Write access. No extra cold initialization owners or change to
+inventory device upper, root reserve, host bound or arithmetic.
+For the existing tile-selection rule add the currently charged
+retained arena extent back to available capacity (the original
+reservation would otherwise be counted twice); actual subview exactly
+the original requested extent. Full arena retained only after successful
+full allocation, not after an allocation refusal or speculative cold
+allocation. All partial/fault/unknown completion paths continue to
+use original flight/lease retention, service fencing, no stale Read
+authority or early reuse. No escaped output/root uses this arena.
+No new generalized geometry cache, backing alias contract or API.
+Retirement drops the original cold owner and its single retained arena.
+Raw candidate.patch/prepare.py L5, exact source overlay built and
+removed on X2 before physical execution. Pending clean serving,
+full-state/ordered-call and tight-fit qualification.
+
+### Clean serving comparison
+
+ABBA fresh processes, original2B C8 R64/page128/context18432,
+24GiB/16GiB, real Everyday/Standard/Extended/Long cap64. Same
+original fit and actual work counts. All128 requests complete,
+all4 process retirements pass. Control retained measured426cf95f
+inference path (its binary predates cold model-close map compaction,
+which is only teardown); candidate exact final source.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatches each|Output each|
+|---|---:|---:|---:|---:|---:|---:|
+|Everyday|1.891136|1.887362|117.74525|117.84990|59746|497|
+|Standard|3.657576|3.674952|94.06635|93.88830|62117|512|
+|Extended|20.081893|19.882791|22.72170|22.95980|181071|511|
+|Long|55.202108|54.413696|8.68960|8.81735|397642|512|
+
+Means of two per-wave p95 TTFT and rates per arm. TTFT
+-.200/+.475/-.991/-1.428%, rate+.089/-.189/+1.048/+1.470%.
+Both B beat both A at8K/16K; Everyday/Standard effectively
+flat with sample overlap, modest Standard cost. Real longer
+context positive justifies qualification, not arbitrary per-cell
+no-regression requirement. All48 matched sequences through8K exact
+(prompt, usage, finish, IDs). Long A0/B1 6/8 (lanes6/7 differ),
+A3/B2 3/8 (1/2/4/6/7); A/A4/8, B/B5/8. Total57/64 matched
+cross-arm outputs exact. Prior member-order sensitivity relevant;
+no same-history claim from untraced HTTP. Final-source state/
+ordered-call and tight fit pending. No new vLLM comparison.
+Raw X2 tmp/zg-workspace-reuse/{build.log,abba.log,serving/,candidate-cli},
+L5-authored build.sh/bench.py/candidate.patch. All4 serving jobs retire,
+X2 clean idle259768320B before final physical qualification.
+
+### Final physical qualification and allocation residual
+
+Reused the accepted426cf95f fixed-shape real Long oracle:
+eight original prompts truncated16017,250x64+17 and following
+decode, all48 complete state/readout digests exact at1024/4096/
+8192/16000/16017/16018. Withheld terminal preserves original
+binding, next full-logit decode exact, original retirement passes
+(90.42s includes cold/readback, not serving).
+Actual normal/reverse real Long SDK replay all760 ordered calls
+(380/wave) and16/16 output sequences exact to retained accepted
+histories, same397642 forward dispatches and512 outputs per wave.
+Reversal changes the same lanes0/1/2/4/6 in both arms; no forensic
+explanation of earlier untraced HTTP or universal shape claim.
+X2-09 stays open. Original model/tokenizer retirement passes.
+
+Final run-local physical trace normal/reverse, same339 cohort
+laps/wave and active GDN shapes. One retained81986048B arena:
+normal260/261 GDN requests reuse (one original reserve); reverse
+261/261 reuse. Each wave251 R64 C8,5 R64 C4,4 R64 C2,1 R2 C2
+GDN requests use original81986048/40993024/20496640/18441216B
+active views respectively. No extra allocation to retain, same
+full configured root reserve and inventory upper. 78 decode calls
+each wave do not use GDN. Retention consumes the already-priced
+full scratch only within its conservative admitted envelope.
+
+|Metric|Prior normal|New normal|New reverse|
+|---|---:|---:|---:|
+|Profile window s|59.295126|58.499988|58.210169|
+|Device active union s|50.752053|50.515625|50.142680|
+|Device gaps s|8.543073|7.984364|8.067489|
+|Physical kernels|435976|435976|433434|
+|Forward dispatches|397642|397642|397642|
+|Workspace allocation incl optional check|1.387569|.392041|.022589|
+|Binding/materialization|.559943|.547545|.709280|
+|Private candidate planning|.894333|.863323|.295081|
+|Bindings/workspace/proof|2.150070|1.123829|.797369|
+|Submission/ledger/scopes|.637507|.636740|.731645|
+|Body entry|.220746|.703474|1.245903|
+|Total measured boundary|5.715511|5.137736|5.125773|
+
+Same actual kernel records for corresponding order. Split original
+normal Long allocation probe mandatory.246102301s/optional1.057416920s;
+new normal.378224726s/.000660526s; reverse.008031821s/.000573938s.
+Separate diagnostic observations; body-entry includes some shifted
+actor work, not all removed reservation wait is saved wall time.
+Clean ABBA serving above is the matched performance result.
+
+Tight actual14256MiB device/16GiB host/context18432 original2B C8
+Standard, cap64 SDK smoke: all8 complete,512 outputs,91501 dispatches,
+98 actual cohort laps. All retention allowed=false, retained0B;
+31 C8 R64 calls use original four-member tile40993024B and one
+C4 R64 uses same extent; 66 decode calls use no arena. Original
+SDK shutdown passes, no fence. Confirms actual smaller-tile route
+and retention disabled under tight fit; not a new matched tight
+performance comparison. X2 raw tight.log, qualify-profile.log,
+state-B.log, B.log, compare.txt, boundary/{run.log,laps.txt,
+summary.jsonl,trace*csv}. All owned jobs terminal/acknowledged;
+X2 clean idle259768320B, no KFD owners.
+All13 final assembled workspace phases passed (L5
+tmp/zg-workspace-reuse/full-gate.log). Select tested lazy retention.
+
+Next: private candidate preparation and remaining flight boundary
+cost, plus exact attention device work. Separate mandatory scratch
+reservation from deferred actor processing/retirement before any
+further reuse. Do not retain a general shape cache for .246s probe
+allocation alone or weaken original fit. Keep original private
+candidate/feedback publication and physical completion contracts.

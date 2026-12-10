@@ -127,18 +127,22 @@ pub(super) fn sum(values: impl IntoIterator<Item = usize>) -> Result<usize> {
     })
 }
 
+fn cohort_reserve(extensions: usize, arena: usize, max_sessions: usize) -> Result<usize> {
+    // Every configured session can retain its committed greedy input and its
+    // next prepared output concurrently, independent of this launch's width.
+    let packets = max_sessions
+        .checked_mul(2 * 12)
+        .ok_or_else(|| Error::Limit("text feedback extent".into()))?;
+    sum([extensions, arena, packets])
+}
+
 fn immutable_room(
     headroom: usize,
     extensions: usize,
     arena: usize,
     max_sessions: usize,
 ) -> Result<usize> {
-    // Every configured session can retain its committed greedy input and its
-    // next prepared output concurrently, independent of this launch's width.
-    let packets = max_sessions
-        .checked_mul(2 * 12)
-        .ok_or_else(|| Error::Limit("text feedback extent".into()))?;
-    Ok(headroom.saturating_sub(sum([extensions, arena, packets])?))
+    Ok(headroom.saturating_sub(cohort_reserve(extensions, arena, max_sessions)?))
 }
 
 fn insert<T: PartialEq + Clone>(
@@ -210,9 +214,9 @@ impl Layout {
         Ok(bytes <= self.optional_room(width, max_sessions, headroom)?)
     }
 
-    fn optional_room(&self, width: usize, max_sessions: usize, headroom: usize) -> Result<usize> {
-        let extensions = if width == 0 {
-            0 // singleton uses the cold slots, logits and projection buffers
+    fn cohort_extension_bound(&self, width: usize) -> Result<usize> {
+        if width == 0 {
+            Ok(0) // singleton uses the cold slots, logits and projection buffers
         } else {
             let per_lane = sum([
                 self.preflight.value_bytes,
@@ -223,10 +227,37 @@ impl Layout {
             ])?;
             per_lane
                 .checked_mul(width)
-                .ok_or_else(|| Error::Limit("text cohort extension bound".into()))?
-        };
+                .ok_or_else(|| Error::Limit("text cohort extension bound".into()))
+        }
+    }
+
+    fn optional_room(&self, width: usize, max_sessions: usize, headroom: usize) -> Result<usize> {
         let arena = self.packed_gdn.map_or(0, |p| p.arena_bytes);
-        immutable_room(headroom, extensions, arena, max_sessions)
+        immutable_room(
+            headroom,
+            self.cohort_extension_bound(width)?,
+            arena,
+            max_sessions,
+        )
+    }
+
+    /// Retention uses the same conservative cold bound as immutable extras,
+    /// after all configured roots and other optional storage have been priced.
+    /// A tight model continues to allocate only the actual per-flight tile.
+    pub(super) fn retain_packed_gdn(
+        &self,
+        width: usize,
+        max_sessions: usize,
+        headroom: usize,
+    ) -> Result<bool> {
+        let Some(plan) = self.packed_gdn else {
+            return Ok(false);
+        };
+        Ok(cohort_reserve(
+            self.cohort_extension_bound(width)?,
+            plan.arena_bytes,
+            max_sessions,
+        )? <= headroom)
     }
 
     /// Optional query-only packing; committed BF16 KV is read directly.

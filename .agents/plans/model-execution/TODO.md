@@ -1893,14 +1893,32 @@ weights, trust or device-configuration changes implied.
   Actual residual allocation1.388/1.055s, union.393/.449s.
   Separate diagnostics, unchanged math/dispatches; all13 assembled
   workspace phases passed (9+4 deadline recovery, unchanged source).
-  Selected. Next isolate mandatory scratch/activation
-  reservations, optional GDN allocation/check and actual release
-  costs; reuse existing workspace geometry/run or explicitly
-  priced cold cohort workspace only where complete configured root
-  capacity, smaller-width fallback and GDN fit are preserved.
-  No arbitrary persistent scratch cache or aliased raw handles
-  treated as independent leases. Keep independent escaped outputs,
-  original init, backing/owner/fault checks and physical retirement.
+  Selected. Follow-up allocation split on actual2B C8 Long339
+  laps: mandatory.246s, GDN reserve/check1.057s (81.1%).
+  Retain one already-priced81986048B original full arena after
+  successful original physical reservation only with conservative
+  full root/mandatory width/GDN/feedback cold fit. No extra cold
+  allocation or upper; exact active subviews, unchanged tile
+  selection and original Write pin/alias/fault/completion.
+  Clean ABBA real1K/2K/8K/16K all128 complete, same work,
+  TTFT-.200/+.475/-.991/-1.428%, rate+.089/-.189/+1.048/+1.470%;
+  both B beat both A at8K/16K, small Standard cost/overlap.
+  57/64 matched IDs, Long control A/A4/8; final48/48 state
+  and760/760 ordered calls/16/16 outputs exact to accepted
+  426cf95f, same reversal variation. New normal/reverse339
+  laps reuse260/261 and261/261 GDN requests, original active
+  extents, optional.000661/.000574s. Boundary5.138/5.126s,
+  gaps7.984/8.067s vs prior normal5.716/8.543s, separate traces
+  and some shifted actor processing. Tight14256MiB actual
+  Standard8 complete/512 outputs/91501 dispatches, retention
+  disabled, four-member tile preserved. All13 gate phases and
+  all physical retirements pass. Selected. Next actual private
+  candidate preparation and remaining boundary costs; separate
+  deferred allocator/retirement before any further mandatory
+  scratch reuse. No arbitrary persistent cache, aliased raw
+  handles as independent leases, changed full root capacity,
+  escaped output reuse or relaxed fault/ownership checks.
+  [Arena results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-retain-the-already-priced-packed-gdn-arena-10-dec).
   [Ledger results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-compact-canonical-resident-and-device-ledger-indexing-10-dec).
   [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-reuse-borrowed-state-accesses-throughout-hip-cohort-preparation-10-dec).
   [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).

@@ -30,7 +30,7 @@ pub struct ResidentTextInventory {
     pub resident_weight_bytes: usize,
     pub weight_padding_bytes: usize,
     pub workspace_bytes: usize,
-    /// Optional packed prefill high-water mark. Not owned by cold initialization.
+    /// Optional packed prefill high-water mark, possibly retained after a successful flight allocation.
     pub cohort_gdn_scratch_bytes: usize,
     pub root_bytes: usize,
     pub root_count: usize,
@@ -69,6 +69,7 @@ pub(crate) struct Admission {
     guarded_triangular: bool,
     greedy_width: Option<usize>,
     factored_capacity: usize,
+    retain_packed_gdn: bool,
     rocblas_workspace_bytes: usize,
     stock_bbs: Option<cubecl::hip::StockBbsProvider>,
     projection_order: crate::hip::dense::ProjectionOrder,
@@ -595,6 +596,11 @@ impl Admission {
             max_sessions,
             available - weight_padding_bytes,
         )?;
+        let retain_packed_gdn = layout.retain_packed_gdn(
+            cohort_width,
+            max_sessions,
+            available - weight_padding_bytes - packed_query_bytes,
+        )?;
         use crate::resident_leases::resident_matrix::UploadWindow;
         let weight_upload_window = if native_gemm {
             UploadWindow::new(24 * 1024 * 1024)?.fit(
@@ -664,6 +670,7 @@ impl Admission {
             guarded_triangular: native_policy.prefers_guarded_triangular(),
             greedy_width,
             factored_capacity,
+            retain_packed_gdn,
             rocblas_workspace_bytes,
             stock_bbs,
             projection_order,
@@ -1106,6 +1113,7 @@ impl Admission {
             guarded_triangular: self.guarded_triangular,
             chunk_solve,
             packed_solves,
+            retained_gdn: self.retain_packed_gdn.then(std::sync::OnceLock::new),
             source: self.source,
             layout: self.layout,
             service,
@@ -1143,6 +1151,9 @@ pub(in crate::resident_program) struct Cold {
     pub(super) guarded_triangular: bool,
     pub(super) chunk_solve: NativeSolve,
     pub(super) packed_solves: BTreeMap<usize, NativeSolve>,
+    // One already-priced, physically admitted full arena. The model workspace
+    // serializes its consumers; each actual flight still pins the exact lease.
+    pub(super) retained_gdn: Option<std::sync::OnceLock<ResidentLease>>,
     pub(super) frame: Arc<crate::resident_leases::frame_checkpoint::ResidentFrameCheckpoint>,
     pub(super) source: VerifiedTensorSource,
     pub(super) layout: Arc<layout::Layout>,
