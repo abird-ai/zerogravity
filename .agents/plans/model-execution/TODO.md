@@ -1685,9 +1685,24 @@ weights, trust or device-configuration changes implied.
   rate8.092->8.393 (+3.72%), same397642 dispatches. All96
   requests complete; paired Micro/Short32/32 exact; Long5/8 and8/8,
   unchanged A/A6/8, B/B6/8. One cross-arm mismatch with matching
-  visible history. Preserve promising unselected QK patch; recover
-  actual ragged prefill/member shape and exact same-history state,
-  isolate hoist if needed. No runtime change/full gate yet.
+  visible history (historical untraced comparison).
+  User accepts sub-1% short throughput costs for repeatable
+  Long gains. Extended C8 Everyday/Standard and C1 Everyday/
+  Standard/Long ABBA all100 complete,50 matched exact, unchanged
+  inventories and commands. C8 Everyday TTFT-1.17%/rate+0.02%,
+  Standard-0.71%/+0.26%; C1 Everyday-0.55%/-0.63%,
+  Standard-0.61%/-0.06%, Long-5.27%/+3.97% (both B faster).
+  Actual real C8 Long normal/reverse SDK traces all760 ordered
+  calls match across arms,16/16 complete ID sequences exact.
+  Both arms change the same five sequences on reversing member
+  order; actual baseline shape sensitivity, no demonstrated
+  candidate arithmetic difference on matched ordered calls.
+  Original SDK retirement and existing direct-page/compact-attention
+  physical differentials pass. Select the tested one-file shared
+  primitive without new thresholds; all13 final assembled workspace
+  phases passed.
+  Prior untraced HTTP differences not retrospectively resolved;
+  shape-invariance remains X2-09.
   Continue exact tiled attention and shape-stable execution without
   reapplying rejected subgroup/PV changes. Retain X2-08–13.
 

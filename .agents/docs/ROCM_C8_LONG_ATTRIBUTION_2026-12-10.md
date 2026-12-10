@@ -176,3 +176,81 @@ chain was not exhaustively reread in this unit; the current master,
 new history, owning plan, baseline, parity/compounding and directly
 relevant prior QK/paged records were reviewed before the overlay.
 Expand remaining historical records when touching their areas.
+
+## User follow-up: compound Long wins; extended workload qualification
+
+User explicitly favors the measured Long improvement over the sub-1%
+short-workload throughput costs, if medium/context scaling supports it.
+Do not impose a universal no-regression rule or arbitrary gain floor.
+Prefer the simple shared QK primitive over per-prompt tuning if numerically
+qualified. This is approval of the performance trade-off, not a waiver of
+source arithmetic, ownership, or completion.
+
+Unchanged retained A/B executables, original native2B/context18432/page128,
+24GiB device/16GiB host, C8 R64 and C1 R256. Fresh ABBA of Everyday
+(cap128, natural EOS) and Standard (cap64) at C8, and those two profiles
+plus Long(cap64) at C1; three distinct requests per singleton sample,
+eight per concurrent sample. Means of two p95 TTFTs/rates per arm:
+
+|Cell|A TTFT s|B TTFT s|A tok/s|B tok/s|TTFT change|Rate change|
+|---|---:|---:|---:|---:|---:|---:|
+|C8 Everyday|1.935817|1.913137|112.09270|112.11745|-1.17%|+0.02%|
+|C8 Standard|3.781365|3.754506|90.58760|90.82265|-0.71%|+0.26%|
+|C1 Everyday|.215162|.213971|40.96130|40.70455|-0.55%|-0.63%|
+|C1 Standard|.459952|.457145|34.57965|34.55925|-0.61%|-0.06%|
+|C1 Long|6.950189|6.584084|7.41030|7.70420|-5.27%|+3.97%|
+
+All100 additional measured requests complete, all50 cross-arm paired
+IDs/prompt hashes/usage/finish exact, same dispatches per cell and actual
+state policy. C8 Everyday780 delivered tokens/wave,101780 dispatches;
+Standard512/62117. C1 Everyday260/122914, Standard192/119910,
+Long192/464145. Both singleton Long candidates6.570137/6.598032s beat
+both controls6.927725/6.972654s. Same admission inventories:
+C1 model7199916980B, host upper15026881308B;
+C8 model10662499488B, host upper15324855104B. Eight native processes
+retired. No new vLLM comparison or broader geometry claim.
+Raw evidence X2 tmp/zg-c8-long-attribution/qk-medium/ and
+qk-medium-c{1,8}.log, L5 qk-medium.py.
+The performance case is positive: near-neutral medium/short throughput,
+repeatable absolute Long latency gain, no extra resource or launch cost.
+
+### Ordered real Long calls: resolve the shape-sensitivity distinction
+
+Reuse the actual SDK population/greedy route with a temporary ordered
+call trace (session label, phase, readout, base, row count and member
+order); no permanent instrumentation or fixture. Correct the stale
+paged observation capability expectation in this diagnostic to None,
+keep the original retirement checks. Two actual original8-prompt Long
+waves per arm, normal arrival order0..7 and reverse7..0; original
+cap64/C8 R64/page128/context18432/24GiB/16GiB, no new source or budget.
+Each A/B wave has exactly380 ordered calls and397642 forward dispatches.
+All760 full ordered call signatures match cross-arm, all16 complete
+output ID sequences exact (32 actual requests,2048 output tokens).
+Changing order within the unchanged control changes lanes0,1,2,4,6;
+the candidate changes precisely the same five output sequences, each
+matching its corresponding control order. This establishes baseline
+member-order sensitivity independently of the QK implementation;
+it is not a universal cross-shape equivalence proof or a forensic
+recovery of the original untraced HTTP history. Keep X2-09 numerical
+shape invariance open. No new same-ordered-call candidate difference.
+
+Both full SDK lifecycle/retirement tests pass, including the original
+retained host/tokenizer and device-context checks. Existing physical
+direct compact paged attention differential (19.91s) and compact
+attention both head geometries/fault differential (61.40s) pass.
+Reuse prior all48 aligned full-state/readout/withheld/next-decode
+comparisons. No need new evidence fixture for every helper.
+Raw X2 tmp/zg-qk-shape/{A.log,B.log,compare.txt,run.log,
+actual_direct_compact_paged_attention.log,
+compact_attention_matches_capacity_calls.log}; L5 temporary trace.patch
+and replay.sh. Both diagnostic overlays removed from X2 before
+physical work; all owned X2 jobs retired. Not a serving speed comparison.
+
+Decision: select the one-file QK patch as tested, without additional
+runtime thresholds, model-specific wiring or altered member partition
+policy. Long gains at C1/C8, medium near-flat, sub-1% short rate costs
+explicitly acceptable. Original arithmetic/order and physical admission
+unchanged. The old R4/R2 subgroup/PV variants remain rejected. Full
+workspace gate on this assembled source passed all13 phases
+(L5 tmp/zg-qk-shape/full-gate.log). Selected runtime change; no fresh
+vLLM, wider context or other backend performance claim.

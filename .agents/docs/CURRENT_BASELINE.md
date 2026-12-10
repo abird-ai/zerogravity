@@ -3,11 +3,38 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; isolated QK candidate has repeatable Long gains but remains unselected pending ragged numerical attribution; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — X2-07: QK trade-off and actual ordered-call replay
+
+[Full results](ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md#user-follow-up-compound-long-wins-extended-workload-qualification).
+User accepts small short-workload costs in exchange for repeatable
+Long improvement. Same retained native2B QK candidate/control and
+admission, no new weights. Additional ABBA C8 Everyday/Standard and
+C1 Everyday/Standard/Long: all100 requests complete, all50 matched
+IDs/prompt hashes/usage/finish exact. C8 Everyday1.935817->1.913137s
+TTFT/112.093->112.117tok/s, Standard3.781365->3.754506s/
+90.588->90.823; C1 Everyday.215162->.213971s/40.961->40.705,
+Standard.459952->.457145s/34.580->34.559, Long6.950189->6.584084s
+(-5.27%)/7.410->7.704tok/s (+3.97%). Both C1 Long B faster
+than both A; same dispatches and admission, all8 processes retire.
+Prior C8 Long -3.85% TTFT/+3.72% throughput, Micro/Short <1% rate
+cost, medium near-flat; no arbitrary gain threshold.
+
+Actual SDK normal/reverse arrival order: all760 ordered call
+signatures and16 complete Long outputs match A/B; unchanged control
+order changes five sequences (lanes0/1/2/4/6), candidate same five,
+matches each control order. Prior untraced HTTP shape cannot be
+recovered retrospectively; no new same-ordered-call difference.
+Both SDK original retirement checks pass; direct page physical and
+compact-attention/fault differential pass. Prior48 exact full-state
+comparisons retained. Select one-file page-hoist/four-score writer
+without new thresholds; all13 final assembled workspace phases passed. Shape-invariant
+numerics independent X2-09; no broader equivalence or new vLLM claim.
 
 ## 10 Dec — X2-07: actual C8 Long trace
 
