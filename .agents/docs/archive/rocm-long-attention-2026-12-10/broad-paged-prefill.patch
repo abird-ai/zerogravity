@@ -1,0 +1,636 @@
+diff --git a/crates/zerogravity-gpu/src/hip/ordered_attention.hip b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+index 280b7d5f..a9a1b68f 100644
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.hip
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+@@ -293,15 +293,27 @@ VALUE_KERNEL(4,1,4)
+ VALUE_KERNEL(4,2,4)
+ VALUE_KERNEL(4,1,8)
+ 
+-// Independent single-query members, each with its actual causal frontier.
+-// info = heads, kv_heads, page_shift; then tokens, K/V offsets, score offset.
++// Independent member query tiles. Each member uses its actual frontier;
++// only the bounded query tile shares a launch. K/V offsets count addresses,
++// score offsets count FP32 words.
++template<bool Packed>
++__device__ __forceinline__ void paged_member_scores(const void* q,const unsigned long long* table,
++    float* scores,const float* z,unsigned* status,const unsigned long long* info) {
++    const unsigned m=blockIdx.z,heads=info[0],kh=info[1],rows=info[3],row=info[4];
++    const auto* member=info+7+4*m;
++    const unsigned tokens=member[0],rt=info[6];
++    const unsigned long long local[8]={tokens,row,tokens-rows+row+1,heads,kh,heads/kh,rt,info[2]};
++    const auto* query=reinterpret_cast<const unsigned*>(q)+m*rows*heads*(Packed?128:256);
++    ordered_scores<4,Packed,true,true>(query,table+member[1],
++        scores+member[3],z,status,local);
++}
+ extern "C" __global__ __launch_bounds__(128)
+ void zg_paged_member_scores(const float* q,const unsigned long long* table,float* scores,
+     const float* z,unsigned* status,const unsigned long long* info) {
+-    const unsigned m=blockIdx.z,heads=info[0],kh=info[1];
+-    const auto* member=info+3+4*m;
+-    const unsigned tokens=member[0];
+-    const unsigned long long local[8]={tokens,0,tokens,heads,kh,heads/kh,1,info[2]};
+-    ordered_scores<4,false,true,true>(q+m*heads*256,table+member[1],
+-        scores+member[3],z,status,local);
++    paged_member_scores<false>(q,table,scores,z,status,info);
++}
++extern "C" __global__ __launch_bounds__(128)
++void zg_paged_member_packed_q_scores(const unsigned* q,const unsigned long long* table,float* scores,
++    const float* z,unsigned* status,const unsigned long long* info) {
++    paged_member_scores<true>(q,table,scores,z,status,info);
+ }
+diff --git a/crates/zerogravity-gpu/src/hip/ordered_attention.rs b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+index 130f842c..73b024c6 100644
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.rs
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+@@ -32,7 +32,9 @@ pub(crate) enum OrderedAttention {
+         packed_query: bool,
+     },
+     #[cfg(all(feature = "hip-source", target_os = "linux"))]
+-    PagedMemberScores,
++    PagedMemberScores {
++        packed_query: bool,
++    },
+     #[cfg(all(feature = "hip-source", target_os = "linux"))]
+     PagedMemberValues {
+         heads: usize,
+@@ -81,7 +83,13 @@ impl OrderedAttention {
+                 Some("zg_paged_compact_packed_q_scores")
+             }
+             #[cfg(all(feature = "hip-source", target_os = "linux"))]
+-            Self::PagedMemberScores => Some("zg_paged_member_scores"),
++            Self::PagedMemberScores {
++                packed_query: false,
++            } => Some("zg_paged_member_scores"),
++            #[cfg(all(feature = "hip-source", target_os = "linux"))]
++            Self::PagedMemberScores { packed_query: true } => {
++                Some("zg_paged_member_packed_q_scores")
++            }
+             #[cfg(all(feature = "hip-source", target_os = "linux"))]
+             Self::PagedMemberValues { heads: 4 } => Some("zg_paged_member_pv_4"),
+             #[cfg(all(feature = "hip-source", target_os = "linux"))]
+@@ -343,10 +351,10 @@ impl OrderedAttention {
+         )
+     }
+ 
+-    /// Decode one actual query per member using a shared table of disjoint
+-    /// compact K/V page lists. All source rounding and stripe order are
+-    /// unchanged. The caller retains the actual page guards for the flight.
++    /// One query tile per member, with compact actual score extents.
++    /// Retain the original causal mask, ordered reductions and page guards.
+     #[cfg(all(feature = "hip-source", target_os = "linux"))]
++    #[allow(clippy::too_many_arguments)]
+     pub(crate) unsafe fn paged_members(
+         self,
+         client: &Client,
+@@ -354,15 +362,40 @@ impl OrderedAttention {
+         kv_heads: usize,
+         page_tokens: usize,
+         frontiers: &[usize],
++        rows: usize,
++        row: usize,
++        batch: usize,
++        score_rows: usize,
+         [input, table, output, zero, status]: [&Handle; 5],
+     ) -> Result<()> {
+         if !matches!((heads, kv_heads), (8, 2) | (24, 4))
+             || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+             || frontiers.len() > 8
++            || frontiers.iter().any(|&tokens| {
++                !valid(
++                    heads,
++                    kv_heads,
++                    heads / kv_heads,
++                    score_rows,
++                    rows,
++                    batch,
++                    row,
++                    tokens,
++                )
++            })
+         {
+             return Err(Error::State("native paged member geometry".into()));
+         }
+-        let mut info = vec![heads, kv_heads, page_tokens.trailing_zeros() as usize];
++        let mut info = Vec::with_capacity(7 + 4 * frontiers.len());
++        info.extend([
++            heads,
++            kv_heads,
++            page_tokens.trailing_zeros() as usize,
++            rows,
++            row,
++            batch,
++            score_rows,
++        ]);
+         let mut table_entries = 0usize;
+         let mut score_words = 0usize;
+         let mut longest = 0usize;
+@@ -372,20 +405,23 @@ impl OrderedAttention {
+             let pages = words / 2;
+             info.extend([tokens, table_entries, table_entries + pages, score_words]);
+             table_entries += 2 * pages;
+-            score_words += heads * tokens;
++            score_words += batch * heads * tokens;
+             longest = longest.max(tokens);
+         }
+-        let q = frontiers.len() * heads * 256;
++        let q = frontiers.len() * rows * heads * 256;
+         use BufferIOAttr::*;
+-        let (grid, input_words, output_words, io) = match self {
+-            Self::PagedMemberScores => (
+-                [longest.div_ceil(16), kv_heads, frontiers.len()],
+-                q,
++        let (grid, input_words, output_words) = match self {
++            Self::PagedMemberScores { packed_query } => (
++                [
++                    longest.div_ceil(16),
++                    batch / score_rows * kv_heads,
++                    frontiers.len(),
++                ],
++                if packed_query { q / 2 } else { q },
+                 score_words,
+-                ReadWrite,
+             ),
+             Self::PagedMemberValues { heads: tile } if tile == heads / kv_heads => {
+-                ([kv_heads, 4, frontiers.len()], score_words, q, ReadWrite)
++                ([batch * kv_heads, 4, frontiers.len()], score_words, q)
+             }
+             _ => return Err(Error::State("native paged member kernel kind".into())),
+         };
+@@ -393,15 +429,18 @@ impl OrderedAttention {
+             return Err(Error::Limit("native paged member table extent".into()));
+         }
+         check_launch(client, [grid[0], grid[1]], [(table, table_entries * 8, 8)])?;
+-        // Scores are packed without padding; qualified head counts are
+-        // multiples of four, so each temporal PV slice is aligned.
++        if matches!(self, Self::PagedMemberScores { packed_query: true }) {
++            check_launch(client, [grid[0], grid[1]], [(input, input_words * 4, 16)])?;
++        }
++        // Score offsets are multiples of the qualified head count; temporal
++        // vector views retain their original alignment without padded rows.
+         self.enqueue_grid(
+             client,
+             grid,
+             &[
+                 (input, input_words, ReadOnly),
+                 (table, table_entries * 2, ReadOnly),
+-                (output, output_words, io),
++                (output, output_words, ReadWrite),
+                 (zero, 1, ReadOnly),
+                 (status, 1, ReadWrite),
+             ],
+diff --git a/crates/zerogravity-gpu/src/hip/packed_pv.hip b/crates/zerogravity-gpu/src/hip/packed_pv.hip
+index c424e887..03b8f1a8 100644
+--- a/crates/zerogravity-gpu/src/hip/packed_pv.hip
++++ b/crates/zerogravity-gpu/src/hip/packed_pv.hip
+@@ -178,15 +178,15 @@ PAGED_PV(6)
+ template<unsigned H>
+ __device__ __forceinline__ void paged_member_values(const float* p,const unsigned long long* table,float* y,
+     const float* z,unsigned* status,const unsigned long long* info) {
+-    const unsigned m=blockIdx.z,heads=info[0],kh=info[1];
+-    const auto* member=info+3+4*m;
++    const unsigned m=blockIdx.z,heads=info[0],kh=info[1],rows=info[3],row=info[4];
++    const auto* member=info+7+4*m;
+     const unsigned tokens=member[0];
+-    const unsigned long long local[5]={tokens,0,heads,kh,info[2]};
++    const unsigned long long local[5]={tokens,row,heads,kh,info[2]};
+     const auto* values=reinterpret_cast<const unsigned*>(table+member[2]);
+     if(tokens%16==0)
+-        packed_pv<H,1,false,true,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
++        packed_pv<H,1,false,true,true,true>(p+member[3],values,y+m*rows*heads*256,z,status,local);
+     else
+-        packed_pv<H,1,false,false,true,true>(p+member[3],values,y+m*heads*256,z,status,local);
++        packed_pv<H,1,false,false,true,true>(p+member[3],values,y+m*rows*heads*256,z,status,local);
+ }
+ #define PAGED_MEMBER_PV(H) \
+ extern "C" __global__ __launch_bounds__(128) \
+diff --git a/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs b/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
+index 48f5ca7e..7ebc5873 100644
+--- a/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
++++ b/crates/zerogravity-gpu/src/resident_inference/paged_state/direct_hip.rs
+@@ -423,8 +423,8 @@ impl ResidentPagedKvAppend {
+         Ok(())
+     }
+ 
+-    /// One table transfer and three exact attention kernels for a decode
+-    /// cohort. The per-member score extents remain compact and disjoint.
++    /// One table transfer for an independent member query tile traversal.
++    /// The per-member score extents remain compact and disjoint.
+     /// Return None only before enqueue when the prepared table/scratch
+     /// cannot hold the actual members.
+     ///
+@@ -444,6 +444,7 @@ impl ResidentPagedKvAppend {
+         scores: &Handle,
+         status: &Handle,
+         zero: &Handle,
++        packed_query: Option<&Handle>,
+     ) -> Result<Option<usize>> {
+         let Some(first) = members.first() else {
+             return Ok(None);
+@@ -480,7 +481,7 @@ impl ResidentPagedKvAppend {
+             {
+                 return Err(Error::State("direct KV attention member geometry".into()));
+             }
+-            if member.tokens != 1 {
++            if member.tokens != first.tokens || member.tokens > 64 {
+                 return Ok(None);
+             }
+             frontiers.push(tokens);
+@@ -507,9 +508,6 @@ impl ResidentPagedKvAppend {
+             member.append_page_handles(&mut pages)?;
+         }
+         let whole = table.view(0, table_bytes)?;
+-        let scores = scores
+-            .clone()
+-            .offset_end(scores.size_in_used() - (score_words * 4) as u64);
+         unsafe {
+             Self::bind_page_table(
+                 service,
+@@ -519,20 +517,24 @@ impl ResidentPagedKvAppend {
+                 pages,
+                 page_bytes,
+                 whole.clone(),
+-                [query, output, &scores, status, zero],
++                [query, output, scores, status, zero]
++                    .into_iter()
++                    .chain(packed_query),
+             )?;
+             Ok(Some(
+-                1 + rows::members::launch_paged_decode_members(
++                1 + rows::members::launch_paged_members(
+                     service.client(),
+                     geometry,
+                     page_tokens,
+                     &frontiers,
++                    first.tokens,
+                     query,
+                     &whole,
+                     output,
+-                    &scores,
++                    scores,
+                     status,
+                     zero,
++                    packed_query,
+                 )?,
+             ))
+         }
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs
+index f6d21b22..a29f274e 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cohort/attention.rs
+@@ -96,7 +96,7 @@ impl Cold {
+                         )
+                     }
+                 }
+-                SourceOperatorKind::Attention { geometry: g, .. } if rows == 1 => {
++                SourceOperatorKind::Attention { geometry: g, .. } => {
+                     let ([query], [output]) = (node.inputs.as_slice(), node.outputs.as_slice())
+                     else {
+                         return Err(Error::State("direct cohort attention operands".into()));
+@@ -105,7 +105,21 @@ impl Cold {
+                         .scratch
+                         .get(layout::ATTENTION.start)
+                         .ok_or_else(|| Error::State("direct cohort score scratch absent".into()))?;
+-                    let q = g.query_heads * g.width;
++                    let q = rows * g.query_heads * g.width;
++                    let packed_query = if self.layout.packed_query.is_some()
++                        && rows >= 32
++                        && first.invocation().tokens().frontier() >= 128
++                    {
++                        // Projection's single-use packed input/output edge
++                        // has ended before this attention node.
++                        let bytes = q * maps.len() * 2;
++                        if bytes > buffers.packed.bytes() {
++                            return Ok(None);
++                        }
++                        Some(buffers.packed.view(0, bytes)?)
++                    } else {
++                        None
++                    };
+                     unsafe {
+                         ResidentPagedKvAppend::enqueue_attention_members_hip(
+                             &members,
+@@ -119,10 +133,10 @@ impl Cold {
+                             &scores.handle(),
+                             &status,
+                             &zero,
++                            packed_query.as_ref(),
+                         )
+                     }
+                 }
+-                SourceOperatorKind::Attention { .. } => Ok(None),
+                 _ => unreachable!("validated direct cohort operator"),
+             };
+         }
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
+index c752adc9..ac470c86 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/cold.rs
+@@ -750,10 +750,11 @@ impl Admission {
+                         self.layout.plan.prefix_capacity(),
+                     )?
+                     .with_compact_kv(true);
+-                    kernels.extend(crate::source_attention::rows::paged_decode_kernels(
++                    kernels.extend(crate::source_attention::rows::paged_member_kernels(
+                         client,
+                         g,
+                         direct.member_limit,
++                        self.layout.packed_query.is_some(),
+                     ));
+                 }
+             }
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows.rs b/crates/zerogravity-gpu/src/source_attention/rows.rs
+index 5f486343..8971774b 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows.rs
+@@ -11,7 +11,7 @@ pub(crate) use member_kernels::append_row;
+ mod prepared;
+ pub(crate) mod rotary;
+ #[cfg(all(feature = "hip-source", target_os = "linux"))]
+-pub(crate) use prepared::paged_decode_kernels;
++pub(crate) use prepared::paged_member_kernels;
+ pub(crate) use prepared::{append_kernels, kernels};
+ #[cfg(test)]
+ mod tests_active;
+@@ -134,6 +134,20 @@ impl Geometry {
+             1
+         }
+     }
++    fn paged_tiles(self, rows: usize, tokens: usize, packed: bool) -> GroupedTiles {
++        GroupedTiles {
++            score_rows: if rows < 32 {
++                1
++            } else if tokens >= 4096 {
++                16
++            } else if packed {
++                8
++            } else {
++                4
++            },
++            ..self.grouped_tiles()
++        }
++    }
+     /// Measured grouped geometries on the qualified native mode.
+     pub(crate) fn native_grouped(self) -> bool {
+         matches!((self.heads, self.kv_heads), (8, 2) | (24, 4)) && self.capacity >= 64
+@@ -402,18 +416,7 @@ pub(crate) unsafe fn launch_active_paged(
+     }
+     let tokens = g.tokens(base, rows)?;
+     let packed = packed_query.is_some() && rows >= 32 && tokens >= 128;
+-    let grouped = GroupedTiles {
+-        score_rows: if rows < 32 {
+-            1
+-        } else if tokens >= 4096 {
+-            16
+-        } else if packed {
+-            8
+-        } else {
+-            4
+-        },
+-        ..g.grouped_tiles()
+-    };
++    let grouped = g.paged_tiles(rows, tokens, packed);
+     launch_active_ordered_with_pages(
+         client,
+         g,
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/grouped_values.rs b/crates/zerogravity-gpu/src/source_attention/rows/grouped_values.rs
+index 5dc86312..5987ec27 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/grouped_values.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/grouped_values.rs
+@@ -101,6 +101,7 @@ pub(super) fn probability_members(
+     scores: &mut [f32],
+     status: &[Atomic<u32>],
+     frontiers: &Sequence<u32>,
++    batch: u32,
+     #[comptime] heads: usize,
+ ) {
+     let member = usize::cast_from(CUBE_POS_Y);
+@@ -110,7 +111,7 @@ pub(super) fn probability_members(
+     for m in 0..frontiers.len() {
+         let n = usize::cast_from(frontiers[m]);
+         if m < member {
+-            offset += n * heads;
++            offset += n * heads * batch as usize;
+         }
+         if m == member {
+             tokens = n;
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/members.rs b/crates/zerogravity-gpu/src/source_attention/rows/members.rs
+index 32f25bc9..4f918dec 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/members.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/members.rs
+@@ -315,86 +315,132 @@ pub(crate) fn launch_active_members<'a>(
+     Ok(Some(rows.div_ceil(tile_rows) * 2))
+ }
+ 
+-/// Same compact arithmetic as the singleton paged path; one native QK,
+-/// one exact grouped normalization and one PV launch for all decode rows.
+-/// The caller binds the actual table on the original flight before enqueue.
++/// Batched direct attention over the existing score arena. Each member
++/// retains its true causal extent and original normalization/stripe order.
++/// Reuse the original packed query producer when admitted.
+ ///
+ /// # Safety
+-/// The table consists of each member's complete K list followed by its V
+-/// list, in the same order as the frontiers. All indirect pages are guarded.
++/// Table entries are each member's actual K list then V list, in the same
++/// order as frontiers. Every page and all views are retained by the flight.
+ #[cfg(all(feature = "hip-source", target_os = "linux"))]
+ #[allow(clippy::too_many_arguments)]
+-pub(crate) unsafe fn launch_paged_decode_members(
++pub(crate) unsafe fn launch_paged_members(
+     client: &Client,
+     g: Geometry,
+     page_tokens: usize,
+     frontiers: &[usize],
++    rows: usize,
+     query: &Handle,
+     table: &Handle,
+     output: &Handle,
+     scores: &Handle,
+     status: &Handle,
+     zero: &Handle,
++    packed_query: Option<&Handle>,
+ ) -> Result<usize> {
+     use crate::hip::ordered_attention::{OrderedAttention, page_geometry};
+     if !g.compact_kv
+         || !g.native_grouped()
+         || !zerogravity_core::provider::is_cohort_width(frontiers.len())
+         || frontiers.len() > 8
++        || rows > 64
+     {
+-        return Err(Error::State("direct paged decode member geometry".into()));
++        return Err(Error::State("direct paged member geometry".into()));
+     }
+     let mut table_words = 0usize;
+-    let mut words = 0usize;
++    let mut words_per_row = 0usize;
+     for &tokens in frontiers {
+         g.tokens(
+             tokens
+-                .checked_sub(1)
++                .checked_sub(rows)
+                 .ok_or_else(|| Error::State("empty paged member".into()))?,
+-            1,
++            rows,
+         )?;
+         let (plane, _) = page_geometry(true, Some(page_tokens), tokens)?
+-            .ok_or_else(|| Error::State("direct paged decode table geometry".into()))?;
++            .ok_or_else(|| Error::State("direct paged member table geometry".into()))?;
+         table_words += 2 * plane;
+-        words += tokens * g.heads;
++        words_per_row += tokens * g.heads;
++    }
++    let longest = frontiers.iter().copied().max().unwrap_or(0);
++    let tiles = g.paged_tiles(rows, longest, packed_query.is_some());
++    let hw = &client.properties().hardware;
++    let batch_rows = tiles.align(
++        rows.min(scores.size_in_used() as usize / 4 / words_per_row)
++            .min(hw.max_cube_count.0 as usize / g.heads)
++            .min(hw.max_cube_count.1 as usize / g.kv_heads),
++    );
++    if batch_rows == 0 {
++        return Err(Error::State("direct paged member score tile absent".into()));
+     }
+-    let q = frontiers.len() * g.heads * 256;
++    let words = words_per_row * batch_rows;
++    let scores = scores
++        .clone()
++        .offset_end(scores.size_in_used() - (words * 4) as u64);
++    let q = frontiers.len() * rows * g.heads * 256;
+     validate_ranges(
+         client,
+-        [(scores, words), (output, q), (status, 1)],
++        [(&scores, words), (output, q), (status, 1)]
++            .into_iter()
++            .chain(packed_query.map(|h| (h, q / 2))),
+         [(query, q), (table, table_words), (zero, 1)],
+     )?;
+-    unsafe {
+-        OrderedAttention::PagedMemberScores.paged_members(
+-            client,
+-            g.heads,
+-            g.kv_heads,
+-            page_tokens,
+-            frontiers,
+-            [query, table, scores, zero, status],
+-        )?;
+-        super::grouped_values::probability_members::launch_unchecked(
+-            client,
+-            CubeCount::Static(g.heads as u32, frontiers.len() as u32, 1),
+-            CubeDim::new_1d(256),
+-            arg(scores, words),
+-            arg(status, 1),
+-            frontiers.iter().map(|&n| n as u32).collect(),
+-            g.heads,
+-        );
+-        OrderedAttention::PagedMemberValues {
+-            heads: g.shared_head_tile(),
++    let mut dispatches = 0;
++    if let Some(packed) = packed_query {
++        unsafe {
++            OrderedAttention::pack_scores(client, q / 256, [query, packed, status])?;
+         }
+-        .paged_members(
+-            client,
+-            g.heads,
+-            g.kv_heads,
+-            page_tokens,
+-            frontiers,
+-            [scores, table, output, zero, status],
+-        )?;
++        dispatches += 1;
++    }
++    for row in (0..rows).step_by(batch_rows) {
++        let batch = (rows - row).min(batch_rows);
++        let tile = tiles.fit(batch);
++        let used = words_per_row * batch;
++        let scratch = scores.clone().offset_end(((words - used) * 4) as u64);
++        unsafe {
++            OrderedAttention::PagedMemberScores {
++                packed_query: packed_query.is_some(),
++            }
++            .paged_members(
++                client,
++                g.heads,
++                g.kv_heads,
++                page_tokens,
++                frontiers,
++                rows,
++                row,
++                batch,
++                tile.score_rows,
++                [packed_query.unwrap_or(query), table, &scratch, zero, status],
++            )?;
++            super::grouped_values::probability_members::launch_unchecked(
++                client,
++                CubeCount::Static((batch * g.heads) as u32, frontiers.len() as u32, 1),
++                CubeDim::new_1d(256),
++                arg(&scratch, used),
++                arg(status, 1),
++                frontiers.iter().map(|&n| n as u32).collect(),
++                batch as u32,
++                g.heads,
++            );
++            OrderedAttention::PagedMemberValues {
++                heads: g.shared_head_tile(),
++            }
++            .paged_members(
++                client,
++                g.heads,
++                g.kv_heads,
++                page_tokens,
++                frontiers,
++                rows,
++                row,
++                batch,
++                tile.score_rows,
++                [&scratch, table, output, zero, status],
++            )?;
++        }
++        dispatches += 3;
+     }
+-    Ok(3)
++    Ok(dispatches)
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs b/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
+index b14bc98d..fe4fd536 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/prepared.rs
+@@ -49,18 +49,26 @@ pub(crate) fn append_kernels(
+ }
+ 
+ #[cfg(all(feature = "hip-source", target_os = "linux"))]
+-pub(crate) fn paged_decode_kernels(
++pub(crate) fn paged_member_kernels(
+     client: &Client,
+     g: Geometry,
+     limit: usize,
++    packed_query: bool,
+ ) -> Vec<Box<dyn CubeKernel>> {
+     use crate::hip::ordered_attention::OrderedAttention;
+     let mut kernels: Vec<Box<dyn CubeKernel>> = vec![
+-        Box::new(OrderedAttention::PagedMemberScores),
++        Box::new(OrderedAttention::PagedMemberScores {
++            packed_query: false,
++        }),
+         Box::new(OrderedAttention::PagedMemberValues {
+             heads: g.shared_head_tile(),
+         }),
+     ];
++    if packed_query {
++        kernels.push(Box::new(OrderedAttention::PagedMemberScores {
++            packed_query: true,
++        }));
++    }
+     for &members in zerogravity_core::provider::cohort_widths(limit) {
+         let b = || BufferCompilationArg { inplace: None };
+         kernels.push(Box::new(
+@@ -75,6 +83,7 @@ pub(crate) fn paged_decode_kernels(
+                 b(),
+                 b(),
+                 (0..members).map(|_| ()).collect(),
++                (),
+                 g.heads,
+             ),
+         ));

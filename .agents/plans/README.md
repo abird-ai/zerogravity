@@ -8,7 +8,12 @@ this folder keeps the live queue and per-plan checklists.
 
 Current source, tests, and TODO.md are authoritative. Git retains retired history; deleted takeover snapshots are not live instructions.
 
-New agent: [9 Dec comprehensive handoff — compact KV and certified zero suffix](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_KV_STORAGE.md) · [complete new history and preserved-record concordance](../docs/ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md).
+New agent: [10 Dec comprehensive handoff — direct paged KV and Long recovery](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md) · [complete new history and preserved-record concordance](../docs/ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md).
+Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: profile actual accepted C8 Long and optimize the largest measured residual; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+See [current baseline](../docs/CURRENT_BASELINE.md) and [live queue](model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+
+Historical 9 Dec entrypoint (superseded continuation, preserved record):
+Preceding handoff: [9 Dec comprehensive handoff — compact KV and certified zero suffix](../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) · [starting prompt](../docs/NEXT_AGENT_2026-12-09_KV_STORAGE.md) · [complete new history and preserved-record concordance](../docs/ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md).
 Accepted runtime35c8d9d6, recovered interrupted zero-suffix phase complete.
 L5/X2 synchronized; actual state/ragged/Long-to-Short/27B witnesses,
 source/GPU gates and all88 timed requests exact. Original2B C1 Long6.593s,
@@ -24,6 +29,7 @@ and [earlier complete history](../docs/ROCM_PREFILL_HISTORY_AND_OPEN_WORK_2026-1
 remain integral history; their recovery instructions are superseded.
 The full historical chain and original design/specification/decision map
 are in the new master and companion. All existing owning plans remain.
+
 
 Earlier measured progression (individual historical scopes, not new
 matched results or current next-step instructions):

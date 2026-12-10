@@ -1,11 +1,12 @@
 # Current performance baseline — selected results through 10 Dec 2026
 
-[Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md) ·
-[Full new history and owning work](ROCM_KV_STORAGE_HISTORY_AND_OPEN_WORK_2026-12-09.md) ·
-[Next-agent prompt](NEXT_AGENT_2026-12-09_KV_STORAGE.md).
-Historical handoff runtime35c8d9d6; final zero-suffix recovery verified
-from actual retained state/tests and all88 exact serving requests.
-Current direct HIP paging and automatic selection checkpoints below.
+[Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
+[Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
+[Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
+Accepted runtime db77d1d8; 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: profile actual accepted C8 Long and optimize the largest measured residual; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
+records the preceding runtime35c8d9d6 and all88 exact serving requests.
+Measurements below retain their original scopes and chronology.
 
 
 ## 10 Dec — X2-07: grouped-tile and direct temporal PV screen
