@@ -3,11 +3,43 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy and refined R512 direct-paged singleton selection described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — borrowed validated cohort plan / one physical union proof
+
+Control runtime4278f453, previous docs checkpointc269dae7. Recovered
+completed clean ABBA after interrupted conversation; X2 overlay
+removed, actual all four process retirements verified. Original native2B
+C8 R64/page128/context18432,24GiB/16GiB, real1K/2K/8K/16K cap64.
+Owner-bound prepared cohort borrows actual immutable calls and state
+bindings/maps, retains cold and extra scratch owners, validates once,
+one complete workspace/root/extra physical union proof before submit
+rather than repeated subset checks. Exact armed flight lease/access,
+generation, live provider, ledger, admission and completion unchanged.
+Singleton uses same original state collection/alias proof.
+TTFT +.275/-.836/-1.270/-1.039%, rate+.662/+1.399/+1.496/+1.226%
+(114.763→115.523,90.143→91.405,21.761→22.087,8.345→8.448tok/s).
+Both B rates beat both A across all profiles, same dispatches
+59746/62117/181071/397642. All128 complete,61/64 matched outputs
+exact; three untraced Long differences in first pair (lanes3/4/7),
+second Long pair8/8 exact. Actual aligned C8 Long witness all48
+state/readout/next-decode digests exact. Ordered real Long SDK normal/
+reverse replay all760 calls match,16/16 output IDs exact; reverse
+changes same five lanes0/1/2/4/6 in both arms, existing shape
+sensitivity remains X2-09. Both state and SDK lifecycle checks pass.
+Selected tested borrowed plan. Actual fresh boundary trace all339
+laps,8/8 IDs exact, same397642 dispatches/434293 physical kernels.
+Window61.512→60.533s, GPU gap11.137→9.980s (-10.39%), host
+boundary8.178→7.059s. Workspace/access/body-entry grouped
+4.195→3.169s; residual workspace incl proof2.210s, submission
+1.432s, private candidate.811s, access.564s, body-entry.395s.
+All physical owners retired. All13 final assembled workspace phases passed.
+[Full results](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
+No new vLLM, wider-context, or other-backend claim.
 
 ## 10 Dec — staging fences / actual flight boundary localization
 

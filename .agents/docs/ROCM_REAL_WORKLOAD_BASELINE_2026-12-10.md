@@ -533,3 +533,128 @@ L5/X2 boundary.patch and boundary-summary.py. This is a measurement
 checkpoint, no new runtime selection, no full workspace gate.
 All seven physical/serving processes retire, all owned jobs acknowledged,
 X2 clean idle, VRAM250830848B, no KFD owners.
+## Follow-up: borrowed cohort validation and one physical union proof (10 Dec)
+
+Starting runtime4278f453, measurement checkpointc269dae7. Previous
+interrupted job07ea2db0 completed: retained build.log/abba.log, all
+four complete serving directories and retired process records, clean
+X2 main and idle GPU; job spool expired by recovery. Recovered exact
+L5/X2 candidate.patch (sha256 adccbec00fa788e67e2edbfeaa2f924a79f08551cbc03bf9ac53262e96af4a1b).
+No rerun of completed benchmark.
+
+Original source2B native C8 R64/page128/context18432, device24GiB/
+host16GiB; actual same four real workloads and cap64, fresh ABBA
+processes, no diagnostic runtime switch. One borrowed prepared
+cohort owns its original Cold Arc, actual immutable invocation/state
+bindings, validated state maps and exact transient buffer owners.
+Validate source topology, phase/causal/geometry, expected domains,
+physical layout/role/service/source/generation and initialization
+once during preparation. Preserve aggregate direct host admission,
+prove complete cold workspace/root/extra scratch disjointness once
+before submission (supersedes redundant individual subset sorts).
+Recheck exact original owner and actual armed-flight lease/access
+coverage at launch; original ledger, scope retention, feedback,
+completion/publication and fault quarantine unchanged. Borrowed
+proof cannot swap input or state bindings across calls. No new
+persistent cache, changed arithmetic, kernels, allocation sizes,
+staging policy, graph legality, or source/model selector. Singleton
+state validation retains original complete alias proof using the
+shared state-collection helper.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Forward dispatches each|Output each|
+|---|---:|---:|---:|---:|---:|---:|
+|Everyday|1.918168|1.923447|114.76310|115.52340|59746|497|
+|Standard|3.773210|3.741667|90.14340|91.40450|62117|512|
+|Extended|20.856747|20.591888|21.76130|22.08685|181071|511|
+|Long|57.197995|56.603787|8.34530|8.44765|397642|512|
+
+Means of two per-wave p95 TTFT/rates per arm. TTFT +.275/-.836/
+-1.270/-1.039%, rate+.662/+1.399/+1.496/+1.226%. Both B rates
+beat both A in all four cells; actual dispatches unchanged.
+All128 measured requests complete; all four providers retire.
+Paired Everyday/Standard/Extended 48/48 exact IDs/prompt/usage/
+finish; Long5/8 and8/8 (61/64 paired overall). A/A8/8 Long,
+B/B5/8. First Long B differs lanes3/4/7 from both controls; lane4
+has matching visible producer frontier/cohort history, others
+not. Prior baseline shape sensitivity is relevant but not sufficient
+to infer correctness. Ordered actual-call replay and complete-state
+witness pending; no production selection from output alone.
+Raw X2 tmp/zg-flight-plan/{build.log,abba.log,serving/,candidate-cli,
+cli-build.json}, L5 candidate.patch/prepare.py/build.sh/bench.py.
+No new vLLM comparison, wider model/host claim, or new fit envelope.
+
+### Actual physical qualification on the current runtime
+
+Reused original fixed-shape C8 Long witness, eight distinct real
+prompts truncated16017,250x64+17 and next decode, actual original
+R64/page128/context18432/24GiB/16GiB. All48 complete state/readout
+digests exact across both arms at frontiers1024/4096/8192/16000/
+16017/16018; withheld terminal preserves prior bindings; following
+full-logit decode exact. Both model lifecycles retire (94.04/92.81s
+including cold/readback, not serving speed). Parsed all48 markers
+including first test-line-prefixed record.
+
+Actual SDK Long normal/reverse member-order traces, same eight
+original ragged prompts/cap64. All760 ordered physical calls
+(380 each matched wave), complete membership/frontiers/row counts/
+readout and all16 matched output sequences exact. Same397642
+dispatches per wave, all32 actual requests complete, both original
+SDK retirement checks pass. Reversing arrival order changes the
+same five output sequences in each arm, lanes0/1/2/4/6. Establishes
+existing order sensitivity and exact same-history evidence for this
+candidate; original untraced HTTP histories not retrospectively
+recovered, no universal shape-invariance claim (X2-09 remains open).
+Select tested borrowed plan, no new numerical selector or
+workload-specific policy. L5 applied exact measured patch; residual
+trace below and all13 assembled workspace phases pass
+(L5 tmp/zg-flight-plan/full-gate.log).
+Raw X2 tmp/zg-flight-plan/{qualify.log,state-{A,B}.log,A.log,B.log,
+compare.txt}; temporary trace/witness patches and qualify.sh authored
+on L5. No permanent diagnostics or new elaborate fixtures.
+
+### Residual flight-boundary trace
+
+Same accepted-path C8 Long SDK/rocprof boundary diagnostic adapted
+to the selected source (proof moved into workspace/buffer preparation).
+All339 actual cohort laps present, all8 output sequences exact to
+previous boundary trace, same397642 dispatches and434293 physical
+kernel records. Original lifecycle/retirement passes. Separate traced
+observations, not counterbalanced timing or an HTTP comparison.
+Window61.511538→60.533089s, device active50.374831→50.552933s,
+gaps11.136708→9.980156s (-10.39%).
+
+|Boundary stage|Old s|New s|
+|---|---:|---:|
+|Bind/materialize|.573001|.548413|
+|Initial geometry/root validation|.002010|.001773|
+|Domains/attempts|.090598|.089283|
+|Private candidate planning|.888796|.811194|
+|Bindings/workspace/packets (new includes full proof)|1.613845|2.210256|
+|Queue/workspace acquisition|.006610|.005993|
+|State/access construction (new only access construction)|1.441455|.563890|
+|Original submission/ledger/scopes|1.387693|1.431650|
+|Body entry|1.139294|.395184|
+|Ready after readback|.350135|.331611|
+|Finish slot/prepared domains|.236170|.229238|
+|Commit/publication|.448187|.440242|
+
+Comparable grouped workspace/access/body-entry4.194594→3.169330s.
+Pre-body7.143302→6.057636s, post1.034492→1.001091s, total
+8.177794→7.058727s. Actual device gap falls1.156552s, consistent
+with saved host work, not proof of strict exclusive causal timing.
+Raw X2 tmp/zg-flight-plan/boundary/{run.log,laps.txt,summary.jsonl,
+trace*csv}, L5-authored boundary.patch/profile-trace.patch/
+build-boundary.sh/profile.sh. All owned physical jobs complete,
+X2 clean idle250830848B, no KFD owners. No new GPU allocations or
+runtime instrumentation in selected source.
+
+Remaining priorities: split residual2.210s workspace/proof and1.432s
+submission/ledger costs. Borrow candidate binding slices rather than
+clone full state vectors; inspect per-member HybridCandidateBundle
+access map + global dedupe + ledger index construction, preserve
+whole-lease exact read/write authority and backing conflict/fault
+checks. Existing page pool has one backing per physical page, so
+do not presume quadratic alias-view scanning without measurement.
+Measure candidate/workspace allocation and admission; use existing
+proof/owners, not a persistent request- or root-specific cache.
+Continue exact attention/projection device work independently.

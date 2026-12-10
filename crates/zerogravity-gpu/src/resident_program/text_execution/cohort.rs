@@ -38,7 +38,12 @@ struct PackedGdnFlight {
 
 /// Transient activation/scratch extensions of the original cold arena.
 /// Reuse slots that already fit the flattened independent invocations.
-pub(crate) struct CohortBuffers {
+pub(crate) struct CohortBuffers<'a> {
+    owner: Arc<Cold>,
+    requests: &'a [ForwardPlan],
+    states: &'a [Vec<StateBinding>],
+    calls: Vec<&'a zerogravity_core::accelerator::program::TextInvocation>,
+    maps: Vec<BTreeMap<StateSlot, &'a StateBinding>>,
     slots: Vec<ResidentLease>,
     packed: ResidentLease,
     projection: [ResidentLease; 3],
@@ -47,7 +52,7 @@ pub(crate) struct CohortBuffers {
     pub(crate) logits: Option<ResidentLease>,
     extra: Vec<ResidentLease>,
 }
-impl CohortBuffers {
+impl CohortBuffers<'_> {
     pub(crate) fn accesses(&self) -> impl Iterator<Item = (ResidentLease, DeviceAccess)> + '_ {
         self.extra
             .iter()
@@ -139,13 +144,24 @@ impl Cold {
         Ok(calls)
     }
 
-    pub(crate) fn cohort_buffers(
-        &self,
-        requests: &[ForwardPlan],
+    pub(crate) fn cohort_buffers<'a>(
+        self: &Arc<Self>,
+        requests: &'a [ForwardPlan],
+        states: &'a [Vec<StateBinding>],
         emit_logits: bool,
-    ) -> Result<Option<CohortBuffers>> {
+    ) -> Result<Option<CohortBuffers<'a>>> {
         let calls = self.cohort_calls(requests, emit_logits)?;
         let width = calls.len();
+        if states.len() != width {
+            return Err(Error::State("text cohort state count".into()));
+        }
+        let mut roots = Vec::new();
+        let maps = calls
+            .iter()
+            .zip(states)
+            .map(|(call, states)| self.collect_states(call, states, &mut roots))
+            .collect::<Result<Vec<_>>>()?;
+        self.require_direct_host(states.iter().flatten())?;
         let rows = calls[0].tokens().len();
         let nodes = if emit_logits {
             requests[0].nodes()
@@ -298,68 +314,10 @@ impl Cold {
             None
         };
         extra.extend(gdn.iter().map(|gdn| gdn.lease.clone()));
-        Ok(Some(CohortBuffers {
-            slots,
-            packed,
-            projection,
-            gdn,
-            selected,
-            logits,
-            extra,
-        }))
-    }
-
-    pub(crate) async fn execute_cohort(
-        self: &Arc<Self>,
-        flight: &mut Flight<'_>,
-        requests: &[ForwardPlan],
-        states: &[Vec<StateBinding>],
-        buffers: &CohortBuffers,
-        device_tokens: Option<&[Handle]>,
-    ) -> Result<CohortSubmission> {
-        let emit_logits = buffers.logits.is_some();
-        let calls = self.cohort_calls(requests, emit_logits)?;
-        let width = calls.len();
-        if states.len() != width {
-            return Err(Error::State("text cohort state count".into()));
-        }
-        let ragged_decode = calls[1..]
-            .iter()
-            .any(|call| call.tokens().base() != calls[0].tokens().base())
-            .then_some(calls.as_slice());
-        let rows = calls[0].tokens().len();
-        let decode = calls[0].phase() == InvocationPhase::Decode;
-        if device_tokens.is_some_and(|tokens| !decode || tokens.len() != width || rows != 1) {
-            return Err(Error::State("HIP cohort device-token extent/phase".into()));
-        }
-        let maps = calls
-            .iter()
-            .zip(states)
-            .map(|(call, states)| self.states(call, states))
-            .collect::<Result<Vec<_>>>()?;
-
-        self.require_direct_host(states.iter().flatten())?;
-        // Each row was validated against the resident workspace above. Also prove
-        // that roots from different rows do not alias one another.
-        let mut roots = buffers.extra.clone();
-        for row in states {
-            for binding in row {
-                if let Some(append) = binding.candidate.direct_append() {
-                    roots.extend(
-                        append
-                            .direct_accesses()?
-                            .iter()
-                            .map(|(lease, _)| lease.clone()),
-                    );
-                    continue;
-                }
-                for buffers in [&binding.prior, &binding.candidate] {
-                    for buffer in buffers.buffers() {
-                        roots.push(buffer.original_lease()?.clone());
-                    }
-                }
-            }
-        }
+        // Each row's original source, exact state geometry and live lease
+        // identities were checked above. One proof covers the complete union
+        // including all new scratch, instead of repeating every subset.
+        roots.extend(extra.iter().cloned());
         let workspace = self
             .accesses
             .iter()
@@ -373,7 +331,46 @@ impl Cold {
                 "text-execution cohort physical roots overlap".into(),
             ));
         }
+        Ok(Some(CohortBuffers {
+            owner: self.clone(),
+            requests,
+            states,
+            calls,
+            maps,
+            slots,
+            packed,
+            projection,
+            gdn,
+            selected,
+            logits,
+            extra,
+        }))
+    }
 
+    pub(crate) async fn execute_cohort(
+        self: &Arc<Self>,
+        flight: &mut Flight<'_>,
+        buffers: &CohortBuffers<'_>,
+        device_tokens: Option<&[Handle]>,
+    ) -> Result<CohortSubmission> {
+        if !Arc::ptr_eq(self, &buffers.owner) {
+            return Err(Error::State("text cohort prepared owner differs".into()));
+        }
+        let emit_logits = buffers.logits.is_some();
+        let requests = buffers.requests;
+        let states = buffers.states;
+        let calls = &buffers.calls;
+        let maps = &buffers.maps;
+        let width = calls.len();
+        let ragged_decode = calls[1..]
+            .iter()
+            .any(|call| call.tokens().base() != calls[0].tokens().base())
+            .then_some(calls.as_slice());
+        let rows = calls[0].tokens().len();
+        let decode = calls[0].phase() == InvocationPhase::Decode;
+        if device_tokens.is_some_and(|tokens| !decode || tokens.len() != width || rows != 1) {
+            return Err(Error::State("HIP cohort device-token extent/phase".into()));
+        }
         flight.require_accesses(self.accesses.iter().map(|(lease, access)| (lease, *access)))?;
         for row in states {
             for binding in row {
@@ -523,7 +520,7 @@ impl Cold {
                 && matches!(first.kind(), SourceOperatorKind::CausalConvSplit { .. })
             {
                 dispatches = dispatches
-                    .checked_add(self.convolution_cohort(node, first, &maps, width, buffers)?)
+                    .checked_add(self.convolution_cohort(node, first, maps, width, buffers)?)
                     .ok_or_else(|| Error::Limit("text cohort dispatch count".into()))?;
                 continue;
             }
@@ -534,7 +531,7 @@ impl Cold {
                     flight,
                     node,
                     first,
-                    &maps,
+                    maps,
                     buffers,
                     packed_output.as_ref(),
                 )?;
@@ -553,7 +550,7 @@ impl Cold {
                     SourceOperatorKind::KvAppend { .. } | SourceOperatorKind::Attention { .. }
                 )
                 && let Some(count) =
-                    self.member_attention_node(flight, node, &descriptors, &maps, buffers)?
+                    self.member_attention_node(flight, node, &descriptors, maps, buffers)?
             {
                 dispatches = dispatches
                     .checked_add(count)
@@ -738,7 +735,7 @@ impl Cold {
         descriptor: &SourceOperator,
         states: &[BTreeMap<StateSlot, &StateBinding>],
         width: usize,
-        buffers: &CohortBuffers,
+        buffers: &CohortBuffers<'_>,
     ) -> Result<usize> {
         let SourceOperatorKind::CausalConvSplit {
             domain,
@@ -902,7 +899,7 @@ impl Cold {
         node_lists: &[&[PlanNode]],
         second_index: usize,
         width: usize,
-        buffers: &CohortBuffers,
+        buffers: &CohortBuffers<'_>,
         pack_input: bool,
     ) -> Result<Option<(usize, usize)>> {
         if self.rocblas_workspace.is_none()
@@ -993,7 +990,7 @@ impl Cold {
         node: &PlanNode,
         descriptor: &SourceOperator,
         width: usize,
-        buffers: &CohortBuffers,
+        buffers: &CohortBuffers<'_>,
         pack_input: bool,
     ) -> Result<(usize, usize)> {
         let SourceOperatorKind::Projection { selected_row } = descriptor.kind() else {

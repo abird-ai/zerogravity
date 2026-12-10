@@ -1834,11 +1834,34 @@ weights, trust or device-configuration changes implied.
   gaps>=1ms sum9.122s/8.836s. Final accepted-path339 cohort lap trace
   pre7.143s and post1.034s, validation/access/submit/body-entry
   3.968s, candidate/workspace2.503s, binding.573s, queue.007s.
-  Prioritize reuse of immutable source-bound validated invocation/
-  state/access plans and candidate/workspace lifetime work at flight
-  boundaries. Keep original exact checks, generation/alias proof,
-  prelaunch refusal, Ready/publication and fault retention; no early
-  publish. Measure actual gap, 2K/8K/16K and sustained decode.
+  Recovered borrowed cohort plan: retain original Cold owner,
+  borrow exact invocations/states and validated maps; validate
+  topology/domain/layout/role/source/generation/read init once and
+  whole workspace/root/extra scratch union before submit. Keep exact
+  armed-flight lease/access, actual ledger/ownership/Ready/fault
+  checks at original boundaries. No persistent cache or changed math.
+  Actual clean ABBA 2B C8 R64/page128/context18432 cap64, all128
+  complete,61/64 pairs exact; three historical untraced Long
+  differences. TTFT +.275/-.836/-1.270/-1.039%, rate
+  +.662/+1.399/+1.496/+1.226% on Everyday/Standard/Extended/Long,
+  same forward dispatches, both B rates beat both A. Real aligned
+  Long all48 complete state/readout/next-decode digests exact.
+  SDK normal/reverse all760 ordered calls and16 matched sequences
+  exact; same five changed lanes in both arms on reversing arrival.
+  Original retirement checks pass, baseline shape sensitivity
+  remains X2-09. Fresh339 cohort boundary laps,8/8 IDs exact,
+  same397642 forward/434293 actual kernels. Window61.512→60.533s,
+  gaps11.137→9.980s, host boundary8.178→7.059s. Workspace/access/
+  body-entry grouped4.195→3.169s; remaining workspace+proof2.210s,
+  submission1.432s, candidate.811s, access.564s, body-entry.395s.
+  Selected tested borrowed plan; all13 final assembled workspace
+  phases passed.
+  Next split residual workspace/proof, borrow actual candidate
+  binding slices, reuse exact read/write accesses and avoid
+  repeated per-member/global map construction where safe. Retain
+  actual ledger backing conflicts, service/generation checks,
+  original ownership, no early publication or relaxed validation.
+  [Results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-borrowed-cohort-validation-and-one-physical-union-proof-10-dec).
   [Detailed staging/boundary follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-staging-fences-and-coalesced-serial-tables-10-dec).
   Make X2-08/09 a co-priority with X2-07 attention scaling.
   HIP vendor compute/server.rs graph_prepare/begin_capture

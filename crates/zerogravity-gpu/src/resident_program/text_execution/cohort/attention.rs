@@ -28,7 +28,7 @@ impl Cold {
         node: &PlanNode,
         descriptors: &[&SourceOperator],
         maps: &[BTreeMap<StateSlot, &StateBinding>],
-        buffers: &CohortBuffers,
+        buffers: &CohortBuffers<'_>,
     ) -> Result<Option<usize>> {
         let first = descriptors[0];
         let (domain, append) = match first.kind() {

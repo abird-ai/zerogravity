@@ -259,9 +259,11 @@ impl ResidentModel {
             } else {
                 Vec::new()
             };
-            let Some(buffers) = workspace
-                .program
-                .text_execution_cohort_buffers(requests, emit_logits)?
+            let Some(buffers) = workspace.program.text_execution_cohort_buffers(
+                requests,
+                &bindings,
+                emit_logits,
+            )?
             else {
                 return Ok(None);
             };
@@ -286,9 +288,6 @@ impl ResidentModel {
                 "HIP cohort reached another resident model".into(),
             ));
         }
-        workspace
-            .program
-            .validate_text_execution_cohort_states(requests, &bindings)?;
         let mut accesses = if emit_logits {
             workspace.logit_accesses.clone()
         } else {
@@ -325,15 +324,8 @@ impl ResidentModel {
         }
         let submitted = workspace
             .program
-            .launch_text_execution_cohort(
-                &mut flight,
-                requests,
-                &bindings,
-                &buffers,
-                token_handles.as_deref(),
-            )
+            .launch_text_execution_cohort(&mut flight, &buffers, token_handles.as_deref())
             .await?;
-        drop(bindings);
         if submitted.fused_dispatches == 0 {
             return Err(Error::State(
                 "HIP cohort produced no shared projection work".into(),
@@ -366,6 +358,8 @@ impl ResidentModel {
             }
             (reads, 0, 0)
         };
+        drop(buffers);
+        drop(bindings);
         let dispatches = submitted
             .dispatches
             .checked_add(greedy_dispatches)

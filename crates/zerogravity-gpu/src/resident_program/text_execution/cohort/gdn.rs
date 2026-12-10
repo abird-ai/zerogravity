@@ -89,7 +89,7 @@ impl Cold {
         node: &PlanNode,
         descriptor: &SourceOperator,
         maps: &[BTreeMap<StateSlot, &StateBinding>],
-        buffers: &CohortBuffers,
+        buffers: &CohortBuffers<'_>,
         packed: Option<&Handle>,
     ) -> Result<usize> {
         let SourceOperatorKind::GatedDelta { domain, geometry } = descriptor.kind() else {

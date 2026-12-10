@@ -176,17 +176,37 @@ impl Cold {
         call: &TextInvocation,
         states: &'a [StateBinding],
     ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
+        let mut roots = Vec::new();
+        let map = self.collect_states(call, states, &mut roots)?;
+        let workspace = self
+            .accesses
+            .iter()
+            .map(|(lease, _)| lease.clone())
+            .collect::<Vec<_>>();
+        if !self
+            .service
+            .pairwise_disjoint_extension(&workspace, &roots)?
+        {
+            return Err(Error::State(
+                "text-execution independent root/workspace owners overlap".into(),
+            ));
+        }
+        Ok(map)
+    }
+
+    /// Validate the original state topology and each live owner. The caller
+    /// proves physical disjointness over the complete set before submission.
+    pub(super) fn collect_states<'a>(
+        &self,
+        call: &TextInvocation,
+        states: &'a [StateBinding],
+        physical: &mut Vec<ResidentLease>,
+    ) -> Result<BTreeMap<StateSlot, &'a StateBinding>> {
         if states.len() != self.layout.preflight.states.len() {
             return Err(Error::State("text-execution root domain count".into()));
         }
         self.require_direct_host(states)?;
         let mut map = BTreeMap::new();
-        let base_len = self.accesses.len();
-        let mut physical = self
-            .accesses
-            .iter()
-            .map(|(lease, _)| lease.clone())
-            .collect::<Vec<_>>();
         for (b, expected) in states.iter().zip(&self.layout.preflight.states) {
             if b.slot != expected.slot
                 || map.insert(b.slot, b).is_some()
@@ -246,12 +266,6 @@ impl Cold {
                     physical.push(lease.clone());
                 }
             }
-        }
-        let (workspace, roots) = physical.split_at(base_len);
-        if !self.service.pairwise_disjoint_extension(workspace, roots)? {
-            return Err(Error::State(
-                "text-execution independent root/workspace owners overlap".into(),
-            ));
         }
         Ok(map)
     }

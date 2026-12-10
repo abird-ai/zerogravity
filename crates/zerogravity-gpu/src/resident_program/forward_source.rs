@@ -48,26 +48,6 @@ impl ResidentProgram {
         let _ = (request, states);
         Ok(())
     }
-    #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-    pub(crate) fn validate_text_execution_cohort_states(
-        &self,
-        requests: &[ForwardPlan],
-        states: &[Vec<StateBinding>],
-    ) -> Result<()> {
-        let ResidentProgramBody::TextExecution(body) = &self.body else {
-            return Err(Error::Unsupported(
-                "cohort requires HIP text execution".into(),
-            ));
-        };
-        if requests.len() != states.len() {
-            return Err(Error::State("HIP cohort state count differs".into()));
-        }
-        for (request, binding) in requests.iter().zip(states) {
-            body.states(body.validate_request(request)?, binding)?;
-        }
-        body.require_direct_host(states.iter().flatten())
-    }
-
     #[allow(clippy::too_many_arguments)] // Shared backend seam keeps execution ownership explicit.
     pub(crate) async fn launch_forward_source(
         &self,
@@ -139,13 +119,16 @@ impl ResidentProgram {
     }
 
     #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-    pub(crate) fn text_execution_cohort_buffers(
+    pub(crate) fn text_execution_cohort_buffers<'a>(
         &self,
-        requests: &[ForwardPlan],
+        requests: &'a [ForwardPlan],
+        states: &'a [Vec<StateBinding>],
         emit_logits: bool,
-    ) -> Result<Option<super::text_execution::CohortBuffers>> {
+    ) -> Result<Option<super::text_execution::CohortBuffers<'a>>> {
         match &self.body {
-            ResidentProgramBody::TextExecution(body) => body.cohort_buffers(requests, emit_logits),
+            ResidentProgramBody::TextExecution(body) => {
+                body.cohort_buffers(requests, states, emit_logits)
+            }
             _ => Err(Error::Unsupported(
                 "cohort requires HIP text execution".into(),
             )),
@@ -156,15 +139,12 @@ impl ResidentProgram {
     pub(crate) async fn launch_text_execution_cohort(
         &self,
         flight: &mut Flight<'_>,
-        requests: &[ForwardPlan],
-        states: &[Vec<StateBinding>],
-        buffers: &super::text_execution::CohortBuffers,
+        buffers: &super::text_execution::CohortBuffers<'_>,
         device_tokens: Option<&[cubecl::server::Handle]>,
     ) -> Result<super::text_execution::CohortSubmission> {
         match &self.body {
             ResidentProgramBody::TextExecution(body) => {
-                body.execute_cohort(flight, requests, states, buffers, device_tokens)
-                    .await
+                body.execute_cohort(flight, buffers, device_tokens).await
             }
             _ => Err(Error::Unsupported(
                 "cohort requires HIP text execution".into(),
