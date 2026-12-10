@@ -3,11 +3,51 @@
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) ·
 [Full new history and owning work](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_DIRECT_PAGED_LONG.md).
-Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy and refined R512 direct-paged singleton selection described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. No new vLLM comparison or host/model authorization.
+Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy and refined R512 direct-paged singleton selection described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 10 Dec — fresh real-context native/vLLM baseline
+
+[Complete fresh tables and physical traces](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md).
+Current accepted runtime4278f453, original2B BF16, native ROCm7.2.4,
+pinned optimized vLLM0.33.0, context18432,24GiB device target/
+16GiB native host, no prefix reuse. C1 R512/page128 three prompts
+per cell, C8 R64/page128 eight; caps8/128/128/256/64/64,
+all six profiles. All132 measured requests complete;66 matched
+actual input/cap pairs. One sample per cell, natural EOS;
+length guard flags C1 Standard and C8 Everyday/Standard.
+C1 Extended native/vLLM TTFT2.238/2.282s, rate16.931/13.092;
+Long6.422/5.301s,7.963/6.895. C8 Extended20.928/22.952s,
+21.643/18.845; Long57.831/45.446s,8.261/9.869.
+Short C8 .475/.168s remains a separate small-request gap.
+0.8B C1 R128 all six profiles complete (36 requests/18 input pairs).
+Extended native/vLLM TTFT2.344/1.801s,15.458/17.222tok/s;
+Long6.635/4.342s,6.371/8.397. Everyday length guard fails.
+Wider exact region and fixed-cost opportunities need independent 0.8B
+qualification, not automatic transfer of 2B-specific R512 selection.
+Fresh native SDK physical 8K/16K at C1/C8 and vLLM offline C8
+(cap64) complete and retire. C8 Long native device50.978s,
+gap10.731s; QK14.695,PV8.487,normalization3.398,FFN9.293,
+other projection5.783,GDN prep2.777/carry2.998. vLLM offline
+54.552s device/.163s gaps, attention-name21.778s,30446 physical
+kernel records vs native433679. Offline default prefill batching
+16384 vs HTTP8192; diagnostic not strict HTTP A/B.
+Prioritize exact attention scaling and host submission gaps;
+at 8K projections/FFN dominate. Gap intersection C8 Long
+1.428s inside recorded HIP API,9.304s outside; correlated table
+transfers .019s GPU/.348s inclusive enqueue API, not full binding
+cost. 27B C1 context2560/75GiB Micro/Short/Everyday paired,
+3.850/3.810,3.864/3.796,3.251/3.359tok/s; Standard native
+2.679tok/s, vLLM campaign timeout. Across refresh175/176 complete,
+87 matching input/cap pairs; unmeasured wider cells and 27B 8K/16K
+remain open. Do not attribute all gaps to scheduler/graph without
+measurement. Native prepared HIP graph
+capture currently explicitly refused; qualify stable owner/stream/
+capture legality, not bypass it. Runtime unchanged; no new
+speedup selection from this measurement checkpoint.
 
 ## 10 Dec — X2-07: R512 direct-paged prefill and exact projection tails
 

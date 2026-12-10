@@ -1763,7 +1763,25 @@ weights, trust or device-configuration changes implied.
   original R256/page128; both Standard/Extended outputs exact
   to full-budget R256. All13 final assembled workspace phases
   passed; refined R512 selected.
-  R1024 prior measured loss unchanged. Reattribute surviving
+  R1024 prior measured loss unchanged. Fresh all-six-profile2B
+  C1/C8 matched HTTP baseline and actual native/vLLM physical
+  traces: [current refresh](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md).
+  C1 Extended2.238/2.282s TTFT,16.931/13.092tok/s; Long
+  6.422/5.301s,7.963/6.895. C8 Extended20.928/22.952s,
+  21.643/18.845; Long57.831/45.446s,8.261/9.869.
+  C8 Long actual QK14.695s,PV8.487,normalization3.398
+  (52.1% device work), FFN+other projection15.076s, GDN5.775s.
+  Native device50.978s/gap10.731s; vLLM offline device54.552s/
+  gap.163s, different default prefill batch limit (16384 vs HTTP8192).
+  Continue exact tiled QK/PV with original reduction and page
+  ownership; optimize actual host gaps concurrently via X2-08/09,
+  since aggregate device work is already competitive in this
+  diagnostic. At8K projection/FFN is the largest combined group.
+  Fresh 0.8B C1 R128 six-profile comparison: Extended TTFT
+  2.344/1.801s,15.458/17.222tok/s; Long6.635/4.342s,
+  6.371/8.397. Reprofile smaller-model fixed costs and qualify
+  its original geometry/state before widening; no automatic 2B
+  R512 transfer. Reattribute surviving
   shared prefill producer/placement work and exact wider projections
   rather than reapply old47-token selectors; isolate stock-equivalent
   geometries and remaining narrow reuse against current native paths.
@@ -1778,6 +1796,31 @@ weights, trust or device-configuration changes implied.
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare
   real host dispatch and graph children, not launch count alone.
+  Fresh actual C8 Long native433679 kernel events,50.978s
+  device-active and10.731s device gaps; vLLM offline30446
+  events,54.552s device-active and.163s gaps (different
+  prefill batch defaults, not strict schedule equivalence).
+  Gap intersection C8 Long1.428s inside HIP APIs/9.304s outside;
+  10060 trace-correlated table copies .019s device/.348s inclusive
+  enqueue API, not full host binding cost. Localize remaining gaps
+  before changing table architecture. All fresh HTTP175/176 complete,
+  87 paired inputs/caps; 27B C1 Standard vLLM deadline timeout,
+  wider cells and 27B Extended/Long not refreshed.
+  Make X2-08/09 a co-priority with X2-07 attention scaling.
+  HIP vendor compute/server.rs graph_prepare/begin_capture
+  explicitly reject an active prepared native cache; do not
+  remove guard or infer support. First localize CPU-side
+  command construction/queue, prepared-provider launch and
+  page table validation/guards (trace gaps alone not enough).
+  Reuse original graph/capture ownership and compact feedback;
+  prove actual HIP prepared-stream/provider legality, stable
+  allocations and page-table/packet updates outside capture,
+  retained original page guards until completion, no capture
+  memory nodes or changing pointers. Start stable compact
+  decode or repeated fixed-shape body, not whole ragged graph;
+  measure meaningful 2K/8K/16K and sustained output with
+  exact ordered-call state/ownership and failure/fallback.
+  Retain prelaunch fallback and physical completion/fencing.
   Older exact CUDA full-logit width replay only small positive
   on short workloads; reuse the compact/current capture mechanism
   and measure actual realistic prefill and sustained decode, including
