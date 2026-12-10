@@ -250,3 +250,107 @@ projection/FFN geometry after host gap localization. 0.8B fixed cost
 and wider region independent qualification remain open. No new
 runtime changes this measurement checkpoint. All owned jobs retired
 and acknowledged; X2 no KFD owners, GPU busy0, VRAM250830848B.
+
+## Follow-up: actual host submission and page binding (10 Dec)
+
+Runtime remains 4278f453. Run-local SDK counter overlays only, built and
+reversed on X2 from L5-authored patches. Original Qwen3.5-2B C8,
+R64/page128/context18432, 24GiB device/16GiB host, eight distinct inputs
+per profile, cap64, original native cache and exact greedy path. One warmup
+per profile; no rocprof in these timing runs. SDK windows, not HTTP TTFT.
+Counters are elapsed inclusive host spans, not CPU utilization, and nested
+spans overlap. Do not add them to each other or to device-active time.
+
+### Ordered enqueue A/B: caller versus device actor
+
+A original caller; B same diagnostic binary, resident operands and rocBLAS
+workspace only, one ordered enqueue closure around the original cohort
+body. Nested calls execute inline on the original device actor rather than
+external blocking handoffs. No graph, no altered math/dispatch/retirement.
+The diagnostic temporarily polls the resident body once, refusing
+unexpected suspension; this is not a production async design.
+
+|Profile|A window s|B window s|Forward dispatches each|Outputs each|Paired IDs|
+|---|---:|---:|---:|---:|---:|
+|Everyday|4.330717|4.333139|59746|497|8/8|
+|Standard|5.776166|5.744596|62117|512|8/8|
+|Extended|23.421680|23.508344|181071|511|8/8|
+|Long|61.388159|61.374354|397642|512|8/8|
+
+All 64 measured requests, 32/32 paired output sequences exact, both SDK
+retirement tests pass. Single paired observation per profile; changes
++.056%/-.547%/+.370%/-.022%, neutral. Do not select actor-only placement
+or generalize the temporary poll-once wrapper. Reuse existing ordered
+enqueue infrastructure if a later candidate has a measured benefit.
+
+|Profile|A external blocking calls|B external blocking calls|A external wall s|A task s|A bind calls|A bind wall s|A bind actor s|
+|---|---:|---:|---:|---:|---:|---:|---:|
+|Everyday|5351|1325|.513852|.044955|744|.328802|.010064|
+|Standard|8294|1190|.938694|.128505|636|.295506|.033926|
+|Extended|31738|1786|7.301925|3.436996|3942|4.469157|3.026844|
+|Long|65771|2669|22.931373|13.467623|10290|17.797487|12.677686|
+
+B Long external wall27.211804s/task25.663832s now include whole
+cohort scopes; nested blocking63441/14.317866s/task14.299216s;
+B bind14.598006s inclusive/13.536803s on actor. B Extended bind
+3.539378s/3.223903s. These counters change scope as placement changes;
+external wall minus task includes queue drain, scheduling and handoff,
+not just channel cost. Eliminating 95.9% of Long external blocking calls
+did not improve the end-to-end window.
+
+### Page-binding substage localization
+
+Separate original-placement diagnostic with subspans inside the actual
+HIP actor's bind_read_addresses, no semantic changes. Extended23.318302s,
+Long60.890046s, same dispatch/output counts as A and all16/16 ID
+sequences match A. SDK test passes. Instrumentation and one observation
+per profile, not an improvement claim.
+
+|Stage|Extended s (3942 calls)|Long s (10290 calls)|
+|---|---:|---:|
+|Caller binding inclusive|4.337275|17.861410|
+|Actor binding inclusive|2.854619|12.687849|
+|Native/extent/written checks|.057344|.207710|
+|Command/stream/target resolution|.003207|.008388|
+|CPU staging reserve|.007259|.018871|
+|Page resource/address/range construction|.081909|.255389|
+|Sort and disjoint physical ranges|.015518|.065846|
+|Touched pages and guards|.019476|.057861|
+|write_to_gpu inclusive|2.652243|12.022429|
+
+write_to_gpu accounts for 92.9%/94.8% of actor binding elapsed
+time. Remaining Long actor binding .665420s; pairwise_disjoint_extension
+1.324780s, require_accesses .935962s across the broader window, neither
+a reason to weaken validation. Earlier rocprof correlated Long table
+copies .019s device/.348s inclusive HtoD enqueue API in a separate run.
+Do not subtract timings across runs or call all12.022s avoidable CPU work.
+
+Read actual cubecl-server 0.11.0 Command::write_to_gpu and PendingDropQueue
+implementation: after issuing the copy, retain Bytes in staging queue;
+on threshold rotate batches, synchronously wait on previous fence, retain
+unknown-completion bytes, record next fence. Thus copy-path time includes
+real device completion waits, not merely transfer bytes/address work.
+HIP stream.rs explicitly sets max_bytes_count16 for integrated GPUs and
+64 otherwise, with documented intermittent hangs at32 for APUs. Keep that
+stability policy unchanged; do not raise count/byte limits, bypass drops,
+raw-address guards or prepared capture rejection to improve a timing.
+This diagnostic did not measure fence wait exclusively.
+
+Next: isolate staging-fence wait versus actual upload using scoped event
+timing, then screen a bounded coalesced/flight-owned table staging path
+only if it preserves the same completion and stability requirements.
+Use original physical allocation/alias checks, exact per-layer views,
+immutable staging until actual consumer completion, explicit pacing no
+weaker than existing policy and original flight retention on errors.
+Test whether fewer staging rotations actually reduce device gaps and
+HTTP TTFT/throughput; no predicted12s win. Keep QK/PV work independent;
+do not select graph replay while native-cache capture remains illegal.
+
+Raw X2 tmp/zg-host-enqueue/{A,B,detail}/run.log, A.log,B.log,detail.log,
+build.log,build-detail.log. L5 tmp/zg-host-enqueue/{prepare.py,
+prepare-detail.py,actor-screen.patch,detail.patch,build.sh,build-detail.sh,
+run.sh}; run-local only. Initial diagnostic compilation needed temporary
+probe reexport and ordered-enqueue cfg fix; both failed build jobs
+reversed/acknowledged, final builds pass. No tracked runtime mutation,
+no runtime gate rerun for this documentation checkpoint. All owned jobs
+retired and acknowledged; X2 clean, no KFD owners, busy0, VRAM250830848B.

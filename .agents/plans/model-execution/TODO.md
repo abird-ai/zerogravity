@@ -1806,6 +1806,22 @@ weights, trust or device-configuration changes implied.
   before changing table architecture. All fresh HTTP175/176 complete,
   87 paired inputs/caps; 27B C1 Standard vLLM deadline timeout,
   wider cells and 27B Extended/Long not refreshed.
+  Actual host localization follow-up: original C8 SDK A/B resident
+  ordered enqueue4.330717/4.333139,5.776166/5.744596,
+  23.421680/23.508344,61.388159/61.374354s,32/32 exact outputs
+  with identical forward dispatches. Long external blocking calls
+  65771→2669 but neutral window; actor-only placement not selected.
+  Separate detailed original 8K/16K pass exact16/16; binding actor
+  2.854619/12.687849s, write_to_gpu2.652243/12.022429s incl
+  device waits (92.9%/94.8%); page lookup/sort/guards small.
+  Actual shared staging drop queue waits previous fence on rotation.
+  Localize exclusive fence waits, screen bounded coalesced/flight-owned
+  table staging only with original checks, immutable staging/guards,
+  completion/error retention and stability pacing preserved. Never
+  increase HIP integrated max_bytes_count16 (32 historically hung),
+  bypass retirement, or weaken capture legality. Measure actual
+  gaps and HTTP2K/8K/16K; no predicted12s recoverable.
+  See [host follow-up](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-actual-host-submission-and-page-binding-10-dec).
   Make X2-08/09 a co-priority with X2-07 attention scaling.
   HIP vendor compute/server.rs graph_prepare/begin_capture
   explicitly reject an active prepared native cache; do not

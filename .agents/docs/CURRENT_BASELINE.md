@@ -9,6 +9,27 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 10 Dec — native host submission / table binding localization
+
+Runtime unchanged 4278f453. Original C8 real SDK1K/2K/8K/16K cap64:
+actor-local ordered enqueue versus caller A/B windows
+4.330717/4.333139,5.776166/5.744596,23.421680/23.508344,
+61.388159/61.374354s. All32/32 paired output sequences exact, identical
+forward dispatches, full retirement. Actor placement neutral, not selected;
+no production poll-once wrapper. Long external blocking calls65771→2669
+without throughput improvement. Original-placement detailed 8K/16K
+repeat exact16/16 outputs to A; binding actor2.854619/12.687849s,
+write_to_gpu2.652243/12.022429s (92.9%/94.8%). Inclusive host elapsed
+includes device completion waits; cannot subtract it from device time.
+Page resolution/sort/guards are small. Actual shared staging drop queue
+rotates and synchronously waits previous fence; existing HIP integrated
+count16 vs discrete64 stability policy must remain intact. Isolate
+fence wait versus copy, then qualify bounded coalesced/flight-owned
+table staging without weakening completion/guard/pacing/capture rules.
+No graph support claim or runtime change. Detailed raw results and
+method in [host localization follow-up](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-actual-host-submission-and-page-binding-10-dec).
+All owned X2 jobs retired; no runtime gate rerun for docs.
+
 ## 10 Dec — fresh real-context native/vLLM baseline
 
 [Complete fresh tables and physical traces](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md).
