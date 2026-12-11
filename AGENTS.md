@@ -8,6 +8,33 @@
 
 - **Source of truth.** Live source, tests and executed results outrank dated
   prose. Follow the repository's planning entry point where it has one.
+- **Simple, reusable primitives.** Keep primitives small, clear, and composable.
+  Put each in the layer that owns it and reuse it across libraries and
+  consumers. Prefer direct APIs and abstractions that add no runtime cost where
+  practical. Avoid parallel implementations; generalize when it simplifies the
+  design or gives a likely extension a clean path without adding needless
+  complexity.
+- **Performance without maintenance debt.** Favor a simple, intuitive
+  high-performance design when one exists. Take easy wins in allocations,
+  copies, or dispatch where they matter. Otherwise choose the simplest correct
+  design and optimize measured hot paths without making the rest harder to
+  maintain.
+- **Batch checks for substantial changes.** Assemble related changes, including
+  parallel contributions, before running the combined gates. Use a small set of
+  meaningful behavior, numerical, and lifetime regressions as applicable; reuse
+  existing tests and fixtures. Run narrow checks during implementation for
+  concrete blockers or risks, not a separate build, test, review, evidence, or
+  acceptance cycle for every binding, reader, helper, layer, or commit. After
+  fixes, rerun affected coverage; repeat broad checks when the change or a
+  required gate calls for it.
+- **Don’t overengineer tests, checks, pins, or evidence.** Prefer simple, direct
+  tests that exercise real behavior. Reuse existing end-to-end checks, fixtures,
+  and results where they still apply. Add coverage for a concrete bug, changed
+  behavior, or uncovered contract; don’t build new harnesses, fixture matrices,
+  or per-helper proofs unless simpler checks can’t cover a real gap. Record what
+  ran, what passed, and what remains unverified. Don’t create snapshots, hashes,
+  pins, or receipts just to document progress; pin exact identities when
+  correctness, reproducibility, or a fair comparison depends on them.
 - **XDG paths.** Where the project owns user config, data, cache or state,
   resolve it under `$XDG_*_HOME/abird/<project>` — an absolute XDG base, falling
   back to `HOME` when unset. No legacy or alternate root.
@@ -65,6 +92,11 @@
   links inside build or cache directories: they pin store paths.
 
 #### Rust
+
+- Prefer direct, composable APIs. Borrow data when callers need not take
+  ownership, reuse existing Rust types when they fit, and favor static dispatch
+  and zero-cost abstractions where they keep the design clear. Avoid needless
+  indirection and allocations.
 
 When working on a repo-owned Cargo project:
 
@@ -145,17 +177,10 @@ identities and historical evidence while migrating actual consumers.
 
 ### Production code and qualification support
 
-- **Simple, reusable Rust primitives.** Put model-neutral operations, resource
-  owners and execution mechanisms in their shared library; reuse them across
-  consumers rather than building parallel implementations. Prefer direct,
-  composable APIs, borrowed data and existing Rust types, with static dispatch
-  and zero-cost abstractions where they naturally fit. Avoid speculative
-  abstraction, indirection and unnecessary allocations.
-- **Performance without maintenance debt.** Choose a clean high-performance
-  design when it is straightforward. Otherwise favor clarity and correctness
-  first, then optimize measured hot paths with focused changes. Keep cold
-  configuration, discovery and diagnostics out of inference loops. Do not
-  add complexity or claim speedups without a concrete benefit.
+- **Shared inference primitives.** Keep model-neutral operations, resource
+  owners and execution mechanisms in shared libraries. Keep cold configuration,
+  discovery and diagnostics out of inference loops. Claim speedups only where
+  measured.
 - **Compound small wins.** Accept repeatable net-positive optimizations even
   when individually small, especially simpler shared primitives and lower
   dispatch, bandwidth or allocation overhead. Select by actual regime; a
@@ -185,6 +210,11 @@ identities and historical evidence while migrating actual consumers.
   actual losses and correctness failures. Preserve original numerical,
   source, ownership, admission and completion contracts. See
   [workload policy](tools/serve-workloads/README.md).
+- **Get matched vLLM feedback early.** Benchmark a completed,
+  correctness-qualified path as soon as a matched comparison is possible. Don’t
+  wait for unrelated models, backends, continuous batching or text fixtures that
+  don’t close a concrete gap. Report the measured scope, missing comparisons and
+  losses. Early feedback does not replace final qualification.
 - **Policy limits are not performance results.** A test/runtime software
   refusal leaves a candidate unmeasured. Fix bounded policy constraints
   when authorized while preserving actual admission and ownership; if
@@ -268,15 +298,8 @@ identities and historical evidence while migrating actual consumers.
 - After a commit batch, reconcile independent agent results against current
   `main`; preserve unique/unintegrated work without creating durable side
   branches or rewriting history.
-- Batch related implementations and parallel contributions before validation.
-  Use a small set of meaningful behavior, numerical and lifetime regressions;
-  reuse shared fixtures and existing tests. Bindings, readers, helpers and
-  individual changes do not each require a new test, review, physical-regression
-  or acceptance cycle. Avoid granular check/evidence administration; the
-  phase selector is for execution limits and targeted recovery, not a new
-  approval workflow.
-- During implementation, use compilation or narrow diagnostics when needed to
-  resolve a concrete blocker. Avoid routine validation after every change.
+- Use the phase selector for execution limits and targeted recovery, not as a
+  separate approval workflow.
 - Validate the assembled batch with the required numerical/source/state,
   physical ownership/fault and serving checks. Gather failures, fix related
   failures together and rerun affected coverage; keep evidence scopes distinct.
