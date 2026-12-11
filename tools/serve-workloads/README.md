@@ -274,16 +274,25 @@ minimum gain, and no compulsory all-profile run for every helper.
   ordered calls and meaningful state/operation witnesses when needed.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
-The current native Qwen source/serving ceiling is32,768 context /512
-output. The server-owned response lifetime defaults to180 seconds and
+The current native Qwen source/serving ceiling is32,768 context /1024
+ordinary text output; detailed per-token observations remain512.
+Oversized observation requests refuse before admission rather than
+truncate. Use text-only mode above512; background replay prices actual
+requested event slots and retains finite byte quotas. Existing wire
+budget remains1MiB per connection, so generation eligibility does not
+guarantee arbitrary serialized output fits. The server-owned response
+lifetime defaults to180 seconds and
 can be explicitly configured from1 to3600 seconds using
 `--response-timeout-secs` or typed `response_timeout_secs` settings.
 SDK builders expose `response_timeout(Duration)`. Both previously
 timed-out native cells (0.8B C8 16384:256 and2B C8 30720:512)
 completed with540 seconds; no model capacity or arithmetic changed.
-30720:1024 and both
-64K input variants need X2-11 source-valid larger capacity, host/device
-liveness/fit, bounded longer generation and numerical qualification.
+30720:1024 fits the current context on the prepared corpus and has
+actual small-model C1 physical execution. Wider cohorts and both
+64K input variants still require X2-11 source-valid capacity,
+host/device liveness/fit and numerical qualification. Extended
+61440:16384 additionally needs longer generation and wire/retention
+qualification.
 Do not silently truncate, pad, force EOS or lift an unqualified guard
 for a benchmark. Natural EOS remains mandatory: a larger output cap
 and request for a longer answer do not guarantee that output length.

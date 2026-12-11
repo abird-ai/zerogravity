@@ -297,6 +297,7 @@ fn bind_token_metrics(
     wire_id: Option<&str>,
     enabled: bool,
 ) -> Result<(), ServiceError> {
+    task.validate_observation_capacity()?;
     if let Some(observations) = task.token_metrics.as_mut() {
         if !enabled {
             return Err(ServiceError::new(
@@ -433,6 +434,28 @@ mod tests {
         )
         .unwrap();
         assert!(plain.token_metrics.is_none());
+        let (mut long, _) = parse_body(
+            br#"{"model":"qwen","prompt":"Hi","max_tokens":1024}"#,
+            false,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(long.max_tokens, 1024);
+        bind_token_metrics(&mut long, None, false).unwrap();
+        let (mut observed, _) = parse_body(
+            br#"{"model":"qwen","prompt":"Hi","max_tokens":1024,"return_token_ids":true}"#,
+            false,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            bind_token_metrics(&mut observed, None, true)
+                .unwrap_err()
+                .code,
+            "token_metrics_capacity"
+        );
         let plain_json = completion_response(
             1,
             "qwen",

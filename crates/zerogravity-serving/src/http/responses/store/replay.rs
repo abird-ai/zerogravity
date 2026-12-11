@@ -9,11 +9,11 @@ use bytes::Bytes;
 use hyper::{Response, body::Frame, header};
 use std::sync::{Arc, Mutex};
 use tokio::{sync::Notify, time};
-use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, ServiceError};
+use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, MAX_TOKEN_OBSERVATIONS, ServiceError};
 
 // Four opening events, at most one delta per original output token,
 // four terminal events. Refuse an embedding adapter that exceeds the bound.
-const MAX_EVENTS: usize = MAX_OUTPUT_TOKENS + 8;
+const CONTROL_EVENTS: usize = 8;
 
 pub(in crate::http::responses) struct Replay {
     log: Mutex<Log>,
@@ -22,6 +22,7 @@ pub(in crate::http::responses) struct Replay {
 }
 struct Log {
     frames: Vec<Bytes>,
+    max_events: usize,
     remaining: usize,
     // Always leave room for a small canonical failure event.
     fallback: usize,
@@ -53,7 +54,7 @@ impl Log {
     ) -> Result<Batch> {
         let start = self.frames.len();
         let mut remaining = self.remaining;
-        let mut max = MAX_EVENTS;
+        let mut max = self.max_events;
         if !terminal {
             remaining = remaining.checked_sub(self.fallback).ok_or_else(full)?;
             max -= 1;
@@ -99,16 +100,28 @@ fn full() -> ServiceError {
 }
 
 impl Replay {
-    pub(super) fn reservation(limit: usize) -> Option<usize> {
-        // Geometric event backing/encoding overlap (3x), retained fallback
-        // buffer overlap (1x), partial text accumulator (2x), frame metadata.
-        limit.checked_mul(6)?.checked_add(128 * 1024)
+    pub(super) fn reservation(limit: usize, max_tokens: usize) -> Option<usize> {
+        if !(1..=MAX_OUTPUT_TOKENS).contains(&max_tokens) {
+            return None;
+        }
+        // Retain the historical metadata allowance for up to 512 tokens.
+        // For additional events, conservatively price Bytes/frame slots,
+        // RetainedEvent owner allocations and allocator rounding at 256B.
+        // Payload/growth overlap and terminal fallback remain byte-bounded.
+        let metadata = 128usize.checked_mul(1024)?.checked_add(
+            max_tokens
+                .saturating_sub(MAX_TOKEN_OBSERVATIONS)
+                .checked_mul(256)?,
+        )?;
+        limit.checked_mul(6)?.checked_add(metadata)
     }
 
-    pub(super) fn new(limit: usize, credit: Arc<Credit>) -> Self {
+    pub(super) fn new(limit: usize, max_tokens: usize, credit: Arc<Credit>) -> Self {
+        let max_events = max_tokens + CONTROL_EVENTS;
         Self {
             log: Mutex::new(Log {
-                frames: Vec::with_capacity(MAX_EVENTS),
+                frames: Vec::with_capacity(max_events),
+                max_events,
                 remaining: limit,
                 fallback: 0,
                 failure_buffer: None,
@@ -128,7 +141,7 @@ impl Replay {
         // Size at the largest possible sequence. The deterministic failed
         // response can be encoded at any actual sequence within this bound.
         let bytes = fallback
-            .encode(MAX_EVENTS - 1, log.remaining)
+            .encode(log.max_events - 1, log.remaining)
             .map_err(wire_error)?;
         log.fallback = bytes.len();
         log.failure_buffer = Some(bytes);
@@ -139,7 +152,7 @@ impl Replay {
 
     pub(in crate::http::responses) fn delta(&self, event: StreamEvent<'_>) -> Result<()> {
         let mut log = self.log.lock().expect("background replay");
-        if log.closed || log.frames.len() >= MAX_EVENTS - 1 {
+        if log.closed || log.frames.len() >= log.max_events - 1 {
             return Err(full());
         }
         let available = log.remaining.checked_sub(log.fallback).ok_or_else(full)?;
@@ -272,7 +285,7 @@ mod tests {
         let service = test_support::idle(&host);
         let store = Store::default();
         let credit = Arc::new(store.reserve(MAX_BYTES, service.as_ref()).unwrap());
-        let replay = Arc::new(Replay::new(4096, credit.clone()));
+        let replay = Arc::new(Replay::new(4096, 4, credit.clone()));
         replay
             .delta(delta_event(&Identity::new("req_fixture"), "retained"))
             .unwrap();

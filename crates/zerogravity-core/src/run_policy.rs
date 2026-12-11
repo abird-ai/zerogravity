@@ -9,6 +9,10 @@ use std::time::Duration;
 pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// Text generation policy, independent of detailed per-token observations.
+/// Prepared model/context and resource admission still decide actual fit.
+pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
+
 pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
     if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
         return Err(Error::Limit(
@@ -462,7 +466,7 @@ impl Request {
     /// Serving reuses the same source/device policy, with the original
     /// serving adapter's output bound rather than the one-shot CPU bound.
     pub fn validate_serving_policy(&self) -> Result<()> {
-        self.validate_text_policy(512)
+        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS)
     }
 
     fn validate_text_policy(&self, max_output: usize) -> Result<()> {

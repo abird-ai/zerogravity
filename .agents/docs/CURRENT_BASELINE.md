@@ -11,6 +11,32 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — independent text output capacity1024
+
+X2-11 shared serving CLI/router output cap1024, independent detailed
+observation cap512 (early explicit refusal, no truncated traces).
+Original configured context32768, source math and prior small-request
+conservative charges unchanged. Background replay event slots sized
+to actual request cap+8, old byte budgets and additional owner
+metadata pricing. Physical original BF16 small models both admitted
+at context32768/24GiB/C1, actual30714 input, cap1024, natural EOS.
+2B R512 page128: output948/881, TTFT16.845929/12.517627s,
+normalized19.713107*/8.4569tok/s, post-first31.635/104.155ms.
+0.8B R128 contiguous: output825/848, TTFT18.509196/10.772748s,
+normalized8.7125/9.412589*, post-first92.451/93.294ms.
+One matched request per model, both native HTTP observations above512
+refuse400 before inference, ordinary text-only all4 complete.
+No new inference optimization; old wire/storage byte limits remain.
+Focused generation/serving regression pass; all13 workspace phases
+passed across the original and recovered run. Corrected stale optional
+HIP profile test now passes at1024/1025; runtime bytes unchanged.
+Recovered both historical27B C8 cap64 vLLM peers; actual512/512
+output in each, 1024:64 TTFT29.774/17.774s rate10.2825/14.0526,
+2048:64 TTFT79.150/36.887s rate5.0782/8.9994. Combined campaign
+581/605 completed,57 paired cells/290 pairs,35 clean retirements.
+C8 new cap,64K context and16K sustained outputs not yet qualified.
+[Detailed results](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#independent-text-generation-capacity-and-30k1k-qualification).
+
 ## 11 Dec — all-model target and bounded response lifetime
 
 User objective: beat optimized vLLM per original0.8B/2B/27B

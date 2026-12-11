@@ -36,7 +36,7 @@ pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 pub const MAX_ACTIVE_PER_WORKER: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
 /// Transport bounds only; each prepared source still limits its own context.
 pub const MAX_CONTEXT_TOKENS: usize = 32768;
-pub const MAX_OUTPUT_TOKENS: usize = MAX_TOKEN_OBSERVATIONS;
+pub use zerogravity_core::run_policy::MAX_SERVING_OUTPUT_TOKENS as MAX_OUTPUT_TOKENS;
 
 /// Conservative allocator header/rounding for a `Vec`/`VecDeque` backing.
 const CONTAINER_ALLOC_OVERHEAD_BYTES: u64 = 64;
@@ -119,6 +119,19 @@ impl SemanticRequest {
 
     pub fn validate_input(&self, limit: usize) -> Result<(), ServiceError> {
         validate_text_input(&self.input, limit)
+    }
+
+    /// A detailed observation request must fit the existing bounded trace.
+    /// Refuse before admission; never silently omit later token records.
+    pub fn validate_observation_capacity(&self) -> Result<(), ServiceError> {
+        if self.token_metrics.is_some() && self.max_tokens > MAX_TOKEN_OBSERVATIONS {
+            return Err(ServiceError::new(
+                400,
+                "token_metrics_capacity",
+                "detailed token observations support at most 512 output tokens",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1712,6 +1725,7 @@ impl Router {
                 "request exceeds input/output bounds",
             ));
         }
+        request.validate_observation_capacity()?;
         // Refuse unsupported model intent before pricing or tokenizing it.
         if request.input.is_chat() {
             model.validate_chat()?;
@@ -1889,8 +1903,11 @@ pub fn output_transport_bound(
         .and_then(|n| n.checked_mul(copies))
         .and_then(|n| n.checked_mul(json_escape))
         .ok_or_else(|| ServiceError::new(400, "size_overflow", "output text bound overflow"))?;
-    // Generated IDs, presenter events and one metrics record/JSON twin per
-    // token are distinct typed owners; text escaping does not cover them.
+    // Preserve the existing conservative shared presentation envelope,
+    // priced at the actual request cap, not the server-wide maximum.
+    // It covers generated IDs, geometric backing growth, event/JSON owners
+    // and (only when requested and separately bounded) observation records.
+    // An ordinary longer response never allocates a longer metric trace.
     let typed_per_token =
         u64::try_from(std::mem::size_of::<u32>() + std::mem::size_of::<TokenObservation>())
             .ok()
@@ -1901,8 +1918,9 @@ pub fn output_transport_bound(
     let per_token = text_per_token
         .checked_add(typed_per_token)
         .ok_or_else(|| ServiceError::new(400, "size_overflow", "output bound overflow"))?;
-    // The bounded record vector growth, the serializer buffers and the
-    // response-level metric objects are once-per-response owners.
+    // The existing fixed response allowance covers bounded record-vector
+    // growth (at most MAX_TOKEN_OBSERVATIONS) and response-level projection.
+    // Keep these conservative charges unchanged for smaller requests.
     u64::try_from(max_tokens)
         .ok()
         .and_then(|n| n.checked_mul(per_token))
@@ -2372,6 +2390,56 @@ mod tests {
         assert_eq!(output.present(3).unwrap_err().code, "cancelled");
         assert_eq!(output.generated, [2]);
         assert!(output.pending.is_empty());
+    }
+
+    #[test]
+    fn generation_capacity_is_independent_of_detailed_observation_capacity() {
+        // Exercise the original presenter across the old trace limit and
+        // through the actual generation terminal, with no fake trace records.
+        for stream in [false, true] {
+            let (sender, receiver) = mpsc::sync_channel(2);
+            let mut output = GeneratedText::new(
+                output_tokenizer(false),
+                sender,
+                stream,
+                MAX_OUTPUT_TOKENS,
+                7,
+            );
+            for index in 1..=MAX_OUTPUT_TOKENS {
+                assert_eq!(output.accept(2).unwrap(), index == MAX_OUTPUT_TOKENS);
+                if stream {
+                    assert_eq!(text(receiver.recv().unwrap()), "A");
+                }
+            }
+            done(
+                receiver.recv().unwrap(),
+                &"A".repeat(MAX_OUTPUT_TOKENS),
+                MAX_OUTPUT_TOKENS,
+                "length",
+            );
+        }
+        let mut request = SemanticRequest {
+            model: "mock".into(),
+            input: TextInput::Raw("x".into()),
+            max_tokens: MAX_OUTPUT_TOKENS,
+            stream: true,
+            token_metrics: None,
+        };
+        assert!(request.validate_observation_capacity().is_ok());
+        request.token_metrics = Some(TokenMetricsRequest {
+            started: Instant::now(),
+            wire_request_id: None,
+        });
+        assert_eq!(
+            request.validate_observation_capacity().unwrap_err().code,
+            "token_metrics_capacity"
+        );
+        request.max_tokens = MAX_TOKEN_OBSERVATIONS;
+        assert!(request.validate_observation_capacity().is_ok());
+        assert!(
+            output_transport_bound(MAX_OUTPUT_TOKENS, 768).unwrap()
+                > output_transport_bound(MAX_TOKEN_OBSERVATIONS, 768).unwrap()
+        );
     }
 
     #[test]

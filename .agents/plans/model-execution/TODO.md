@@ -1143,8 +1143,10 @@ weights, trust or device-configuration changes implied.
 - [ ] Order of work from the current crossed baseline (runtime9de02c4e):
   1. X2-11 finite configured response lifetime first; recover native
      0.8B C8 16384:256 and2B C8 30720:512 against retained matching
-     vLLM. Qualify output and context capacity for30720:1024,
-     61440:1024 and61440:16384, bounded wire/retention/admission.
+     vLLM (complete). 30720:1024 C1 text-cap slice implemented
+     and actual both small models exceed512 (full results below).
+     Qualify remaining30720:1024 cohorts,61440:1024 and
+     61440:16384, bounded wire/retention/admission.
      Complete 27B old missing comparator arms and measure its shared
      Medium family, larger cells only after genuine physical fit.
   2. X2-07 0.8B C8 prefill scaling: actual R64 contiguous route,
@@ -2124,6 +2126,11 @@ weights, trust or device-configuration changes implied.
   27B C8 context2560/75GiB native R64 all32 complete,
   both Short comparators complete; only1024:64/2048:64 vLLM
   missing (cold readiness119.811s, bounded campaign).
+  Subsequent1024-output slice recovers both missing historical27B
+  C8 vLLM cap64 arms: all16 complete, exact prompts/inputs/cap/
+  configuration; both output512/512. TTFT29.774/17.774 and
+  79.150/36.887s, native/vLLM rate10.2825/14.0526 and
+  5.0782/8.9994. No normalization; both losses remain open.
   New27B shared full-cap Medium remains unmeasured.
   0.8B C8 30720:512 unrun. Complete remaining arms with
   actual matched settings after applicable capacity prerequisites.
@@ -2148,11 +2155,42 @@ weights, trust or device-configuration changes implied.
   workspace phases passed.
   Actual0.8B C8 prefill priority now stronger:9.08x TTFT at16K.
   Retain fixed default and no global deadline bypass.
-  For sustained outputs, separate generation eligibility from
-  MAX_TOKEN_OBSERVATIONS (currently both512). Price actual requested
+  First sustained-output slice implemented: shared cold CLI/router
+  serving cap1024, independent detailed observation cap512.
+  Reject larger observed requests before queue/host admission
+  (SemanticRequest and HTTP binding); no truncating observations.
+  Original per-request conservative output/decoder charge unchanged
+  for smaller requests and scales by actual requested cap. No
+  1024-sized default trace allocation. Background replay event slots
+  actual requested cap+8; preserve old128KiB metadata reservation
+  and price additional events, original byte quota and preflighted
+  terminal fallback retained. 1MiB wire limit and32MiB store quota
+  unchanged. Actual0.8B/2B C1 context32768/24GiB cap1024,
+  same native math, accepted R128 contiguous/R512 paged respectively,
+  no admission refusals; 2B physical948 output, 0.8B825 output
+  (natural EOS). Actual1024 observed requests refused before inference.
+  Source-free original presenter stream/nonstream1024 terminal and
+  observation-cap tests, serving suite pass. Actual30714 input both
+  model pairs:2B TTFT16.846/12.518s, normalized19.7131*/8.4569
+  tok/s (948/881 output), post-first31.635/104.155ms. 0.8B
+  TTFT18.509/10.773s, rate8.7125/9.4126* (825/848 output),
+  post-first92.451/93.294ms. One matched request/model, no
+  repeatability or new numerical state claim. All4 complete,
+  both1024 detailed-observation probes refuse before inference,
+  all5 new server retirements including recovered27B. All13
+  workspace phases pass after recovering the last4 on unchanged
+  runtime source. Corrected stale optional HIP profile test's
+  old513-output refusal to1025; actual X2 test passes. [Actual results](../../docs/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#independent-text-generation-capacity-and-30k1k-qualification).
+  For >1024 sustained outputs, continue independent generation and
+  observation eligibility (do not raise MAX_TOKEN_OBSERVATIONS
+  alongside the generation ceiling). Price actual requested
   generation/observation bounds, not a giant default preallocation.
   Review generated-token retention, token_metrics record capacity,
-  Responses replay MAX_EVENTS/log reservations, the listener's
+  Responses replay log reservations (the present128KiB historical
+  metadata floor uses the unchanged512 observation ceiling as its
+  old-event baseline; decouple that accounting threshold or derive
+  from actual event owners before any future observation-cap increase),
+  the listener's
   IngressLimits output_bytes (currently1MiB per connection by
   default), protocol serialization, terminal fallback and bounded
   backpressure. Use explicit finite admitted wire/output capacity;
@@ -2160,12 +2198,28 @@ weights, trust or device-configuration changes implied.
   text-only support for16K outputs is not production support.
   Then qualify source-valid larger context geometry, physical
   state/rotary/addressing at32K/64K and real host/device fit.
+  Concrete guard audit: core run_policy/router, model-qwen35
+  plan/forward, GPU source_attention rows/members, resident
+  text_execution/layout and HIP ordered_attention pack_scores,
+  packed_value_words, page_geometry and valid. Generic resident
+  position validation also has32768. Do not lift unrelated
+  projection-width bounds or the independently qualified CUDA
+  capture/forward bounds. Check actual page/address table extent
+  (page128 C8/context65536 needs8192 K/V addresses), actual
+  score/packed strides and integer launch ranges, physical fit.
+  Validate rotary source trig across the32768 boundary, complete
+  state/causality and withheld/following decode at actual new
+  frontiers before enabling larger HIP context. The two Extended
+  profiles require actual context extent62507/77839 (conservative
+  65536/80896); no context truncation to match a limit.
   Recover30720:1024 and61440:1024 first on small models, then
   61440:16384 sustained generation, with exact actual input,
   reported output, deadline/ownership and numerical witnesses;
   extend other models/cohorts only where the actual plan fits.
   Reuse completed vLLM arms when identities/settings match.
-  current32K/512 caps are software policy. Actual32K-scale input needs
+  Current source/context32K, serving text output1024, detailed
+  observations512. The context limit remains a real implementation
+  bound. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in
   a32K-configured model is not a32K-input test. Host-only exact fit,
   small-model64K/128K where source positional/state contracts allow,

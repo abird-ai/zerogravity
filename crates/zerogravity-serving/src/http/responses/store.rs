@@ -284,7 +284,7 @@ impl Pending {
             })?;
         let streaming = options.background && request.stream;
         let bytes = if streaming {
-            Replay::reservation(limit)
+            Replay::reservation(limit, request.max_tokens)
                 .and_then(|extra| bytes.checked_add(extra))
                 .ok_or_else(|| ServiceError::new(400, "size_overflow", "replay bound overflow"))?
         } else {
@@ -306,6 +306,7 @@ impl Pending {
         let replay = streaming.then(|| {
             Arc::new(Replay::new(
                 limit,
+                request.max_tokens,
                 credit.as_ref().expect("background reservation").clone(),
             ))
         });

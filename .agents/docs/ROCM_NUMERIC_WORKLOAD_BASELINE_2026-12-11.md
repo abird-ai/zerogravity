@@ -351,3 +351,83 @@ and both61440 cases require source-valid capacity work.
 
 Run-local evidence tmp/zg-all-model-parity-20261211 on L5/X2.
 No new source-geometry support or model acquisition.
+
+## Independent text generation capacity and 30K/1K qualification
+
+11 Dec X2-11 continuation from0a3fc927. Shared CLI/router
+serving output cap1024, detailed observations remain512; reject
+oversized observation requests before admission. Existing one-shot,
+captured adapter-specific and context limits unchanged. Original
+conservative presentation and decoder charges use the actual
+requested cap, not server-wide max; no extra small-request charge.
+Background replay slots max_tokens+8 rather than global cap, retain
+old metadata allowance and price additional event owners at256B.
+Finite original wire/store byte limits and failure projection
+preserved. No new numerical or execution policy. Text-only above512;
+no partially observed output or silent trace truncation. Separate
+future >1024 wire/retention, replay pricing and context qualification.
+
+X2 exact L5-authored release patch, original cached source/tokenizer
+attested, original prepared engineering-v1 30720:1024 prompt and
+warmup hashes verified on each model. Same context32768/24GiB,
+active1, original configured source numerical profile, explicit900s
+response lifetime. Each provider one measured request and distinct
+warmup cap8. Native actual HTTP max_tokens1024 with return_token_ids
+refused400 token_metrics_capacity before inference, then ordinary
+text-only measurement. Both small models produce >512 real tokens,
+natural EOS, no admission refusals. 2B R512 paged page128, same
+model upper8016382644B host16272392988B. 0.8B R128 contiguous,
+model upper5537057460B host16243438364B.
+
+|Model|C|Profile|Input|Actual output ZG/vLLM|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---|---:|---|---:|---|---|---|---|---|---|
+|2B|1|30720:1024|30714|948/881|16.845929/12.517627|20.2518/8.4569|44.691077*/104.175667|19.713107*/8.4569|31.635171/104.154687|
+|0.8B|1|30720:1024|30714|825/848|18.509196/10.772748|8.7125/9.4438|94.691841/87.648577*|8.7125/9.412589*|92.451076/93.293677|
+
+Asterisk only the longer provider estimated at smaller actual output;
+TTFT measured. Both original cap512 C1 cases remain distinct.
+2B forward581844 dispatches,0.8B721438. 2B normalized rate2.331x
+vLLM, TTFT+34.58%;0.8B rate0.9256x, TTFT+71.82%.
+One actual pair per model; not repeatability or a new numerical
+state oracle. Generation proxy includes client delivery/terminal
+overhead. All4 measured requests complete, four owned servers
+retired. Source-free presenter streams/nonstreams actual1024
+terminal, HTTP binding and serving suite pass. All13 workspace
+phases pass (original9 plus recovered native-ui/acquisition/portable-
+release/tooling); no runtime bytes changed. The optional HIP
+profile test's stale513-output refusal was updated to1025 and
+passed on X2. Candidate accepted; all owned jobs retired.
+No inference speedup from cap extension, and no proof of1024
+output at C8,27B or64K context eligibility. Prior two-model
+deadline recovery remains unchanged. Raw evidence on X2
+`tmp/zg-output-capacity-20261211/{matrix.jsonl,2b-c1.log,08-c1.log,
+output-*,compare.py}`; L5 source patch and exact workload tar.
+
+### Recovered historical 27B C8 peers
+
+No new native arithmetic or 27B fit experiment. Retain the original
+0a3fc927-predecessor native completed R64/context2560/75GiB C8 cells
+with actual identical historical prompts and cap64, compare fresh
+pinned optimized vLLM arms. All16 vLLM requests complete and both
+populations have equal512 total output. No normalization needed.
+
+|Profile|Actual output ZG/vLLM|TTFT s|Raw and equal-output tok/s|Post-first ms/token|
+|---|---|---|---|---|
+|1024:64|512/512|29.773656/17.774142|10.2825/14.0526|332.852719/296.112864|
+|2048:64|512/512|79.150497/36.887230|5.0782/8.9994|354.471051/427.352357|
+
+vLLM actual cold readiness84.744s; both provider arms retain the
+same original model, tokenizer, prompt hashes, input/cap/context/
+active/device settings. Native rates0.7317/0.5643x. Both are genuine
+remaining performance losses. New full-cap 27B crossed Medium and
+larger contexts/widths remain unmeasured; do not relabel these
+reduced-cap populations as new family.
+
+Current combined numeric campaign:561/585 previous attempts and
+20 new completions (4 long-output C1 +16 recovered vLLM C8), total
+581/605 completed,57 complete paired cells /290 matched request
+pairs (includes historical populations),35 clean server retirements.
+All5 new lifecycle receipts accepted, cleanup complete, endpoints
+closed, owned groups gone, returncode0. X2 idle274448384B,busy0,
+no KFD owners. Original timeout attempts remain in historical data.
+No new weights, host config, inference math or upstream push.
