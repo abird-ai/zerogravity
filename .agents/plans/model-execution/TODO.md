@@ -2348,13 +2348,30 @@ weights, trust or device-configuration changes implied.
   Standard median42.052->41.097s TTFT,8.4969->8.6305tok/s,
   95.9% retained vLLM throughput. Clean retirement.
   [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--selected-27b-paged-prefill-attribution-and-stock-equivalent-projection-screen).
-- [ ] Next X2-07: residual27B FFN down (screened exact stock
-  alternatives lost) and broader exact projection economics;
-  attribute selected smaller-model Medium residuals to prioritize
-  the largest measured remaining gap. Complete remaining older
-  master/spec archival reading before new hot-path math/eligibility
-  work. Other Medium caps, Long/Extended C8 where fit, residual
-  prefill/decode/submission and27B remain open.
+- [x] X2-07: actual selected small-model Medium attribution;
+  0.8B stock projections account for ~61% of traced1K:256
+  elapsed at C1/C8. Exact shared native K128 decode projection
+  extension for seven shapes/all56 width cells, original cyclic
+  K order and dense head. Singleton and ragged2/4/8 pass, all32
+  paged checkpoints exact through8178; unchanged admission.
+  All13 assembled phases pass. Actual ABBA120/120 complete,
+  eight clean lifetimes, C1 1K/2K +28.5%/+23.5%, C8 1K/2K/8K
+  normalized +25.2%/+21.8%/+2.3%; 2K/8K C8 beat retained vLLM
+  on throughput/TTFT/observed generation cost. C1 1K TTFT
+  slower second repetition retained; concurrent 1K/8K output
+  differences retained, fixed-call exact not schedule-invariant.
+  Post-change SDK same output populations show device union
+  4.210->3.187s C1/8.148->6.318s C8. No new padding/27B math.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--small-model-medium-attribution-and-exact-native-decode-projections).
+- [ ] Next X2-07: selected 0.8B singleton normalized-values
+  (~0.468s/3.667s trace), cached GDN log-shift and remaining
+  shared native weight bandwidth/1K prefill; choose exact
+  qualified real-context improvement. 2B already largely native
+  projection; residual27B FFN down (screened exact stock
+  alternatives lost) and broader exact projection economics
+  remain open. Complete older master/spec archival reading
+  before further hot-path math/eligibility. Other Medium caps,
+  Long/Extended C8 where fit, prefill/decode/submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

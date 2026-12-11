@@ -551,6 +551,11 @@ impl Admission {
             (248320, 2048, 0) | (16, 1024 | 2048, 128) | (512, 1024, 128) => {
                 FullKProjection::VectorizedK128
             }
+            (1024, 2048, 128) | (1024, 3584, 0) | (2048, 1024, 128) => {
+                FullKProjection::VectorizedK128
+            }
+            (3584 | 4096 | 6144, 1024, 128) => FullKProjection::CachedCyclicK128,
+            (248320, 1024, 0) => FullKProjection::StreamingCyclicK128,
             (512, 2048, 128) => FullKProjection::StaggeredPair,
             (2048 | 4096 | 6144, 2048, 128) | (2048, 6144, 128) => FullKProjection::StreamingK64,
             (48 | 1024, 5120, 128) => FullKProjection::VectorizedK128,

@@ -242,6 +242,132 @@ other widths/models. Next X2-07: residual FFN down and wider
 exact projection opportunities, with selected smaller-model
 Medium attribution and broader fit cells still open.
 
+## 11 Dec — small-model Medium attribution and exact native decode projections
+
+Base 8ec49cd3. Actual selected SDK traces, frozen Medium family,
+original BF16 weights, context18432/24GiB device/16GiB host.
+C1 first authentic prompt, C8 eight prompts; natural EOS, all five
+tests and retirement pass. 0.8B C1 contiguous R128, C8 paged R64;
+2B C1 paged R512, C8 paged R64.
+
+|Model/width/profile|Output|Window s|Last first text s|Device union s|Dispatches|
+|---|---:|---:|---:|---:|---:|
+|0.8B C1 1024:256|256|4.757432|0.244718|4.209710|135607|
+|0.8B C8 1024:256|1728|9.630200|1.253018|8.148310|251623|
+|0.8B C8 2048:256|1906|11.479427|2.423471|9.706452|270415|
+|2B C1 1024:256|74|1.982421|0.235488|1.744787|35959|
+|2B C8 1024:256|1234|9.531863|1.845811|8.571146|143227|
+
+0.8B C1 four leading stock BF16 families 2.919564s/61.4% of
+wave; normalized_values0.467133s and cached_log_shift0.181471s.
+After first text actual stock head0.695529s, FFN down0.639688s,
+M3584/K1024 0.534722s, M6144/K1024 0.421703s, M1024/K2048
+0.356265s, M2048/K1024 0.181105s, M4096/K1024 0.078902s.
+C8 1K five leading stock families5.814241s/60.4%; 2K same
+families6.184169s/53.9%. 2B C8 already mostly native
+vector_widened3.035204s, pair_packed1.830553s, pair_widened
+1.042748s. Select 0.8B decode projection work rather than
+another unmeasured 27B down alternative.
+
+Authenticated 0.8B original windows, one real weight per seven
+geometry/pitch combinations, two finite input patterns including
+signed zeros, all physical activation widths1..8. Five alternating
+event repetitions of four operators. Selected all56 shape/width
+combinations bit-exact. Original stock linear K16 order for three
+shapes; SU32/SUM0/SUS256 K16 cyclic order for four. Shared WMMA
+K128 start mask bounded by min(31,K/128-1); K1024 uses eight
+stagger offsets, K>=4096 unchanged. Admit smaller power-of-two
+K at128-aligned cyclic geometry. Cached small matrices, streaming
+dense head. No new layout; existing authenticated provider guard,
+physical pitch and small decode width scope, other widths stock.
+
+|M x K|Pitch|Stock D1/D8 us|Selected D1/D8 us|
+|---|---:|---:|---:|
+|1024x2048|2112|42.409/42.509|12.800/13.160|
+|1024x3584|3584|77.308/77.648|22.529/22.020|
+|2048x1024|1088|24.750/24.729|12.330/12.410|
+|3584x1024|1088|37.699/36.039|19.170/19.090|
+|4096x1024|1088|36.169/36.169|21.429/21.590|
+|6144x1024|1088|73.078/72.988|29.579/28.239|
+|248320x1024|1024|2727.954/2753.781|2410.310/2436.049|
+
+Dense head linear traversal rejected (31406 mismatches across
+widths); exact padded alternative2326.861/2324.841us D1/D8 not
+selected: avoid extra resident pitch/memory for modest benefit.
+Other wrong-order alternatives rejected. Operator timings not service.
+Ragged actual singleton full/packet/withheld state/logits hash
+1343a5406eb3c49cf3824ce9707e0527ef1d4b345eacb45acd0db306e92fdfd2
+both binaries exact; C2/4/8 independent ragged 31/47 and two
+decode steps pass. Same paged control/candidate C8 all32/32
+full-domain/readout checkpoints at4096/8128/8177/8178 exact.
+Candidate physical trace confirms vector native lowering including
+dense head and selected sibling pairs. Admission unchanged.
+All13 assembled workspace phases passed on exact candidate crate
+patch b65fcb84e160604e77127657962a64281db946f7d2e21b65ee2e65acd8dda8b4.
+
+Actual ordinary HTTP ABBA at same admission/corpus, C1 serial
+three prompts/profile, C8 one eight-request wave/profile. 120/120
+complete,22810 output, zero errors/refusals; all8 lifetimes clean.
+Medians measured raw throughput/TTFT/post-first-text service cost;
+equal-output pair ratios and retained matched optimized vLLM ratios:
+
+|Cell|Raw A/B tok/s|TTFT A/B s|Post A/B ms|Normalized B/A pairs|B/prior vLLM pairs|
+|---|---|---|---|---|---|
+|C1 1024:256|54.71775/70.30625|0.216479/0.256368|17.211/13.048|1.294012/1.275717|0.822654/0.805915|
+|C1 2048:256|46.68755/57.63835|0.428264/0.427162|18.891/14.777|1.235287/1.233824|0.903562/0.903194|
+|C8 1024:256|186.53485/233.07885|1.211846/1.198064|33.541/25.276|1.255597/1.247492|0.867129/0.857003|
+|C8 2048:256|169.38235/206.26820|2.461077/2.404563|34.471/26.800|1.216268/1.219279|1.056549/1.049200|
+|C8 8192:128|54.87670/55.80795|14.898508/14.848962|30.461/27.423|1.032806/1.013809|1.432899/1.406059|
+
+Retained matched vLLM TTFT/post ms for these five cells respectively
+0.098275s/11.2215,0.257121s/14.089,1.342138s/20.3694,
+2.830575s/29.0114,19.036725s/104.5605. Not rerun. Normalizer
+anchors smaller measured output; estimates longer arm only.
+C1 1K B1/B2 TTFT0.218875/0.293861s: slower second repetition
+retained, no TTFT improvement claimed. C1/2K stable. Raw dispatch
+medians C1 1K320757->263621,2K291321->245631; C8 1K251623->
+204437,2K270415->223947,8K220517->211445.
+
+Actual outputs A0/B1/B2/A3: C1 590/590/590/590 and
+471/471/471/471; C8 1728/1704/1702/1728,
+1906/1906/1906/1906,1024/1024/1008/1024.
+Native paired identical text counts: C1 3/3 for both cells and
+pairs; C8 6/6,8/8,8/6 (denominator8 per pair). Same-arm repeat
+counts A/A and B/B: C1 3/3 each; C8 8/4,8/8,8/6. Fixed-call
+exact; no claim of schedule-invariant text or causal attribution
+of concurrent differences. Ordinary HTTP, not a new wire ID
+or producer observation qualification. Previous paged baseline
+already showed concurrent same-arm text differences. Select scoped
+shared exact operators for repeatable real generation gains.
+C8 2K/8K now beat retained vLLM on all three observed axes;
+other cells and global all-model objective remain open.
+
+Same selected SDK reprofile, exact frozen 1K:256 populations
+(256/1728 output), both physical tests/retirement pass:
+C1 wave4.757432->3.666988s, first text0.244718->0.234592s,
+device union4.209710->3.186512s, dispatches135607->110871.
+C8 wave9.630200->7.783717s, last first text1.253018->1.246001s,
+device union8.148310->6.318220s, dispatches251623->206317.
+Remaining C1 vector_widened1.490732s (head0.624445s,
+two M1024 linear projections total0.388819s after first text),
+pair_packed0.431788s, normalized_values0.468204s,
+cached_log_shift0.181079s. C8 vector_widened2.901143s
+(head1.140392s after last first text), pair_packed0.824052s,
+cached_log_shift0.341983s, device idle1.465497s. Do not infer
+host savings solely from dispatch count. Next investigate exact
+singleton value lowering and GDN log-shift, residual native
+projection bandwidth, 1K prefill and submission/overlap. Preserve
+27B FFN-down and broader geometry/capacity lanes. No new vLLM run.
+
+Evidence on X2: tmp/zg-small-medium-profile-20261211 (five
+profile dirs), tmp/zg-08-decode-projections-20261211
+(screen.log, candidate/control-ragged.log, candidate/control.log,
+candidate-trace, abba.log, compare.log, per-arm JSON and receipts).
+L5 candidate and assembled gate in corresponding scratch. All
+implemented source changes authored L5; X2 transient build
+overlays reversed before serving. No 27B or 2B new arithmetic,
+no additional head padding.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

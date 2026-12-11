@@ -28,6 +28,11 @@ use std::{
 // at N1..64. These retain the same MI/DepthU/GSU/SS arithmetic;
 // the caller selects only profitable ranges, and cyclic siblings
 // retain independent accumulations.
+// Original smaller projections N1..8: M1024/K2048/lda2112,
+// M1024/K3584/lda3584 and M2048/K1024/lda1088 select SU0.
+// M3584/4096/6144,K1024,lda1088 and M248320,K1024,lda1024
+// select SU32/SUM0/SUS256, same SS1 and original K16 traversal.
+// The eight available stagger offsets give start=(logical M tile &7)*128.
 // Large original geometries N1..8: M48/1024,K5120,lda=K+64
 // select SU0. M5120/K6144 or17408 and M6144/10240/12288/17408,
 // K5120,lda=K+64; M248320,K5120,lda=K select SU32/SUM0/SUS256.

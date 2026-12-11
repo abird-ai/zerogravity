@@ -144,6 +144,13 @@ pub(super) fn kernels(
             >,
         ));
     }
+    if operands.values().any(|p| p.uses_cached_cyclic_k128()) {
+        use crate::hip::wmma::{Bf16VectorPair, Bf16Wmma, CYCLIC_K};
+        out.push(Box::new(Bf16Wmma::<true, false, true, 128, 4, 1, CYCLIC_K>));
+        out.push(Box::new(Bf16Wmma::<false, true, true, 128, 4, 1, CYCLIC_K>));
+        out.push(Box::new(Bf16VectorPair::<true, 128, 4, 1, CYCLIC_K>));
+        out.push(Box::new(Bf16VectorPair::<false, 128, 4, 1, CYCLIC_K>));
+    }
     if operands.values().any(|p| p.uses_streaming_cyclic_k128()) {
         use crate::hip::wmma::{Bf16VectorPair, Bf16Wmma, STREAM_CYCLIC};
         out.push(Box::new(

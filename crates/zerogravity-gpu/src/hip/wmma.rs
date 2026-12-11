@@ -703,7 +703,10 @@ impl PackedGeometry {
                 || POLICY > 15
                 || (POLICY & REUSE_WEIGHTS != 0 && TILES != 1)
                 || !self.columns.is_multiple_of(K)
-                || (POLICY & CYCLIC_K != 0 && (K != 128 || TILES != 1 || self.columns < 4096)))
+                || (POLICY & CYCLIC_K != 0
+                    && (K != 128
+                        || TILES != 1
+                        || (self.columns < 4096 && !self.columns.is_power_of_two()))))
         {
             return Err(Error::Limit("vectorized WMMA tile geometry".into()));
         }

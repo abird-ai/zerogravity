@@ -38,7 +38,7 @@ __device__ __forceinline__ void vectorized_projection(
     unsigned start = 0;
     if constexpr (ZG_WMMA_POLICY & 4) {
         static_assert(ZG_WMMA_OUTPUT_TILES == 1 && ZG_WMMA_K_BLOCK == 128);
-        start = ((first / 128) & 31u) * 128;
+        start = ((first / 128) & min(31u, k / 128 - 1)) * 128;
     }
     for (unsigned base = 0; base < k; base += ZG_WMMA_K_BLOCK) {
         unsigned at = base;

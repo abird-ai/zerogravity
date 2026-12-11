@@ -541,3 +541,37 @@ fn staggered_pair_preserves_independent_matrix_order_and_columns() {
         assert_eq!(u32::from_bytes(&client.read_one(h).unwrap()), &[4]);
     }
 }
+
+#[test]
+fn cyclic_projection_geometry_retains_complete_k_wrap() {
+    let geometry = PackedGeometry {
+        requests: 8,
+        rows: 3584,
+        columns: 1024,
+        weight_pitch: 1088,
+    };
+    assert!(geometry.check_vector::<true, 128, 4, 1, CYCLIC_K>().is_ok());
+    assert!(
+        geometry
+            .check_vector::<true, 128, 4, 1, STREAM_CYCLIC>()
+            .is_ok()
+    );
+    assert!(
+        PackedGeometry {
+            columns: 3072,
+            weight_pitch: 3136,
+            ..geometry
+        }
+        .check_vector::<true, 128, 4, 1, CYCLIC_K>()
+        .is_err()
+    );
+    assert!(
+        PackedGeometry {
+            columns: 5120,
+            weight_pitch: 5184,
+            ..geometry
+        }
+        .check_vector::<true, 128, 4, 1, STREAM_CYCLIC>()
+        .is_ok()
+    );
+}
