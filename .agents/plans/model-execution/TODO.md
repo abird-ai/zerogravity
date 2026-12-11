@@ -2003,6 +2003,14 @@ weights, trust or device-configuration changes implied.
   Do not force streaming into a fully resident serving default or
   revive the measured-losing one-page same-stream ring.
 - [ ] X2-11 — Context/output eligibility and liveness pricing:
+  11 Dec workload extension: regular Long32 (30720 target input/512 cap,
+  32768 total), periodic Long64 (61440/1024,65536 total), both leave
+  headroom for the existing +5% natural-text input tolerance. Retain
+  original six-profile corpus/prompts. New extended local engineering
+  supplement and actual original tokenizer counts; Long64 preparation
+  is not serving eligibility. Qualify 64K and >512 outputs together
+  with source-valid geometry, liveness and full original state/ownership
+  before benchmarking; keep longer output natural EOS.
   current32K/512 caps are software policy. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in
   a32K-configured model is not a32K-input test. Host-only exact fit,

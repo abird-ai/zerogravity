@@ -3,7 +3,7 @@
 The old 47-input/3-output integer-continuation prompt remains a historical
 exact-dispatch and correctness witness, not a current performance gate.
 **Optimize for real workloads, not Micro/Short scores.** Default corpus
-preparation is Everyday and Standard; all six profiles are available.
+preparation is Everyday and Standard; all eight profiles are available.
 Micro and Short are explicit, cheap diagnostic/rapid-iteration profiles.
 Extended fills the 2K–16K gap with an 8K context case.
 
@@ -15,6 +15,8 @@ Extended fills the 2K–16K gap with an 8K context case.
 | standard | 2,048 | 256 |
 | extended | 8,192 | 256 |
 | long | 16,384 | 256 |
+| long32 | 30,720 | 512 |
+| long64 | 61,440 | 1,024 |
 
 The micro questions are concise natural-language tasks. Other profiles use
 different natural sentence/paragraph excerpts from the frozen engineering
@@ -24,7 +26,15 @@ contains the project's own `docs/WHITEPAPER.md` and
 instructions, model-generated filler, duplicated random token sequences,
 or external downloads. It is supplied as document content to the model.
 Generated prompts have distinct task/excerpt pairs, not necessarily disjoint
-documents. Use a different local corpus via `--corpus` if appropriate.
+documents. Long32 and Long64 append the frozen `engineering-long.md`
+supplement to that original corpus: eleven additional architecture, compiler,
+memory, state, device, scheduler, numerics, cost and distributed-execution
+documents from `.agents/docs` at the same `db3106d6` cutoff (trailing
+line whitespace removed). No change
+to the original six profiles' prompts or corpus. Longer tasks request about
+300 and 600 words respectively. Each profile records its actual corpus hash;
+the top-level corpus hash remains available when all profiles use one corpus.
+Use a different local corpus via `--corpus` if appropriate.
 
 ## Prepare once
 
@@ -43,6 +53,9 @@ python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
 # Context-scaling checkpoint (select useful cells, not a compulsory matrix):
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
   --output /tmp/zg-workloads-extended --requests 3 --profiles everyday standard extended long
+# Large-context checkpoints (Long64 requires a qualified larger route):
+python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
+  --output /tmp/zg-workloads-large --requests 8 --profiles long32 long64
 ```
 
 Each profile writes standard `workload.v1` JSON and a distinct unmeasured
@@ -153,7 +166,9 @@ vLLM at meaningful checkpoints, not after each helper.
   quick feedback. For a material serving decision, include Everyday and/or
   Standard that actually exercises the changed path. For a context-scaling
   change, include the relevant 8K/16K case and a smaller anchor to see the
-  trend, plus 32K/beyond when meaningful and actually admitted. Measure
+  trend. Long32 is a regular larger-context checkpoint when admitted.
+  Long64 (and beyond) is a periodic scaling/stress checkpoint after actual
+  source/serving capacity qualification; not a per-helper requirement. Measure
   relevant long-output and mixed-arrival cells for decode/scheduler changes.
   No mandatory matrix or repeated qualification of unchanged mechanisms.
 - **Accept trade-offs:** prefer no loss in any regime, but allow modest
@@ -179,15 +194,19 @@ vLLM at meaningful checkpoints, not after each helper.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
 The Extended profile uses the same original natural-text corpus and fits
-the already-qualified 18,432-token capacity when input+output actually
-fit. Do not conflate the prompt-length target with configured capacity.
-A nominal 32K input plus output cap needs more than 32K capacity: the
-current Qwen source/serving cap is 32,768. For an actual 32K-scale study
-use a source-valid admitted capacity with output headroom (or an explicitly
-smaller prompt below the current cap); do not silently truncate or pad a
-prompt, change its framing, or claim larger-context fit. Extend the corpus
-with real local source material if required. X2-11 owns larger capacity
-qualification. No GPU performance workload in routine source-free checks.
+the 18,432-token configured capacity when input+output actually fit.
+Long32 and Long64 name **total context budgets**, not exact input lengths:
+30,720 + 5% tolerance + 512 = 32,768, and
+61,440 + 5% tolerance + 1,024 = 65,536. Always check actual rendered
+input and output cap before admission, for warmup and measured requests.
+The current Qwen source/serving ceiling is 32,768 context / 512 output.
+Long32 is eligible for physical fit checks at 32,768; Long64 cannot
+execute on that native route yet. X2-11 owns the source-valid capacity
+extension, host/device liveness/fit, longer generation and numerical
+qualification; corpus preparation is not execution support. Do not silently
+truncate, pad, force EOS or lift a guard for a benchmark. Keep natural
+EOS and record actual generation lengths, since increasing an output cap
+does not guarantee more output. No GPU workload in routine source-free checks.
 
 See the [retrospective and retest rationale](../../.agents/docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md)
 and the [owning implementation queue](../../.agents/plans/model-execution/TODO.md).

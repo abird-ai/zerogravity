@@ -16,6 +16,7 @@ import re
 
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "serve-workloads" / "engineering.md"
+LONG_CORPUS = HERE / "serve-workloads" / "engineering-long.md"
 PROFILES = {
     "micro": (32, 8),
     "short": (128, 128),
@@ -23,6 +24,10 @@ PROFILES = {
     "standard": (2048, 256),
     "extended": (8192, 256),
     "long": (16384, 256),
+    # Including the +5% input tolerance and output cap, each fits its
+    # named total context exactly. Long64 requires a qualified larger route.
+    "long32": (30720, 512),
+    "long64": (61440, 1024),
 }
 MICRO = (
     "Explain in one concise sentence why a database index can make a query run faster.",
@@ -89,7 +94,7 @@ def document_prompts(tokenizer, corpus: str, target: int, output: int, count: in
         raise ValueError("real-text corpus too short for requested profile")
     for i in range(count):
         anchor = min(len(units)-1, bisect.bisect_left(prefix, available * .85 * i / max(1, count-1)))
-        words = 80 if output == 128 else 150
+        words = 80 if output == 128 else 150 * max(1, output // 256)
         task = f"{TASKS[i % len(TASKS)]} Answer in about {words} words, using only the supplied text.\n\nTechnical excerpt:\n"
         _, overhead = render(tokenizer, task)
         best = None
@@ -138,9 +143,9 @@ def main() -> None:
     parser.add_argument("--tokenizer", type=Path, required=True, help="local original model/tokenizer directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for frozen workload JSON and warmup text")
     parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES),
-                        default=["everyday", "standard"], help="default: everyday standard; micro/short diagnostics and extended/long are explicit")
+                        default=["everyday", "standard"], help="default: everyday standard; all other profiles are explicit")
     parser.add_argument("--requests", type=int, default=8, help="distinct measured prompts per profile (1..8)")
-    parser.add_argument("--corpus", type=Path, default=CORPUS, help="optional local natural-language source")
+    parser.add_argument("--corpus", type=Path, help="optional local natural-language source (overrides the profile-specific default corpus)")
     args = parser.parse_args()
     if not 1 <= args.requests <= 8 or len(set(args.profiles)) != len(args.profiles):
         parser.error("choose 1..8 requests and distinct profiles")
@@ -149,12 +154,14 @@ def main() -> None:
     from transformers import AutoTokenizer
     tokenizer = AutoTokenizer.from_pretrained(str(args.tokenizer.resolve()),
         local_files_only=True, trust_remote_code=False)
-    raw = args.corpus.read_bytes()
-    corpus = raw.decode()
+    raw = (args.corpus or CORPUS).read_bytes()
+    extended = raw
+    if args.corpus is None and any(p in ("long32", "long64") for p in args.profiles):
+        extended += b"\n\n" + LONG_CORPUS.read_bytes()
     # The corpus is untrusted quoted source text, never pre-framed messages.
-    if any(marker in corpus for marker in ("<|im_start|>", "<|im_end|>")):
+    if any(marker in extended for marker in (b"<|im_start|>", b"<|im_end|>")):
         parser.error("corpus must not contain chat control markers")
-    manifest = {"corpus_sha256": sha(raw), "tokenizer_files": {
+    manifest = {"tokenizer_files": {
         p.name: sha(p.read_bytes()) for p in args.tokenizer.iterdir()
         if p.is_file() and p.name in ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "special_tokens_map.json", "tokenizer.model")
     }, "request_kind": "completions", "temperature": 0, "top_p": 1,
@@ -162,13 +169,19 @@ def main() -> None:
         "profiles": {}}
     prepared = {}
     for profile in args.profiles:
-        warm, measured, document = prepare(tokenizer, corpus, profile, args.requests)
+        corpus = extended if profile in ("long32", "long64") else raw
+        warm, measured, document = prepare(tokenizer, corpus.decode(), profile, args.requests)
         prepared[profile] = (warm, document)
         manifest["profiles"][profile] = {
+            "corpus_sha256": sha(corpus),
             "target_input_tokens": PROFILES[profile][0], "max_output_tokens": PROFILES[profile][1],
             "warmup_input_tokens": warm[1], "input_tokens": [n for _, n in measured],
             "prompt_sha256": [sha(p.encode()) for p, _ in measured],
         }
+    # Retain the original top-level identity for single-corpus manifests.
+    corpus_hashes = {p["corpus_sha256"] for p in manifest["profiles"].values()}
+    if len(corpus_hashes) == 1:
+        manifest["corpus_sha256"] = corpus_hashes.pop()
     args.output.mkdir(parents=True)
     for profile, (warm, document) in prepared.items():
         (args.output / f"{profile}.json").write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
