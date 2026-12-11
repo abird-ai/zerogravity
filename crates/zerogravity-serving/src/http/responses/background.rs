@@ -87,8 +87,8 @@ async fn streamed_terminal(
     identity: &Identity,
     replay: &Replay,
     partial: &mut String,
+    deadline: time::Instant,
 ) -> Result<Terminal> {
-    let deadline = time::Instant::now() + body::RESPONSE_TIMEOUT;
     loop {
         if time::Instant::now() >= deadline {
             return Err(ServiceError::new(
@@ -150,6 +150,7 @@ pub(in crate::http) fn start(
     request_id: &str,
     pending: Pending,
     errors: ErrorReporting,
+    deadline: time::Instant,
 ) -> Result<Response<Reply>> {
     // The current-thread listener performs admission and this publication
     // without an await, so no other submitter can consume the checked slot.
@@ -191,8 +192,8 @@ pub(in crate::http) fn start(
             _ = active.wake.notified() => return,
             result = async {
                 match &replay {
-                    Some(replay) => streamed_terminal(&owner, &identity, replay, &mut partial).await,
-                    None => terminal(&owner).await,
+                    Some(replay) => streamed_terminal(&owner, &identity, replay, &mut partial, deadline).await,
+                    None => terminal(&owner, deadline).await,
                 }
             } => result,
         };

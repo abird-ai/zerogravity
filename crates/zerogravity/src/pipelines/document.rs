@@ -271,6 +271,8 @@ pub struct ServeDoc {
     pub max_output: Option<usize>,
     pub host_mib: Option<usize>,
     pub max_pending_requests: Option<usize>,
+    /// Finite server-owned response lifetime in seconds (default 180).
+    pub response_timeout_secs: Option<u64>,
     pub enable_per_request_metrics: Option<bool>,
     pub enable_error_details: Option<bool>,
 }

@@ -92,6 +92,28 @@ fn explicit_network_bind_is_valid_and_unimplemented_endpoints_refuse() {
 }
 
 #[test]
+fn response_lifetime_is_finite_and_validated_before_listener_start() {
+    use std::time::Duration;
+    let runtime = Runtime::builder().build().unwrap();
+    for seconds in [1, 180, 600, 3600] {
+        assert!(
+            Server::builder(runtime.clone())
+                .response_timeout(Duration::from_secs(seconds))
+                .build()
+                .is_ok()
+        );
+    }
+    for seconds in [0, 3601, u64::MAX] {
+        assert!(matches!(
+            Server::builder(runtime.clone())
+                .response_timeout(Duration::from_secs(seconds))
+                .build(),
+            Err(Error::Limit(_))
+        ));
+    }
+}
+
+#[test]
 fn ingress_refuses_zero_and_overflow_before_any_server_exists() {
     for limits in [
         IngressLimits {

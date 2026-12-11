@@ -3,6 +3,21 @@
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
+
+/// Shared cold serving-lifetime policy. Transport owns the actual deadline.
+pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
+
+pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
+    if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
+        return Err(Error::Limit(
+            "response timeout must be positive and at most 3600 seconds".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backend {
     Auto,

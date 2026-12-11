@@ -223,6 +223,95 @@ fn shutdown_cancels_original_queued_and_active_streaming_and_nonstream_receipts(
 }
 
 #[test]
+fn configured_response_deadline_cancels_original_foreground_and_background_receipts() {
+    use serde_json::json;
+    let _lock = test_support::lock();
+    let host = test_support::host();
+    let baseline = host.serving_bytes();
+    let service = PendingService::open(host.clone());
+    let consumer = service.queue.worker().unwrap();
+    let server = ServerBuilder::from_service(service.clone())
+        .bind("127.0.0.1:0".parse().unwrap())
+        .response_timeout(Duration::from_millis(200))
+        .build()
+        .unwrap()
+        .start()
+        .unwrap();
+    let address = server.local_addr();
+    for (i, (path, body)) in [
+        (
+            "/v1/completions",
+            json!({"model":"fixture","prompt":"x","stream":false}),
+        ),
+        (
+            "/v1/completions",
+            json!({"model":"fixture","prompt":"x","stream":true}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"fixture","input":"x","stream":false,"store":false}),
+        ),
+        (
+            "/v1/responses",
+            json!({"model":"fixture","input":"x","stream":true,"store":false}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut client = TcpStream::connect(address).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let body = body.to_string();
+        write!(client, "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let receipt = service.receipt(i);
+        let mut raw = String::new();
+        client.read_to_string(&mut raw).unwrap();
+        if i % 2 == 0 {
+            assert!(raw.starts_with("HTTP/1.1 504"), "{raw}");
+        } else if path == "/v1/responses" {
+            assert!(raw.contains("response.failed"), "{raw}");
+        } else {
+            assert!(raw.contains("timeout"), "{raw}");
+        }
+        wait_until(|| receipt.is_cancelled());
+        assert_eq!(
+            service
+                .queue
+                .sweep(|(cancel, _)| cancel.is_cancelled())
+                .unwrap(),
+            1
+        );
+    }
+    let (status, active) = background_exchange(
+        address,
+        "POST",
+        "/v1/responses",
+        Some(&json!({"model":"fixture","input":"x","background":true,"store":true})),
+    );
+    assert_eq!(status, 200, "{active}");
+    let receipt = service.receipt(4);
+    let path = format!("/v1/responses/{}", active["id"].as_str().unwrap());
+    wait_until(|| {
+        let (status, result) = background_exchange(address, "GET", &path, None);
+        assert_eq!(status, 200);
+        result["status"] == "failed"
+    });
+    wait_until(|| receipt.is_cancelled());
+    assert_eq!(
+        service
+            .queue
+            .sweep(|(cancel, _)| cancel.is_cancelled())
+            .unwrap(),
+        1
+    );
+    server.shutdown().unwrap();
+    drop((receipt, consumer, service));
+    assert_eq!(host.serving_bytes(), baseline);
+}
+
+#[test]
 fn disconnect_cancels_only_its_original_request_before_first_token() {
     let _lock = test_support::lock();
     for (streaming, trailing) in [(false, false), (true, false), (false, true), (true, true)] {

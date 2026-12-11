@@ -280,3 +280,74 @@ Verified 28/28 lifecycle receipts clean, exit0, endpoints closed and owned group
 All owned benchmark jobs terminal and acknowledged. X2 final
 VRAM274448384B, busy0, no KFD owners; unchanged runtime source.
 No upstream push.
+
+## All-model target and response lifetime recovery
+
+11 Dec user direction: beat optimized vLLM across every one of the
+13 numeric workloads on each original BF16 model0.8B/2B/27B,
+C1/C8 and then qualified wider/refill regimes. Lower TTFT and
+post-first generation cost; higher equal-output throughput.
+No averaging away losses or final Short exemption. Temporary
+scoped trade-offs may land as progress; incomplete/losing cells
+remain explicit work. See owning model-execution TODO.
+
+X2-11 first slice: finite configurable server response lifetime
+(default180s, positive up to3600s) through ServerBuilder, control
+ServeOptions, client ServeBuilder, typed ServeDoc
+response_timeout_secs, CLI --response-timeout-secs and settings.
+One absolute deadline computed before actual semantic/embedding
+admission, carried through foreground stream/nonstream,
+Responses background terminal/replay and realtime response
+owner. Original socket read/write progress and speech limits,
+bounded resource ownership, cancellation and inference math
+unchanged. No context or generation-cap increase. Cold-invalid
+bounds and configured short-deadline foreground/background
+original receipt cancellation and retirement tests pass.
+Isolated serving phase and all13 assembled workspace phases passed.
+
+Physical X2 release candidate uses same runtime9de02c4e
+inference source plus deadline patch, explicit540s server
+lifetime and existing bounded client, original verified model
+and prompts/caps/active/device budgets. Previously incomplete
+native0.8B C8 16384:256 now all8 complete; zero admission
+refusals, all native provider-bound complete IDs. Retained vLLM
+arm has same prompt identities/inputs/cap and budget.
+Native R64 contiguous, 509600 forward dispatches, no new
+numerical or performance change; old fixed180s was a blocker.
+
+|Cell|ZG/vLLM actual output|TTFT s ZG/vLLM|Raw tok/s|Normalized tok/s|Post-first ms/token|
+|---|---|---|---|---|---|
+|0.8B C8 16384:256|1897/1940|340.056945/37.466447|5.0863/31.9283|5.0863/31.4892*|129.0204/156.9308|
+
+Native measured window372.964238s; vLLM estimated60.242875s
+at the smaller output total1897 (raw retained). 0.8B TTFT
+9.076x vLLM; native generation-cost proxy lower at this
+point. This exposes actual prefill gap, not speedup from
+deadline change.
+
+Recovered2B C8 30720:512 at context32768/24GiB, R64 paged
+page128, unchanged admitted model upper13840747680B, host upper
+16618535744B. All8 complete, same original actual prompt/input/cap
+and no admission refusals. Provider-bound complete native IDs,
+1004151 forward dispatches. Retained vLLM same original measured cell.
+
+|Cell|ZG/vLLM actual output|TTFT s ZG/vLLM|Raw tok/s|Normalized tok/s|Post-first ms/token|
+|---|---|---|---|---|---|
+|2B C8 30720:512|3844/3763|143.730493/117.849429|20.3024/18.2731|19.9762*/18.2731|89.8771/269.9133|
+
+Native equal-output window estimated188.374117s, vLLM real
+205.930748s at3763 output. Native rate+9.32%, TTFT+21.96%.
+Post-first cost remains much lower, not physical token ITL.
+Both native runs used540s explicit lifetime and same cached original
+source/tokenizer/fit, no runtime GPU math/selection change. Both
+retirement receipts clean, X2 idle274448384B/busy0/no KFD owners.
+All16 recovered complete. Original timeout attempts remain recorded.
+Historical campaign545/569 completed +16 recovered completions:
+561/585 attempts,53 complete paired cells/272 matched request pairs
+and30 clean server retirements, including original prompt families.
+Further full baseline remains missing: 27B two reduced-cap C8 vLLM
+arms/new full-cap Medium,0.8B C8 30720:512 unrun,30720:1024
+and both61440 cases require source-valid capacity work.
+
+Run-local evidence tmp/zg-all-model-parity-20261211 on L5/X2.
+No new source-geometry support or model acquisition.

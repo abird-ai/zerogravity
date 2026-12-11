@@ -262,8 +262,12 @@ struct Projection<'a> {
     usage: Usage,
 }
 
-pub(super) async fn completion(events: EmbeddingReceipt, wire: Wire) -> Result<Response<Reply>> {
-    let result = tokio::time::timeout(body::RESPONSE_TIMEOUT, body::next(&events))
+pub(super) async fn completion(
+    events: EmbeddingReceipt,
+    wire: Wire,
+    deadline: tokio::time::Instant,
+) -> Result<Response<Reply>> {
+    let result = tokio::time::timeout_at(deadline, body::next(&events))
         .await
         .map_err(|_| ServiceError::new(504, "timeout", "embedding deadline reached"))?
         .map_err(|_| ServiceError::new(503, "worker_unavailable", "encoder worker disconnected"))?

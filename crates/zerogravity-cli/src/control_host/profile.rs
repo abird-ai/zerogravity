@@ -131,6 +131,7 @@ pub(crate) fn editable(key: &str) -> bool {
             | "serve.max_output"
             | "serve.host_mib"
             | "serve.max_pending_requests"
+            | "serve.response_timeout_secs"
             | "serve.enable_per_request_metrics"
             | "ui.mouse"
             | "ui.theme"

@@ -11,6 +11,31 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — all-model target and bounded response lifetime
+
+User objective: beat optimized vLLM per original0.8B/2B/27B
+model on every13 profiles, C1/C8 then admitted wider/regimes.
+Do not average away losses; temporary scoped trade-offs remain
+open. [Plan](../plans/model-execution/TODO.md#8-dec--host-prioritized-performance-revisit-queue).
+X2-11 finite configured response lifetime (default180s, max3600s)
+through serving/SDK/CLI/typed settings. One absolute deadline
+retained by original semantic/embedding/foreground/background/
+realtime response paths; no change to inference or admission,
+speech/transport progress limits. Isolated serving phase and new
+cold bounds + receipt cancellation regressions pass.
+Explicit540s X2 physical release candidate recovered both prior
+native deadline cells, all16 complete, no refusals. Original
+matched retained vLLM arms, exact prompt/inputs/caps/fit, normalized
+one longer arm only. 0.8B C8 16384:256 R64 contiguous:
+TTFT340.057/37.466s, normalized5.0863/31.4892*tok/s,
+post-first129.020/156.931ms. 2B C8 30720:512 R64 paged:
+TTFT143.730/117.849s, normalized19.9762*/18.2731tok/s,
+post-first89.877/269.913ms. No inference speedup claimed.
+All owned X2 jobs retired; all13 assembled workspace phases passed.
+Next: finite longer output/observation/ingress/context eligibility;
+actual0.8B prefill profile and independently admitted R64 paging
+screen;27B,2B residual costs. See [numeric recovery](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md#all-model-target-and-response-lifetime-recovery).
+
 ## 11 Dec — numeric workload families and equal-output baseline
 
 [Current numeric/crossed baseline](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md)

@@ -22,7 +22,6 @@ use zerogravity_engine::router::{
     RequestEvents, ResponseEvent, ServiceError, pending::ServingCharge, token_metrics::TokenMetrics,
 };
 
-pub(super) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 pub(super) const KEEPALIVE: Duration = Duration::from_secs(10);
 
 /// Hyper HTTP/1 queue mode advances this buffer only after the socket's
@@ -202,13 +201,20 @@ pub(super) async fn next<E>(events: &RequestEvents<E>) -> Result<E, std::sync::m
 pub(super) async fn completion(
     events: RequestEvents,
     chat: bool,
+    deadline: time::Instant,
 ) -> Result<Response<Reply>, ServiceError> {
     let mut metrics = events
         .token_metrics
         .clone()
         .map(|request| TokenMetrics::new(request, format!("chatcmpl-zg-{}", events.id)));
-    let deadline = time::Instant::now() + RESPONSE_TIMEOUT;
     loop {
+        if time::Instant::now() >= deadline {
+            return Err(ServiceError::new(
+                504,
+                "timeout",
+                "generation deadline reached",
+            ));
+        }
         let event = time::timeout_at(deadline, next(&events))
             .await
             .map_err(|_| ServiceError::new(504, "timeout", "generation deadline reached"))?
@@ -257,13 +263,23 @@ pub(super) async fn completion(
     }
 }
 
+pub(super) struct Delivery {
+    pub errors: ErrorReporting,
+    pub authorized: bool,
+    pub deadline: time::Instant,
+}
+
 pub(super) fn streaming(
     request: RequestEvents,
     chat: bool,
     include_usage: bool,
-    errors: ErrorReporting,
-    authorized: bool,
+    delivery: Delivery,
 ) -> Response<Reply> {
+    let Delivery {
+        errors,
+        authorized,
+        deadline,
+    } = delivery;
     let id = format!("chatcmpl-zg-{}", request.id);
     let mut metrics = request
         .token_metrics
@@ -293,7 +309,6 @@ pub(super) fn streaming(
         if chat {
             yield Frame::data(Data::sse(&chunk(json!({"index":0,"delta":{"role":"assistant"},"finish_reason":null})), &owner));
         }
-        let deadline = time::Instant::now() + RESPONSE_TIMEOUT;
         loop {
             let now = time::Instant::now();
             if now >= deadline {

@@ -50,6 +50,8 @@ struct YamlConfig {
     #[serde(default, deserialize_with = "yaml_pending_limit")]
     max_pending_requests: Option<usize>,
     #[serde(default)]
+    response_timeout_secs: Option<u64>,
+    #[serde(default)]
     enable_per_request_metrics: bool,
     #[serde(default)]
     enable_error_details: bool,
@@ -172,6 +174,7 @@ impl YamlConfig {
             batch_rows: default_batch_rows(),
             native_batch_rows: 0,
             max_pending_requests: None,
+            response_timeout_secs: None,
             enable_per_request_metrics: false,
             enable_error_details: false,
         };
@@ -217,6 +220,9 @@ impl YamlConfig {
                 "--active-per-worker" => config.active_per_worker = parse_usize(value, flag)?,
                 "--max-context" => config.max_context = parse_usize(value, flag)?,
                 "--max-output" => config.max_output = parse_usize(value, flag)?,
+                "--response-timeout-secs" => {
+                    config.response_timeout_secs = Some(parse_usize(value, flag)? as u64)
+                }
                 "--host-mib" => config.host_mib = parse_usize(value, flag)?,
                 "--backend" => config.backend = value.clone(),
                 "--source-profile" => config.source_profile = value.clone(),
@@ -290,7 +296,7 @@ pub(super) fn help() {
              [--backend cpu|cuda|vulkan-nvidia|vulkan-amd|rocm] \
              [--source-profile gguf|fixed-prompt-bf16|qwen35-cuda-bf16] [--native-artifacts DIR] \
              [--workers 2] [--active-per-worker 2] \
-             [--max-context 1024] [--max-output 128] \
+             [--max-context 1024] [--max-output 128] [--response-timeout-secs 180] \
              [--host-mib 4096|8192] [--provider-mib 2048] [--device-mib 4096] \
              [--batch-mode interleaved|fused] [--batch-rows 2|4|8] \
              [--max-pending-requests N|none] \
@@ -351,16 +357,24 @@ pub(crate) struct Listener {
     key: Option<String>,
     metrics: bool,
     error_details: bool,
+    response_timeout: std::time::Duration,
 }
 impl Listener {
     pub(crate) fn new(
         listen: &str,
         metrics: bool,
         error_details: bool,
+        response_timeout_secs: Option<u64>,
     ) -> Result<Self, ServiceError> {
         let address: SocketAddr = listen.parse().map_err(|_| {
             ServiceError::new(400, "invalid_listen", "--listen requires numeric IP:PORT")
         })?;
+        let response_timeout = std::time::Duration::from_secs(
+            response_timeout_secs
+                .unwrap_or(zerogravity::run_policy::DEFAULT_RESPONSE_TIMEOUT.as_secs()),
+        );
+        zerogravity::run_policy::validate_response_timeout(response_timeout)
+            .map_err(ServiceError::inference)?;
         let key = inference_api_key();
         zerogravity::serving::auth::validate_listener(address, key.as_deref(), error_details)
             .map_err(|error| ServiceError::new(400, "invalid_config", error.to_string()))?;
@@ -369,6 +383,7 @@ impl Listener {
             key,
             metrics,
             error_details,
+            response_timeout,
         })
     }
     pub(crate) fn options(self) -> zerogravity::control::ServeOptions {
@@ -379,6 +394,7 @@ impl Listener {
                 connections: 64,
                 ..Default::default()
             },
+            response_timeout: self.response_timeout,
             enable_per_request_metrics: self.metrics,
             enable_error_details: self.error_details,
             prefix_sharing_scope: None,
@@ -391,6 +407,7 @@ fn legacy(options: YamlConfig, shutdown: &mut shutdown::Shutdown) -> Result<(), 
         &options.listen,
         options.enable_per_request_metrics,
         options.enable_error_details,
+        options.response_timeout_secs,
     )?;
     let profile = options.profile();
     profile.validate()?;
@@ -805,10 +822,17 @@ mod tests {
             .is_err()
         );
         for listen in ["0.0.0.0:9911", "[::]:0", "192.0.2.1:8000"] {
-            let listener = Listener::new(listen, false, false).unwrap();
+            let listener = Listener::new(listen, false, false, None).unwrap();
             assert_eq!(listener.address.to_string(), listen);
         }
-        assert!(Listener::new("localhost:9911", false, false).is_err());
+        assert!(Listener::new("localhost:9911", false, false, None).is_err());
+        let configured = Listener::new("127.0.0.1:0", false, false, Some(600)).unwrap();
+        assert_eq!(
+            configured.options().response_timeout,
+            std::time::Duration::from_secs(600)
+        );
+        assert!(Listener::new("127.0.0.1:0", false, false, Some(0)).is_err());
+        assert!(Listener::new("127.0.0.1:0", false, false, Some(3601)).is_err());
         let unsupported = run(&["--batch-mode".into(), "fused".into()]).unwrap_err();
         assert_eq!(unsupported.code, "unsupported_batch_mode");
         // Refuse uncompiled GPU backend before initializing a device.

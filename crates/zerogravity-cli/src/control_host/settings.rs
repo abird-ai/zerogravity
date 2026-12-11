@@ -105,6 +105,9 @@ fn help(key: &str) -> &'static str {
         }
         "serve.max_context" => "Serving context capacity; may inherit run.task.context.",
         "serve.max_output" => "Serving output capacity; may inherit run.task.max_tokens.",
+        "serve.response_timeout_secs" => {
+            "Finite response lifetime in seconds (1..=3600, default 180)."
+        }
         "serve.host_mib" => "Host admission envelope in MiB, not a memory availability claim.",
         "serve.max_pending_requests" => {
             "Optional finite queue count; host admission still applies."

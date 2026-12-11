@@ -224,7 +224,15 @@ explicit first-three subset for C1 or all eight for C8. Separately
 preparing three versus eight requests can change source anchors. Refresh optimized
 vLLM at meaningful checkpoints, not after each helper.
 
-## Selection policy (10 Dec user direction)
+## Selection policy (10–11 Dec user direction)
+
+**Final objective:** beat optimized vLLM on all13 profiles for each
+original0.8B/2B/27B model at C1 and C8, and relevant qualified wider
+cohorts. Lower TTFT and generation cost, higher equal-output throughput;
+measure actual and estimated work separately. Temporary scoped trade-offs
+remain permissible during implementation, but losing and unmeasured
+cells remain explicit open work. No averaged parity claim, no arbitrary
+minimum gain, and no compulsory all-profile run for every helper.
 
 - **Primary objective:** everyday and substantial-context end-to-end
   performance, especially TTFT, actual output throughput and decode/ITL
@@ -267,8 +275,13 @@ vLLM at meaningful checkpoints, not after each helper.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
 The current native Qwen source/serving ceiling is32,768 context /512
-output and a fixed180-second HTTP response lifetime. 30720:512 has
-been measured at C1; C8 may fit but time out. 30720:1024 and both
+output. The server-owned response lifetime defaults to180 seconds and
+can be explicitly configured from1 to3600 seconds using
+`--response-timeout-secs` or typed `response_timeout_secs` settings.
+SDK builders expose `response_timeout(Duration)`. Both previously
+timed-out native cells (0.8B C8 16384:256 and2B C8 30720:512)
+completed with540 seconds; no model capacity or arithmetic changed.
+30720:1024 and both
 64K input variants need X2-11 source-valid larger capacity, host/device
 liveness/fit, bounded longer generation and numerical qualification.
 Do not silently truncate, pad, force EOS or lift an unqualified guard

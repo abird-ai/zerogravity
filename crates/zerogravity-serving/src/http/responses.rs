@@ -311,9 +311,15 @@ struct Terminal {
     usage: Usage,
 }
 
-async fn terminal(events: &RequestEvents) -> Result<Terminal> {
-    let deadline = time::Instant::now() + body::RESPONSE_TIMEOUT;
+async fn terminal(events: &RequestEvents, deadline: time::Instant) -> Result<Terminal> {
     loop {
+        if time::Instant::now() >= deadline {
+            return Err(ServiceError::new(
+                504,
+                "timeout",
+                "generation deadline reached",
+            ));
+        }
         let event = time::timeout_at(deadline, body::next(events))
             .await
             .map_err(|_| ServiceError::new(504, "timeout", "generation deadline reached"))?
@@ -353,6 +359,7 @@ pub(super) async fn completion(
     mut wire: Wire,
     request_id: &str,
     pending: Option<Pending>,
+    deadline: time::Instant,
 ) -> Result<Response<Reply>> {
     let identity = Identity::new(request_id);
     let owner = Arc::new(request);
@@ -360,7 +367,7 @@ pub(super) async fn completion(
         output,
         status,
         usage,
-    } = terminal(&owner).await?;
+    } = terminal(&owner, deadline).await?;
     let content = [TextPart::new(&output)];
     let items = [Message::new(&identity, status, &content)];
     let view = options.view(&identity, &owner.model, status, &items, Some(usage), None);
@@ -559,10 +566,14 @@ pub(super) fn streaming(
     options: Options,
     mut wire: Wire,
     request_id: &str,
-    errors: ErrorReporting,
-    authorized: bool,
+    delivery: body::Delivery,
     mut pending: Option<Pending>,
 ) -> Response<Reply> {
+    let body::Delivery {
+        errors,
+        authorized,
+        deadline,
+    } = delivery;
     let identity = Identity::new(request_id);
     let owner = Arc::new(request);
     let stream = async_stream::try_stream! {
@@ -572,7 +583,6 @@ pub(super) fn streaming(
         for event in initial_events(&identity, &initial) {
             yield wire.event(&owner, &mut sequence, event)?;
         }
-        let deadline = time::Instant::now() + body::RESPONSE_TIMEOUT;
         let failure = loop {
             let now = time::Instant::now();
             if now >= deadline {

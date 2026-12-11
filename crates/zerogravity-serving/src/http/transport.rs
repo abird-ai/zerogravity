@@ -63,6 +63,7 @@ pub(crate) struct ServeConfig {
     pub errors: ErrorReporting,
     pub prefix_sharing_scope: Option<PrefixSharingScope>,
     pub limits: IngressLimits,
+    pub response_timeout: Duration,
     pub realtime: Option<websocket::Admission>,
 }
 
@@ -614,11 +615,12 @@ impl Connection {
                 drop(raw);
                 drop(parts);
                 host.shutdown.check()?;
+                let deadline = time::Instant::now() + host.config.response_timeout;
                 let events = host
                     .service
                     .request_embeddings_admitted(request, wire.dimensions(), ingress)
                     .map_err(embeddings::parameter_error)?;
-                return embeddings::completion(events, wire).await;
+                return embeddings::completion(events, wire, deadline).await;
             }
             if counting {
                 let input_tokens = responses::count(
@@ -673,6 +675,7 @@ impl Connection {
             drop(raw);
             drop(parts);
             host.shutdown.check()?;
+            let deadline = time::Instant::now() + host.config.response_timeout;
             let events = match host.config.prefix_sharing_scope {
                 Some(scope) => host
                     .service
@@ -695,6 +698,7 @@ impl Connection {
                         request_id,
                         pending.expect("background reserves a polling record"),
                         host.config.errors.clone(),
+                        deadline,
                     )
                 } else if stream {
                     Ok(responses::streaming(
@@ -702,23 +706,30 @@ impl Connection {
                         options,
                         wire,
                         request_id,
-                        host.config.errors.clone(),
-                        authorized,
+                        body::Delivery {
+                            errors: host.config.errors.clone(),
+                            authorized,
+                            deadline,
+                        },
                         pending,
                     ))
                 } else {
-                    responses::completion(events, options, wire, request_id, pending).await
+                    responses::completion(events, options, wire, request_id, pending, deadline)
+                        .await
                 }
             } else if stream {
                 Ok(body::streaming(
                     events,
                     chat,
                     usage,
-                    host.config.errors.clone(),
-                    authorized,
+                    body::Delivery {
+                        errors: host.config.errors.clone(),
+                        authorized,
+                        deadline,
+                    },
                 ))
             } else {
-                body::completion(events, chat).await
+                body::completion(events, chat, deadline).await
             }
         }
         .await;

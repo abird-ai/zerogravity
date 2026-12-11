@@ -154,6 +154,9 @@ impl Invocation {
                 }
                 "--max-context" => p.overrides.task.context = Some(parse_usize(value, flag)?),
                 "--max-output" => p.overrides.task.max_tokens = Some(parse_usize(value, flag)?),
+                "--response-timeout-secs" => {
+                    p.settings.response_timeout_secs = Some(parse_usize(value, flag)? as u64)
+                }
                 "--host-mib" => p.settings.host_mib = Some(parse_usize(value, flag)?),
                 "--max-pending-requests" => p.pending = Some(parse_optional_usize(value, flag)?),
                 "--backend" if matches!(value, "vulkan-amd" | "vulkan-nvidia") => p.advanced = true,
@@ -275,6 +278,7 @@ impl Invocation {
             workers,
             active_per_worker,
             host_mib,
+            response_timeout_secs,
             enable_per_request_metrics,
             enable_error_details
         );
@@ -310,6 +314,7 @@ pub(super) fn run(
         settings.listen.as_deref().unwrap_or("127.0.0.1:8000"),
         settings.enable_per_request_metrics.unwrap_or(false),
         settings.enable_error_details.unwrap_or(false),
+        settings.response_timeout_secs,
     )?;
     let offer = crate::run_cli::input::interaction().map_err(core)? && !offline && ask_before_pull;
     crate::output::operational::status(

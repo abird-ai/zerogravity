@@ -3,7 +3,7 @@
 //! original semantic admission and committed event receipt.
 use super::{
     ErrorReporting, TextUsage,
-    body::{BoundedWriter, RESPONSE_TIMEOUT},
+    body::BoundedWriter,
     parse_json,
     transport::request_id,
     validate_finish_reason,
@@ -11,7 +11,7 @@ use super::{
 };
 use crate::TextService;
 use serde_json::{Map, Value, json};
-use std::{future::poll_fn, io, sync::Arc};
+use std::{future::poll_fn, io, sync::Arc, time::Duration};
 use tokio::time::{self, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use zerogravity_engine::{
@@ -150,6 +150,7 @@ pub(crate) fn admission(
     sharing: Option<PrefixSharingScope>,
     body_limit: usize,
     errors: ErrorReporting,
+    response_timeout: Duration,
 ) -> Admission {
     Arc::new(move |path| {
         let alias = path
@@ -165,6 +166,7 @@ pub(crate) fn admission(
         let session = Session {
             service: service.clone(),
             errors: errors.clone(),
+            response_timeout,
             alias: alias.to_owned(),
             registration,
             sharing,
@@ -185,6 +187,7 @@ pub(crate) fn admission(
 struct Session {
     service: Arc<dyn TextService>,
     errors: ErrorReporting,
+    response_timeout: Duration,
     alias: String,
     registration: u64,
     sharing: Option<PrefixSharingScope>,
@@ -406,14 +409,22 @@ impl Session {
                 Ok(Action::Item(item, previous)) => {
                     item_events(&mut socket, item, previous).await?
                 }
-                Ok(Action::Respond(max)) => match self.submit(max) {
-                    Ok(receipt) => {
-                        time::timeout(RESPONSE_TIMEOUT, self.respond(&mut socket, receipt, max))
+                Ok(Action::Respond(max)) => {
+                    let deadline = Instant::now() + self.response_timeout;
+                    match self.submit(max) {
+                        Ok(receipt) => {
+                            time::timeout_at(
+                                deadline,
+                                self.respond(&mut socket, receipt, max, deadline),
+                            )
                             .await
                             .map_err(|_| io::ErrorKind::TimedOut)??;
+                        }
+                        Err(e) => {
+                            error(&mut socket, &e, client_id.as_deref(), &self.errors).await?
+                        }
                     }
-                    Err(e) => error(&mut socket, &e, client_id.as_deref(), &self.errors).await?,
-                },
+                }
                 Err(e) => error(&mut socket, &e, client_id.as_deref(), &self.errors).await?,
             }
         }
@@ -424,6 +435,7 @@ impl Session {
         socket: &mut Socket,
         receipt: RequestEvents,
         max: usize,
+        deadline: Instant,
     ) -> io::Result<()> {
         let response_id = id("resp_").map_err(io::Error::other)?;
         let item_id = id("item_").map_err(io::Error::other)?;
@@ -444,7 +456,6 @@ impl Session {
         send(socket, "response.output_item.added", json!({"response_id":response_id,"output_index":0,"item":item(&item_id, ChatRole::Assistant, "", "in_progress")})).await?;
         send(socket, "response.content_part.added", json!({"response_id":response_id,"item_id":item_id,"output_index":0,"content_index":0,"part":{"type":"text","text":""}})).await?;
         let mut text = String::new();
-        let deadline = Instant::now() + RESPONSE_TIMEOUT;
         let (status, usage, details) = loop {
             tokio::select! {
                 biased;

@@ -107,6 +107,13 @@ equal-total-output estimates retain one real arm and actual TTFT.
 Use relevant cells rather than compulsory matrix; accept modest
 Short trade-offs for verified real-context gains. Keep original
 correctness/ownership/admission requirements.
+11 Dec user goal: beat optimized vLLM for original0.8B/2B/27B
+across every one of the13 profiles, C1 and C8 (then qualified wider
+cohorts), on TTFT, equal-output throughput and generation cost.
+Temporary trade-offs are progress, not final parity. X2-11 bounded
+lifetime/capacity first, then severe0.8B C8 prefill,27B,2B remaining
+attention/projection/flight costs and shared scheduling. Never hide
+unmeasured or losing cells in aggregate results.
 See [workload policy](../../tools/serve-workloads/README.md) and
 [historical retest review](../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
 Initial2B smoke was

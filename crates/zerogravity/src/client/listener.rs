@@ -18,6 +18,7 @@ pub struct ServeBuilder {
     same_service: bool,
     address: SocketAddr,
     limits: IngressLimits,
+    response_timeout: std::time::Duration,
     api_key: Option<String>,
     details: bool,
 }
@@ -30,6 +31,7 @@ impl ServeBuilder {
             same_service,
             address: "127.0.0.1:0".parse().expect("loopback"),
             limits: Default::default(),
+            response_timeout: crate::run_policy::DEFAULT_RESPONSE_TIMEOUT,
             api_key: None,
             details: false,
         }
@@ -40,6 +42,10 @@ impl ServeBuilder {
     }
     pub fn limits(mut self, limits: IngressLimits) -> Self {
         self.limits = limits;
+        self
+    }
+    pub fn response_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.response_timeout = timeout;
         self
     }
     pub fn api_key(mut self, key: Option<String>) -> Self {
@@ -72,6 +78,7 @@ impl ServeBuilder {
                     crate::control::ServeOptions {
                         address: self.address,
                         limits: self.limits,
+                        response_timeout: self.response_timeout,
                         api_key: self.api_key,
                         enable_per_request_metrics: false,
                         enable_error_details: self.details,

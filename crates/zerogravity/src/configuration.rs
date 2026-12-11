@@ -120,6 +120,11 @@ pub fn validate_serve(request: &Request, settings: &ServeDoc) -> Result<()> {
 
 /// Cold policy shared by document editing and ordinary resident preparation.
 pub fn validate_serving_capacity(settings: &ServeDoc) -> Result<()> {
+    crate::run_policy::validate_response_timeout(std::time::Duration::from_secs(
+        settings
+            .response_timeout_secs
+            .unwrap_or(crate::run_policy::DEFAULT_RESPONSE_TIMEOUT.as_secs()),
+    ))?;
     if settings
         .host_mib
         .is_some_and(|n| !(256..=1_048_576).contains(&n))
@@ -429,6 +434,15 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
     add(
         "serve.max_pending_requests",
         yaml(serve.max_pending_requests),
+        None,
+    )?;
+    add(
+        "serve.response_timeout_secs",
+        yaml(
+            serve
+                .response_timeout_secs
+                .unwrap_or(crate::run_policy::DEFAULT_RESPONSE_TIMEOUT.as_secs()),
+        ),
         None,
     )?;
     add(

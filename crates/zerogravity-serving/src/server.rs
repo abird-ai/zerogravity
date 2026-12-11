@@ -8,6 +8,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     sync::Arc,
     thread::JoinHandle,
+    time::Duration,
 };
 use zerogravity_engine::{
     Runtime,
@@ -26,6 +27,7 @@ pub struct ServerBuilder {
     service: Arc<dyn TextService>,
     address: SocketAddr,
     limits: IngressLimits,
+    response_timeout: Duration,
     api_key: Option<String>,
     enable_per_request_metrics: bool,
     errors: http::ErrorReporting,
@@ -74,6 +76,7 @@ impl ServerBuilder {
             service,
             address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080),
             limits: IngressLimits::default(),
+            response_timeout: zerogravity_core::run_policy::DEFAULT_RESPONSE_TIMEOUT,
             api_key: None,
             enable_per_request_metrics: false,
             errors: http::ErrorReporting::default(),
@@ -87,6 +90,12 @@ impl ServerBuilder {
     }
     pub fn limits(mut self, limits: IngressLimits) -> Self {
         self.limits = limits;
+        self
+    }
+    /// Finite server-owned response lifetime, including queued generation.
+    /// Does not change model eligibility, socket progress or speech limits.
+    pub fn response_timeout(mut self, timeout: Duration) -> Self {
+        self.response_timeout = timeout;
         self
     }
     /// Explicit optional bearer credential. Never read from the environment.
@@ -121,6 +130,7 @@ impl ServerBuilder {
     pub fn build(self) -> Result<Server> {
         self.service.require_open()?;
         self.limits.validate()?;
+        zerogravity_core::run_policy::validate_response_timeout(self.response_timeout)?;
         auth::validate_listener(self.address, self.api_key.as_deref(), self.errors.details)?;
         Ok(Server { builder: self })
     }
@@ -185,6 +195,7 @@ impl Server {
                 builder.prefix_sharing_scope,
                 builder.limits.body_bytes,
                 builder.errors.clone(),
+                builder.response_timeout,
             ))
         });
         let captures = AcceptCaptures {
@@ -197,6 +208,7 @@ impl Server {
                 errors: builder.errors,
                 prefix_sharing_scope: builder.prefix_sharing_scope,
                 limits: builder.limits,
+                response_timeout: builder.response_timeout,
                 realtime,
             },
             metrics: Arc::clone(&metrics),

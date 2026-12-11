@@ -1841,6 +1841,7 @@ fn control_clients_share_exact_model_and_listener_lifecycle() {
         let options = || ServeOptions {
             address: "127.0.0.1:0".parse().unwrap(),
             limits: Default::default(),
+            response_timeout: zerogravity::run_policy::DEFAULT_RESPONSE_TIMEOUT,
             api_key: None,
             enable_per_request_metrics: false,
             enable_error_details: false,

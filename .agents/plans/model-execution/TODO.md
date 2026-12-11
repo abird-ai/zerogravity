@@ -1125,6 +1125,62 @@ weights, trust or device-configuration changes implied.
   No compulsory campaign. Retest older short-only decisions as linked
   in X2-07/08/09/12 and Conditional-01.
 
+**11 Dec user-directed objective — all three original BF16 models ahead of optimized vLLM**
+
+- [ ] Final serving acceptance: 0.8B,2B,27B, all13 numeric profiles
+  at C1 and C8, then relevant admitted wider cohorts/refill. Beat
+  optimized pinned vLLM per model/workload/concurrency, not an average.
+  Target lower TTFT and post-first generation cost, higher matched
+  equal-output throughput, and no hidden regression in physical
+  ownership, numerical/source validity, fairness, liveness or fit.
+  Distinguish actual measured work from one-arm normalization; use
+  repeated balanced comparisons where needed, never declare a win on
+  missing/timeout/refused cells or a difference inside measurement noise.
+  Temporary scoped trade-offs and clean enabling prerequisites may
+  land, but each losing cell remains on the queue until closed.
+  Short is a diagnostic during optimization, not an exemption from
+  final acceptance. No per-helper full cross-product requirement.
+- [ ] Order of work from the current crossed baseline (runtime9de02c4e):
+  1. X2-11 finite configured response lifetime first; recover native
+     0.8B C8 16384:256 and2B C8 30720:512 against retained matching
+     vLLM. Qualify output and context capacity for30720:1024,
+     61440:1024 and61440:16384, bounded wire/retention/admission.
+     Complete 27B old missing comparator arms and measure its shared
+     Medium family, larger cells only after genuine physical fit.
+  2. X2-07 0.8B C8 prefill scaling: actual R64 contiguous route,
+     8192:128 TTFT82.187s vs19.037s, identical1024 output. Compare
+     device/host attribution with 2B R64, 0.8B C1 R128; inspect
+     row/shape admission, packed paging and exact projection/GDN
+     paths before selecting a change. Concrete source lead:
+     load.rs `long_pages` currently requires geometry support for
+     256-row singleton prefill even for C8 R64 paged storage.
+     geometry.rs allows R256+ only on2B. Thus0.8B remains
+     contiguous, not a measured paging-fit refusal. First attribute
+     actual accepted0.8B C8 8192:128/256 kernel and host costs
+     vs selected2B; check score/append shape and genuine bounded
+     page-table/arena admission independently of region size.
+     Screen exact R64 direct paging with real0.8B state/logits/
+     continuation, page/terminal tails and original ownership;
+     compare actual same-shape ordered calls and serving results
+     before any automatic selection. Widen projection/GDN regions
+     separately with source-specific exact arithmetic. Prior
+     numerical failures are not permission to widen a constant.
+     No blind forced wider tile or unmeasured paging claim.
+  3. 27B C1/C8 real-model prefill and decode: distinct24Q/4KV,
+     weight/residency envelope; recover comparator and fit baseline,
+     then attribute actual dominant kernels/traffic and submission.
+     Preserve CUDA27B correctness track independently.
+  4. 2B remaining TTFT/Medium generation and Long attention:
+     reprofile selected QK writer at8K/16K; investigate PV,
+     projection, private preparation and flight gaps; protect
+     30720:512 singleton generation advantage. X2-08 graph capture
+     legality before replay; X2-09 shape-stable refill and output.
+  5. Close residual Short/fixed-cost and generation gaps on all
+     models, including prior measured-losing reusable primitives
+     only where actual shape/context changes justify revisiting.
+     Rebaseline all admitted cells and retain any blocked/missing
+     scope explicitly; continue until every target is met.
+
 **X2 next — larger implementation, or fit/semantic preflight**
 
 - [x] X2-06 — True active/cohort16→32→64, starting 0.8B/2B, then
@@ -2070,24 +2126,28 @@ weights, trust or device-configuration changes implied.
   missing (cold readiness119.811s, bounded campaign).
   New27B shared full-cap Medium remains unmeasured.
   0.8B C8 30720:512 unrun. Complete remaining arms with
-  actual matched settings after deadline/capacity prerequisites.
+  actual matched settings after applicable capacity prerequisites.
   [Current numeric baseline](../../docs/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md).
-  Native HTTP response deadline is a fixed180s
-  (zerogravity-serving/http/body.rs RESPONSE_TIMEOUT; shared text,
-  Responses/background, realtime and embedding consumers). Actual
-  0.8B C8 16384:256 provider:timeout all8,2B C8 30720:512
-  1/8 completed and7 provider:timeout after successful native
-  admission, longer client allowances. These are incomplete
-  serving cells, not a speed or hardware-fit result.
-  First implement a finite, explicitly configured response lifetime
-  through serving ServerBuilder/ServeConfig, control ServeOptions
-  and canonical ServeDoc/CLI/configuration surfaces (retain default
-  behavior for unchanged deployments). Carry one deadline through
-  the actual request owner and relevant response/stream consumers;
-  preserve cancellation, charged retention, progress-write bounds,
-  and shutdown; do not remove the deadline or use a benchmark-only
-  global override. Qualify deadline/timeout/retirement before
-  recovering these missing native arms under matched settings.
+  Fixed180s native response lifetime formerly blocked both
+  0.8B C8 16384:256 and2B C8 30720:512 after actual admission.
+  Implemented finite server-owned response_timeout_secs (default
+  180s,max3600s) shared cold validation, ServerBuilder/ServeConfig,
+  ServeOptions/client ServeBuilder, CLI canonical/legacy and
+  ServeDoc/control settings. One absolute deadline before original
+  semantic/embedding admission, foreground/background/realtime
+  retained consumers; unchanged cancellation/charged retention,
+  speech and socket progress bounds. Focused invalid-bound and
+  actual original-receipt timeout/retirement regression pass,
+  isolated serving phase pass. X2 candidate explicit540s: both
+  previously blocked cells all16 complete, no refusals, native
+  provider-bound IDs, clean retirement. 0.8B TTFT340.057/37.466s,
+  normalized5.0863/31.4892*tok/s (1897/1940 actual).
+  2B TTFT143.730/117.849s, normalized19.9762*/18.2731tok/s
+  (3844/3763 actual). Original matched vLLM retained; no new
+  inference optimization or changed capacity. All13 assembled
+  workspace phases passed.
+  Actual0.8B C8 prefill priority now stronger:9.08x TTFT at16K.
+  Retain fixed default and no global deadline bypass.
   For sustained outputs, separate generation eligibility from
   MAX_TOKEN_OBSERVATIONS (currently both512). Price actual requested
   generation/observation bounds, not a giant default preallocation.

@@ -15,6 +15,7 @@ use std::{
 pub struct ServeOptions {
     pub address: SocketAddr,
     pub limits: IngressLimits,
+    pub response_timeout: std::time::Duration,
     pub api_key: Option<String>,
     pub enable_per_request_metrics: bool,
     pub enable_error_details: bool,
@@ -115,6 +116,7 @@ impl ControlPlane<'_> {
             let server = builder
                 .bind(options.address)
                 .limits(options.limits)
+                .response_timeout(options.response_timeout)
                 .api_key(options.api_key)
                 .enable_per_request_metrics(options.enable_per_request_metrics)
                 .enable_error_details(options.enable_error_details)
