@@ -8,12 +8,12 @@ Contracts: [unified residency/SSD](../../docs/UNIFIED_VIRTUAL_TENSOR_RESIDENCY_A
 
 ## Uncommitted
 
-### Prefix-cache retention coordination — deferred
+### Prefix-cache retention coordination — activated 11 Dec
 
 Follow the [single ordered serving checklist](../serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
 and [design](../serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md).
-Do not start this follow-up until the user explicitly parks kernel
-optimization. Support milestones 1–2 with existing resident leases,
+User explicitly parked kernel optimization at6a0bf4eb on 11 Dec.
+Support milestones 1–2 with existing resident leases,
 page COW, accounting and safe physically byte-bounded reference-aware
 LRU/FIFO. Keep the initial cache useful for a few sessions without
 tiering. Later, after improved prefix reuse, extend the existing tier

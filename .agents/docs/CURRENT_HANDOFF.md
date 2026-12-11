@@ -1,3 +1,19 @@
+# Current comprehensive entrypoint — 11 Dec 2026, prefix reuse and retention
+
+[Master handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-11_PREFIX_REUSE_AND_RETENTION.md) ·
+[Standalone starting prompt](NEXT_AGENT_2026-12-11_PREFIX_REUSE_AND_RETENTION.md) ·
+[Complete new history](ROCM_PREFIX_REUSE_HISTORY_AND_OPEN_WORK_2026-12-11.md) ·
+[Complete retained-record reading map](READING_MAP_2026-12-11_PREFIX_REUSE_AND_RETENTION.md).
+
+Inspected runtime56d0bf23 and recovery4a5c7c66; kernel baseline
+6a0bf4eb parked. Initial FIFO HIP reuse qualified in measured scope,
+practical reference-aware LRU/capacity next; remaining stage1 broader
+qualification stays visible in the serving TODO. Revalidate actual
+newer source and other owners. Previous push blocked by authentication,
+no trust change. This handoff preserves all earlier documents and
+chronological evidence; the entries below are historical snapshots,
+not instructions to redo their completed work.
+
 # 11 Dec — active prefix reuse and retention
 
 User explicitly parked kernel optimization after `6a0bf4eb` and authorized
