@@ -1,0 +1,35 @@
+"""Actual traced wave attribution, union device intervals (not summed idle)."""
+import csv, json, sys, collections
+from pathlib import Path
+root=Path(sys.argv[1])
+w=json.loads(next(l[7:] for l in (root/"run.log").read_text().splitlines() if l.startswith("WINDOW ")))
+start,end=w["start"],w["end"]
+first=min(x["first_text"] for x in w["outputs"])
+last=max(x["first_text"] for x in w["outputs"])
+print("window", (end-start)/1e9, "first/last text", (first-start)/1e9,(last-start)/1e9,"output",sum(x["output_tokens"] for x in w["outputs"]), "dispatches",w["dispatches"])
+for label,limit in [("wave",end),("prefill-dominated",last)]:
+    acc=collections.defaultdict(lambda:[0,0])
+    intervals=[]
+    for f,namefield in [(root/"trace_kernel_trace.csv","Kernel_Name"),(root/"trace_memory_copy_trace.csv","Direction")]:
+        with f.open() as file:
+            for r in csv.DictReader(file):
+                a,b=int(r["Start_Timestamp"]),int(r["End_Timestamp"])
+                a=max(a,start);b=min(b,limit)
+                if b<=a:continue
+                intervals.append((a,b))
+                n=r[namefield]
+                acc[n][0]+=1;acc[n][1]+=b-a
+    merged=0;t=start
+    for a,b in sorted(intervals):
+        if b>t:merged+=b-max(a,t);t=b
+    print(label,"device union",merged/1e9,"idle",((limit-start)-merged)/1e9,"count",sum(x[0] for x in acc.values()),"sum",sum(x[1] for x in acc.values())/1e9)
+    for k,(n,ns) in sorted(acc.items(),key=lambda kv:-kv[1][1])[:30]:
+        print(n,round(ns/1e9,6),k)
+with (root/"trace_hip_api_trace.csv").open() as f:
+    acc=collections.defaultdict(lambda:[0,0])
+    for r in csv.DictReader(f):
+        a,b=max(start,int(r["Start_Timestamp"])),min(end,int(r["End_Timestamp"]))
+        if b<=a:continue
+        n=r["Function"];acc[n][0]+=1;acc[n][1]+=b-a
+print("HIP calls (inclusive, not additive critical path)")
+for k,(n,ns) in sorted(acc.items(),key=lambda kv:-kv[1][1])[:15]:print(n,round(ns/1e9,6),k)

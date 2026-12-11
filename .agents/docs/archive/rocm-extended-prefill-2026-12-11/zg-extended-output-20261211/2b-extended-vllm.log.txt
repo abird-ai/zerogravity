@@ -1,0 +1,6 @@
+native-gpu: LLVM verification not requested; mandatory user/network isolation via existing Bubblewrap user namespace + isolated child network namespace (setup failure aborts the command)
+SOURCE_VERIFIED 2b 88606494611dfa37253320ef82c88ca6ae6f665ac873fec28859fafd216dbf52
+MATRIX {"runtime_commit": "fa84793cfc3808a19ec37a01038f612806ed0cd0", "candidate": "selected-candidate.patch", "response_timeout_secs": 1400, "utc": "2026-12-11T05:52:26Z", "model": "2b", "provider": "vllm", "context": 81920, "active": 1, "budget_mib": 24576, "tag": "extended-output-2b-c1", "status": "ready", "region": null, "startup_s": 56.319774290997884}
+MATRIX {"runtime_commit": "fa84793cfc3808a19ec37a01038f612806ed0cd0", "candidate": "selected-candidate.patch", "response_timeout_secs": 1400, "utc": "2026-12-11T06:12:05Z", "model": "2b", "provider": "vllm", "context": 81920, "active": 1, "budget_mib": 24576, "tag": "extended-output-2b-c1", "profile": "61440-16384", "c": 1, "region": null, "status": "measured", "completed": 1, "offered": 1, "output_tokens": 5687, "ttft": 36.98521829499805, "rate": 4.9889, "latency": 1139.934984891006, "errors": {}, "exact_inputs": true, "refusals": 0, "dispatches": 0, "cap": 16384, "prompt_family": "engineering-v1", "itls": null, "post_first_s_per_token": null}
+RETIRED extended-output-2b-c1-2b-ctx81920-a1-vllm True
+MATRIX_STOP 146.4

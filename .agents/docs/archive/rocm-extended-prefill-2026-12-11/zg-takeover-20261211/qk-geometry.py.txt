@@ -1,0 +1,16 @@
+import csv, json, collections, pathlib
+for name in ('takeover-extended-20261211','boundary'):
+ d=pathlib.Path('tmp/zg-workspace-reuse')/name
+ waves=[json.loads(s.split('WINDOW ',1)[1]) for s in (d/'run.log').open() if 'WINDOW ' in s]
+ w=waves[0]; lo,hi=w['start'],w['end']; bins=collections.defaultdict(lambda:[0,0]); total=collections.defaultdict(lambda:[0,0])
+ for r in csv.DictReader((d/'trace_kernel_trace.csv').open()):
+  a,b=int(r['Start_Timestamp']),int(r['End_Timestamp']); k=r['Kernel_Name']
+  if not lo<=a<=b<=hi or 'zg_paged_compact_packed_q_scores' not in k: continue
+  key=(r['Grid_Size_Y'],r['Grid_Size_Z'],r['VGPR_Count'],r['Scratch_Size']); t=b-a
+  bins[key][0]+=1; bins[key][1]+=t
+  bucket=int(r['Grid_Size_X'])//128//256
+  total[bucket][0]+=1; total[bucket][1]+=t
+ print(name,'Y,Z,VGPR,scratch:')
+ for k,(n,t) in sorted(bins.items(),key=lambda x:-x[1][1]):print(k,n,round(t/1e9,6))
+ print('X blocks / 256 bins:')
+ for k,(n,t) in sorted(total.items()):print(k,n,round(t/1e9,6))

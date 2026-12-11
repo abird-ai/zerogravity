@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Frozen local source material, not generated filler or model instructions.
+revision=db3106d6
+dest="${1:?output file}"
+test ! -e "$dest"
+{
+    printf '# Extended technical review packet — additional source documents\n\n'
+    for name in \
+      MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE \
+      SEMANTIC_IR_AND_COMPILER \
+      DEVICE_KERNEL_AND_CODEGEN \
+      MEMORY_RESIDENCY_AND_IO \
+      STATE_CACHE_AND_TRANSACTIONS \
+      ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT \
+      ASYNC_RESOURCE_COMMAND_IR \
+      SCHEDULER_BATCHING_AND_SPECULATION \
+      NUMERICS_QUALITY_AND_BENCHMARKS \
+      COST_MODEL_AND_AUTOTUNING \
+      DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT; do
+        printf '\n\n---\n\n'
+        git show "$revision:.agents/docs/$name.md"
+    done
+} > "$dest"
+! grep -qE '<\|im_(start|end)\|>' "$dest"

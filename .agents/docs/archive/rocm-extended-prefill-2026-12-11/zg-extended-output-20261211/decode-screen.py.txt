@@ -1,0 +1,18 @@
+"""Run-local tokenizer cost screen, not inference or Rust-runtime timing."""
+import json, statistics, sys, time
+from pathlib import Path
+from tokenizers import Tokenizer
+tok = Tokenizer.from_file(sys.argv[1])
+text = Path("tools/serve-workloads/engineering-long.md").read_text()
+ids = tok.encode(text, add_special_tokens=False).ids
+assert len(ids) >= 16384
+for n in (128,512,1024,2048,4096,5446,8192,16384):
+    prefix = ids[:n]
+    for _ in range(5):
+        tok.decode(prefix, skip_special_tokens=True)
+    times = []
+    for _ in range(51):
+        t = time.perf_counter_ns()
+        result = tok.decode(prefix, skip_special_tokens=True)
+        times.append((time.perf_counter_ns()-t)/1e6)
+    print(json.dumps(dict(input_ids=n, decoded_bytes=len(result.encode()), median_ms=statistics.median(times), min_ms=min(times), max_ms=max(times))))

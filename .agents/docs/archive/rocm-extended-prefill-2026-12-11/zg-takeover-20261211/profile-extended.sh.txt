@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+d="$PWD/tmp/zg-workspace-reuse"
+gpu=/sys/bus/pci/devices/0000:c6:00.0
+idle() {
+    test "$(cat "$gpu/mem_info_vram_used")" -le 274448384 &&
+    test "$(cat "$gpu/gpu_busy_percent")" = 0 &&
+    test -z "$(ls /sys/class/kfd/kfd/proc)"
+}
+settle() {
+    for ((i=0;i<60;i++)); do idle && return 0; sleep 1; done
+    echo "GPU did not return to baseline" >&2; return 1
+}
+idle || { echo 'UNMEASURED: GPU occupied'; exit 75; }
+test -z "$(git status --porcelain)"
+git diff --quiet 418f49f7 HEAD -- crates
+export PATH=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin:$PATH
+export PYTHONDONTWRITEBYTECODE=1 RAYON_NUM_THREADS=4 HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0
+export ROCM_PATH=/nix/store/ysfm5bd7p888jvb4r7gcgxmzw0ygzx6d-clr-7.2.4
+export HIP_PATH="$ROCM_PATH" ROCM_HOME="$ROCM_PATH"
+export HIP_DEVICE_LIB_PATH=/nix/store/88kx5qqxp64kxpkx4mss6fghxj8584cj-rocm-device-libs-22.0.0-rocm/amdgcn/bitcode
+gcc=/nix/store/myhwfdgqm39yms5clinafii9i1nmq43h-gcc-16.2.0-lib/lib
+glibc=/nix/store/r3hvhzl5fxhrgn0rfy5g7rda17702pj4-glibc-2.44-57/lib
+export LD_LIBRARY_PATH=/nix/store/07yql20vr68m903z1dpsvbc98ps1bfj8-rocblas-7.2.4/lib:$ROCM_PATH/lib:/nix/store/8fb1pcwzhwdnjx7gi0fmg52dzr9f5pj0-rocm-runtime-7.2.4/lib:$gcc:/run/opengl-driver/lib
+export PATH="$ROCM_PATH/bin:$PATH"
+unset ZEROGRAVITY_RUNTIME_MANIFEST ZG_R256_EXACT_SCREEN ZG_PREFILL_SCREEN_ROWS ZG_PREFILL_REFERENCE64_SCREEN
+private() {
+    bwrap --unshare-net --bind / / --dev-bind /dev /dev --ro-bind "$PWD/tmp/zg-real-workload-policy/explicit" "$PWD/tmp/zg-realistic-bench/selected-workloads" -- python3 -B scripts/native-gpu.py --require-private-network -- "$@"
+}
+
+export ZG_QWEN_HIP_NATIVE_GEMM=1 ZG_QWEN_HIP_TOTAL_DEVICE_BYTES=25769803776
+export ZG_SOURCE_GDN_GFX1151=1 ZG_RTC_TEST_WORKER="$PWD/tmp/zg-workspace-reuse/candidate-cli"
+name="$1"; export ZG_QWEN_HIP_SDK_MODEL="$2" ZG_TRACE_CONTEXT="$3" ZG_QWEN_HIP_BENCH_ACTIVE="$4" ZG_QWEN_HIP_COHORT_WIDTH="$5" ZG_TRACE_CELLS="$6"
+mkdir "$d/$name"
+private /nix/store/wg0wl54ka1ha9df2i3majyg341ln56mc-rocprofiler-sdk-7.2.3/bin/rocprofv3 --kernel-trace --memory-copy-trace --hip-runtime-trace -f csv -d "$d/$name" -o trace -- "$d/B-test" population::real_profile_trace --ignored --nocapture --test-threads=1 > "$d/$name/run.log" 2>&1 || { tail -50 "$d/$name/run.log"; exit 1; }
+grep -E 'NATIVE_FINITE_TRACE_PASS|test result:' "$d/$name/run.log"
+settle

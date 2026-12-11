@@ -1,0 +1,26 @@
+"""Project complete new-cap pairs through the existing comparator."""
+from pathlib import Path
+import json,runpy,statistics
+root=Path("tmp/zg-output-capacity-20261211")
+api=runpy.run_path("tools/serve-compare.py")
+pairs=[(native,native.parent.with_name(native.parent.name.replace("-zerogravity","-vllm"))/native.name)
+       for native in sorted(root.glob("output-*-zerogravity/30720-1024-c*.json"))]
+prior=Path("tmp/zg-refresh-20261211")
+pairs += [(prior/"fresh-27b-c8-ctx2560-27b-ctx2560-a8-zerogravity"/(name+"-c8.json"),
+           root/"recover-27b-c8-27b-ctx2560-a8-vllm"/(name+"-c8.json"))
+          for name in ("everyday","standard")]
+for native,peer in pairs:
+    if not peer.exists():
+        print(native.parent.name,"missing peer");continue
+    a,b=(json.loads(p.read_text()) for p in (native,peer))
+    aa,bb=a["summary"],b["summary"]
+    print(aa["model"],"C",aa["c"],aa["completed"],bb["completed"])
+    if aa["status"]!="measured" or bb["status"]!="measured":
+        print("INCOMPLETE",aa["errors"],bb["errors"]);continue
+    assert all(aa[k]==bb[k] for k in ("model","context","active","budget_mib","profile","c","cap","inputs","prompt_hashes"))
+    assert aa["refusals"]==0
+    norm=api["normalize_output_pair"](a["sample"],b["sample"])
+    assert norm["available"],norm
+    def post(d):
+        return statistics.median((q["service_elapsed_seconds"]-q["service_ttft_seconds"])/(q["usage_reported_completion_tokens"]-1)*1000 for q in d["sample"]["requests"] if q["usage_reported_completion_tokens"]>1)
+    print(json.dumps({"model":aa["model"],"c":aa["c"],"profile":aa["profile"],"cap":aa["cap"],"inputs":aa["inputs"],"actual_outputs":[aa["output_tokens"],bb["output_tokens"]],"ttft":[aa["ttft"],bb["ttft"]],"raw_rate":[aa["rate"],bb["rate"]],"post_first_ms":[post(a),post(b)],"native_dispatches":aa["dispatches"],"normalized":norm},allow_nan=False))

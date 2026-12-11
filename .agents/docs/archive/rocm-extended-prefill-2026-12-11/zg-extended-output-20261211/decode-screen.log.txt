@@ -1,0 +1,9 @@
+native-gpu: LLVM verification not requested; mandatory user/network isolation via existing Bubblewrap user namespace + isolated child network namespace (setup failure aborts the command)
+{"input_ids": 128, "decoded_bytes": 595, "median_ms": 0.020604, "min_ms": 0.019276, "max_ms": 0.033873}
+{"input_ids": 512, "decoded_bytes": 2415, "median_ms": 0.075359, "min_ms": 0.073753, "max_ms": 0.092959}
+{"input_ids": 1024, "decoded_bytes": 5300, "median_ms": 0.174743, "min_ms": 0.168597, "max_ms": 0.22049}
+{"input_ids": 2048, "decoded_bytes": 10677, "median_ms": 0.368484, "min_ms": 0.362547, "max_ms": 0.402846}
+{"input_ids": 4096, "decoded_bytes": 20894, "median_ms": 0.731171, "min_ms": 0.710917, "max_ms": 0.753521}
+{"input_ids": 5446, "decoded_bytes": 27557, "median_ms": 0.954874, "min_ms": 0.93427, "max_ms": 0.983858}
+{"input_ids": 8192, "decoded_bytes": 39960, "median_ms": 1.404095, "min_ms": 1.379441, "max_ms": 1.503899}
+{"input_ids": 16384, "decoded_bytes": 77753, "median_ms": 2.941587, "min_ms": 2.793872, "max_ms": 3.191969}

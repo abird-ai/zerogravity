@@ -1,0 +1,116 @@
+--- a/crates/zerogravity/tests/support/qwen_hip_population.rs
++++ b/crates/zerogravity/tests/support/qwen_hip_population.rs
+@@ -231,9 +231,9 @@
+             assert_eq!(execution.selected.provider, ProviderKind::Hip);
+             assert_eq!(
+                 execution.text_calls.as_ref().unwrap().observations,
+-                ObservationSupport::AtProducer
+-            );
+-            assert_eq!(details.state_policy, Some(ResidentStatePolicy::Contiguous));
++                ObservationSupport::None
++            );
++            assert_eq!(details.state_policy, Some(ResidentStatePolicy::Paged { page_tokens:128, max_append_tokens:64 }));
+             assert_eq!(details.prefix_sharing, Some(false));
+             assert_eq!(
+                 details.artifact.as_ref().unwrap().format,
+@@ -584,3 +584,67 @@
+     h.retire();
+     println!("HIP_BENCH_CLOSED model={label} closed=true replay_match=true");
+ }
++
++// Run-local real-workload physical attribution, not a permanent fixture.
++#[test]
++#[ignore = "approved original source physical trace"]
++fn real_profile_trace() {
++    fn clock() -> u64 {
++        // Linux x86_64 diagnostic: clock used by the ROCm dispatch trace.
++        #[repr(C)] struct Timespec {tv_sec:i64,tv_nsec:i64}
++        unsafe extern "C" {fn clock_gettime(clock:i32,ts:*mut Timespec)->i32;}
++        let mut ts=Timespec{tv_sec:0,tv_nsec:0};
++        assert_eq!(unsafe{clock_gettime(1,&mut ts)},0);
++        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
++    }
++    let label=std::env::var("ZG_QWEN_HIP_SDK_MODEL").unwrap();
++    let active:usize=std::env::var("ZG_QWEN_HIP_BENCH_ACTIVE").unwrap().parse().unwrap();
++    let context:usize=std::env::var("ZG_TRACE_CONTEXT").unwrap().parse().unwrap();
++    let mut h=Harness::open_benchmark(&label,active,context,128,65);
++    let report=h.admission();
++    println!("PROFILE_ADMISSION {}",report);
++    assert_eq!(report["catalog"][0]["capabilities"]["details"]["state_policy"]["paged"]["page_tokens"],128);
++    assert_eq!(report["catalog"][0]["capabilities"]["details"]["state_policy"]["paged"]["max_append_tokens"],64);
++    let work=Path::new("tmp/zg-realistic-bench/selected-workloads");
++    let manifest:serde_json::Value=serde_json::from_slice(&std::fs::read(work.join("manifest.json")).unwrap()).unwrap();
++    let mut warmed=BTreeSet::new();
++    for (wave,spec) in std::env::var("ZG_TRACE_CELLS").unwrap().split(',').enumerate() {
++        let fields=spec.split(':').collect::<Vec<_>>();
++        let (profile,width,cap)=(fields[0],fields[1].parse::<usize>().unwrap(),fields[2].parse::<usize>().unwrap());
++        assert!(width<=active && cap<=64);
++        let corpus:serde_json::Value=serde_json::from_slice(&std::fs::read(work.join(format!("{profile}.json"))).unwrap()).unwrap();
++        let rows=corpus["requests"].as_array().unwrap();
++        let order:Vec<usize>=if wave%2==0 {(0..width).collect()} else {(0..width).rev().collect()};
++        let prompts=order.iter().map(|&i|rows[i%rows.len()]["prompt"].as_str().unwrap()).collect::<Vec<_>>();
++        let lengths=prompts.iter().enumerate().map(|(i,p)|{
++            let n=h.tokenizer.prompt_tokens(p,false).unwrap().len();
++            assert_eq!(n,manifest["profiles"][profile]["input_tokens"][order[i]%rows.len()].as_u64().unwrap() as usize);
++            n
++        }).collect::<Vec<_>>();
++        if warmed.insert(profile.to_owned()) {
++            let warm=std::fs::read_to_string(work.join("micro.warmup.txt")).unwrap();
++            let n=h.tokenizer.prompt_tokens(&warm,false).unwrap().len();
++            let mut req=request("source",&warm);req.max_tokens=8;
++            complete_with_fused(h.runtime.request_text(req).unwrap(),n,h.tokenizer.as_ref(),true);
++        }
++        let before=h.admission();
++        let start=clock();
++        let outputs=std::thread::scope(|scope|{
++            let handles=prompts.iter().zip(&lengths).map(|(p,&n)|{
++                let mut req=request("source",p);req.max_tokens=cap;
++                let events=h.runtime.request_text(req).unwrap();
++                let tokenizer=h.tokenizer.clone();
++                scope.spawn(move||complete_with_fused(events,n,tokenizer.as_ref(),true))
++            }).collect::<Vec<_>>();
++            handles.into_iter().map(|h|h.join().unwrap()).collect::<Vec<_>>()
++        });
++        let end=clock();
++        let after=h.admission();
++        let counts=|v:&serde_json::Value|v["completed_forward_kernel_dispatches"].as_u64().unwrap_or(0);
++        let widths=outputs.iter().flat_map(|r|r.roots.iter().filter_map(|x|x.fused_cohort.map(|f|(f.publication_sequence,f.width)))).collect::<std::collections::BTreeMap<_,_>>();
++        println!("WINDOW {}",serde_json::json!({"model":label,"context":context,"active":active,"profile":profile,"width":width,"cap":cap,"start":start,"end":end,"seconds":(end-start) as f64/1e9,"input":lengths,"order":order,"sessions":outputs.iter().map(|x|x.roots[0].producer_root.unwrap().session_id).collect::<Vec<_>>(),"output":outputs.iter().map(|x| &x.ids).collect::<Vec<_>>(),"widths":widths,"dispatches":counts(&after)-counts(&before)}));
++    }
++    drop(h.plan.take());
++    h.retire();
++    println!("NATIVE_FINITE_TRACE_PASS");
++}
+--- a/crates/zerogravity/src/builtins/text/qwen_source/execute.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/execute.rs
+@@ -378,6 +378,17 @@
+         work: CohortWork,
+     ) -> Result<Preparation<Self::Ready>, ServiceError> {
+         Self::validate_cohort(rows, work)?;
++        // Run-local diagnostic: actual ordered physical call membership.
++        eprintln!("QK_CALL {}", serde_json::json!({
++            "phase": format!("{:?}", work.phase),
++            "readout": !work.state_only,
++            "rows": rows.iter().map(|r| (
++                r.state.session.binding().session().get(),
++                Self::frontier(&r.state),
++                if work.phase == Phase::Prefill { r.prefill_count() } else { 1 },
++                r.state.feedback.as_ref().map(|f|f.id),
++            )).collect::<Vec<_>>(),
++        }));
+         let model_tokens = rows.iter().try_fold(0u64, |sum, row| {
+             let tokens = match work.phase {
+                 Phase::Prefill => row.prefill_count(),
+@@ -611,6 +622,12 @@
+         };
+         let base = Self::frontier(&row.state);
+         let mode = phase(base, consumed);
++        eprintln!("QK_CALL {}", serde_json::json!({
++            "phase": format!("{:?}",mode),
++            "readout":readout,
++            "rows":[(row.state.session.binding().session().get(),base,consumed,
++                row.state.feedback.as_ref().map(|f|f.id))],
++        }));
+         let device_greedy = readout && row.state.session.supports_device_greedy();
+         let device_input = if mode == InvocationPhase::Decode {
+             row.state

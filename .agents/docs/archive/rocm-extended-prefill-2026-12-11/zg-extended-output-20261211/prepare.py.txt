@@ -1,0 +1,108 @@
+from pathlib import Path
+import difflib
+changes=[]
+def edit(path,replacements):
+ p=Path(path);s=p.read_text();t=s
+ for a,b in replacements:
+  assert t.count(a)==1,(path,a[:100],t.count(a))
+  t=t.replace(a,b)
+ changes.append("".join(difflib.unified_diff(s.splitlines(True),t.splitlines(True),"a/"+path,"b/"+path)))
+# Maximum transport extents; original non-native prepared routes retain
+# their existing numerical and configured limits.
+edit("crates/zerogravity-core/src/run_policy.rs",[
+("pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;","pub const STANDARD_SERVING_OUTPUT_TOKENS: usize = 1024;\npub const MAX_SERVING_OUTPUT_TOKENS: usize = 16_384;"),
+("pub const MAX_SERVING_CONTEXT_TOKENS: usize = 65_536;","""pub const STANDARD_SERVING_CONTEXT_TOKENS: usize = 65_536;
+pub const MAX_SERVING_CONTEXT_TOKENS: usize = 81_920;
+
+/// Explicit finite emitted wire-byte allowance for CLI serving, distinct
+/// from request body, token observations and retained response storage.
+pub fn serving_response_bytes(mib: Option<usize>) -> Result<usize> {
+    let mib = mib.unwrap_or(1);
+    if !(1..=16).contains(&mib) {
+        return Err(Error::Limit("serve.response_mib must be 1..=16".into()));
+    }
+    Ok(mib * 1024 * 1024)
+}"""),
+("        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)","""        if self.numerical.as_deref() == Some("native") {
+            self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)
+        } else {
+            self.validate_text_policy(STANDARD_SERVING_OUTPUT_TOKENS, STANDARD_SERVING_CONTEXT_TOKENS)
+        }""")
+])
+edit("crates/zerogravity-core/src/numerics.rs",[
+("pub const HIP_NATIVE_SOURCE_MAX_CONTEXT: usize = 65_536;","pub const HIP_NATIVE_SOURCE_MAX_CONTEXT: usize = 81_920;")
+])
+edit("crates/zerogravity/src/builtins/text/qwen_source/load.rs",[
+("        if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {","""        if self.contract() != NumericalContract::HipRocBlasBf16MixedV2
+            && profile.output > crate::run_policy::STANDARD_SERVING_OUTPUT_TOKENS
+        {
+            return Err(ServiceError::new(400, "invalid_source_profile", "output exceeds selected source numerical contract capacity"));
+        }
+        if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {""")
+])
+edit("crates/zerogravity/src/builtins/text/qwen_source.rs",[
+("context=512..65536, bounded configured output","context=512..81920, bounded configured output"),
+("for context in [8192, 16384, 32768, 65536] {","for context in [8192, 16384, 32768, 65536, 81920] {"),
+("context: 65537,","context: 81921,"),
+("output: 1025,","output: 16385,")
+])
+edit("crates/zerogravity-model-qwen35/src/plan/forward/tests.rs",[
+("            record(65_536).is_ok(),","            record(81_920).is_ok(),")
+])
+# Keep historical captured/legacy adapter limits; no new CUDA/CPU claim.
+edit("crates/zerogravity/src/serving/profile.rs",[
+("    pub fn validate(&self) -> Result<(), ServiceError> {","""    pub fn validate(&self) -> Result<(), ServiceError> {
+        if self.max_context > crate::run_policy::STANDARD_SERVING_CONTEXT_TOKENS
+            || self.max_output > crate::run_policy::STANDARD_SERVING_OUTPUT_TOKENS
+        {
+            return Err(ServiceError::new(400, "invalid_config", "legacy serving context/output capacity"));
+        }""")
+])
+# Replay event accounting is independent of the detailed observation cap.
+edit("crates/zerogravity-serving/src/http/responses/store/replay.rs",[
+("use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, MAX_TOKEN_OBSERVATIONS, ServiceError};","use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, ServiceError};"),
+("const CONTROL_EVENTS: usize = 8;","const CONTROL_EVENTS: usize = 8;\nconst BASE_OUTPUT_EVENTS: usize = 512;"),
+(".saturating_sub(MAX_TOKEN_OBSERVATIONS)",".saturating_sub(BASE_OUTPUT_EVENTS)")
+])
+edit("crates/zerogravity/src/pipelines/document.rs",[
+("    pub response_timeout_secs: Option<u64>,","    pub response_timeout_secs: Option<u64>,\n    /// Total emitted bytes per HTTP connection in MiB (default1).\n    pub response_mib: Option<usize>,")
+])
+edit("crates/zerogravity/src/configuration.rs",[
+("pub fn validate_serving_capacity(settings: &ServeDoc) -> Result<()> {","pub fn validate_serving_capacity(settings: &ServeDoc) -> Result<()> {\n    crate::run_policy::serving_response_bytes(settings.response_mib)?;"),
+('    add(\n        "serve.enable_per_request_metrics",','    add("serve.response_mib", yaml(serve.response_mib.unwrap_or(1)), None)?;\n    add(\n        "serve.enable_per_request_metrics",')
+])
+edit("crates/zerogravity-cli/src/serve/mod.rs",[
+("    response_timeout_secs: Option<u64>,\n    #[serde(default)]\n    enable_per_request_metrics: bool,","    response_timeout_secs: Option<u64>,\n    #[serde(default)]\n    response_mib: Option<usize>,\n    #[serde(default)]\n    enable_per_request_metrics: bool,"),
+("            response_timeout_secs: None,","            response_timeout_secs: None,\n            response_mib: None,"),
+('                "--host-mib" => config.host_mib = parse_usize(value, flag)?,','                "--response-mib" => config.response_mib = Some(parse_usize(value, flag)?),\n                "--host-mib" => config.host_mib = parse_usize(value, flag)?,'),
+("    response_timeout: std::time::Duration,\n}","    response_timeout: std::time::Duration,\n    output_bytes: usize,\n}"),
+("        response_timeout_secs: Option<u64>,\n    ) -> Result<Self, ServiceError> {","        response_timeout_secs: Option<u64>,\n        response_mib: Option<usize>,\n    ) -> Result<Self, ServiceError> {"),
+("        let key = inference_api_key();","        let output_bytes = zerogravity::run_policy::serving_response_bytes(response_mib).map_err(ServiceError::inference)?;\n        let key = inference_api_key();"),
+("            response_timeout,\n        })","            response_timeout,\n            output_bytes,\n        })"),
+("                connections: 64,\n                ..Default::default()","                connections: 64,\n                output_bytes: self.output_bytes,\n                ..Default::default()"),
+("        options.response_timeout_secs,\n    )?;","        options.response_timeout_secs,\n        options.response_mib,\n    )?;"),
+("Listener::new(listen, false, false, None)","Listener::new(listen, false, false, None, None)"),
+('Listener::new("localhost:9911", false, false, None)','Listener::new("localhost:9911", false, false, None, None)'),
+('Listener::new("127.0.0.1:0", false, false, Some(600))','Listener::new("127.0.0.1:0", false, false, Some(600), Some(8))'),
+('Listener::new("127.0.0.1:0", false, false, Some(0))','Listener::new("127.0.0.1:0", false, false, Some(0), None)'),
+('Listener::new("127.0.0.1:0", false, false, Some(3601))','Listener::new("127.0.0.1:0", false, false, Some(3601), None)'),
+("        assert!(Listener::new(\"127.0.0.1:0\", false, false, Some(3601), None).is_err());","""        assert!(Listener::new("127.0.0.1:0", false, false, Some(3601), None).is_err());
+        assert!(Listener::new("127.0.0.1:0", false, false, None, Some(0)).is_err());
+        assert!(Listener::new("127.0.0.1:0", false, false, None, Some(17)).is_err());"""),
+("[--response-timeout-secs 180]","[--response-timeout-secs 180] [--response-mib 1]")
+])
+edit("crates/zerogravity-cli/src/serve/canonical.rs",[
+('                "--host-mib" => p.settings.host_mib = Some(parse_usize(value, flag)?),','                "--response-mib" => p.settings.response_mib = Some(parse_usize(value, flag)?),\n                "--host-mib" => p.settings.host_mib = Some(parse_usize(value, flag)?),'),
+("            response_timeout_secs,\n            enable_per_request_metrics,","            response_timeout_secs,\n            response_mib,\n            enable_per_request_metrics,"),
+("        settings.response_timeout_secs,\n    )?;","        settings.response_timeout_secs,\n        settings.response_mib,\n    )?;")
+])
+edit("crates/zerogravity-cli/src/control_host/work.rs",[
+("                    settings.response_timeout_secs,\n                )?;","                    settings.response_timeout_secs,\n                    settings.response_mib,\n                )?;")
+])
+edit("crates/zerogravity-cli/src/control_host/profile.rs",[
+('            | "serve.response_timeout_secs"','            | "serve.response_timeout_secs"\n            | "serve.response_mib"')
+])
+edit("crates/zerogravity-cli/src/control_host/settings.rs",[
+('        "serve.response_timeout_secs" => {','        "serve.response_mib" => "Finite emitted HTTP bytes per connection in MiB (1..=16, default1).",\n        "serve.response_timeout_secs" => {')
+])
+Path("tmp/zg-extended-output-20261211/candidate.patch").write_text("".join(changes))

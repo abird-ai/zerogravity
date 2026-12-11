@@ -1,0 +1,11 @@
+--- a/crates/zerogravity/src/builtins/text/qwen_source.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source.rs
+@@ -255,7 +255,7 @@
+             },
+             QwenServingProfile {
+                 context: 16384,
+-                output: 513,
++                output: 1025,
+                 ..good
+             },
+             QwenServingProfile {

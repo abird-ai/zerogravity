@@ -1,0 +1,54 @@
+"""Project retained raw matrix samples through the current shared comparator."""
+from pathlib import Path
+import json,runpy
+ROOT=Path("tmp/zg-refresh-20261211").resolve()
+API=runpy.run_path("tools/serve-compare.py")
+PROFILE_NAMES=dict(zip(
+    ("micro","short","everyday","standard","extended","long","long32","long64"),
+    ("In32-Out8","In128-Out128","In1k-Out128","In2k-Out256","In8k-Out256","In16k-Out256","In32k-Out512","In64k-Out1k")))
+cells={}
+runs=[json.loads(line) for line in (ROOT/"matrix.jsonl").read_text().splitlines()]
+for r in runs:
+    if r["status"] not in ("measured","incomplete"):continue
+    key=(r["tag"],r["model"],r["context"],r["active"],r["budget_mib"],r["profile"],r["c"])
+    # Preserve failed attempts in the raw journal; current results prefer
+    # the latest completed arm. Do not substitute an unfinished attempt.
+    c=cells.setdefault(key,{})
+    old=c.get(r["provider"])
+    if old is None or r["status"]=="measured" or old["status"]!="measured":
+        c[r["provider"]]=r
+result=[]
+for key, arms in cells.items():
+    tag,model,context,active,budget,profile,width=key
+    def canonical(r):
+        name=PROFILE_NAMES.get(profile,profile)
+        cap=r["cap"]
+        out=f"{cap//1024}k" if cap>=1024 and cap%1024==0 else str(cap)
+        return name.split("-Out")[0]+"-Out"+out
+    row=dict(model=model,context=context,active=active,concurrency=width,budget_mib=budget,tag=tag,profile=canonical(next(iter(arms.values()))))
+    row["raw_by_provider"]={name:{k:r[k] for k in ("status","offered","completed","output_tokens","ttft","rate","latency","dispatches","cap","errors")} for name,r in arms.items()}
+    if len(arms)!=2 or any(r["status"]!="measured" for r in arms.values()):
+        row["normalized"]={"available":False,"reason":"missing_or_incomplete_arm"}
+        result.append(row);continue
+    samples={}
+    for name,r in arms.items():
+        path=ROOT/f"{tag}-{model}-ctx{context}-a{active}-{name}"/f"{profile}-c{width}.json"
+        data=json.loads(path.read_text())
+        assert data["summary"]=={k:v for k,v in r.items() if k not in ("runtime_commit","utc")},path
+        samples[name]=data["sample"]
+    a,b=(arms[name] for name in ("zerogravity","vllm"))
+    row["output_length_guard"]=all(abs(x-y)<=max(2,.2*max(x,y)) for x,y in zip(a["output_lengths"],b["output_lengths"]))
+    row["normalized"]=API["normalize_output_pair"](samples["zerogravity"],samples["vllm"])
+    assert row["normalized"]["available"],(key,row["normalized"])
+    result.append(row)
+result.sort(key=lambda r: (r["model"],r["active"],r["context"],list(PROFILE_NAMES.values()).index(r["profile"]) if r["profile"] in PROFILE_NAMES.values() else 99,r["profile"]))
+(ROOT/"normalized.json").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
+for r in result:
+    a=r["raw_by_provider"].get("zerogravity",{});b=r["raw_by_provider"].get("vllm",{});n=r["normalized"]
+    print(r["model"],r["concurrency"],r["context"],r["profile"],"out",a.get("output_tokens"),b.get("output_tokens"),"ttft",a.get("ttft"),b.get("ttft"),end=" ")
+    if n["available"]:
+        m=n["metrics_by_provider"]
+        print("normalized",n["target_output_tokens"],"window",*(round(m[x]["offered_window_seconds"],6) for x in m),"rate",*(round(m[x]["output_tokens_per_second"],4) for x in m),"estimated",",".join(x for x in m if m[x]["kind"]=="estimated") or "neither")
+    else:print("INCOMPLETE",n["reason"])
+print("PAIRED_CELLS",sum(r["normalized"]["available"] for r in result))
+print("MEASURED_REQUESTS",sum(r["completed"] for r in runs if r["status"] in ("measured","incomplete")),"OFFERED",sum(r["offered"] for r in runs if r["status"] in ("measured","incomplete")))

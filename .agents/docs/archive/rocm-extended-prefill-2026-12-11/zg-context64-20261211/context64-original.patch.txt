@@ -1,0 +1,523 @@
+diff --git a/crates/zerogravity-core/src/numerics.rs b/crates/zerogravity-core/src/numerics.rs
+index e094d32d..fa10649c 100644
+--- a/crates/zerogravity-core/src/numerics.rs
++++ b/crates/zerogravity-core/src/numerics.rs
+@@ -98,6 +98,10 @@ pub enum NumericalContract {
+     /// Also uses batched FP32 unit-lower triangular solves.
+     HipRocBlasBf16MixedV2,
+ }
++/// Bounded native HIP source-attention/liveness extent, not a model or
++/// physical admission guarantee. Other arithmetic profiles retain their bounds.
++pub const HIP_NATIVE_SOURCE_MAX_CONTEXT: usize = 65_536;
++
+ impl NumericalProfile {
+     pub const fn uses_hip_native_dense(self) -> bool {
+         matches!(
+diff --git a/crates/zerogravity-core/src/run_policy.rs b/crates/zerogravity-core/src/run_policy.rs
+index 354754e3..ad119dbd 100644
+--- a/crates/zerogravity-core/src/run_policy.rs
++++ b/crates/zerogravity-core/src/run_policy.rs
+@@ -12,6 +12,8 @@ pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
+ /// Text generation policy, independent of detailed per-token observations.
+ /// Prepared model/context and resource admission still decide actual fit.
+ pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
++/// Transport ceiling; the selected model/backend owns its admitted capacity.
++pub const MAX_SERVING_CONTEXT_TOKENS: usize = 65_536;
+ 
+ pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
+     if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
+@@ -460,16 +462,16 @@ pub struct Request {
+ }
+ impl Request {
+     pub fn validate_policy(&self) -> Result<()> {
+-        self.validate_text_policy(128)
++        self.validate_text_policy(128, 32_768)
+     }
+ 
+     /// Serving reuses the same source/device policy, with the original
+     /// serving adapter's output bound rather than the one-shot CPU bound.
+     pub fn validate_serving_policy(&self) -> Result<()> {
+-        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS)
++        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)
+     }
+ 
+-    fn validate_text_policy(&self, max_output: usize) -> Result<()> {
++    fn validate_text_policy(&self, max_output: usize, max_context: usize) -> Result<()> {
+         self.devices.validate_backend(&self.backend)?;
+         for m in &self.graph.models {
+             for path in [&m.model_config, &m.tokenizer, &m.native_artifacts]
+@@ -494,7 +496,7 @@ impl Request {
+             }
+         }
+         if self.task.context == 0
+-            || self.task.context > 32768
++            || self.task.context > max_context
+             || self.task.max_tokens == 0
+             || self.task.max_tokens > max_output
+             || self.task.prefill_chunk == 0
+diff --git a/crates/zerogravity-engine/src/router/dispatch.rs b/crates/zerogravity-engine/src/router/dispatch.rs
+index 02d0dac9..0488e2c8 100644
+--- a/crates/zerogravity-engine/src/router/dispatch.rs
++++ b/crates/zerogravity-engine/src/router/dispatch.rs
+@@ -35,7 +35,7 @@ pub const MAX_TOKEN_OBSERVATIONS: usize = 512;
+ pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+ pub const MAX_ACTIVE_PER_WORKER: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
+ /// Transport bounds only; each prepared source still limits its own context.
+-pub const MAX_CONTEXT_TOKENS: usize = 32768;
++pub use zerogravity_core::run_policy::MAX_SERVING_CONTEXT_TOKENS as MAX_CONTEXT_TOKENS;
+ pub use zerogravity_core::run_policy::MAX_SERVING_OUTPUT_TOKENS as MAX_OUTPUT_TOKENS;
+ 
+ /// Conservative allocator header/rounding for a `Vec`/`VecDeque` backing.
+diff --git a/crates/zerogravity-gpu/src/hip/ordered_attention.rs b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+index 73b024c6..dbaae73e 100644
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.rs
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.rs
+@@ -455,7 +455,8 @@ impl OrderedAttention {
+         vectors: usize,
+         [source, packed, status]: [&Handle; 3],
+     ) -> Result<()> {
+-        if !(1..=32768 * 24).contains(&vectors) {
++        if !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT * 24).contains(&vectors)
++        {
+             return Err(Error::Limit("packed attention score vectors".into()));
+         }
+         let grid = [(vectors * 32).div_ceil(128), 1];
+@@ -475,7 +476,9 @@ impl OrderedAttention {
+ 
+     /// A private packed V plane, with 16-token padded temporal tiles.
+     pub(crate) fn packed_value_words(tokens: usize, kv_heads: usize) -> Result<usize> {
+-        if !(1..=32768).contains(&tokens) || !(1..=4).contains(&kv_heads) {
++        if !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
++            || !(1..=4).contains(&kv_heads)
++        {
+             return Err(Error::Limit("packed attention value geometry".into()));
+         }
+         Ok(tokens.div_ceil(16) * 16 * kv_heads * 128)
+@@ -630,7 +633,8 @@ pub(crate) fn page_geometry(
+         (true, Some(n))
+             if (16..=32768).contains(&n)
+                 && n.is_power_of_two()
+-                && (1..=32768).contains(&tokens) =>
++                && (1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT)
++                    .contains(&tokens) =>
+         {
+             Ok(Some((tokens.div_ceil(n) * 2, n.trailing_zeros() as usize)))
+         }
+@@ -662,7 +666,7 @@ fn valid(
+         && batch > 0
+         && batch.is_multiple_of(rt)
+         && row.checked_add(batch).is_some_and(|end| end <= rows)
+-        && (rows..=32768).contains(&tokens)
++        && (rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
+ }
+ 
+ impl OrderedAttention {
+diff --git a/crates/zerogravity-gpu/src/resident_program.rs b/crates/zerogravity-gpu/src/resident_program.rs
+index 4c4d86cd..bb43ddc3 100644
+--- a/crates/zerogravity-gpu/src/resident_program.rs
++++ b/crates/zerogravity-gpu/src/resident_program.rs
+@@ -1897,7 +1897,11 @@ impl ResidentProgram {
+                     .checked_add(1)
+                     .ok_or_else(|| Error::Limit("resident position overflow".into()))?
+                 || p.valid_tokens > self.plan.prefix_capacity()
+-                || p.position > 32768)
++                || (p.position > 32768
++                    && !(self.plan.source_plan_geometry().is_some()
++                        && self.plan.numerical_profile()
++                            == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
++                        && p.position < zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT)))
+         {
+             return Err(Error::Limit(
+                 "resident runtime prefix exceeds prepared capacity".into(),
+diff --git a/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs b/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
+index 2e2b7a98..cb644024 100644
+--- a/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
++++ b/crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs
+@@ -296,6 +296,11 @@ impl Layout {
+     }
+ 
+     pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {
++        let max_context = if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
++            zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT
++        } else {
++            32768
++        };
+         if plan.text_invocation().is_some()
+             || plan.frontier_delta() != 0
+             || plan.is_operator_slice()
+@@ -307,7 +312,7 @@ impl Layout {
+             )
+             || plan.standalone_exp_profile()
+                 != Some(StandaloneExpProfile::MklExHaSse2HaFtzOffNormalV1)
+-            || !(1..=32768).contains(&plan.prefix_capacity())
++            || !(1..=max_context).contains(&plan.prefix_capacity())
+             || plan.nodes().is_empty()
+             || plan.nodes().len() > 8192
+             || plan.values().is_empty()
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows.rs b/crates/zerogravity-gpu/src/source_attention/rows.rs
+index f110533b..c37f0617 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows.rs
+@@ -90,7 +90,7 @@ impl Geometry {
+         if !(1..=24).contains(&heads)
+             || !(1..=4).contains(&kv_heads)
+             || !heads.is_multiple_of(kv_heads)
+-            || !(1..=32768).contains(&capacity)
++            || !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&capacity)
+         {
+             return Err(Error::Unsupported(
+                 "source attention complete-call geometry".into(),
+diff --git a/crates/zerogravity-gpu/src/source_attention/rows/members.rs b/crates/zerogravity-gpu/src/source_attention/rows/members.rs
+index 4f918dec..7652532a 100644
+--- a/crates/zerogravity-gpu/src/source_attention/rows/members.rs
++++ b/crates/zerogravity-gpu/src/source_attention/rows/members.rs
+@@ -112,7 +112,7 @@ pub(crate) fn launch_append_members<'a>(
+         return Ok(None);
+     }
+     if priors.len() != candidates.len()
+-        || !(1..=32768).contains(&capacity)
++        || !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&capacity)
+         || !(256..=1024).contains(&width)
+         || !width.is_multiple_of(256)
+         || value_offset
+diff --git a/crates/zerogravity-model-qwen35/src/plan/forward.rs b/crates/zerogravity-model-qwen35/src/plan/forward.rs
+index 1c29723c..79e6544f 100644
+--- a/crates/zerogravity-model-qwen35/src/plan/forward.rs
++++ b/crates/zerogravity-model-qwen35/src/plan/forward.rs
+@@ -16,12 +16,22 @@ pub const FORWARD_SOURCE_MAX_CHUNK_ROWS: usize = 64;
+ /// Larger original HIP V2 region; the ordered recurrent chunk remains 64.
+ pub const FORWARD_HIP_NATIVE_PREFILL_ROWS: usize = 128;
+ pub const FORWARD_SOURCE_MIN_CONTEXT: usize = 512;
+-pub const FORWARD_SOURCE_MAX_CONTEXT: usize = 32_768;
++pub const FORWARD_SOURCE_MAX_CONTEXT: usize =
++    zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT;
+ // Existing CUDA callers retain the same bounds and source plan.
+ pub use FORWARD_SOURCE_MAX_CHUNK_ROWS as FORWARD_CUDA_MAX_CHUNK_ROWS;
+-pub use FORWARD_SOURCE_MAX_CONTEXT as FORWARD_CUDA_MAX_CONTEXT;
++pub const FORWARD_CUDA_MAX_CONTEXT: usize = 32_768;
+ pub use FORWARD_SOURCE_MIN_CONTEXT as FORWARD_CUDA_MIN_CONTEXT;
+ 
++/// Selected source arithmetic/provider boundary, before any model preparation.
++pub fn forward_source_context_limit(numerical: NumericalContract) -> usize {
++    if numerical == NumericalContract::HipRocBlasBf16MixedV2 {
++        FORWARD_SOURCE_MAX_CONTEXT
++    } else {
++        FORWARD_CUDA_MAX_CONTEXT
++    }
++}
++
+ #[derive(Clone, Debug)]
+ pub struct QwenForwardPlan {
+     owner: Arc<QwenForwardPlanOwner>,
+@@ -233,11 +243,12 @@ fn record_forward_plan(
+     mut parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
+ ) -> Result<RecordedForwardPlan> {
+     let profile = profile.into();
+-    if !(FORWARD_SOURCE_MIN_CONTEXT..=FORWARD_SOURCE_MAX_CONTEXT).contains(&context_capacity_tokens)
+-    {
+-        return Err(Error::Unsupported(
+-            "forward source context capacity must be 512..32768".into(),
+-        ));
++    let max_context =
++        forward_source_context_limit(numerical).min(profile.max_position_embeddings());
++    if !(FORWARD_SOURCE_MIN_CONTEXT..=max_context).contains(&context_capacity_tokens) {
++        return Err(Error::Unsupported(format!(
++            "forward source context capacity must be 512..{max_context} for selected contract"
++        )));
+     }
+     // Wider regions are physical capacity, not permission to change the
+     // original projection arithmetic. Other geometries retain the 64-row plan.
+diff --git a/crates/zerogravity-model-qwen35/src/plan/forward/tests.rs b/crates/zerogravity-model-qwen35/src/plan/forward/tests.rs
+index 0e4d2925..d2b82a5a 100644
+--- a/crates/zerogravity-model-qwen35/src/plan/forward/tests.rs
++++ b/crates/zerogravity-model-qwen35/src/plan/forward/tests.rs
+@@ -240,6 +240,37 @@ fn wider_prefill_is_an_explicit_original_source_region() {
+     );
+ }
+ 
++#[test]
++fn native_hip_larger_context_keeps_other_contract_bounds() {
++    let source = SourceIdentity::for_new_allocation().unwrap();
++    let profile = QwenModelVariant::Qwen2B;
++    for numerical in [
++        NumericalContract::HipRocBlasBf16MixedV2,
++        NumericalContract::HipRocBlasBf16MixedV1,
++        NumericalContract::TorchCpuAvx2Bf16MixedV1,
++        NumericalContract::CudaSm86Bf16ReferenceV1,
++    ] {
++        let record = |capacity| {
++            record_forward_plan(
++                source,
++                profile,
++                numerical,
++                capacity,
++                64,
++                |role| Ok(matrix(source, profile, role)),
++                |role| Ok(parameter(source, profile, role)),
++            )
++        };
++        let max = forward_source_context_limit(numerical);
++        assert_eq!(record(max).unwrap().plan.prefix_capacity(), max);
++        assert!(record(max + 1).is_err());
++        assert_eq!(
++            record(65_536).is_ok(),
++            numerical == NumericalContract::HipRocBlasBf16MixedV2
++        );
++    }
++}
++
+ #[test]
+ fn one_static_plan_serves_runtime_lengths_ids_and_emit_policy_for_both_profiles() {
+     for profile in [QwenModelVariant::Qwen800M, QwenModelVariant::Qwen2B] {
+diff --git a/crates/zerogravity-model-qwen35/src/plan/mod.rs b/crates/zerogravity-model-qwen35/src/plan/mod.rs
+index 3fabe51f..c691d12a 100644
+--- a/crates/zerogravity-model-qwen35/src/plan/mod.rs
++++ b/crates/zerogravity-model-qwen35/src/plan/mod.rs
+@@ -19,6 +19,7 @@ pub use forward::{
+     FORWARD_CUDA_MAX_CHUNK_ROWS, FORWARD_CUDA_MAX_CONTEXT, FORWARD_CUDA_MIN_CONTEXT,
+     FORWARD_HIP_NATIVE_PREFILL_ROWS, FORWARD_SOURCE_MAX_CHUNK_ROWS, FORWARD_SOURCE_MAX_CONTEXT,
+     FORWARD_SOURCE_MIN_CONTEXT, QwenForwardGeometry, QwenForwardInvocation, QwenForwardPlan,
++    forward_source_context_limit,
+ };
+ mod prompt;
+ pub use prompt::{PromptInvocation, PromptSpan, PromptWorkload};
+diff --git a/crates/zerogravity/src/builtins/text/qwen_source.rs b/crates/zerogravity/src/builtins/text/qwen_source.rs
+index 2d54daab..5805d753 100644
+--- a/crates/zerogravity/src/builtins/text/qwen_source.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source.rs
+@@ -43,7 +43,7 @@ impl QwenServingProfile {
+             return Err(ServiceError::new(
+                 400,
+                 "invalid_source_profile",
+-                "source GPU requires active=1..64, context=512..32768, bounded configured output and a positive pending bound",
++                "source GPU requires active=1..64, context=512..65536, bounded configured output and a positive pending bound",
+             ));
+         }
+         // Keep every shared worker refusal before source IO or device creation.
+@@ -239,7 +239,7 @@ mod tests {
+                 .cohort_width,
+             4
+         );
+-        for context in [8192, 16384, 32768] {
++        for context in [8192, 16384, 32768, 65536] {
+             assert!(valid(QwenServingProfile { context, ..good }).is_ok());
+         }
+         for bad in [
+@@ -250,7 +250,7 @@ mod tests {
+                 ..good
+             },
+             QwenServingProfile {
+-                context: 32769,
++                context: 65537,
+                 ..good
+             },
+             QwenServingProfile {
+diff --git a/crates/zerogravity/src/builtins/text/qwen_source/load.rs b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+index 5b6f918a..91f613f1 100644
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+@@ -27,6 +27,13 @@ pub(crate) enum SourceBackend {
+ }
+ impl SourceBackend {
+     fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {
++        if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {
++            return Err(ServiceError::new(
++                400,
++                "invalid_source_profile",
++                "context exceeds selected source numerical contract capacity",
++            ));
++        }
+         #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
+         if let Self::Cuda {
+             provider_bytes,
+diff --git a/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs b/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
+index d28ff437..ea22625c 100644
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
+@@ -505,3 +505,186 @@ fn native_hip_ragged_decode_matches_aligned_peers() {
+     }
+     closed.unwrap();
+ }
++
++#[test]
++#[ignore = "approved original 2B source, native HIP, actual 64K context state/storage differential"]
++fn native_hip_context_crosses_32k_with_exact_state() {
++    use zerogravity_core::provider::ResidentStatePolicy;
++    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
++        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
++    }
++    let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
++    let root = std::env::var_os("ZG_QWEN_CACHE_ROOT").map(std::path::PathBuf::from);
++    let arbiter = ResourceArbiter::process_shared();
++    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
++    arbiter
++        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
++        .unwrap();
++    let admission = TransferAdmission {
++        arbiter,
++        resource,
++        owner: ResourceOwner::new("source-long-context", "differential").unwrap(),
++    };
++    let host = ServingHost::from_process_admission(&admission).unwrap();
++    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
++    let parts = open_source(
++        "source-long-context",
++        CacheOptions::new(root, 96 * 1024 * 1024 * 1024),
++        select_snapshot(&snapshot).unwrap(),
++        65_536,
++        &host,
++        NumericalContract::HipRocBlasBf16MixedV2,
++    )
++    .unwrap();
++    let plan = &parts.source.plan;
++    let prompt = std::fs::read_to_string(std::env::var("ZG_LONG_CONTEXT_PROMPT").unwrap()).unwrap();
++    let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
++    assert!(ids.len() >= 61_000);
++    const BOUNDARY: usize = 32_768;
++    const END: usize = BOUNDARY + 17;
++    let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
++    let mut reference = Vec::<Domains>::new();
++    let mut logits = Vec::<Vec<u32>>::new();
++    for policy in [
++        ResidentStatePolicy::Contiguous,
++        ResidentStatePolicy::Paged {
++            page_tokens: 128,
++            max_append_tokens: 64,
++        },
++    ] {
++        let model = block_on(
++            ResidentModel::admit_hip_forward_source_with_state_policy(
++                Device::Hip(Default::default()),
++                plan.source().clone(),
++                plan.plan().clone(),
++                1,
++                0,
++                budget,
++                policy,
++                None,
++            )
++            .unwrap()
++            .prepare(parts.source.clone(), None),
++        )
++        .unwrap();
++        eprintln!(
++            "HIP_LONG_CONTEXT_ADMISSION {}",
++            serde_json::to_string(model.admission()).unwrap()
++        );
++        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            block_on(async {
++                let mut session = model.session().await.unwrap();
++                let paged = matches!(policy, ResidentStatePolicy::Paged { .. });
++                for base in (0..BOUNDARY).step_by(64) {
++                    let call = plan
++                        .bind_invocation(
++                            InvocationPhase::Prefill,
++                            base,
++                            Arc::from(&ids[base..base + 64]),
++                            false,
++                        )
++                        .unwrap();
++                    let ResidentTextPreparation::Ready(pending) = session
++                        .prepare(
++                            call.bound_invocation(),
++                            InvocationPhase::Prefill,
++                            ResidentOutput::StateOnly,
++                            None,
++                        )
++                        .await
++                        .unwrap()
++                    else {
++                        panic!("long prefill refused")
++                    };
++                    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
++                    else {
++                        panic!("long prefill discarded")
++                    };
++                    assert_eq!(read.state_only_steps, 1);
++                }
++                let state = domains(&session, BOUNDARY, plan).await;
++                if paged {
++                    assert_eq!(state, reference[0]);
++                } else {
++                    reference.push(state);
++                }
++                let call = plan
++                    .bind_invocation(
++                        InvocationPhase::Prefill,
++                        BOUNDARY,
++                        Arc::from(&ids[BOUNDARY..END]),
++                        true,
++                    )
++                    .unwrap();
++                let read = prefill(&mut session, &call, false).await;
++                let state = domains(&session, END, plan).await;
++                let bits = read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
++                if paged {
++                    assert_eq!(state, reference[1]);
++                    assert_eq!(bits, logits[0]);
++                } else {
++                    reference.push(state);
++                    logits.push(bits);
++                }
++                let (id, _) = selected(&read, false);
++                drop(read);
++                let call = plan
++                    .bind_invocation(InvocationPhase::Decode, END, Arc::from([id]), true)
++                    .unwrap();
++                let before = session.binding();
++                let ResidentTextPreparation::Ready(withheld) = session
++                    .prepare(
++                        call.bound_invocation(),
++                        InvocationPhase::Decode,
++                        ResidentOutput::Logits,
++                        None,
++                    )
++                    .await
++                    .unwrap()
++                else {
++                    panic!("long withheld decode refused")
++                };
++                drop(withheld);
++                assert_eq!(session.binding(), before);
++                let ResidentTextPreparation::Ready(pending) = session
++                    .prepare(
++                        call.bound_invocation(),
++                        InvocationPhase::Decode,
++                        ResidentOutput::Logits,
++                        None,
++                    )
++                    .await
++                    .unwrap()
++                else {
++                    panic!("long decode refused")
++                };
++                let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
++                else {
++                    panic!("long decode discarded")
++                };
++                let state = domains(&session, END + 1, plan).await;
++                let bits = read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
++                if paged {
++                    assert_eq!(state, reference[2]);
++                    assert_eq!(bits, logits[1]);
++                } else {
++                    reference.push(state);
++                    logits.push(bits);
++                }
++                drop(read);
++                drop(session);
++                eprintln!(
++                    "HIP_LONG_CONTEXT_STATE_PASS paged={paged} frontiers={BOUNDARY},{END},{} domains={} withheld=true",
++                    END + 1,
++                    plan.model_profile().state_domains()
++                );
++            })
++        }));
++        let closed = block_on(model.shutdown());
++        if let Err(failure) = checked {
++            eprintln!("long context shutdown after failure: {closed:?}");
++            std::panic::resume_unwind(failure);
++        }
++        closed.unwrap();
++    }
++}

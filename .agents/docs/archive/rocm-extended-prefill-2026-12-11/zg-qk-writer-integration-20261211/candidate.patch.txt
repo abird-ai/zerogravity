@@ -1,0 +1,68 @@
+--- a/crates/zerogravity-gpu/src/hip/ordered_attention.hip
++++ b/crates/zerogravity-gpu/src/hip/ordered_attention.hip
+@@ -116,6 +116,10 @@
+     const unsigned wave=Packed?attention_wave():threadIdx.x/32;
+     const unsigned token=(blockIdx.x*4+wave)*KT, lane=threadIdx.x&31;
+     if(token>=tokens)return;
++    // Only complete, aligned four-score tiles use vector stores. Ragged
++    // pitches and subviews keep the exact scalar writer.
++    const bool vector_ok=Paged && Packed && KT==4 && (tokens&3u)==0 &&
++        (reinterpret_cast<unsigned long long>(scores)&15ull)==0;
+     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
+     const unsigned head=(group%heads)/(heads/kh);
+     // Native paged tiles are aligned and entirely within one admitted page.
+@@ -165,15 +169,20 @@
+                     }
+                 }
+             }
+-            auto store_score=[&](unsigned t,float dot) {
++            const unsigned limit=visible+g/heads;
++            auto score_value=[&](float dot,bool unmasked) {
++                // Certify the original rounded dot even when masked.
+                 dot=bf16_round(ordered_add(dot,z));
+                 invalid |= !finite_word(dot);
+                 float y=__uint_as_float(0xff800000u);
+-                if(token+t<visible+g/heads) {
++                if(unmasked) {
+                     y=bf16_round(ordered_mul(dot,0.0625f));
+                     invalid |= !finite_word(y);
+                 }
+-                scores[g*tokens+token+t]=y;
++                return y;
++            };
++            auto store_score=[&](unsigned t,float dot) {
++                scores[g*tokens+token+t]=score_value(dot,token+t<limit);
+             };
+             if constexpr(Paged && Packed) {
+                 // Independent reductions run with the complete wave active.
+@@ -183,9 +192,27 @@
+                 for(unsigned t=0;t<KT;++t)
+                     dots[t]=score_reduce<Packed>(ordered_add(a[t],b[t]));
+                 if(lane==0) {
+-                    #pragma unroll
+-                    for(unsigned t=0;t<KT;++t)
+-                        if(token+t<tokens)store_score(t,dots[t]);
++                    auto scalar=[&]() {
++                        #pragma unroll
++                        for(unsigned t=0;t<KT;++t)
++                            if(token+t<tokens)store_score(t,dots[t]);
++                    };
++                    if constexpr(KT==4) {
++                        if(vector_ok) {
++                            float y[4];
++                            if(token+3<limit) {
++                                // Almost every long-context tile is entirely
++                                // visible. Share its causal test, not its math.
++                                #pragma unroll
++                                for(unsigned t=0;t<4;++t)y[t]=score_value(dots[t],true);
++                            } else {
++                                #pragma unroll
++                                for(unsigned t=0;t<4;++t)y[t]=score_value(dots[t],token+t<limit);
++                            }
++                            reinterpret_cast<float4*>(scores+g*tokens+token)[0]=
++                                make_float4(y[0],y[1],y[2],y[3]);
++                        } else scalar();
++                    } else scalar();
+                 }
+             } else {
+                 #pragma unroll

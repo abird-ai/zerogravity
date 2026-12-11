@@ -1,0 +1,125 @@
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load/ragged_decode_tests.rs
+@@ -736,3 +736,122 @@
+         closed.unwrap();
+     }
+ }
++
++
++#[test]
++#[ignore = "approved original 0.8B source, same R64 C8 storage differential"]
++fn small_model_paged_cohort_matches_contiguous() {
++    use zerogravity_core::provider::ResidentStatePolicy;
++    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
++        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
++    }
++    let arbiter = ResourceArbiter::process_shared();
++    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
++    arbiter.register_matching(resource.clone(), 16 * 1024 * 1024 * 1024).unwrap();
++    let admission = TransferAdmission {
++        arbiter,
++        resource,
++        owner: ResourceOwner::new("small-model-paging", "differential").unwrap(),
++    };
++    let host = ServingHost::from_process_admission(&admission).unwrap();
++    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
++    let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
++    let parts = open_source(
++        "small-model-paging",
++        CacheOptions::new(std::env::var_os("ZG_QWEN_CACHE_ROOT").map(Into::into), 96 * 1024 * 1024 * 1024),
++        select_snapshot(&snapshot).unwrap(), 18432, &host,
++        NumericalContract::HipRocBlasBf16MixedV2,
++    ).unwrap();
++    let plan = &parts.source.plan;
++    assert_eq!(plan.max_chunk_rows(), 64);
++    assert_eq!(plan.model_profile().hidden_size(), 1024);
++    let corpus: serde_json::Value = serde_json::from_slice(
++        &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap()
++    ).unwrap();
++    let tokens = corpus["requests"].as_array().unwrap().iter().map(|r| {
++        parts.tokenizer.prompt_tokens(r["prompt"].as_str().unwrap(), false).unwrap()
++    }).collect::<Vec<_>>();
++    assert_eq!(tokens.len(), 8);
++    const END: usize = 8177;
++    assert!(tokens.iter().all(|ids| ids.len() >= END));
++    let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
++    let mut reference = BTreeMap::<(usize, usize), (Domains, Vec<u32>, Option<(u32,u32)>)>::new();
++    for policy in [
++        ResidentStatePolicy::Contiguous,
++        ResidentStatePolicy::Paged { page_tokens: 128, max_append_tokens: 64 },
++    ] {
++        let paged = matches!(policy, ResidentStatePolicy::Paged { .. });
++        let model = block_on(ResidentModel::admit_hip_forward_source_with_state_policy(
++            Device::Hip(Default::default()), plan.source().clone(), plan.plan().clone(),
++            8, 8, budget, policy, None,
++        ).unwrap().prepare(parts.source.clone(), None)).unwrap();
++        eprintln!("SMALL_MODEL_PAGING_ADMISSION {policy:?} {}", serde_json::to_string(model.admission()).unwrap());
++        let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| block_on(async {
++            let mut sessions = Vec::new();
++            for _ in 0..8 {
++                sessions.push(model.session().await.unwrap());
++            }
++            let mut feedback = Vec::new();
++            let mut base = 0;
++            let started = std::time::Instant::now();
++            while base < END {
++                let rows = (END-base).min(64);
++                let emit = base+rows == END;
++                let calls = tokens.iter().map(|ids| plan.bind_invocation(
++                    InvocationPhase::Prefill, base, Arc::from(&ids[base..base+rows]), emit,
++                ).unwrap()).collect::<Vec<_>>();
++                let inputs = sessions.iter().zip(&calls).map(|(s,c)|(s,c.bound_invocation())).collect::<Vec<_>>();
++                if emit {
++                    let before = sessions.iter().map(|s|s.binding()).collect::<Vec<_>>();
++                    let ResidentTextCohortPreparation::Ready(discard) = model.prepare_prefill_cohort_admitted(&inputs).await.unwrap()
++                    else { panic!("withheld cohort refused") };
++                    drop(discard);
++                    assert_eq!(sessions.iter().map(|s|s.binding()).collect::<Vec<_>>(), before);
++                }
++                let ResidentTextCohortPreparation::Ready(pending) = model.prepare_prefill_cohort_admitted(&inputs).await.unwrap()
++                else { panic!("prefill cohort refused") };
++                assert!(pending.fused_dispatches() > 0);
++                let reads = pending.commit(&mut sessions.iter_mut().collect::<Vec<_>>()).unwrap();
++                base += rows;
++                if !emit && !matches!(base, 4096 | 8128) { continue; }
++                for (lane, (session, read)) in sessions.iter().zip(&reads).enumerate() {
++                    assert_eq!(read.logit_steps, usize::from(emit));
++                    assert_eq!(read.state_only_steps, usize::from(!emit));
++                    let state = domains(session, base, plan).await;
++                    let chosen = emit.then(|| selected(read, read.device_token.is_some()));
++                    if let Some((id, _)) = chosen { feedback.push(id); }
++                    let witness = (state, read.logits.iter().map(|v|v.to_bits()).collect(), chosen);
++                    if paged { assert_eq!(&witness, &reference[&(base,lane)], "lane={lane} frontier={base}"); }
++                    else { assert!(reference.insert((base,lane), witness).is_none()); }
++                }
++                eprintln!("SMALL_MODEL_PAGING_STATE paged={paged} frontier={base}");
++            }
++            let calls = feedback.iter().map(|&id| plan.bind_invocation(
++                InvocationPhase::Decode, END, Arc::from([id]), true,
++            ).unwrap()).collect::<Vec<_>>();
++            let before = sessions.iter().map(|s|s.binding()).collect::<Vec<_>>();
++            drop(decode(&model, &sessions, &calls, None).await.unwrap());
++            assert_eq!(sessions.iter().map(|s|s.binding()).collect::<Vec<_>>(), before);
++            for (lane,session) in sessions.iter().enumerate() {
++                assert_eq!(domains(session, END, plan).await, reference[&(END,lane)].0);
++            }
++            let reads = decode(&model, &sessions, &calls, None).await.unwrap()
++                .commit(&mut sessions.iter_mut().collect::<Vec<_>>()).unwrap();
++            for (lane,(session,read)) in sessions.iter().zip(&reads).enumerate() {
++                let witness = (domains(session, END+1, plan).await,
++                    read.logits.iter().map(|v|v.to_bits()).collect(),
++                    Some(selected(read, false)));
++                if paged { assert_eq!(&witness, &reference[&(END+1,lane)], "following decode lane={lane}"); }
++                else { assert!(reference.insert((END+1,lane), witness).is_none()); }
++            }
++            drop((reads,sessions));
++            eprintln!("SMALL_MODEL_PAGING_PASS paged={paged} seconds={} frontiers=4096,8128,8177,8178 lanes=8",started.elapsed().as_secs_f64());
++        })));
++        let closed = block_on(model.shutdown());
++        if let Err(failure) = checked {
++            eprintln!("storage differential shutdown after failure: {closed:?}");
++            std::panic::resume_unwind(failure);
++        }
++        closed.unwrap();
++    }
++}

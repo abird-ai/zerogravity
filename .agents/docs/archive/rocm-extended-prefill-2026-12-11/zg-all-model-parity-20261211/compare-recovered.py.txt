@@ -1,0 +1,26 @@
+"""Compare only recovered complete native cells with retained matched vLLM."""
+from pathlib import Path
+import json, runpy, statistics
+here=Path("tmp/zg-all-model-parity-20261211")
+old=Path("tmp/zg-refresh-20261211")
+api=runpy.run_path("tools/serve-compare.py")
+for label,newpath,oldpath in (
+    ("0.8B C8 16384:256",here/"recover-08-c8-08-ctx18432-a8-zerogravity/long-c8.json",old/"full-08-c8-08-ctx18432-a8-vllm/long-c8.json"),
+    ("2B C8 30720:512",here/"recover-2b-c8-2b-ctx32768-a8-zerogravity/long32-c8.json",old/"large-2b-c8-2b-ctx32768-a8-vllm/long32-c8.json"),
+):
+    if not newpath.exists():
+        print(label,"not completed");continue
+    a,b=(json.loads(p.read_text()) for p in (newpath,oldpath))
+    aa,bb=a["summary"],b["summary"]
+    print(label,"native",aa["status"],aa["completed"],"vLLM",bb["status"],bb["completed"])
+    if aa["status"]!="measured" or bb["status"]!="measured":
+        print("NO_RATIO",aa["errors"]);continue
+    assert all(aa[k]==bb[k] for k in ("model","context","active","budget_mib","profile","c","cap","inputs","prompt_hashes"))
+    assert aa["refusals"]==0
+    assert all(q["wire_token_observation"]["status"]=="provider_bound_complete_ids" for q in a["sample"]["requests"])
+    norm=api["normalize_output_pair"](a["sample"],b["sample"])
+    assert norm["available"],norm
+    post=lambda d:statistics.median((q["service_elapsed_seconds"]-q["service_ttft_seconds"])/(q["usage_reported_completion_tokens"]-1)*1000 for q in d["sample"]["requests"] if q["usage_reported_completion_tokens"]>1)
+    print(json.dumps({"cell":label,"actual_outputs":[aa["output_tokens"],bb["output_tokens"]],
+        "ttft":[aa["ttft"],bb["ttft"]],"raw_rate":[aa["rate"],bb["rate"]],"post_first_ms":[post(a),post(b)],"native_dispatches":aa["dispatches"],
+        "normalized":norm},allow_nan=False))

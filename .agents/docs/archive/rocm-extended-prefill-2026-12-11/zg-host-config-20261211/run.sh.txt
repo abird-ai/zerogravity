@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = 325ebe0b761a16a471ecb912ac4522fc01846157
+test -z "$(git status --porcelain)"
+gpu=/sys/bus/pci/devices/0000:c6:00.0
+test "$(cat "$gpu/mem_info_vram_used")" -le 274448384
+test "$(cat "$gpu/gpu_busy_percent")" = 0
+test -z "$(ls /sys/class/kfd/kfd/proc)"
+export PATH=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin:$PATH
+export PYTHONDONTWRITEBYTECODE=1 RAYON_NUM_THREADS=4 HIP_VISIBLE_DEVICES=0 ROCR_VISIBLE_DEVICES=0
+unset ZEROGRAVITY_RUNTIME_MANIFEST
+export ZG_VLLM_CACHE_HOME="$PWD/target/p3a-vllm-validation-cache" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1
+private(){ bwrap --unshare-net --bind / / --dev-bind /dev /dev -- python3 -B scripts/native-gpu.py --require-private-network -- "$@"; }
+d="$PWD/tmp/zg-host-config-20261211"
+test -x "$d/candidate-cli-final"
+private python3 -B "$d/run.py" "$@"

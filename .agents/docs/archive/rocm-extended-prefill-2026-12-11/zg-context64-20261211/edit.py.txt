@@ -1,0 +1,144 @@
+from pathlib import Path
+
+def edit(path, changes):
+    p=Path(path);s=p.read_text()
+    for a,b in changes:
+        assert s.count(a)==1,(path,a,s.count(a))
+        s=s.replace(a,b)
+    p.write_text(s)
+
+# Distinguish transport policy, source eligibility and actual physical plans.
+edit("crates/zerogravity-core/src/run_policy.rs",[
+("pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;",
+"""pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
+/// Transport ceiling; the selected model/backend owns its admitted capacity.
+pub const MAX_SERVING_CONTEXT_TOKENS: usize = 65_536;"""),
+("self.validate_text_policy(128)","self.validate_text_policy(128, 32_768)"),
+("self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS)","self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)"),
+("fn validate_text_policy(&self, max_output: usize) -> Result<()> {","fn validate_text_policy(&self, max_output: usize, max_context: usize) -> Result<()> {"),
+("self.task.context > 32768","self.task.context > max_context")
+])
+edit("crates/zerogravity-core/src/numerics.rs",[
+("impl NumericalProfile {\n    pub const fn uses_hip_native_dense",
+"""/// Bounded native HIP source-attention/liveness extent, not a model or
+/// physical admission guarantee. Other arithmetic profiles retain their bounds.
+pub const HIP_NATIVE_SOURCE_MAX_CONTEXT: usize = 65_536;
+
+impl NumericalProfile {
+    pub const fn uses_hip_native_dense""")
+])
+edit("crates/zerogravity-engine/src/router/dispatch.rs",[
+("pub const MAX_CONTEXT_TOKENS: usize = 32768;","pub use zerogravity_core::run_policy::MAX_SERVING_CONTEXT_TOKENS as MAX_CONTEXT_TOKENS;")])
+edit("crates/zerogravity-model-qwen35/src/plan/forward.rs",[
+("""pub const FORWARD_SOURCE_MAX_CONTEXT: usize = 32_768;
+// Existing CUDA callers retain the same bounds and source plan.
+pub use FORWARD_SOURCE_MAX_CHUNK_ROWS as FORWARD_CUDA_MAX_CHUNK_ROWS;
+pub use FORWARD_SOURCE_MAX_CONTEXT as FORWARD_CUDA_MAX_CONTEXT;""",
+"""pub const FORWARD_SOURCE_MAX_CONTEXT: usize = zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT;
+// Existing CUDA callers retain the same bounds and source plan.
+pub use FORWARD_SOURCE_MAX_CHUNK_ROWS as FORWARD_CUDA_MAX_CHUNK_ROWS;
+pub const FORWARD_CUDA_MAX_CONTEXT: usize = 32_768;"""),
+("pub use FORWARD_SOURCE_MIN_CONTEXT as FORWARD_CUDA_MIN_CONTEXT;",
+"""pub use FORWARD_SOURCE_MIN_CONTEXT as FORWARD_CUDA_MIN_CONTEXT;
+
+/// Selected source arithmetic/provider boundary, before any model preparation.
+pub fn forward_source_context_limit(numerical: NumericalContract) -> usize {
+    if numerical == NumericalContract::HipRocBlasBf16MixedV2 {
+        FORWARD_SOURCE_MAX_CONTEXT
+    } else {
+        FORWARD_CUDA_MAX_CONTEXT
+    }
+}"""),
+("""    if !(FORWARD_SOURCE_MIN_CONTEXT..=FORWARD_SOURCE_MAX_CONTEXT).contains(&context_capacity_tokens)
+    {
+        return Err(Error::Unsupported(
+            "forward source context capacity must be 512..32768".into(),
+        ));
+    }""",
+"""    let max_context = forward_source_context_limit(numerical).min(profile.max_position_embeddings());
+    if !(FORWARD_SOURCE_MIN_CONTEXT..=max_context).contains(&context_capacity_tokens) {
+        return Err(Error::Unsupported(format!(
+            "forward source context capacity must be 512..{max_context} for selected contract"
+        )));
+    }""")
+])
+edit("crates/zerogravity-model-qwen35/src/plan/mod.rs",[
+("FORWARD_SOURCE_MIN_CONTEXT, QwenForwardGeometry, QwenForwardInvocation, QwenForwardPlan,","FORWARD_SOURCE_MIN_CONTEXT, QwenForwardGeometry, QwenForwardInvocation, QwenForwardPlan,\n    forward_source_context_limit,")])
+edit("crates/zerogravity/src/builtins/text/qwen_source.rs",[
+("context=512..32768, bounded configured output","context=512..65536, bounded configured output"),
+("for context in [8192, 16384, 32768] {","for context in [8192, 16384, 32768, 65536] {"),
+("context: 32769,","context: 65537,")
+])
+edit("crates/zerogravity/src/builtins/text/qwen_source/load.rs",[
+("    fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {",
+"""    fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {
+        if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {
+            return Err(ServiceError::new(
+                400, "invalid_source_profile",
+                "context exceeds selected source numerical contract capacity",
+            ));
+        }""")
+])
+# Actual source attention extents. Keep page-size and projection-width
+# restrictions and the 4096-member-address table limit unchanged. Cold
+# table admission already chooses the largest fitting member group.
+for name in [
+ "crates/zerogravity-gpu/src/source_attention/rows.rs",
+ "crates/zerogravity-gpu/src/source_attention/rows/members.rs",
+ "crates/zerogravity-gpu/src/hip/ordered_attention.rs",
+]:
+    p=Path(name);s=p.read_text()
+    if name.endswith("ordered_attention.rs"):
+        s=s.replace("1..=32768 * 24","1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT * 24")
+        s=s.replace("(1..=32768).contains(&tokens)","(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)")
+        s=s.replace("(rows..=32768).contains(&tokens)","(rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)")
+    else:
+        assert s.count("(1..=32768).contains(&capacity)")==1
+        s=s.replace("(1..=32768).contains(&capacity)","(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&capacity)")
+    p.write_text(s)
+edit("crates/zerogravity-gpu/src/resident_program/text_execution/layout.rs",[
+("    pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {",
+"""    pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {
+        let max_context = if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
+            zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT
+        } else {
+            32768
+        };"""),
+("!(1..=32768).contains(&plan.prefix_capacity())","!(1..=max_context).contains(&plan.prefix_capacity())")
+])
+edit("crates/zerogravity-gpu/src/resident_program.rs",[
+("                || p.position > 32768)","""                || (p.position > 32768
+                    && !(self.plan.source_plan_geometry().is_some()
+                        && self.plan.numerical_profile()
+                            == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
+                        && p.position < zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT)))""")
+])
+# Source-free actual plan boundary, not a fixture whitelist.
+p=Path("crates/zerogravity-model-qwen35/src/plan/forward/tests.rs")
+s=p.read_text()
+a="#[test]\nfn one_static_plan_serves_runtime_lengths_ids_and_emit_policy_for_both_profiles()"
+assert s.count(a)==1
+s=s.replace(a,"""#[test]
+fn native_hip_larger_context_keeps_other_contract_bounds() {
+    let source = SourceIdentity::for_new_allocation().unwrap();
+    let profile = QwenModelVariant::Qwen2B;
+    for numerical in [
+        NumericalContract::HipRocBlasBf16MixedV2,
+        NumericalContract::HipRocBlasBf16MixedV1,
+        NumericalContract::TorchCpuAvx2Bf16MixedV1,
+        NumericalContract::CudaSm86Bf16ReferenceV1,
+    ] {
+        let record = |capacity| record_forward_plan(
+            source, profile, numerical, capacity, 64,
+            |role| Ok(matrix(source, profile, role)),
+            |role| Ok(parameter(source, profile, role)),
+        );
+        let max = forward_source_context_limit(numerical);
+        assert_eq!(record(max).unwrap().plan.prefix_capacity(), max);
+        assert!(record(max + 1).is_err());
+        assert_eq!(record(65_536).is_ok(), numerical == NumericalContract::HipRocBlasBf16MixedV2);
+    }
+}
+
+"""+a)
+p.write_text(s)

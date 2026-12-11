@@ -1,0 +1,61 @@
+"""Render the complete retained baseline from the measured/estimated records."""
+from pathlib import Path
+import json
+root=Path("tmp/zg-refresh-20261211")
+rows=json.loads((root/"numeric-normalized.json").read_text())
+print("## Actual baseline results\n")
+print("Provider columns are ZG/vLLM. Asterisk = estimated equal-total-output arm;")
+print("unmarked values measured. A missing/incomplete provider has no valid")
+print("rate or TTFT comparison. Partial delivered output is retained only as")
+print("an incomplete request count. Window is the normalized offered window")
+print("including measured client overhead, not p95 service latency.\n")
+def pair(values, fmt=lambda x:f"{x:.3f}"):
+    return "/".join("—" if x is None else fmt(x) for x in values)
+def arm(r,n):
+    return r["raw_by_provider"].get(n,{})
+def measured(r,n,k):
+    a=arm(r,n)
+    return a.get(k) if a.get("status")=="measured" else None
+for model in ("08","2b","27b"):
+ for c in (1,8,16,32,64):
+    group=[r for r in rows if r["model"]==model and r["concurrency"]==c]
+    if not group:continue
+    print(f"### {model.replace('08','0.8B').replace('2b','2B').replace('27b','27B')} C{c}\n")
+    print("|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|")
+    print("|---:|---|---|---|---|---|---|---|---|")
+    for r in group:
+        ns=("zerogravity","vllm")
+        raw=[arm(r,n) for n in ns]
+        out=pair([a.get("output_tokens") for a in raw],str)
+        ttft=pair([measured(r,n,"ttft") for n in ns])
+        rate=pair([measured(r,n,"rate") for n in ns])
+        n=r["normalized"]
+        if n["available"]:
+            ms=n["metrics_by_provider"]
+            def norm(field):
+                return "/".join(f'{ms[k][field]:.3f}'+("*" if ms[k]["kind"]=="estimated" else "") for k in ns)
+            win=norm("offered_window_seconds");norm_rate=norm("output_tokens_per_second")
+            post=pair([r["post_first_ms_by_provider"][n] for n in ns],lambda x:f"{x:.2f}")
+        else:win=norm_rate=post="—"
+        family="Medium shared" if r["prompt_family"]=="medium-shared-256-v1" else "Prior"
+        if r.get("reused"):family+=" (reused)"
+        if not n["available"]:family+=" (incomplete)"
+        print(f'|{r["context"]}|{r["profile"]}|{family}|{out}|{ttft}|{rate}|{win}|{norm_rate}|{post}|')
+    print()
+print("## Coverage and retirement\n")
+attempts=[json.loads(x) for x in (root/"matrix.jsonl").read_text().splitlines()]
+actual=[r for r in attempts if r["status"] in ("measured","incomplete")]
+paired=[r for r in rows if r["normalized"]["available"]]
+count=sum(arm(r,"zerogravity")["completed"] for r in paired)
+print("Actual campaign attempts: %d offered, %d completed, %d fully measured provider cells; %d complete paired cells / %d matched request pairs (historical and new prompt families retained separately)."%(sum(r["offered"] for r in actual),sum(r["completed"] for r in actual),sum(r["status"]=="measured" for r in actual),len(paired),count))
+receipts=list(root.glob("*/lifecycle/*/*/receipt.json"))
+clean=0
+for f in receipts:
+    s=json.loads(f.read_text()).get("shutdown") or {}
+    clean+=bool(s.get("cleanup_complete") and s.get("owned_process_group_gone") and s.get("endpoints_closed") and s.get("returncode")==0)
+print(f"Verified {clean}/{len(receipts)} lifecycle receipts clean, exit0, endpoints closed and owned groups gone. Non-ready/admission failures and any different terminal outcome are explicit below, not speed data.")
+for r in attempts:
+    if r["status"] not in ("ready","measured"):
+        print("- %s / %s / %s: %s, %s"%(
+            r["tag"],r["provider"],r.get("profile","startup"),r["status"],
+            str(r.get("errors",r.get("reason",r.get("error",""))))[:240]))

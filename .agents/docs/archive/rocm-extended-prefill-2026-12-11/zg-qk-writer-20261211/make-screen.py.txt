@@ -1,0 +1,105 @@
+from pathlib import Path
+root=Path("crates/zerogravity-gpu/src/hip")
+out=Path("tmp/zg-qk-writer-20261211")
+src=(root/"ordered_attention.hip").read_text()
+start=src.index("template<unsigned KT,bool Packed,bool CompactKv=false,bool Paged=false>")
+end=src.index("#define SCORE_KERNEL",start)
+body=src[start:end]
+def replace(s,a,b):
+    assert s.count(a)==1,(a,s.count(a))
+    return s.replace(a,b)
+s=replace(body,"template<unsigned KT,bool Packed,bool CompactKv=false,bool Paged=false>\n__device__ __forceinline__ void ordered_scores(",
+    "template<bool Static,bool Vector,bool FastScale,bool FullTile>\n__device__ __forceinline__ void ordered_scores_writer(")
+s=replace(s,"    const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],\n        kh=info[4], ht=info[5], rt=info[6];",
+    """    constexpr bool Packed=true, CompactKv=true, Paged=true;
+    constexpr unsigned KT=4;
+    const unsigned tokens=info[0], row=info[1], visible=info[2],
+        heads=Static?8u:unsigned(info[3]), kh=Static?2u:unsigned(info[4]),
+        ht=Static?4u:unsigned(info[5]), rt=info[6];
+    const bool vector_ok=Vector && (tokens&3u)==0 &&
+        (reinterpret_cast<unsigned long long>(scores)&15ull)==0;""")
+s=replace(s,"    for(unsigned r=0;r<rt;++r) {\n        for(unsigned h=0;h<ht;++h) {",
+    "    #pragma unroll 1\n    for(unsigned r=0;r<rt;++r) {\n        #pragma unroll 1\n        for(unsigned h=0;h<ht;++h) {")
+s=replace(s,"""            auto store_score=[&](unsigned t,float dot) {
+                dot=bf16_round(ordered_add(dot,z));
+                invalid |= !finite_word(dot);
+                float y=__uint_as_float(0xff800000u);
+                if(token+t<visible+g/heads) {
+                    y=bf16_round(ordered_mul(dot,0.0625f));
+                    invalid |= !finite_word(y);
+                }
+                scores[g*tokens+token+t]=y;
+            };""","""            auto round_dot=[&](float dot) {
+                dot=bf16_round(ordered_add(dot,z));
+                invalid |= !finite_word(dot);
+                return dot;
+            };
+            auto scale=[&](float dot) {
+                float y;
+                if constexpr(FastScale) {
+                    // Input is already rounded BF16. For a normal finite
+                    // result with exponent >4, scaling by 2^-4 is exact.
+                    const unsigned bits=__float_as_uint(dot),exp=(bits>>23)&255u;
+                    y=(exp>4 && exp<255)?__uint_as_float(bits-0x02000000u):
+                        bf16_round(ordered_mul(dot,0.0625f));
+                } else y=bf16_round(ordered_mul(dot,0.0625f));
+                invalid |= !finite_word(y);
+                return y;
+            };
+            auto score=[&](unsigned t,float dot) {
+                dot=round_dot(dot);
+                return token+t<visible+g/heads?scale(dot):__uint_as_float(0xff800000u);
+            };
+            auto store_score=[&](unsigned t,float dot) {
+                scores[g*tokens+token+t]=score(t,dot);
+            };""")
+s=replace(s,"""                if(lane==0) {
+                    #pragma unroll
+                    for(unsigned t=0;t<KT;++t)
+                        if(token+t<tokens)store_score(t,dots[t]);
+                }""","""                if(lane==0) {
+                    if(vector_ok) {
+                        float v[4];
+                        if constexpr(FullTile) {
+                            const unsigned limit=visible+g/heads;
+                            if(token+3<limit) {
+                                #pragma unroll
+                                for(unsigned t=0;t<4;++t)v[t]=scale(round_dot(dots[t]));
+                            } else if(token>=limit) {
+                                #pragma unroll
+                                for(unsigned t=0;t<4;++t) {
+                                    round_dot(dots[t]);
+                                    v[t]=__uint_as_float(0xff800000u);
+                                }
+                            } else {
+                                #pragma unroll
+                                for(unsigned t=0;t<4;++t)v[t]=score(t,dots[t]);
+                            }
+                        } else {
+                            #pragma unroll
+                            for(unsigned t=0;t<4;++t)v[t]=score(t,dots[t]);
+                        }
+                        reinterpret_cast<float4*>(scores)[(g*tokens+token)/4]=make_float4(v[0],v[1],v[2],v[3]);
+                    } else {
+                        #pragma unroll
+                        for(unsigned t=0;t<KT;++t)
+                            if(token+t<tokens)store_score(t,dots[t]);
+                    }
+                }""")
+orig=(root/"ordered.hip").read_text()+"\n"+src+"\n"
+orig+=s
+for name,args in [
+ ("geometry","true,false,false,false"),
+ ("vector","true,true,false,false"),
+ ("vector_tile","true,true,false,true"),
+ ("scale","true,false,true,false"),
+ ("vector_scale","true,true,true,false"),
+ ("vector_tile_scale","true,true,true,true"),
+]:
+    orig+=f"""
+extern "C" __global__ __launch_bounds__(128)
+void zg_screen_{name}(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {{
+    ordered_scores_writer<{args}>(q,k,y,z,status,info);
+}}
+"""
+(out/"screen.hip").write_text(orig)

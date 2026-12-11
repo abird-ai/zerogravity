@@ -1,0 +1,118 @@
+--- a/crates/zerogravity-gpu/src/hip/native.rs
++++ b/crates/zerogravity-gpu/src/hip/native.rs
+@@ -235,6 +235,21 @@
+     ResidentText(HipSourceBudget, HipSourceNativePolicy),
+ }
+ impl SingleSourceProfile {
++    fn host_limit(self, source: &VerifiedTensorSource) -> Result<u64> {
++        // Resident text uses the caller's already registered finite HOST
++        // allowance. Captured qualification paths retain their exact cap.
++        let limit = if self.resident_text_native_policy().is_some() {
++            source.workspace_limit_bytes()?
++        } else {
++            SOURCE_HOST_BYTES
++        };
++        if limit < SOURCE_HOST_BYTES {
++            return Err(Error::Limit("HIP source host allowance below minimum".into()));
++        }
++        source.require_process_host_workspace(limit)?;
++        Ok(limit)
++    }
++
+     fn provider_cap(self) -> usize {
+         match self {
+             #[cfg(feature = "gemma-bf16-qualification")]
+@@ -339,6 +354,8 @@
+     policy: &'static str,
+     module_opaque_bytes: usize,
+     _host: Arc<PersistentHost>,
++    #[cfg(feature = "hip-source")]
++    host_limit: u64,
+     #[cfg(feature = "hip-source")]
+     reusable_compiler: Option<Arc<GlobalResourceLease>>,
+     #[cfg(all(
+@@ -465,7 +482,7 @@
+             // Reuse its existing charged allowance, not another HOST lease.
+             let bytes = self
+                 .source
+-                .detached_host_workspace_bytes(owner, SOURCE_HOST_BYTES)
++                .detached_host_workspace_bytes(owner, self.context.host_limit)
+                 .map_err(server)?;
+             if bytes != COMPILER_HOST as u64 {
+                 return Err(ServerError::graph_state(
+@@ -719,7 +736,7 @@
+     source: &VerifiedTensorSource,
+     profile: SingleSourceProfile,
+ ) -> Result<(Arc<crate::resident_leases::ResidentPhysical>, Arc<Context>)> {
+-    source.require_process_host_workspace(SOURCE_HOST_BYTES)?;
++    let host_limit = profile.host_limit(source)?;
+     if !matches!(device, Device::Hip(_)) {
+         return Err(Error::State(
+             "Gemma exact pre-bound HIP host/provider policy".into(),
+@@ -733,7 +750,7 @@
+     let host_key = PhysicalDeviceKey::new("host", "system-ram")?;
+     let arbiter = ResourceArbiter::process_shared();
+     // Register_matching never upgrades an existing128MiB CPU contract.
+-    arbiter.register_matching(host_key.clone(), SOURCE_HOST_BYTES)?;
++    arbiter.register_matching(host_key.clone(), host_limit)?;
+     let host_lease = context_host_lease(&arbiter, &host_key)?;
+     #[cfg(feature = "hip-source")]
+     let reusable_compiler = if matches!(profile, SingleSourceProfile::ResidentText(..)) {
+@@ -741,7 +758,7 @@
+         // allowance. Actual module/metadata leases remain per source. All
+         // compilation is serialized by the original physical queue.
+         Some(Arc::new(source.reserve_detached_host_workspace(
+-            SOURCE_HOST_BYTES,
++            host_limit,
+             ResourceOwner::new("backend/hip", "compiler-context")?,
+             COMPILER_HOST as u64,
+         )?))
+@@ -768,6 +785,8 @@
+         module_opaque_bytes,
+         _host: persistent_host,
+         #[cfg(feature = "hip-source")]
++        host_limit,
++        #[cfg(feature = "hip-source")]
+         reusable_compiler,
+         #[cfg(all(
+             feature = "qwen-source-qualification",
+@@ -1255,7 +1274,7 @@
+         #[cfg(feature = "hip-source")]
+         let compiler_preparation = match &context.reusable_compiler {
+             Some(owner) => {
+-                if source.detached_host_workspace_bytes(owner, SOURCE_HOST_BYTES)?
++                if source.detached_host_workspace_bytes(owner, context.host_limit)?
+                     != COMPILER_HOST as u64
+                 {
+                     return Err(Error::State(
+--- a/crates/zerogravity-gpu/src/hip/native/reusable.rs
++++ b/crates/zerogravity-gpu/src/hip/native/reusable.rs
+@@ -25,7 +25,7 @@
+     source_owner: crate::physical_quarantine::CompletionOwner,
+     profile: SingleSourceProfile,
+ ) -> Result<ColdNativePreparation> {
+-    source.require_process_host_workspace(SOURCE_HOST_BYTES)?;
++    let host_limit = profile.host_limit(source)?;
+     let Device::Hip(selected) = &device else {
+         return Err(Error::Unsupported(
+             "original HIP source requires HIP device".into(),
+@@ -38,6 +38,9 @@
+         .lock()
+         .map_err(|_| Error::State("HIP context registry poisoned".into()))?;
+     let (physical, context) = if let Some(owner) = owners.get(&key) {
++        if owner.context.host_limit != host_limit {
++            return Err(Error::State("HIP reusable context host allowance differs".into()));
++        }
+         // The source policy can change its model budget, never its live
+         // actor's ABI or physical identity. Check before allocating anything.
+         owner
+--- a/crates/zerogravity-gpu/src/hip/native/shared.rs
++++ b/crates/zerogravity-gpu/src/hip/native/shared.rs
+@@ -220,6 +220,7 @@
+             policy: POLICY,
+             module_opaque_bytes: MODULE_OPAQUE,
+             _host: persistent_host,
++            host_limit: SHARED_HOST_BYTES,
+             reusable_compiler: None,
+             compiler: Some(Arc::new(PersistentCompilerBudget::new(
+                 arbiter.clone(),

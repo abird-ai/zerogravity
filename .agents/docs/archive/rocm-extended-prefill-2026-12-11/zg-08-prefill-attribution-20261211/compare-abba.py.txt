@@ -1,0 +1,64 @@
+"""Retained native A/B and matched prior vLLM; one measured arm per normalization."""
+from pathlib import Path
+import json,runpy,statistics
+p=Path("tmp/zg-08-prefill-attribution-20261211")
+old=Path("tmp/zg-refresh-20261211")
+normalize=runpy.run_path("tools/serve-compare.py")["normalize_output_pair"]
+def read(path):
+    if not path.exists(): return None
+    a=json.loads(path.read_text())
+    assert a["summary"]["status"]=="measured",path
+    assert a["summary"]["completed"]==a["summary"]["offered"]==8,path
+    assert not a["summary"]["errors"]
+    return a
+def comparable(a,b):
+    for k in ("model","context","active","budget_mib","c","cap","inputs","prompt_hashes"):
+        assert a["summary"][k]==b["summary"][k],k
+def estimate(b,a):
+    comparable(a,b)
+    # Historical request IDs are labels, not input identities. Both
+    # actual ordered prompt hashes/lengths/caps were checked above.
+    # Align only these labels in a temporary comparator view.
+    import copy
+    left,right=copy.deepcopy(b["sample"]),copy.deepcopy(a["sample"])
+    assert len(left["requests"])==len(right["requests"])
+    for i,(x,y) in enumerate(zip(left["requests"],right["requests"])):
+        assert x["prompt_sha256"]==y["prompt_sha256"]
+        assert x["usage_reported_input_tokens"]==y["usage_reported_input_tokens"]
+        x["request_id"]=y["request_id"]=str(i)
+    n=normalize(left,right)
+    assert n["available"],n
+    return n
+def output_identity(a,b):
+    return sum(x["output_sha256"]==y["output_sha256"] for x,y in zip(a["sample"]["requests"],b["sample"]["requests"]))
+def post(a):
+    return statistics.median(1000*(r["service_elapsed_seconds"]-r["service_ttft_seconds"])/(r["usage_reported_completion_tokens"]-1) for r in a["sample"]["requests"] if r["usage_reported_completion_tokens"]>1)
+for profile in ("1024-128","2048-256","8192-128","8192-256"):
+    arms={tag:read(p/f"{tag}-08-ctx18432-a8-zerogravity/{profile}-c8.json") for tag in ("A0","B1","B2","A3")}
+    oldpath=(old/"full-08-c8-08-ctx18432-a8-vllm/extended-c8.json" if profile=="8192-256"
+        else old/f"medium-grid-08-c8-08-ctx18432-a8-vllm/{profile}-c8.json")
+    peer=read(oldpath)
+    print("CELL",profile)
+    for tag,a in arms.items():
+        if a is None:continue
+        s=a["summary"]
+        info=dict(tag=tag,output=s["output_tokens"],ttft=s["ttft"],rate=s["rate"],post_ms=post(a),dispatches=s["dispatches"])
+        if tag.startswith("B") and peer:
+            n=estimate(a,peer);m=n["metrics_by_provider"]
+            info["prior_vllm"]={"actual_output":peer["summary"]["output_tokens"],"ttft":peer["summary"]["ttft"],"raw_rate":peer["summary"]["rate"],"normalized_B":m["zerogravity"],"normalized_peer":m["vllm"],"ratio":n["zerogravity_over_vllm_output_throughput_ratio"]}
+        print(json.dumps(info,allow_nan=False))
+    for b,a in (("B1","A0"),("B2","A3")):
+        if not arms[b] or not arms[a]:continue
+        n=estimate(arms[b],arms[a])
+        print("PAIR",b,a,"same_text",output_identity(arms[b],arms[a]),json.dumps(n,allow_nan=False))
+    if all(arms.values()):
+        for prefix in ("A","B"):
+            g=[a["summary"] for tag,a in arms.items() if tag.startswith(prefix)]
+            print("MEDIAN",prefix,statistics.median(x["ttft"] for x in g),statistics.median(x["rate"] for x in g))
+        print("REPEATS",output_identity(arms["A0"],arms["A3"]),output_identity(arms["B1"],arms["B2"]))
+receipts=list(p.glob("[AB]*-zerogravity/lifecycle/*/*/receipt.json"))
+for x in receipts:
+    s=json.loads(x.read_text()).get("shutdown") or {}
+    if s.get("cleanup_complete"):
+        assert s["accepted"] and s["owned_process_group_gone"] and s["endpoints_closed"] and s["returncode"]==0
+print("LIFECYCLE",len(receipts),"clean",sum(bool((json.loads(x.read_text()).get("shutdown") or {}).get("cleanup_complete")) for x in receipts))

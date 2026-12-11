@@ -1,0 +1,80 @@
+"""Read retained per-request results and project the shared comparator.
+No synthetic raw samples or changes to measured work.
+"""
+from pathlib import Path
+import json, runpy, statistics
+ROOT=Path("tmp/zg-refresh-20261211").resolve()
+API=runpy.run_path("tools/serve-compare.py")
+OLD_INPUTS=dict(zip(("micro","short","everyday","standard","extended","long","long32","long64"),(32,128,1024,2048,8192,16384,30720,61440)))
+manifest=json.loads((ROOT/"numeric-medium/manifest.json").read_text())["profiles"]
+runs=[json.loads(line) for line in (ROOT/"matrix.jsonl").read_text().splitlines()]
+cells={}
+for r in runs:
+    if r["status"] not in ("measured","incomplete"):
+        continue
+    key=(r["tag"],r["model"],r["context"],r["active"],r["budget_mib"],r["profile"],r["c"])
+    arms=cells.setdefault(key,{})
+    old=arms.get(r["provider"])
+    if old is None or r["status"]=="measured" or old["status"]!="measured":
+        arms[r["provider"]]=r
+
+def sample_path(key, provider):
+    tag,m,ctx,active,budget,profile,width=key
+    return ROOT/f"{tag}-{m}-ctx{ctx}-a{active}-{provider}"/f"{profile}-c{width}.json"
+
+def summarize_sample(s):
+    return statistics.median((r["service_elapsed_seconds"]-r["service_ttft_seconds"])/(r["usage_reported_completion_tokens"]-1)
+        for r in s["requests"] if r["completed"] and r["usage_reported_completion_tokens"]>1)
+
+result=[]
+for key,arms in cells.items():
+    tag,m,context,active,budget,profile,width=key
+    row=dict(model=m,context=context,active=active,concurrency=width,budget_mib=budget,tag=tag)
+    first=next(iter(arms.values()))
+    inputs=OLD_INPUTS[profile] if profile in OLD_INPUTS else int(profile.split("-")[0])
+    cap=first["cap"]
+    name=f"{inputs}:{cap}"
+    row["profile"]=name
+    row["group"]="Short" if inputs<1024 else "Medium" if inputs<=8192 else "Long" if inputs<61440 else "Extended"
+    row["prompt_family"]=first.get("prompt_family","engineering-v1")
+    row["raw_by_provider"]={n:{k:r[k] for k in ("status","offered","completed","output_tokens","ttft","rate","latency","dispatches","cap","errors")} for n,r in arms.items()}
+    row["normalized"]={"available":False,"reason":"missing_or_incomplete_arm"}
+    if len(arms)==2 and all(r["status"]=="measured" for r in arms.values()):
+        samples={}
+        for n,r in arms.items():
+            data=json.loads(sample_path(key,n).read_text())
+            assert data["summary"]=={k:v for k,v in r.items() if k not in ("runtime_commit","utc")},key
+            samples[n]=data["sample"]
+        a,b=(arms[n] for n in ("zerogravity","vllm"))
+        row["output_length_guard"]=all(abs(x-y)<=max(2,.2*max(x,y)) for x,y in zip(a["output_lengths"],b["output_lengths"]))
+        row["normalized"]=API["normalize_output_pair"](samples["zerogravity"],samples["vllm"])
+        assert row["normalized"]["available"],(key,row["normalized"])
+        row["post_first_ms_by_provider"]={n:1000*summarize_sample(s) for n,s in samples.items()}
+        if name in manifest and manifest[name]["prompt_family"]=="medium-shared-256-v1" and m in ("08","2b") and context==18432 and active==width:
+            cfg=manifest[name]
+            # Reuse historical 8192:256 only on matching actual measured
+            # prompt bytes, input extents and cap, not on its old label.
+            if all([r["prompt_sha256"] for r in s["requests"]]==cfg["prompt_sha256"][:len(s["requests"])] and
+                   [r["usage_reported_input_tokens"] for r in s["requests"]]==cfg["input_tokens"][:len(s["requests"])] and
+                   all(r["max_tokens"]==cap for r in s["requests"]) for s in samples.values()):
+                row["prompt_family"]="medium-shared-256-v1"
+                row["reused"]=not tag.startswith("medium-grid")
+            elif row["prompt_family"]=="medium-shared-256-v1":
+                raise ValueError(("new family identity mismatch",key))
+    result.append(row)
+result.sort(key=lambda r:(r["model"],r["active"],tuple(map(int,r["profile"].split(":"))),r["tag"]))
+(ROOT/"numeric-normalized.json").write_text(json.dumps(result,indent=2,allow_nan=False)+"\n")
+print("|Model|C|Profile|Family|ZG/vLLM output|ZG/vLLM TTFT s|ZG/vLLM raw tok/s|ZG/vLLM normalized tok/s|ZG/vLLM post-first ms/token|")
+print("|---|---:|---|---|---|---|---|---|---|")
+for r in result:
+    a,b=(r["raw_by_provider"].get(n,{}) for n in ("zerogravity","vllm"))
+    def f(x,p=3): return "—" if x is None else f"{x:.{p}f}"
+    n=r["normalized"]
+    if n["available"]:
+        m=n["metrics_by_provider"]
+        rate="/".join(f(v["output_tokens_per_second"],3)+("*" if v["kind"]=="estimated" else "") for v in m.values())
+        post="/".join(f(v,2) for v in r["post_first_ms_by_provider"].values())
+    else: rate=post="—"
+    print(f'|{r["model"]}|{r["concurrency"]}|{r["profile"]}|{r["prompt_family"]}'+(" (reused)" if r.get("reused") else "")+f'|{a.get("output_tokens","—")}/{b.get("output_tokens","—")}|{f(a.get("ttft") if a.get("status")=="measured" else None)}/{f(b.get("ttft") if b.get("status")=="measured" else None)}|{f(a.get("rate") if a.get("status")=="measured" else None)}/{f(b.get("rate") if b.get("status")=="measured" else None)}|{rate}|{post}|')
+print("COMPLETE_PAIRS",sum(r["normalized"]["available"] for r in result))
+print("MEASURED_REQUESTS",sum(r["completed"] for r in runs if r["status"] in ("measured","incomplete")),"OFFERED",sum(r["offered"] for r in runs if r["status"] in ("measured","incomplete")))

@@ -1,0 +1,8 @@
+BUILD: actual model and CLI
+warning: Git tree '/home/pvl/spaces/abird/src/zerogravity' is dirty
+native-gpu: LLVM verification not requested; mandatory user/network isolation via existing Bubblewrap user namespace + isolated child network namespace (setup failure aborts the command)
+   Compiling zerogravity v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity)
+    Finished `release` profile [optimized] target(s) in 2.51s
+WINDOW {"cap":128,"context":18432,"dispatches":201515,"end":69884566829998,"input":[8197,8180,8213,8251,8190,8177,8184,8188],"model":"08","outputs":[{"end":69884566425770,"finish":"length","first_text":69876879415939,"output_bytes":826,"output_tokens":128},{"end":69884356234133,"finish":"length","first_text":69876516095579,"output_bytes":694,"output_tokens":128},{"end":69884566559876,"finish":"length","first_text":69876879418309,"output_bytes":798,"output_tokens":128},{"end":69884566653743,"finish":"length","first_text":69876879411919,"output_bytes":787,"output_tokens":128},{"end":69884356263403,"finish":"length","first_text":69876516095619,"output_bytes":785,"output_tokens":128},{"end":69884356353540,"finish":"length","first_text":69876516056731,"output_bytes":716,"output_tokens":128},{"end":69884356411598,"finish":"length","first_text":69876516074390,"output_bytes":768,"output_tokens":128},{"end":69884356430408,"finish":"length","first_text":69876516065370,"output_bytes":597,"output_tokens":128}],"profile":"8192:128","seconds":87.867186573,"start":69796699643425,"width":8}
+NATIVE_FINITE_TRACE_PASS
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 114.97s

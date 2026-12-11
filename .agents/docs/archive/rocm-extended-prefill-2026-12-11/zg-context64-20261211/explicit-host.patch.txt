@@ -1,0 +1,226 @@
+--- a/crates/zerogravity-gpu/src/hip/native/source_budget.rs
++++ b/crates/zerogravity-gpu/src/hip/native/source_budget.rs
+@@ -1,19 +1,21 @@
+ //! Original HIP device envelope; context is a partition, never an extra charge.
+-use super::{CONTEXT_DEVICE, DEVICE_CAP, GIB};
++use super::{CONTEXT_DEVICE, DEVICE_CAP, GIB, SOURCE_HOST_BYTES};
+ use zerogravity_core::{Error, Result};
+ 
+-/// Cold source-service limits. Host and native compiler/cache policy stay unchanged.
++/// Cold source-service limits. Host is an operator allowance, not physical fit.
+ /// Default preserves the historical 24GiB envelope and 64GiB admission ceiling.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct HipSourceBudget {
+     total: usize,
+     admission: u64,
++    host: u64,
+ }
+ impl Default for HipSourceBudget {
+     fn default() -> Self {
+         Self {
+             total: 24 * GIB,
+             admission: DEVICE_CAP,
++            host: SOURCE_HOST_BYTES,
+         }
+     }
+ }
+@@ -31,6 +33,7 @@
+         Ok(Self {
+             total,
+             admission: total_device_bytes,
++            host: SOURCE_HOST_BYTES,
+         })
+     }
+     /// Fit an explicit envelope or adopt the observed post-headroom capacity.
+@@ -62,6 +65,19 @@
+         Ok(budget)
+     }
+ 
++    /// Explicit finite process HOST allowance for native resident source text.
++    /// The source loader verifies the observed host ceiling, and the original
++    /// arbiter still checks real allocations and prevents conflicting caps.
++    pub fn with_host_bytes(mut self, host_bytes: u64) -> Result<Self> {
++        if !(SOURCE_HOST_BYTES..=isize::MAX as u64).contains(&host_bytes) {
++            return Err(Error::Limit("HIP source host allowance outside finite supported bounds".into()));
++        }
++        self.host = host_bytes;
++        Ok(self)
++    }
++    pub fn host_bytes(self) -> u64 {
++        self.host
++    }
+     pub fn total_device_bytes(self) -> usize {
+         self.total
+     }
+@@ -102,6 +118,13 @@
+             (24 * GIB, 20 * GIB)
+         );
+         assert_eq!(legacy.physical_admission_bytes(), 64 * GIB as u64);
++        assert_eq!(legacy.host_bytes(), 16 * GIB as u64);
++        let larger = legacy.with_host_bytes(20 * GIB as u64).unwrap();
++        assert_eq!(larger.host_bytes(), 20 * GIB as u64);
++        assert_eq!(larger.total_device_bytes(), legacy.total_device_bytes());
++        assert_eq!(larger.physical_admission_bytes(), legacy.physical_admission_bytes());
++        assert!(legacy.with_host_bytes(16 * GIB as u64 - 1).is_err());
++        assert!(legacy.with_host_bytes(u64::MAX).is_err());
+         for gib in [24, 64, 75] {
+             let budget = HipSourceBudget::new((gib * GIB) as u64).unwrap();
+             assert_eq!(budget.context_device_bytes(), 4 * GIB);
+--- a/crates/zerogravity/src/loading/qwen_source.rs
++++ b/crates/zerogravity/src/loading/qwen_source.rs
+@@ -18,6 +18,7 @@
+     pub profile: QwenServingProfile,
+     pub cohort_width: Option<usize>,
+     pub device_mib: Option<usize>,
++    pub host_mib: Option<usize>,
+ }
+ 
+ pub fn load_request(
+@@ -34,7 +35,9 @@
+         profile,
+         cohort_width,
+         device_mib,
++        host_mib,
+     } = options;
++    validate_host_override(request, backend, host_mib)?;
+     match backend {
+         SelectedBackend::Cuda => {
+             if device_mib.is_some() {
+@@ -55,10 +58,43 @@
+             profile
+                 .with_cohort(cohort_width)
+                 .map_err(|e| e.into_core())?,
+-            hip_budget(request, inventory, device_mib)?,
++            hip_budget_with_host(request, inventory, device_mib, host_mib)?,
+             request.numerical.as_deref() == Some("native"),
+         ),
+     }
++}
++
++/// Validate the override before any source transfer or model preparation.
++pub(crate) fn validate_host_override(
++    request: &Request, backend: SelectedBackend, host_mib: Option<usize>,
++) -> Result<()> {
++    if let Some(mib) = host_mib {
++        if backend != SelectedBackend::Hip || request.numerical.as_deref() != Some("native") {
++            return Err(Error::Unsupported("original-source host-mib requires native ROCm".into()));
++        }
++        if !(16384..=1048576).contains(&mib) {
++            return Err(Error::Limit("native ROCm source host-mib must be 16384..=1048576".into()));
++        }
++    }
++    Ok(())
++}
++
++#[cfg(feature = "hip")]
++fn hip_budget_with_host(
++    request: &Request, inventory: &devices::Inventory, device_mib: Option<usize>, host_mib: Option<usize>,
++) -> Result<crate::models::HipSourceBudget> {
++    let budget = hip_budget(request, inventory, device_mib)?;
++    match host_mib {
++        Some(mib) => budget.with_host_bytes((mib as u64).checked_mul(1024 * 1024)
++            .ok_or_else(|| Error::Limit("host-mib overflow".into()))?),
++        None => Ok(budget),
++    }
++}
++#[cfg(not(feature = "hip"))]
++fn hip_budget_with_host(
++    request: &Request, inventory: &devices::Inventory, device_mib: Option<usize>, _: Option<usize>,
++) -> Result<()> {
++    hip_budget(request, inventory, device_mib)
+ }
+ 
+ pub fn select_backend(
+--- a/crates/zerogravity/src/loading.rs
++++ b/crates/zerogravity/src/loading.rs
+@@ -475,11 +475,6 @@
+     if let Some(digest) = original {
+         #[cfg(all(target_os = "linux", any(feature = "cuda", feature = "hip")))]
+         {
+-            if settings.host_mib.is_some() {
+-                return Err(invalid(
+-                    "original GPU serving uses its source-owned host envelope; --host-mib is a legacy/CPU setting",
+-                ));
+-            }
+             if settings.workers.unwrap_or(1) != 1 {
+                 return Err(invalid("original GPU serving requires one worker"));
+             }
+@@ -494,6 +489,7 @@
+             let target = crate::models::qwen_target_for_snapshot(&digest).expect("approved digest");
+             let selected =
+                 qwen_source::require_source_backend(&request, &inventory, target).map_err(core)?;
++            qwen_source::validate_host_override(&request, selected, settings.host_mib).map_err(core)?;
+             // Record the selected route before device budget/weight admission.
+             // The loaded registration remains authoritative for physical placement.
+             observe_route(match selected {
+@@ -567,6 +563,7 @@
+                     profile,
+                     cohort_width: settings.cohort_width,
+                     device_mib: settings.device_mib,
++                    host_mib: settings.host_mib,
+                 },
+             )
+             .map_err(core)?;
+--- a/crates/zerogravity-cli/src/run_cli/qwen_source.rs
++++ b/crates/zerogravity-cli/src/run_cli/qwen_source.rs
+@@ -137,6 +137,7 @@
+                 profile,
+                 cohort_width: None,
+                 device_mib: None,
++                host_mib: None,
+             },
+         )?;
+         let models = crate::command_host::wait_operation(client.load_routes(load), &cancellation)?;
+--- a/crates/zerogravity/src/builtins/text/qwen_source/load.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source/load.rs
+@@ -79,6 +79,20 @@
+         profile.validate_base()?;
+         Ok(())
+     }
++    fn host_bytes(self) -> Result<u64, ServiceError> {
++        const DEFAULT: u64 = 16 * 1024 * 1024 * 1024;
++        match self {
++            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
++            Self::Hip(budget, numerical) => {
++                if budget.host_bytes() != DEFAULT && numerical != NumericalContract::HipRocBlasBf16MixedV2 {
++                    return Err(ServiceError::new(400, "invalid_source_budget", "explicit source host allowance requires native HIP V2"));
++                }
++                Ok(budget.host_bytes())
++            }
++            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
++            Self::Cuda { .. } => Ok(DEFAULT),
++        }
++    }
+     fn contract(self) -> NumericalContract {
+         match self {
+             #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+@@ -494,11 +508,28 @@
+     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
+     backend.validate(profile)?;
+     validate_aliases(&aliases)?;
++    let host_bytes = backend.host_bytes()?;
+     let spec = select_snapshot(&snapshot).map_err(ServiceError::inference)?;
+     let arbiter = ResourceArbiter::process_shared();
++    // Explicit larger logical caps may exceed current free bytes, but not
++    // the actual OS/cgroup ceiling. Every actual allocation remains subject
++    // to the same original cold backing checks and process-shared leases.
++    if host_bytes != 16 * 1024 * 1024 * 1024 {
++        let observation = arbiter.observe_host_backing().map_err(ServiceError::inference)?;
++        let ceiling = observation.ceiling.ok_or_else(|| ServiceError::new(
++            400, "invalid_source_budget", "explicit native host allowance requires a known host ceiling",
++        ))?;
++        let ceiling = arbiter.host_backing().map_err(ServiceError::inference)?
++            .limit().map_or(ceiling, |limit| limit.min(ceiling));
++        if host_bytes > ceiling {
++            return Err(ServiceError::inference(crate::Error::resource(
++                "host memory", "explicit native source host allowance", host_bytes, ceiling,
++            )));
++        }
++    }
+     let resource = PhysicalDeviceKey::new("host", "system-ram").map_err(ServiceError::inference)?;
+     arbiter
+-        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
++        .register_matching(resource.clone(), host_bytes)
+         .map_err(ServiceError::inference)?;
+     let admission = TransferAdmission {
+         arbiter,

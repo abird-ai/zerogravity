@@ -1,0 +1,11 @@
+import runpy,sys,hashlib
+from pathlib import Path
+from transformers import AutoTokenizer
+api=runpy.run_path("tools/serve-workloads.py")
+tok=AutoTokenizer.from_pretrained(sys.argv[1],local_files_only=True)
+corpus=api["CORPUS"].read_text()+"\n\n"+api["LONG_CORPUS"].read_text()
+prompt,n=api["document_prompts"](tok,corpus,(77824,),128,1)[77824][0]
+assert 77500<=n<81919,n
+out=Path("tmp/zg-extended-output-20261211/witness.txt")
+out.write_text(prompt)
+print("actual witness input",n,"sha256",hashlib.sha256(out.read_bytes()).hexdigest())

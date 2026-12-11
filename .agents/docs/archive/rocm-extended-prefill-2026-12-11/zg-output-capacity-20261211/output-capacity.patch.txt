@@ -1,0 +1,320 @@
+diff --git a/crates/zerogravity-core/src/run_policy.rs b/crates/zerogravity-core/src/run_policy.rs
+index 700bb16e..354754e3 100644
+--- a/crates/zerogravity-core/src/run_policy.rs
++++ b/crates/zerogravity-core/src/run_policy.rs
+@@ -9,6 +9,10 @@ use std::time::Duration;
+ pub const DEFAULT_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
+ pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
+ 
++/// Text generation policy, independent of detailed per-token observations.
++/// Prepared model/context and resource admission still decide actual fit.
++pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
++
+ pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
+     if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
+         return Err(Error::Limit(
+@@ -462,7 +466,7 @@ impl Request {
+     /// Serving reuses the same source/device policy, with the original
+     /// serving adapter's output bound rather than the one-shot CPU bound.
+     pub fn validate_serving_policy(&self) -> Result<()> {
+-        self.validate_text_policy(512)
++        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS)
+     }
+ 
+     fn validate_text_policy(&self, max_output: usize) -> Result<()> {
+diff --git a/crates/zerogravity-engine/src/router/dispatch.rs b/crates/zerogravity-engine/src/router/dispatch.rs
+index 717923e3..02d0dac9 100644
+--- a/crates/zerogravity-engine/src/router/dispatch.rs
++++ b/crates/zerogravity-engine/src/router/dispatch.rs
+@@ -36,7 +36,7 @@ pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+ pub const MAX_ACTIVE_PER_WORKER: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
+ /// Transport bounds only; each prepared source still limits its own context.
+ pub const MAX_CONTEXT_TOKENS: usize = 32768;
+-pub const MAX_OUTPUT_TOKENS: usize = MAX_TOKEN_OBSERVATIONS;
++pub use zerogravity_core::run_policy::MAX_SERVING_OUTPUT_TOKENS as MAX_OUTPUT_TOKENS;
+ 
+ /// Conservative allocator header/rounding for a `Vec`/`VecDeque` backing.
+ const CONTAINER_ALLOC_OVERHEAD_BYTES: u64 = 64;
+@@ -120,6 +120,19 @@ impl SemanticRequest {
+     pub fn validate_input(&self, limit: usize) -> Result<(), ServiceError> {
+         validate_text_input(&self.input, limit)
+     }
++
++    /// A detailed observation request must fit the existing bounded trace.
++    /// Refuse before admission; never silently omit later token records.
++    pub fn validate_observation_capacity(&self) -> Result<(), ServiceError> {
++        if self.token_metrics.is_some() && self.max_tokens > MAX_TOKEN_OBSERVATIONS {
++            return Err(ServiceError::new(
++                400,
++                "token_metrics_capacity",
++                "detailed token observations support at most 512 output tokens",
++            ));
++        }
++        Ok(())
++    }
+ }
+ 
+ fn validate_text_input(input: &TextInput, limit: usize) -> Result<(), ServiceError> {
+@@ -1712,6 +1725,7 @@ impl Router {
+                 "request exceeds input/output bounds",
+             ));
+         }
++        request.validate_observation_capacity()?;
+         // Refuse unsupported model intent before pricing or tokenizing it.
+         if request.input.is_chat() {
+             model.validate_chat()?;
+@@ -1889,8 +1903,11 @@ pub fn output_transport_bound(
+         .and_then(|n| n.checked_mul(copies))
+         .and_then(|n| n.checked_mul(json_escape))
+         .ok_or_else(|| ServiceError::new(400, "size_overflow", "output text bound overflow"))?;
+-    // Generated IDs, presenter events and one metrics record/JSON twin per
+-    // token are distinct typed owners; text escaping does not cover them.
++    // Preserve the existing conservative shared presentation envelope,
++    // priced at the actual request cap, not the server-wide maximum.
++    // It covers generated IDs, geometric backing growth, event/JSON owners
++    // and (only when requested and separately bounded) observation records.
++    // An ordinary longer response never allocates a longer metric trace.
+     let typed_per_token =
+         u64::try_from(std::mem::size_of::<u32>() + std::mem::size_of::<TokenObservation>())
+             .ok()
+@@ -1901,8 +1918,9 @@ pub fn output_transport_bound(
+     let per_token = text_per_token
+         .checked_add(typed_per_token)
+         .ok_or_else(|| ServiceError::new(400, "size_overflow", "output bound overflow"))?;
+-    // The bounded record vector growth, the serializer buffers and the
+-    // response-level metric objects are once-per-response owners.
++    // The existing fixed response allowance covers bounded record-vector
++    // growth (at most MAX_TOKEN_OBSERVATIONS) and response-level projection.
++    // Keep these conservative charges unchanged for smaller requests.
+     u64::try_from(max_tokens)
+         .ok()
+         .and_then(|n| n.checked_mul(per_token))
+@@ -2374,6 +2392,56 @@ mod tests {
+         assert!(output.pending.is_empty());
+     }
+ 
++    #[test]
++    fn generation_capacity_is_independent_of_detailed_observation_capacity() {
++        // Exercise the original presenter across the old trace limit and
++        // through the actual generation terminal, with no fake trace records.
++        for stream in [false, true] {
++            let (sender, receiver) = mpsc::sync_channel(2);
++            let mut output = GeneratedText::new(
++                output_tokenizer(false),
++                sender,
++                stream,
++                MAX_OUTPUT_TOKENS,
++                7,
++            );
++            for index in 1..=MAX_OUTPUT_TOKENS {
++                assert_eq!(output.accept(2).unwrap(), index == MAX_OUTPUT_TOKENS);
++                if stream {
++                    assert_eq!(text(receiver.recv().unwrap()), "A");
++                }
++            }
++            done(
++                receiver.recv().unwrap(),
++                &"A".repeat(MAX_OUTPUT_TOKENS),
++                MAX_OUTPUT_TOKENS,
++                "length",
++            );
++        }
++        let mut request = SemanticRequest {
++            model: "mock".into(),
++            input: TextInput::Raw("x".into()),
++            max_tokens: MAX_OUTPUT_TOKENS,
++            stream: true,
++            token_metrics: None,
++        };
++        assert!(request.validate_observation_capacity().is_ok());
++        request.token_metrics = Some(TokenMetricsRequest {
++            started: Instant::now(),
++            wire_request_id: None,
++        });
++        assert_eq!(
++            request.validate_observation_capacity().unwrap_err().code,
++            "token_metrics_capacity"
++        );
++        request.max_tokens = MAX_TOKEN_OBSERVATIONS;
++        assert!(request.validate_observation_capacity().is_ok());
++        assert!(
++            output_transport_bound(MAX_OUTPUT_TOKENS, 768).unwrap()
++                > output_transport_bound(MAX_TOKEN_OBSERVATIONS, 768).unwrap()
++        );
++    }
++
+     #[test]
+     fn nonstreaming_cpu_accept_keeps_original_text_usage_and_eos_behavior() {
+         let (sender, receiver) = mpsc::sync_channel(1);
+diff --git a/crates/zerogravity-serving/src/http.rs b/crates/zerogravity-serving/src/http.rs
+index d0cb5d85..b4d49fb9 100644
+--- a/crates/zerogravity-serving/src/http.rs
++++ b/crates/zerogravity-serving/src/http.rs
+@@ -297,6 +297,7 @@ fn bind_token_metrics(
+     wire_id: Option<&str>,
+     enabled: bool,
+ ) -> Result<(), ServiceError> {
++    task.validate_observation_capacity()?;
+     if let Some(observations) = task.token_metrics.as_mut() {
+         if !enabled {
+             return Err(ServiceError::new(
+@@ -433,6 +434,28 @@ mod tests {
+         )
+         .unwrap();
+         assert!(plain.token_metrics.is_none());
++        let (mut long, _) = parse_body(
++            br#"{"model":"qwen","prompt":"Hi","max_tokens":1024}"#,
++            false,
++            None,
++            &mut Vec::new(),
++        )
++        .unwrap();
++        assert_eq!(long.max_tokens, 1024);
++        bind_token_metrics(&mut long, None, false).unwrap();
++        let (mut observed, _) = parse_body(
++            br#"{"model":"qwen","prompt":"Hi","max_tokens":1024,"return_token_ids":true}"#,
++            false,
++            None,
++            &mut Vec::new(),
++        )
++        .unwrap();
++        assert_eq!(
++            bind_token_metrics(&mut observed, None, true)
++                .unwrap_err()
++                .code,
++            "token_metrics_capacity"
++        );
+         let plain_json = completion_response(
+             1,
+             "qwen",
+diff --git a/crates/zerogravity-serving/src/http/responses/store.rs b/crates/zerogravity-serving/src/http/responses/store.rs
+index 3ea37f1c..cbc5baf4 100644
+--- a/crates/zerogravity-serving/src/http/responses/store.rs
++++ b/crates/zerogravity-serving/src/http/responses/store.rs
+@@ -284,7 +284,7 @@ impl Pending {
+             })?;
+         let streaming = options.background && request.stream;
+         let bytes = if streaming {
+-            Replay::reservation(limit)
++            Replay::reservation(limit, request.max_tokens)
+                 .and_then(|extra| bytes.checked_add(extra))
+                 .ok_or_else(|| ServiceError::new(400, "size_overflow", "replay bound overflow"))?
+         } else {
+@@ -306,6 +306,7 @@ impl Pending {
+         let replay = streaming.then(|| {
+             Arc::new(Replay::new(
+                 limit,
++                request.max_tokens,
+                 credit.as_ref().expect("background reservation").clone(),
+             ))
+         });
+diff --git a/crates/zerogravity-serving/src/http/responses/store/replay.rs b/crates/zerogravity-serving/src/http/responses/store/replay.rs
+index 4117c5f3..7e00496c 100644
+--- a/crates/zerogravity-serving/src/http/responses/store/replay.rs
++++ b/crates/zerogravity-serving/src/http/responses/store/replay.rs
+@@ -9,11 +9,11 @@ use bytes::Bytes;
+ use hyper::{Response, body::Frame, header};
+ use std::sync::{Arc, Mutex};
+ use tokio::{sync::Notify, time};
+-use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, ServiceError};
++use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, MAX_TOKEN_OBSERVATIONS, ServiceError};
+ 
+ // Four opening events, at most one delta per original output token,
+ // four terminal events. Refuse an embedding adapter that exceeds the bound.
+-const MAX_EVENTS: usize = MAX_OUTPUT_TOKENS + 8;
++const CONTROL_EVENTS: usize = 8;
+ 
+ pub(in crate::http::responses) struct Replay {
+     log: Mutex<Log>,
+@@ -22,6 +22,7 @@ pub(in crate::http::responses) struct Replay {
+ }
+ struct Log {
+     frames: Vec<Bytes>,
++    max_events: usize,
+     remaining: usize,
+     // Always leave room for a small canonical failure event.
+     fallback: usize,
+@@ -53,7 +54,7 @@ impl Log {
+     ) -> Result<Batch> {
+         let start = self.frames.len();
+         let mut remaining = self.remaining;
+-        let mut max = MAX_EVENTS;
++        let mut max = self.max_events;
+         if !terminal {
+             remaining = remaining.checked_sub(self.fallback).ok_or_else(full)?;
+             max -= 1;
+@@ -99,16 +100,28 @@ fn full() -> ServiceError {
+ }
+ 
+ impl Replay {
+-    pub(super) fn reservation(limit: usize) -> Option<usize> {
+-        // Geometric event backing/encoding overlap (3x), retained fallback
+-        // buffer overlap (1x), partial text accumulator (2x), frame metadata.
+-        limit.checked_mul(6)?.checked_add(128 * 1024)
++    pub(super) fn reservation(limit: usize, max_tokens: usize) -> Option<usize> {
++        if !(1..=MAX_OUTPUT_TOKENS).contains(&max_tokens) {
++            return None;
++        }
++        // Retain the historical metadata allowance for up to 512 tokens.
++        // For additional events, conservatively price Bytes/frame slots,
++        // RetainedEvent owner allocations and allocator rounding at 256B.
++        // Payload/growth overlap and terminal fallback remain byte-bounded.
++        let metadata = 128usize.checked_mul(1024)?.checked_add(
++            max_tokens
++                .saturating_sub(MAX_TOKEN_OBSERVATIONS)
++                .checked_mul(256)?,
++        )?;
++        limit.checked_mul(6)?.checked_add(metadata)
+     }
+ 
+-    pub(super) fn new(limit: usize, credit: Arc<Credit>) -> Self {
++    pub(super) fn new(limit: usize, max_tokens: usize, credit: Arc<Credit>) -> Self {
++        let max_events = max_tokens + CONTROL_EVENTS;
+         Self {
+             log: Mutex::new(Log {
+-                frames: Vec::with_capacity(MAX_EVENTS),
++                frames: Vec::with_capacity(max_events),
++                max_events,
+                 remaining: limit,
+                 fallback: 0,
+                 failure_buffer: None,
+@@ -128,7 +141,7 @@ impl Replay {
+         // Size at the largest possible sequence. The deterministic failed
+         // response can be encoded at any actual sequence within this bound.
+         let bytes = fallback
+-            .encode(MAX_EVENTS - 1, log.remaining)
++            .encode(log.max_events - 1, log.remaining)
+             .map_err(wire_error)?;
+         log.fallback = bytes.len();
+         log.failure_buffer = Some(bytes);
+@@ -139,7 +152,7 @@ impl Replay {
+ 
+     pub(in crate::http::responses) fn delta(&self, event: StreamEvent<'_>) -> Result<()> {
+         let mut log = self.log.lock().expect("background replay");
+-        if log.closed || log.frames.len() >= MAX_EVENTS - 1 {
++        if log.closed || log.frames.len() >= log.max_events - 1 {
+             return Err(full());
+         }
+         let available = log.remaining.checked_sub(log.fallback).ok_or_else(full)?;
+@@ -272,7 +285,7 @@ mod tests {
+         let service = test_support::idle(&host);
+         let store = Store::default();
+         let credit = Arc::new(store.reserve(MAX_BYTES, service.as_ref()).unwrap());
+-        let replay = Arc::new(Replay::new(4096, credit.clone()));
++        let replay = Arc::new(Replay::new(4096, 4, credit.clone()));
+         replay
+             .delta(delta_event(&Identity::new("req_fixture"), "retained"))
+             .unwrap();
+diff --git a/crates/zerogravity/src/builtins/text/qwen_source.rs b/crates/zerogravity/src/builtins/text/qwen_source.rs
+index eb3983a3..9a376f6c 100644
+--- a/crates/zerogravity/src/builtins/text/qwen_source.rs
++++ b/crates/zerogravity/src/builtins/text/qwen_source.rs
+@@ -43,7 +43,7 @@ impl QwenServingProfile {
+             return Err(ServiceError::new(
+                 400,
+                 "invalid_source_profile",
+-                "source GPU requires active=1..64, context=512..32768, output=1..512 and a positive pending bound",
++                "source GPU requires active=1..64, context=512..32768, bounded configured output and a positive pending bound",
+             ));
+         }
+         // Keep every shared worker refusal before source IO or device creation.

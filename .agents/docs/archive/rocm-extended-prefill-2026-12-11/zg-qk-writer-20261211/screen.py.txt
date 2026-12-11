@@ -1,0 +1,152 @@
+"""Finite synthetic operator screen; no model load or product selector."""
+import ctypes as C
+from array import array
+from contextlib import ExitStack
+import json,os,random,statistics,sys
+from pathlib import Path
+
+root=Path(sys.argv[1])
+runtime=Path(os.environ["ROCM_PATH"])
+hip=C.CDLL(str(runtime/"lib/libamdhip64.so.7"))
+rtc=C.CDLL(str(runtime/"lib/libhiprtc.so.7"))
+P,I,U,Z,F,S=C.c_void_p,C.c_int,C.c_uint32,C.c_size_t,C.c_float,C.c_char_p
+def api(lib,name,*args):
+    f=getattr(lib,name);f.argtypes=args;f.restype=I
+    return f
+def check(f,*args):
+    code=f(*args)
+    if code:raise RuntimeError((f.__name__,code))
+def h(name,*args):return api(hip,name,*args)
+def r(name,*args):return api(rtc,name,*args)
+set_device=h("hipSetDevice",I)
+mem_info=h("hipMemGetInfo",C.POINTER(Z),C.POINTER(Z))
+malloc=h("hipMalloc",C.POINTER(P),Z)
+free=h("hipFree",P)
+copy=h("hipMemcpy",P,P,Z,I)
+stream_create=h("hipStreamCreate",C.POINTER(P))
+stream_destroy=h("hipStreamDestroy",P)
+sync=h("hipStreamSynchronize",P)
+create_event=h("hipEventCreateWithFlags",C.POINTER(P),U)
+destroy_event=h("hipEventDestroy",P)
+record=h("hipEventRecord",P,P)
+event_sync=h("hipEventSynchronize",P)
+elapsed=h("hipEventElapsedTime",C.POINTER(F),P,P)
+load=h("hipModuleLoadData",C.POINTER(P),P)
+unload=h("hipModuleUnload",P)
+function=h("hipModuleGetFunction",C.POINTER(P),P,S)
+launch=h("hipModuleLaunchKernel",P,U,U,U,U,U,U,U,P,C.POINTER(P),C.POINTER(P))
+create=r("hiprtcCreateProgram",C.POINTER(P),S,S,I,C.POINTER(S),C.POINTER(S))
+compile_=r("hiprtcCompileProgram",P,I,C.POINTER(S))
+log_size=r("hiprtcGetProgramLogSize",P,C.POINTER(Z))
+log_get=r("hiprtcGetProgramLog",P,P)
+code_size=r("hiprtcGetCodeSize",P,C.POINTER(Z))
+code_get=r("hiprtcGetCode",P,P)
+destroy=r("hiprtcDestroyProgram",C.POINTER(P))
+check(set_device,0)
+available,total=Z(),Z();check(mem_info,C.byref(available),C.byref(total))
+assert available.value>=256*1024*1024
+print("DEVICE",available.value,total.value,flush=True)
+program=P()
+check(create,C.byref(program),(root/"screen.hip").read_bytes(),None,0,None,None)
+try:
+    opts=[b"--std=c++17",os.fsencode("-I"+str(runtime/"include")),b"-O3",b"--gpu-architecture=gfx1151"]
+    status=compile_(program,len(opts),(S*len(opts))(*opts))
+    n=Z();check(log_size,program,C.byref(n))
+    log=C.create_string_buffer(n.value);check(log_get,program,log)
+    if log.value:print(log.value.decode(errors="replace"),flush=True)
+    if status:raise RuntimeError(("compile",status))
+    n=Z();check(code_size,program,C.byref(n));code=C.create_string_buffer(n.value)
+    check(code_get,program,code)
+finally:check(destroy,C.byref(program))
+(root/"screen.hsaco").write_bytes(code.raw)
+def upload(p,b):
+    v=(C.c_char*len(b)).from_buffer_copy(b)
+    check(copy,p,C.cast(v,P),len(b),1)
+def read(p,n):
+    b=bytearray(n);v=(C.c_char*n).from_buffer(b)
+    check(copy,C.cast(v,P),p,n,2)
+    return b
+def dev(stack,n):
+    p=P();check(malloc,C.byref(p),n);stack.callback(check,free,p);return p
+def event(stack):
+    p=P();check(create_event,C.byref(p),0);stack.callback(check,destroy_event,p);return p
+rng=random.Random(0x5c24b894)
+def words(n):
+    w=array("H",((rng.getrandbits(1)<<15)|((122+rng.randrange(9))<<7)|rng.randrange(128) for _ in range(n)))
+    for i in range(0,n,101):w[i]=[0,0x8000,1,0x8001][(i//101)%4]
+    return w
+variants=[("control","zg_paged_compact_packed_q_scores",4,0)]+[
+    ("geometry","zg_screen_geometry",4,0),
+    ("vector","zg_screen_vector",4,0),
+    ("vector_tile","zg_screen_vector_tile",4,0),
+    ("scale","zg_screen_scale",4,0),
+    ("vector_scale","zg_screen_vector_scale",4,0),
+    ("vector_tile_scale","zg_screen_vector_tile_scale",4,0),
+]
+cases=[(2048,64,0,64,8),(4096,64,0,64,16),(8192,64,32,32,16),
+       (12288,64,16,16,16),(16384,64,32,16,16),(16387,64,32,16,16),
+       (16387,63,48,15,1),(16384,63,48,15,1)]
+page=128;pages=(max(c[0] for c in cases)+page-1)//page
+page_bytes=page*2*256*2
+q_bytes=64*8*128*4
+score_bytes=max(tokens*batch*8*4 for tokens,rows,row,batch,rt in cases)
+assert pages*page_bytes+score_bytes+q_bytes<64*1024*1024
+with ExitStack() as stack:
+    m=P();check(load,C.byref(m),code);stack.callback(check,unload,m)
+    funcs={}
+    for name,symbol,kt,fixed in variants:
+        f=P();check(function,C.byref(f),m,symbol.encode());funcs[name]=(f,kt,fixed)
+    stream=P();check(stream_create,C.byref(stream));stack.callback(check,stream_destroy,stream)
+    a,b=event(stack),event(stack)
+    dq,dk,table,out,z,status,info=[dev(stack,n) for n in [q_bytes,pages*page_bytes,pages*8,score_bytes+64,4,4,64]]
+    q=words(q_bytes//2);k=words(pages*page_bytes//2)
+    upload(dq,q.tobytes());upload(dk,k.tobytes())
+    order=list(range(pages));rng.shuffle(order)
+    upload(table,array("Q",(dk.value+i*page_bytes for i in order)).tobytes())
+    upload(z,b"\0"*4)
+    params=(P*6)(*[C.cast(C.byref(x),P) for x in (dq,table,out,z,status,info)])
+    def run(name,tokens,batch,rt):
+        f,kt,fixed=funcs[name]
+        assert not fixed or fixed==rt
+        check(launch,f,(tokens+4*kt-1)//(4*kt),batch//rt*2,1,128,1,1,0,stream,params,None)
+    def setup(case):
+        tokens,rows,row,batch,rt=case
+        assert row+batch<=rows and batch%rt==0
+        upload(info,array("Q",[tokens,row,tokens-rows+row+1,8,2,4,rt,7]).tobytes())
+        return tokens,batch,rt
+    def result(name,shape,expect_status=0):
+        tokens,batch,rt=shape;n=tokens*batch*8*4
+        upload(status,b"\0"*4);guard=b"\xa5"*64;upload(P(out.value+n),guard)
+        run(name,*shape);check(sync,stream)
+        assert read(P(out.value+n),64)==guard,(name,"guard")
+        flags=int.from_bytes(read(status,4),"little")
+        assert flags==expect_status,(name,flags,expect_status)
+        return read(out,n)
+    for case in cases:
+        shape=setup(case);names=[n for n,_,_,rt in variants if not rt or rt==case[-1]]
+        expected=result("control",shape)
+        for name in names[1:]:
+            actual=result(name,shape)
+            assert actual==expected,(case,name,"different score bytes")
+        times={name:[] for name in names}
+        for rep in range(8):
+            for name in (names if rep%2==0 else names[::-1]):
+                check(record,a,stream)
+                for i in range(4):run(name,*shape)
+                check(record,b,stream);check(event_sync,b)
+                ms=F();check(elapsed,C.byref(ms),a,b);times[name].append(ms.value*250)
+        med={n:round(statistics.median(t),3) for n,t in times.items()}
+        print("QK_WRITER",json.dumps(dict(tokens=case[0],rows=case[1],row=case[2],batch=case[3],tile=case[4],exact=True,median_us=med)),flush=True)
+    # Nonfinite K and masked dot overflow must still raise the same sticky fault.
+    case=(16387,64,0,16,16);shape=setup(case)
+    last=case[0]-1;idx=(order[last//page]*page_bytes+(last%page)*1024)//2
+    q[0]=q[1]=0x7f7f;k[idx]=0x7f7f;k[idx+32]=0x7f7f
+    upload(dq,q.tobytes());upload(dk,k.tobytes())
+    for name in funcs:result(name,shape,2)
+    print("MASKED_OVERFLOW_STATUS_EXACT",len(funcs),flush=True)
+    k[idx]=0x7fc1
+    upload(dk,k.tobytes())
+    for name in funcs:result(name,shape,2)
+    print("NONFINITE_STATUS_EXACT",len(funcs),flush=True)
+    check(sync,stream)
+print("QK_WRITER_SCREEN_PASS",flush=True)

@@ -1,0 +1,5 @@
+native-gpu: LLVM verification not requested; mandatory user/network isolation via existing Bubblewrap user namespace + isolated child network namespace (setup failure aborts the command)
+SERVING_BENCH_SOURCE_FREE_SELF_TEST_PASS
+SERVING_VLLM_COMPARATOR_SOURCE_FREE_SELF_TEST_PASS
+SERVING_OWNED_PROVIDER_LIFECYCLE_SOURCE_FREE_SELF_TEST_PASS
+SERVING_COMPARISON_MATRIX_SELF_TEST_PASS

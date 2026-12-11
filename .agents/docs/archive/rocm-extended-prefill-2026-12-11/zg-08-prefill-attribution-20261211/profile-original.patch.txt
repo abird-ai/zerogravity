@@ -1,0 +1,92 @@
+--- a/crates/zerogravity/tests/support/qwen_hip_population.rs
++++ b/crates/zerogravity/tests/support/qwen_hip_population.rs
+@@ -584,3 +584,89 @@
+     h.retire();
+     println!("HIP_BENCH_CLOSED model={label} closed=true replay_match=true");
+ }
++
++
++// Run-local ordinary-text real-population attribution. No production
++// instrumentation or per-token observation records in this trace.
++#[test]
++#[ignore = "approved original 0.8B physical prefill attribution"]
++fn real_small_model_prefill_trace() {
++    fn clock() -> u64 {
++        #[repr(C)]
++        struct Timespec { sec: i64, ns: i64 }
++        unsafe extern "C" { fn clock_gettime(clock: i32, ts: *mut Timespec) -> i32; }
++        let mut ts = Timespec { sec: 0, ns: 0 };
++        assert_eq!(unsafe { clock_gettime(1, &mut ts) }, 0);
++        ts.sec as u64 * 1_000_000_000 + ts.ns as u64
++    }
++    fn ordinary(events: RequestEvents, expected: usize, cap: usize) -> serde_json::Value {
++        let mut first = None;
++        let mut assembled = String::new();
++        loop {
++            match next(&events) {
++                ResponseEvent::Text(text) => {
++                    if !text.is_empty() {
++                        first.get_or_insert_with(clock);
++                        assembled.push_str(&text);
++                    }
++                }
++                ResponseEvent::Done { output, prompt_tokens, completion_tokens, finish_reason, .. } => {
++                    assert_eq!(prompt_tokens, expected);
++                    assert!((1..=cap).contains(&completion_tokens));
++                    assert_eq!(output, assembled);
++                    assert!(matches!(finish_reason, "length" | "stop"));
++                    return serde_json::json!({
++                        "first_text": first.expect("nonempty actual output"),
++                        "end": clock(), "output_tokens": completion_tokens,
++                        "finish": finish_reason, "output_bytes": output.len()
++                    });
++                }
++                other => panic!("unexpected ordinary source event: {other:?}"),
++            }
++        }
++    }
++    let mut h = Harness::open_benchmark("08", 8, 18432, 256, 65);
++    let report = h.admission();
++    println!("PROFILE_ADMISSION {report}");
++    assert_eq!(report["catalog"][0]["capabilities"]["details"]["state_policy"], "contiguous");
++    let work = Path::new("tmp/zg-refresh-20261211/numeric-medium");
++    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(work.join("manifest.json")).unwrap()).unwrap();
++    let profile = "8192:128";
++    let cfg = &manifest["profiles"][profile];
++    assert_eq!(cfg["prompt_family"], "medium-shared-256-v1");
++    let rows: serde_json::Value = serde_json::from_slice(&std::fs::read(work.join("8192-128.json")).unwrap()).unwrap();
++    let rows = rows["requests"].as_array().unwrap();
++    let warm = std::fs::read_to_string(work.join("8192-128.warmup.txt")).unwrap();
++    let warm_tokens = h.tokenizer.prompt_tokens(&warm, false).unwrap().len();
++    assert_eq!(warm_tokens, cfg["warmup_input_tokens"].as_u64().unwrap() as usize);
++    let mut req = request("source", &warm);
++    req.max_tokens = 8;
++    req.token_metrics = None;
++    ordinary(h.runtime.request_text(req).unwrap(), warm_tokens, 8);
++    let lengths = rows.iter().take(8).enumerate().map(|(i, row)| {
++        let n = h.tokenizer.prompt_tokens(row["prompt"].as_str().unwrap(), false).unwrap().len();
++        assert_eq!(n, cfg["input_tokens"][i].as_u64().unwrap() as usize);
++        n
++    }).collect::<Vec<_>>();
++    let before = h.admission();
++    let start = clock();
++    let outputs = std::thread::scope(|scope| {
++        let handles = rows.iter().take(8).zip(lengths.iter()).map(|(row, &n)| {
++            let mut req = request("source", row["prompt"].as_str().unwrap());
++            req.max_tokens = 128;
++            req.token_metrics = None;
++            let events = h.runtime.request_text(req).unwrap();
++            scope.spawn(move || ordinary(events, n, 128))
++        }).collect::<Vec<_>>();
++        handles.into_iter().map(|handle| handle.join().unwrap()).collect::<Vec<_>>()
++    });
++    let end = clock();
++    let after = h.admission();
++    let count = |v: &serde_json::Value| v["completed_forward_kernel_dispatches"].as_u64().unwrap_or(0);
++    println!("WINDOW {}", serde_json::json!({"model":"08","profile":profile,"width":8,
++        "context":18432,"cap":128,"start":start,"end":end,"seconds":(end-start) as f64/1e9,
++        "input":lengths,"outputs":outputs,"dispatches":count(&after)-count(&before)}));
++    drop(h.plan.take());
++    h.retire();
++    println!("NATIVE_FINITE_TRACE_PASS");
++}

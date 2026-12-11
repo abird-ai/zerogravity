@@ -1,0 +1,12 @@
+BUILD: actual model and CLI
+warning: Git tree '/home/pvl/spaces/abird/src/zerogravity' is dirty
+native-gpu: LLVM verification not requested; mandatory user/network isolation via existing Bubblewrap user namespace + isolated child network namespace (setup failure aborts the command)
+   Compiling zerogravity-core v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-core)
+   Compiling zerogravity-artifacts v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-artifacts)
+   Compiling zerogravity-engine v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-engine)
+   Compiling zerogravity-cpu v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-cpu)
+   Compiling zerogravity-gpu v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-gpu)
+   Compiling zerogravity-serving v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-serving)
+   Compiling zerogravity-model-qwen35 v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity-model-qwen35)
+   Compiling zerogravity v0.1.0 (/home/pvl/spaces/abird/src/zerogravity/crates/zerogravity)
+error: could not compile `zerogravity` (test "qwen_hip_sdk") due to 1 previous error

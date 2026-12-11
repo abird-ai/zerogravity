@@ -1,0 +1,34 @@
+from pathlib import Path
+root=Path("crates/zerogravity-gpu/src/hip")
+out=Path("tmp/zg-qk-static-20261211")
+src=(root/"ordered_attention.hip").read_text()
+begin=src.index("template<unsigned KT,bool Packed,bool CompactKv=false,bool Paged=false>")
+end=src.index("#define SCORE_KERNEL",begin)
+body=src[begin:end]
+def replace(s,a,b):
+    assert s.count(a)==1,(a,s.count(a))
+    return s.replace(a,b)
+def static_body(name,unroll):
+    s=replace(body,"template<unsigned KT,bool Packed,bool CompactKv=false,bool Paged=false>\n__device__ __forceinline__ void ordered_scores(",
+        "template<unsigned KT,unsigned RT>\n__device__ __forceinline__ void "+name+"(")
+    s=replace(s,"    const unsigned tokens=info[0], row=info[1], visible=info[2], heads=info[3],\n        kh=info[4], ht=info[5], rt=info[6];",
+        "    constexpr bool Packed=true, CompactKv=true, Paged=true;\n    constexpr unsigned heads=8,kh=2,ht=4;\n    const unsigned tokens=info[0], row=info[1], visible=info[2], rt=RT?RT:unsigned(info[6]);")
+    s=replace(s,"    for(unsigned r=0;r<rt;++r) {\n        for(unsigned h=0;h<ht;++h) {",
+        "    #pragma unroll 1\n    for(unsigned r=0;r<rt;++r) {\n        #pragma unroll"+("" if unroll else " 1")+"\n        for(unsigned h=0;h<ht;++h) {")
+    return s
+s=(root/"ordered.hip").read_text()+"\n"+src+"\n"
+s+=static_body("ordered_scores_static",False)+static_body("ordered_scores_static_unroll",True)
+for name,fn,kt,rt in [
+    ("static_geometry","ordered_scores_static",4,0),
+    ("static16","ordered_scores_static",4,16),
+    ("static16_unroll","ordered_scores_static_unroll",4,16),
+    ("static16_k2","ordered_scores_static",2,16),
+    ("static16_k8","ordered_scores_static",8,16),
+]:
+    s+=f"""
+extern "C" __global__ __launch_bounds__(128)
+void zg_screen_{name}(const void* q,const void* k,float* y,const float* z,unsigned* status,const unsigned long long* info) {{
+    {fn}<{kt},{rt}>(q,k,y,z,status,info);
+}}
+"""
+(out/"screen.hip").write_text(s)
