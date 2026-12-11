@@ -223,11 +223,13 @@ fn wider_prefill_is_an_explicit_original_source_region() {
         );
     }
     let small = QwenModelVariant::Qwen800M;
-    let wider = record(small, native, 256).unwrap();
-    let geometry = wider.plan.source_plan_geometry().unwrap();
-    assert_eq!(geometry.max_rows(), 256);
-    assert_eq!(geometry.projection_reference_rows(), Some(64));
-    assert!(record(small, native, 512).is_err());
+    for rows in [256, 512] {
+        let wider = record(small, native, rows).unwrap();
+        let geometry = wider.plan.source_plan_geometry().unwrap();
+        assert_eq!(geometry.max_rows(), rows);
+        assert_eq!(geometry.projection_reference_rows(), Some(64));
+    }
+    assert!(record(small, native, 1024).is_err());
     assert!(!QwenForwardGeometry::from(small).supports_hip_paged_singleton());
     assert!(QwenForwardGeometry::from(profile).supports_hip_paged_singleton());
     for rows in [256, 512] {

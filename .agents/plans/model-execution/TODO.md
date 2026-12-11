@@ -2417,14 +2417,28 @@ weights, trust or device-configuration changes implied.
   0.8B C1 throughput ahead all four; 2B C8 1K and27B C1 Standard
   still behind; TTFT remains open.
   [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--wider-contiguous-temporal-pv-and-exact-probability-preparation).
-- [ ] Next X2-07: selected residual projection/TTFT economics
-  from actual traces; prioritize shared stock BF16 and remaining
-  QK on real workloads, including 2B C8 1K and27B FFN down.
-  Retain rejected wider row PV and stock alternatives until
-  meaningful changed shapes/economics. Complete older archival
-  reading before further hot-path math/eligibility. Remaining
-  Medium caps, larger admitted Long/Extended and all-model
-  prefill/decode/submission still open.
+- [x] X2-07: original0.8B exact R512 contiguous singleton
+  capacity, common reference64 IDs at512, unchanged2B/27B
+  and page eligibility.18 stock shape/width cells screened,
+  R1024 diagnostic only;44 actual state/readout checks exact,
+  all13 gates. Native ABBA48/48,8156 outputs, four clean
+  lifetimes, exact text/counts. TTFT -5.82/+2.00/-3.54/-2.75%
+  1K/2K/8K/16K, rate+0.58/+0.20/+1.77/+1.19%, +86.9MiB
+  workspace. 2K TTFT and Long generation proxy losses retained.
+  Actual SDK8K total stock BBS0.359->0.288s, prefill device
+  union1.492->1.452s, dispatch113117->106931. Narrow512x1024
+  stock fallback0.0357s/1536 calls. Retained vLLM8K all three
+  axes win, other C1 TTFT still behind.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r512-contiguous-prefill).
+- [ ] Next X2-07: recover wider-region terminal projection
+  economics using exact reference partitions and narrow512x1024
+  full-K atR512 where measured/qualified; reuse current operators.
+  Residual packed QK/host submission and2B C8 1K/27B projection
+  gaps remain open. R1024 screen only; don't widen based on
+  isolated operators. Complete older archival reading before
+  further hot-path math/eligibility. Remaining Medium caps,
+  larger admitted Long/Extended and all-model prefill/decode/
+  submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

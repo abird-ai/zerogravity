@@ -806,6 +806,114 @@ each combined change from serving. No new push. Relevant
 packed attention/direct page history and actual sources read;
 full older archival chain incomplete.
 
+## 11 Dec — original 0.8B exact R512 contiguous prefill
+
+Base513d50ec. Actual stock BF16 prefill attribution identifies
+original six stock-backed projection shapes. Re-screen same
+authenticated rocBLAS closure/weights/pitches with two finite
+BF16 inputs (including signed zeros) against original 64-row
+partition; five alternating event repeats of four operations,
+current selected256 products compared to whole256/512/1024.
+All18 shape/width cells have exact alternatives. 256 choices
+already near-optimal; prior isolated outlier not reproduced.
+At512 current two common IDs -1162084922 (linear) and
+-1162084925 (cyclic) retain exact reference order for all six.
+
+|M x K|Two R256 us|One R512 us (common ID)|
+|---|---:|---:|
+|1024x2048|84.535|58.879|
+|1024x3584|150.844|105.777|
+|2048x1024|63.518|67.598|
+|3584x1024|120.497|98.058|
+|4096x1024|119.457|122.947|
+|6144x1024|209.544|169.976|
+
+Four beneficial, two isolated losses. Do not add per-shape
+solution tuning; R1024 screen only, not model-qualified or
+selected. Extend original0.8B explicit source R512 capacity
+and existing exact-reference64 solution scope; no change to
+27B or2B selection. Only the same singleton context>=8192,
+active1/cohort0 candidate ordering/fallback; R512 contiguous
+allowed for0.8B,2B R512 remains independently paged, neither
+0.8B singleton page eligibility nor C8 widened. Original
+ordered64 recurrence and cold prepared owner; no new kernel
+family or arithmetic schedule. Unlisted widths retain existing
+64 partition and all smaller plans remain cold fallbacks.
+
+Actual same executable R256/R512 physical original0.8B,
+context18432/24GiB device/16GiB host; 11 real nested prompt
+frontiers127,256,511,512,529,1023,1033,2047,2063,8191,8197,
+each full state/vocabulary logits/greedy plus next3 decode
+states, withheld preservation. All44/44 exact, both retire.
+Initial 513 terminal prefix diagnostic refused existing
+cached-single-row prefill contract; corrected to529, no
+production change. Direct prefill observations (not warmed
+serving medians) 1033 0.164706->0.156372s,2063
+0.325942->0.310139s,8197 1.629690->1.574250s. Tail511
+0.094348->0.112279s,1023 0.171942->0.184919s,
+2047 0.327238->0.334615s. Conservative unlisted-tail
+partition remains material; no isolated causal service
+attribution. Required model4870630068->4961741492B
+(+91111424B,86.9MiB); host upper15010312988, resident
+weights1503789056, root247136256, state reserve988545024
+all unchanged. No new device/host allowance.
+
+Actual ordinary HTTP balanced ABBA C1 frozen Medium/Extended/
+Long original prompts, three distinct serial prompts per cell,
+same actual inputs, caps, configured admission and natural
+EOS. All48/48 complete,8156 output, zero refusals/errors,
+all matched and repeated native text/counts exact, four
+clean lifetimes. No new wire-ID or cross-schedule claim.
+
+|Cell|TTFT A/B s|Raw tok/s A/B|Post A/B ms|Dispatch A/B|
+|---|---|---|---|---|
+|1024:256|0.172271/0.162247|86.76275/87.26665|10.717/10.691|259487/257147|
+|2048:256|0.334986/0.341700|76.3696/76.524|11.024/11.007|234129/230553|
+|8192:128|1.746476/1.684662|38.02105/38.69485|12.874/12.863|338868/320862|
+|16384:256|5.142821/5.001266|23.6267/23.9085|16.973/17.076|625765/590023|
+
+Two repetitions per arm, actual590/471/384/594 outputs
+per arm. Both B beat both A on1K/8K/16K TTFT; changes
+-5.82/+2.00/-3.54/-2.75%, rate+0.58/+0.20/+1.77/+1.19%.
+2K TTFT loss6.7ms retained; Long post-first-text proxy
+slightly higher. Select scoped repeatable larger-context
+benefit, next recover partial-region and narrow projection
+losses. No additional context/fit qualification claimed.
+Retained vLLM ratios for B1/B2 equal-output throughput:
+1.038779/1.038147,1.213025/1.213333,1.735832/1.721550,
+1.795623/1.796089. Peer TTFT0.099753/0.261482/
+1.802618/4.379492s; peer observed post-first-text service
+cost11.524/14.312/30.995/53.406ms. No fresh vLLM.
+8K wins all three observed axes, other C1 TTFT gaps open.
+
+Actual selected SDK same8197-input/128-output, R512
+contiguous. Wave3.539020->3.339356s, first text
+1.837139->1.682506s, device union2.939338->2.895908s,
+dispatch113117->106931. Through first text device
+union1.492396->1.452416s, complement0.344743->0.230090s.
+All stock BF16 BBS TN device time0.359256->0.287635s,
+4554->3882 calls. Two leading families0.350421->0.243091s,
+but narrow512x1024 fallback1536 calls0.035683s now
+material; don't misreport leading-family reduction as total.
+Packed QK0.307249->0.321497s, temporal PV0.115944->
+0.121124s, probability0.068949->0.072253s, convolution
+0.029632->0.046668s. This trace is one actual observation,
+not proof of stable per-kernel speedups. Matched uninstrumented
+ABBA establishes service improvement. Both actual SDK tests
+and owners retired; all13 assembled phases passed on source
+patch829ffe7f112f9c6eab0241b59f0db4b88dbfcab619fbfd79e8fbc1835fa91867.
+
+Evidence L5/X2 tmp/zg-08-wide-projection-20261211:
+screen.log, candidate.patch, r256/r512 logs and states,
+retained failed tail diagnostic, abba.log, compare.log,
+per-arm JSON/receipts, gate and reprofile. Select R512 for
+original0.8B on qualified envelope; no fresh2B/27B change
+or full-grid claim. Next exact projection tail decomposition
+and narrow512x1024 at wider region, residual QK and projection
+bandwidth; larger-model lanes remain open. Relevant prior
+exact-reference64 history/source read; full older archival
+chain incomplete. No new push.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

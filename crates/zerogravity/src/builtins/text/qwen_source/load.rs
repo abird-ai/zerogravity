@@ -871,7 +871,10 @@ fn open_source_for_serving(
                 && geometry.supports_hip_prefill128()
             {
                 for region in [512, 256, FORWARD_HIP_NATIVE_PREFILL_ROWS] {
-                    if (region == 512 && !long_pages)
+                    // The qualified smaller model retains contiguous storage
+                    // at R512; the 2B R512 choice is still independently paged.
+                    let contiguous = region != 512 || !geometry.supports_hip_paged_singleton();
+                    if (!contiguous && !long_pages)
                         || (region > FORWARD_HIP_NATIVE_PREFILL_ROWS && context < 8192)
                         || !geometry.supports_hip_prefill_rows(region)
                     {
@@ -887,7 +890,7 @@ fn open_source_for_serving(
                         });
                     for state in paged
                         .into_iter()
-                        .chain((region != 512).then_some(ResidentStatePolicy::Contiguous))
+                        .chain(contiguous.then_some(ResidentStatePolicy::Contiguous))
                     {
                         match admit(&candidate, state) {
                             Ok(admitted) => {
