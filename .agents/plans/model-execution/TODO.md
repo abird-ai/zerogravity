@@ -2375,14 +2375,20 @@ weights, trust or device-configuration changes implied.
   Fresh optimized vLLM17/17, two clean lifetimes: equal-output
   C1 95.7%/111.5%/143.4%, C8 2K103.0%; C1 TTFT still loses.
   [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--native-compact-singleton-attention).
-- [ ] Next X2-07: exact cached GDN log-shift/decay reuse of existing
-  finite IEEE lowering where qualified; then residual shared native
-  projection bandwidth and C1 prefill/TTFT based on actual traces.
+- [x] Exact shared cached GDN coefficient arithmetic: native finite IEEE
+  lowering shared with prefill, original exceptional portable fallback,
+  exp, rounding and two-stage boundary unchanged. All128 fixed-state/
+  readout checkpoints, physical coefficient suite and all13 gates pass.
+  Native132/132,21415 outputs,16 clean lifetimes; 0.8B C1 repeatable
+  +4.9%, C8 pair+3.0%; 2B C1 pairs+1.7%/+1.5%, C8 Standard+0.8%,
+  C8 1K mixed; 27B Standard pair neutral. Retained vLLM ratios and
+  TTFT/output variations preserved. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-cached-gdn-coefficient-arithmetic).
+- [ ] Next X2-07: profile selected residual costs, then native projection
+  bandwidth and actual C1 prefill/TTFT based on measured traces.
   2B largely native projection, 27B residual FFN down (screened
   exact stock alternatives lost), broader exact projection economics
-  remain open. GDN investigated only, not implemented or qualified.
-  Complete older master/spec archival reading before further
-  hot-path math/eligibility. Other Medium caps, Long/Extended C8
+  remain open. Complete older master/spec archival reading before
+  further hot-path math/eligibility. Other Medium caps, Long/Extended C8
   where fit, prefill/decode/submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed

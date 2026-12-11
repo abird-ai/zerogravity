@@ -572,7 +572,7 @@ pub(super) fn coefficients_decode(
         let b = packed[at];
         let a = packed[at + heads];
         beta_input[i] = b;
-        log_decay[i] = decode_log_decay(a, b, bias[h], a_log[h], normal, status);
+        log_decay[i] = decode_log_decay(a, b, bias[h], a_log[h], normal, status, false);
     }
 }
 
@@ -584,6 +584,7 @@ fn decode_log_decay(
     x: f32,
     normal: &[u32],
     status: &[Atomic<u32>],
+    #[comptime] ieee: bool,
 ) -> f32 {
     // source_standalone_exp::normal_vector: |x| <= 87 (both zeros), else +0 and refusal.
     let mut a_exp = 0.0f32;
@@ -592,7 +593,7 @@ fn decode_log_decay(
     } else {
         status[0].fetch_or(NONFINITE_VALUE);
     }
-    let d = mul(neg(a_exp), crate::source_sleef::softplus(add(a, bias)));
+    let d = coefficient_log_decay(a, bias, a_exp, ieee);
     if !source_bf16(a) || !source_bf16(b) || !finite(bias) || !finite(d) {
         status[0].fetch_or(NONFINITE_VALUE);
     }
@@ -620,7 +621,15 @@ pub(super) fn cached_log_shift(
         let i = row * heads + h;
         let at = row * (2usize * heads) + h;
         let b = packed[at];
-        log_decay[i] = decode_log_decay(packed[at + heads], b, bias[h], a_log[h], normal, status);
+        log_decay[i] = decode_log_decay(
+            packed[at + heads],
+            b,
+            bias[h],
+            a_log[h],
+            normal,
+            status,
+            true,
+        );
         shifted[i] = crate::source_transcendentals::exp_shift(neg(b), tables);
     }
 }
@@ -651,6 +660,20 @@ pub(super) fn cached_beta_decay(
     crate::source_standalone_exp::normal_vector(log_decay, normal, decay, status, heads);
 }
 
+// Same source coefficient schedule for prepared and cached decay.
+#[cube]
+fn coefficient_log_decay(a: f32, bias: f32, a_exp: f32, #[comptime] ieee: bool) -> f32 {
+    if comptime!(ieee) && finite(a) && finite(bias) && finite(a_exp) {
+        use crate::source_arithmetic::{add_ieee, mul_ieee};
+        mul_ieee(
+            neg(a_exp),
+            crate::source_sleef::softplus_with_mode(add_ieee(a, bias), true),
+        )
+    } else {
+        mul(neg(a_exp), crate::source_sleef::softplus(add(a, bias)))
+    }
+}
+
 #[cube(launch_unchecked)]
 pub(super) fn coefficients(
     packed: &[f32],
@@ -669,18 +692,7 @@ pub(super) fn coefficients(
         let at = i / heads * heads * 2usize + h;
         let b = packed[at];
         let a = packed[at + heads];
-        let d = if comptime!(ieee) && finite(a) && finite(bias[h]) && finite(a_exp[h]) {
-            use crate::source_arithmetic::{add_ieee, mul_ieee};
-            mul_ieee(
-                neg(a_exp[h]),
-                crate::source_sleef::softplus_with_mode(add_ieee(a, bias[h]), true),
-            )
-        } else {
-            mul(
-                neg(a_exp[h]),
-                crate::source_sleef::softplus(add(a, bias[h])),
-            )
-        };
+        let d = coefficient_log_decay(a, bias[h], a_exp[h], ieee);
         beta_input[i] = b;
         log_decay[i] = d;
         if !source_bf16(a) || !source_bf16(b) || !finite(bias[h]) || !finite(d) {

@@ -456,6 +456,81 @@ Relevant source/specs and sections of Dec3/6/8/9 historical
 handoffs reviewed; complete archival chain still unfinished.
 No new push.
 
+## 11 Dec — shared exact cached GDN coefficient arithmetic
+
+Base e972c700. Reuse the already selected finite native IEEE
+softplus/add/multiply schedule in cached log-decay via the common
+coefficient_log_decay helper; dormant coefficients_decode retains
+portable mode. Original standalone-exp A_log domain/implementation,
+exceptional software fallback, FP32 log, physically stored F64 shift,
+row-local sigmoid and sticky status unchanged. Same two launches,
+scratch, source math, admission and completion. No new kernel family.
+
+Existing physical cached_coefficients_match_five_private_stages
+passes on actual X2 (16/32/48 heads, widths1/2/4/8, signed-zero,
+tail witness and exceptional/overflow/range status). Both original
+small models actual R128 contiguous C1 16/16 prior exact witnesses
+each, real127/1023/2047/8191 prefixes and next3 decode tokens.
+Fresh actual paged C8 R64 original 0.8B/2B context18432/24GiB and
+27B context2560/75GiB all32/32 per model, full state/logit/readout
+at1024/1984/2001/2002, withheld state preserved. All128 checkpoints
+exact. All13 assembled workspace phases pass on unchanged candidate
+crate diff 415a2aba6fae719deaa3b1fb2e2c06e089ae1debb166979ce053185a8d105450.
+
+Ordinary native HTTP, frozen Medium prompts and natural EOS,
+small models context18432/24GiB/16GiB host. C1 0.8B R128
+contiguous, 2B R512 paged; C8 both R64 page128. C1 0.8B and C8
+2B ABBA, other small cells one matched pair.
+
+|Cell|Raw A/B tok/s|TTFT A/B s|Post A/B ms|Equal-output B/A|
+|---|---|---|---|---|
+|0.8B C1 1024:256|80.64165/84.62615|0.215919/0.215958|11.369/10.764|1.047059/1.051756|
+|0.8B C1 2048:256|70.07925/73.50595|0.427750/0.427846|11.668/11.022|1.046790/1.051016|
+|0.8B C8 1024:256|234.4812/241.5575|1.193833/1.190428|25.758/24.884|1.030179|
+|2B C1 1024:256|41.9929/42.7105|0.225244/0.313540|21.827/21.455|1.017089|
+|2B C1 2048:256|40.0374/40.6479|0.425604/0.428608|22.189/21.794|1.015248|
+|2B C8 1024:256|130.91105/131.35055|1.814828/1.813322|34.966/34.817|1.012659/0.991792|
+|2B C8 2048:256|127.56425/128.5502|3.677444/3.692007|34.875/34.428|1.006718/1.008740|
+
+Medians for ABBA; post is observed post-first-text service cost,
+not producer ITL. 0.8B C1 +4.9% repeatable, C8 pair+3.0%.
+2B singleton pairs +1.7%/+1.5%, 1K TTFT higher in that sample.
+2B C8 1K mixed near-neutral, Standard repeatable+0.8%.
+Actual outputs per arm 0.8B C1 590/471, C8 1728;
+2B C1 358/421, C8 1K1234/1234/1251/1234, 2K1545 all.
+Native ordinary text matches all paired/repeated requests except
+2B C8 1K B2/A3 and B1/B2 (6/8 each); fixed-call exact, no
+schedule-invariant or wire-ID claim. Dispatch counts unchanged
+for equal populations: 0.8B 267155/248457/206317; 2B C1
+160373/202769; C8 1K143227, B2 149789; 2K161838.
+
+Retained matched vLLM comparisons (no new peer run): latest prior
+0.8B C1 1K/2K fresh peer, older C8 1K and 2B numeric grid.
+B/peer normalized ratios respectively1.001154/1.007644,
+1.166040/1.164624,0.891494; 2B C1 0.992015/1.122771,
+C8 1K0.919036/0.894314 and2K1.075277/1.077453.
+C1 0.8B 1K near equal-output throughput parity, TTFT still behind.
+27B C8 Standard recovery: initial A0/B1 retired cleanly before timed
+requests because the adapted harness asserted the small-model tokenizer
+manifest against the large model. Corrected only the harness, retaining
+the failed logs; model-specific retokenized input counts, prompt hashes,
+cap64, context2560 and75GiB device/16GiB host verified. Fresh A4/B5
+8/8 per arm, 512 output each, exact ordinary text, dispatch200513 both.
+A/B tok/s8.6644/8.6519, TTFT40.972206/41.145959s, post296.929/295.543ms.
+Throughput ratio0.998557 (near-neutral); retained matched vLLM8.9994
+tok/s, TTFT36.887230s, post427.352ms, B/peer0.961386.
+Total native measured132/132 requests,21415 output, all16 lifetimes
+retired including the two untimed harness starts; physical GPU idle.
+Selected shared arithmetic on repeatable smaller-model gains, neutral
+27B. No new vLLM run, no schedule-invariant/wire-ID claim, no broad
+all-model parity. Exact tested source and all13 gates retained.
+Next selected residual profile (prepared but not executed), native
+projection bandwidth and actual singleton prefill/TTFT attribution.
+Evidence: tmp/zg-cached-gdn-ieee-20261211 on L5/X2; compare.log,
+recovery-27b.log, operator.log and assembled-gate.log. Relevant older
+GDN/source/numerical design and decision records read; full older
+archival chain incomplete.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config
