@@ -34,6 +34,7 @@ from pathlib import Path
 import queue
 import re
 import selectors
+import shutil
 import signal
 import socket
 import subprocess
@@ -97,7 +98,7 @@ def validate(spec):
             or not isinstance(spec.get("providers"), dict) or set(spec["providers"]) != PROVIDERS):
         raise ValueError("invalid strict bounded provider lifecycle envelope")
     declarations = {"runtime", "source_sha256", "tokenizer_sha256", "numerical_profile", "quantization", "generation_policy", "hardware", "resource_limits"}
-    for provider in spec["providers"].values():
+    for label, provider in spec["providers"].items():
         if (not isinstance(provider, dict) or not {"argv", "declarations"} <= set(provider)
                 or set(provider) - {"argv", "declarations", "cwd", "env", "redact_arg_indices", "stop_argv"}):
             raise ValueError("invalid strict lifecycle provider")
@@ -116,10 +117,13 @@ def validate(spec):
                 or len(set(redacted)) != len(redacted)):
             raise ValueError("invalid lifecycle redacted argv indices")
         declaration = provider["declarations"]
-        if (not isinstance(declaration, dict) or set(declaration) != declarations
-                or any(not isinstance(declaration.get(k), str) or not declaration[k] or len(declaration[k].encode()) > 4096 for k in declarations - {"resource_limits"})
+        if (not isinstance(declaration, dict) or not isinstance(declaration.get("resource_limits"), dict)
+                or not declaration["resource_limits"]):
+            raise ValueError(f"{label}: lifecycle declarations.resource_limits must be a nonempty object")
+        if set(declaration) != declarations:
+            raise ValueError(f"{label}: invalid lifecycle declaration fields; resource limits belong in declarations.resource_limits")
+        if (any(not isinstance(declaration.get(k), str) or not declaration[k] or len(declaration[k].encode()) > 4096 for k in declarations - {"resource_limits"})
                 or any(not re.fullmatch(r"[a-f0-9]{64}", declaration[k]) for k in ["source_sha256", "tokenizer_sha256"])
-                or not isinstance(declaration["resource_limits"], dict) or not declaration["resource_limits"]
                 or len(json.dumps(declaration, allow_nan=False).encode()) > 32*1024):
             raise ValueError("lifecycle requires bounded caller runtime/source/tokenizer/profile/policy/hardware/cap declarations")
         if "{owned_cid}" in "\0".join(command):
@@ -459,10 +463,30 @@ class LifecyclePlan:
     def save(self):
         write_json(self.directory/"lifecycle.json", self.manifest)
 
+    def preflight_executable(self, label):
+        """Check the foreground executable using the child's cwd and PATH.
+
+        This is an early diagnostic, not an execution/identity guarantee;
+        Popen remains authoritative. Single-arm runners need only their arm.
+        """
+        provider = self.spec["providers"][label]
+        cwd = Path(provider.get("cwd") or os.getcwd())
+        env = {**os.environ, **provider.get("env", {})}
+        command = provider["argv"][0]
+        if os.path.dirname(command):
+            executable = shutil.which(str(cwd / command))
+        else:
+            search = os.pathsep.join(str(cwd / part) for part in os.get_exec_path(env))
+            executable = shutil.which(command, path=search)
+        if executable is None:
+            display = redacted_argv(provider["argv"], provider.get("redact_arg_indices", ()))[0]
+            raise ValueError(f"{label}: lifecycle launch preflight: executable not found or not executable: {display!r}")
+
     @contextmanager
     def sample(self, label, preflight):
         if self.current is not None or self.blocked:
             raise ValueError("previous owned provider cleanup is incomplete")
+        self.preflight_executable(label)
         instance = OwnedProvider(self, label)
         self.current = instance
         self.receipts.append(str(instance.receipt_path))

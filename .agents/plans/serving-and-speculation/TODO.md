@@ -64,6 +64,31 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
   survived. Its provider editor only adds new IDs; editing or re-adding a stale
   Pi entry is separate from model loading or changing the listener.
 
+## 11 Dec — lifecycle launch preflight and recovery
+
+- [x] P22: existing lifecycle validates nonempty nested resource_limits
+  with provider/field-specific errors; executable preflight uses
+  actual child cwd and inherited/overridden PATH (including relative
+  entries). Full comparison checks both arms before launch; standalone
+  recovery checks only its own arm. Actual Popen remains authoritative;
+  no new identity or trust guarantee, process group or owner.
+- [x] Private-network scoped tests: 15 lifecycle tests, comparator,
+  owned lifecycle and matrix self-tests passed. Missing/nonexecutable
+  fixture refused before sample/receipt, relative cwd/PATH exercised,
+  misplaced host_mib diagnosed. L5 job6970f219-658a-4c9b-9c39-b956a8a864a9
+  exit0/ack, tmp/zg-lifecycle-preflight-20261211/attempt-1.log.
+- [x] Recovery/reprofile practice: separate bounded build/execution
+  jobs, attempt logs and actual trace windows; exact owned job IDs
+  and terminal status retained, test-only typed unexpected-event
+  diagnostics. Recovered only pending portable-release/tooling.
+  Both physical jobs on X2 retired; no repeat successful arms.
+- [ ] Remaining harness cleanup: consolidate repeated run-local
+  launch/manifest/overlay helpers only where actual consumers warrant;
+  persist all phase boundaries/terminal logs consistently, preserve
+  original errors, use native job bounds and separate long provider
+  arms. Do not add a new general manager or change owner semantics.
+  Historical detailed recovery: HARNESS_RECOVERY_AND_CONTINUATION_2026-12-11.md.
+
 ## Uncommitted
 
 ### Elastic context / direct paged execution — 28 Nov

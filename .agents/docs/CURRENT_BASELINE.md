@@ -63,9 +63,55 @@ verified against the L5 diff from a4f31139 before and after recovery.
 Original timeout and recovered log retained separately. Physical and
 serving jobs already exit0/ack; X2 idle at recovery. This checkpoint
 accepts only the previously qualified scoped selector and witness.
-Do not repeat completed measurements. Next Long/other cap coverage,
-reprofile paged0.8B, then remaining1K/2K generation/submission gaps
-and27B qualification. Raw evidence tmp/zg-08-prefill-attribution-20261211.
+Accepted signed b3b6e1964db68175ef077b169de952ef3c0bfe7f;
+verified bundle fast-forward on X2, clean and idle. No repeated
+physical/ABBA/wire work. Raw evidence tmp/zg-08-prefill-attribution-20261211.
+
+### 11 Dec — selected 0.8B and 27B C8 physical reprofiling
+
+Actual ordinary SDK traces on b3b6e196, private-network harness,
+test-only diagnostic overlays restored, all owned jobs exit0/ack.
+No new HTTP/vLLM comparison or runtime selector change.
+
+|Original BF16 scope|Output|Wave s|Last first-text s|Device union before last first text s|Outside union s|Forward dispatches|
+|---|---:|---:|---:|---:|---:|---:|
+|0.8B C8 8192:128 paged R64/page128, context18432/24GiB|1024|18.651381|14.754420|12.531974|2.222445|220517|
+|27B C8 2048:64 contiguous R64, context2560/75GiB|512|99.584269|77.915887|76.450378|1.465509|178977|
+
+Both host16GiB. Same frozen prior prompt populations, all length
+terminals and retirement assertions pass. 0.8B previous wave
+87.867187s/last first-text80.179775s/union78.472457s; improvement
+despite increased dispatches. Paged prefill-dominated kernel
+durations: compact packed QK2.171460s, member packed QK0.888167s,
+temporal PV1.011767s, member PV0.519038s, normalization0.636350
+and0.216084s, largest BF16 projection1.272908s, GDN QKV0.563119s.
+Whole wave active union15.528613s; gaps3.122768s. HIP inclusive
+event synchronize5.298382s, module launch3.681662s, ext launch
+1.299694s; not additive wall time. Original contiguous comparison
+and new paged trace are ordinary SDK, not HTTP TTFT measurements.
+
+27B prefill-dominated generic value/score families19.960551,
+17.921455,0.604259,0.562780s: sum39.049045s (~50.1% of elapsed).
+Largest single matrix kernel family21.771759s. Whole wave active
+union97.250009s; gap2.334260s. Actual retained matched serving
+2048:64 TTFT79.150497/36.887230s, equal-output rate5.0782/8.9994
+tok/s native/optimized vLLM; 1024:64 TTFT29.773656/17.774142s,
+rate10.2825/14.0526. No claim trace equals HTTP or all attention
+time is removable. Prior exact R128/27B page128 and page16/C2
+qualification are not C8 R64 eligibility. Next independently
+admit explicit 24Q/4KV 27B C8 R64/page128 at original2560/75GiB
+context/device and host16GiB. Check actual grouped path (six-head
+multiquery still unqualified), exact same-shape state/logits,
+page/tail/withheld and subsequent decode using existing witness;
+then original 1024:64 and 2048:64 matched serving, natural EOS,
+before any narrow automatic selector. Do not simply widen the
+small-model >=16K predicate, alter arithmetic or mask cold refusal.
+Retain other model gaps and complete historical reading before
+new hot-path implementation. Raw traces/summaries:
+tmp/zg-08-paged-profile-20261211 and
+tmp/zg-27b-prefill-profile-20261211; jobs
+24e5ba6e-4bb1-4294-9ec2-cf354f73a7b0 and
+bc190f8f-0a97-43c5-8636-b03d58712d17.
 No push; preserve unrelated edits and untracked docs.
 
 ## 11 Dec — native HIP 80K/16K capacity

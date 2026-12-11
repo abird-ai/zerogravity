@@ -339,6 +339,7 @@ def comparison(
         if provider_lifecycle is not None else None)
     if lifecycle is not None:
         for index,label in enumerate(["zerogravity", "vllm"]):
+            lifecycle.preflight_executable(label)
             declared = lifecycle.spec["providers"][label]["declarations"]
             if ((source_hashes[index] is not None and source_hashes[index] != declared["source_sha256"])
                     or (tokenizer_hashes[index] is not None and tokenizer_hashes[index] != declared["tokenizer_sha256"])):

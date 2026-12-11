@@ -190,6 +190,29 @@ class LifecycleEvidence(unittest.TestCase):
         self.assertTrue(shutdown["foreground"]["leader_reaped"])
         self.assertEqual(shutdown["foreground"]["leader_reap_attempts"],1)
 
+    def test_launch_preflight_uses_child_cwd_and_path(self):
+        provider = self.spec["providers"]["zerogravity"]
+        provider.pop("stop_argv")
+        provider["cwd"] = str(self.root)
+        provider["env"] = {"PATH": "."}
+        executable = self.root / "fixture-executable"
+        executable.write_text("unused")
+        executable.chmod(0o700)
+        provider["argv"] = ["fixture-executable"]
+        plan = self.plan("normal")
+        plan.preflight_executable("zerogravity")
+        provider["argv"] = ["./fixture-executable"]
+        plan.preflight_executable("zerogravity")
+        executable.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "zerogravity: lifecycle launch preflight"):
+            with plan.sample("zerogravity", lambda: None):
+                self.fail("nonexecutable provider reached the sample")
+        self.assertEqual(plan.receipts, [])
+        self.assertIsNone(plan.current)
+        provider["declarations"]["host_mib"] = 20480
+        with self.assertRaisesRegex(ValueError, "resource limits belong in declarations.resource_limits"):
+            LIFECYCLE["validate"](self.spec)
+
     def test_success_intent_streams_clocks_cid_and_owned_signals(self):
         self.spec["providers"]["zerogravity"]["redact_arg_indices"] = [2]
         plan = self.plan("normal")

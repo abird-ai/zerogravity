@@ -2320,10 +2320,26 @@ weights, trust or device-configuration changes implied.
   Final assembled gate13/13 passed: original11 plus recovered
   portable-release/tooling on unchanged SHA75322ac7...;
   recovery891ead8d-b73f-4ab2-baeb-7317d5c3ef63 exit0/ack.
-  Selected scoped candidate; no repeated physical work.
-  Next qualify other Medium caps, Long/Extended C8 where fit,
-  actual selected paged attribution, residual prefill/decode
-  and27B. All-model objective remains open; no aggregate exemption.
+  Selected scoped candidate signed b3b6e196, synced X2; no repeated
+  physical work. Actual selected0.8B 8192:128 C8 SDK reprofile
+  complete: wave18.651s, last first-text14.754s, union12.532s,
+  all1024 output, 220517 dispatches. Actual original27B C8
+  2048:64 SDK trace complete: wave99.584s, last first-text77.916s,
+  union76.450s, all512 output, 178977 dispatches. Generic QK/PV
+ 39.049s before last first text, largest matrix family21.772s.
+  Both jobs exit0/ack, clean GPU/owners. See [actual attribution](../../docs/CURRENT_BASELINE.md#11-dec--selected-08b-and-27b-c8-physical-reprofiling).
+- [ ] Next X2-07: independently screen explicit27B C8 R64/page128
+  at original context2560/75GiB device/16GiB host. Reuse existing
+  full-state differential and original matched1024:64/2048:64.
+  Six-head multiquery and actual C8 paging fit not established;
+  no default extension from singleton/C2 or small models. Check
+  actual route and all-domain state, readout, withheld, tails,
+  continuation before matched serving and narrow selector. Prior
+  vLLM 2048:64 36.887s/8.9994tok/s vs native79.150s/5.0782.
+  Finish remaining historical source reading before changing math
+  or eligibility. Then other Medium caps, Long/Extended C8 where
+  fit, residual small-model prefill/decode/submission and 27B.
+  All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation
   bound. Actual32K-scale input needs
