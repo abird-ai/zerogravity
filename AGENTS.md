@@ -2,27 +2,24 @@
 
 <!-- BEGIN common -->
 
-## Shared conventions
+## Common
 
-These are byte-identical across all abird repositories. Repo-specific rules
-follow the markers below.
+### Shared conventions
 
 - **Source of truth.** Live source, tests and executed results outrank dated
-  prose. Start at `.agents/plans/README.md` (overview + spec), then work from
-  `.agents/plans/TODO.md` (the queue).
+  prose. Follow the repository's planning entry point where it has one.
 - **XDG paths.** Where the project owns user config, data, cache or state,
   resolve it under `$XDG_*_HOME/abird/<project>` — an absolute XDG base, falling
   back to `HOME` when unset. No legacy or alternate root.
-- **Shared `.gitignore`.** The block at the top of `.gitignore` is identical
-  across repos; repo-specific entries follow it. Keep it mechanical.
+- **Shared `.gitignore`.** Keep shared blocks mechanical; place repo-specific
+  entries after them.
 - **Preserve other work.** Never revert or overwrite changes you did not make.
 - **Owned changes only.** Commit only the paths you changed for the request.
   Before committing, inspect `git diff --cached --stat`; if it lists files you
   did not touch, stop and ask — unless the user explicitly asked you to include
   them.
-- **Ownership.** A plan directory belongs to the `@owner` on the queue line, and
-  the coordinator alone reconciles `.agents/plans/TODO.md`; do not edit another
-  owner's plan or worktree unless the user explicitly asks.
+- **Ownership.** Do not edit another owner's plan or worktree unless the user
+  explicitly asks. Follow the repository's rules for reconciling shared plans.
 - **Clean pushes.** Do not push from a dirty worktree unless the user explicitly
   asked to include those changes; otherwise commit/stash your own change first,
   or push from a clean temporary worktree.
@@ -38,6 +35,65 @@ follow the markers below.
   rewrite, `reset --hard`, branch deletion, or touching another agent's staged
   or uncommitted work — without explicit user confirmation for each action. A
   request to "commit" or "apply" is not authorization to push.
+
+### Worktrees and scratch
+
+- Add a linked worktree only when isolation is needed and repository rules allow
+  it.
+- Scratch: gitignored `.cache/` in either checkout; a short real temp path only
+  when required. Budget 100 GB per repo across checkouts, check host headroom,
+  and measure by free-space delta (`du` overcounts shared extents).
+- Own your space: keep needed results, clear disposable scratch at closeout even
+  below budget, and when retiring a handed-off worktree with no unique work
+  delete its dedicated scratch/build tree under repo rules. Keep the primary
+  checkout's normal build outputs.
+- Any agent may delete a whole named `.cache/` tree idle >7 days after verifying
+  path and inactivity (mtime alone isn't proof); never prune single files or
+  `.cache/` itself, and leave active, retained or project-managed state. If
+  nothing is safe, stop adding scratch and report it.
+
+### Common language and tooling
+
+#### Store hygiene (Nix)
+
+- Refs: use `.#attr`, `/abs/repo#attr`, `git+file:///abs/repo` (pin `rev` for
+  exact snapshots) or the flake's `self`. Never pass a live checkout to
+  `builtins.getFlake` (`"/abs/repo"`, `"path:/abs/repo"`, `(toString ./.)`) or
+  use CLI `path:` on one: the path fetcher copies the entire tree, including
+  ignored files and generated output, even offline or in a dry run. Use `path:`
+  only for prepared inputs and `--no-link` when nothing is retained. No result
+  links inside build or cache directories: they pin store paths.
+
+#### Rust
+
+When working on a repo-owned Cargo project:
+
+- Primary checkout: plain `cargo` into its normal `target/`, kept warm. Never
+  set `CARGO_TARGET_DIR` or any build-dir override there.
+- Linked worktree only: an absolute
+  `CARGO_TARGET_DIR=<primary>/.cache/build/<worktree-id>/` — under the primary
+  checkout, never the worktree, so seeding reflinks against `<primary>/target`
+  (same filesystem) and the repo keeps one `.cache` to inspect and prune; a
+  relative value would resolve against the CWD. Use repo-specified tooling where
+  it exists; never share `CARGO_BUILD_BUILD_DIR`. Maximize reuse, don't skip:
+  seed the non-workspace (registry) `deps/`, `.fingerprint/` and `build/`
+  entries from the primary `target/` with `cp --reflink=always -a` and preserved
+  relative paths. Cargo matches per unit, so identical-input entries are Fresh
+  and the rest rebuild — a different toolchain, profile, target triple or
+  feature set only reduces reuse, so seed anyway; an rlib without its
+  fingerprint is never Fresh, and `build/` outputs are what kache cannot cover.
+  No reflink support → copy only within the 100 GB budget, or skip. Never seed
+  workspace-crate fingerprints or `incremental/`, and never hardlink or clone
+  the whole target. Verify reuse (`fresh:true` in
+  `cargo build --message-format=json`); keep kache where configured and don't
+  assume it is active in every shell or that a reflink hits.
+- Never prune the primary `target/` to retire a worktree.
+
+#### JavaScript package installs
+
+- Use the package manager and lockfile declared by the project. Let it manage
+  its own ignored `node_modules/`; do not share mutable installs across
+  checkouts.
 
 <!-- END common -->
 
@@ -65,7 +121,7 @@ it and whose open work sits under `## Uncommitted`.
 
 - **XDG project:** `abird/zerogravity`.
 
-## Plans and parallel work
+### Plans and parallel work
 
 Architecture, structure and naming follow
 [STRUCTURE_AND_NAMING.md](.agents/plans/pipeline-composition/STRUCTURE_AND_NAMING.md).
@@ -95,7 +151,7 @@ No mandatory run receipts, source snapshots, per-file hashes, archives or
 generated handoffs. Actual model/content hashes and numerical acceptance limits
 remain part of the implementation wherever needed.
 
-## Production code and qualification support
+### Production code and qualification support
 
 - **Simple, reusable Rust primitives.** Put model-neutral operations, resource
   owners and execution mechanisms in their shared library; reuse them across
@@ -175,7 +231,7 @@ remain part of the implementation wherever needed.
   retained primitive. Record that distinction in the owning plan so future work
   can remeasure the primitive on other models/hardware without reconstructing it.
 
-## Execution cadence
+### Execution cadence
 
 - User turn budget: about 30 minutes. Finish at the next coherent signed
   checkpoint, with no unsupervised active work, then pause for continuation.
@@ -249,7 +305,7 @@ remain part of the implementation wherever needed.
   milestone; test counts and receipts do not substitute for working behavior or
   measured performance.
 
-## Implementation boundaries
+### Implementation boundaries
 
 Preserve one Rust mathematical engine, immutable source identity, independent
 StateRoot ownership, the physical ResourceArbiter, fair workers and actual
@@ -278,7 +334,7 @@ Renoir/gfx90c AMD launch hold remains. Use subagents for independent
 implementation/review/test work; the main agent coordinates, reconciles,
 decides and merges. Preserve unrelated user work.
 
-## Dependency acquisition and practical reproducibility
+### Dependency acquisition and practical reproducibility
 
 User direction (28 Nov): do not turn reproducibility into an artificial
 restriction on implementation. Prefer the simplest standard package-manager
@@ -320,5 +376,12 @@ workflow and the current supported dependency versions.
 
 These rules supersede older handoff wording that requires an extra approval
 for ordinary declared build dependency acquisition.
+
+### Repository language and tooling
+
+- Rust ships the engine and CLI; the CLI frontend owns its npm lockfile in
+  `crates/zerogravity-cli/web/`. Keep those dependency workflows separate.
+- See [Development](docs/DEVELOPMENT.md) for the pinned toolchain and checks.
+  The implementation gate and physical tests above still apply.
 
 <!-- END repo-specific -->
