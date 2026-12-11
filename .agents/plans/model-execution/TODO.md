@@ -2383,12 +2383,25 @@ weights, trust or device-configuration changes implied.
   +4.9%, C8 pair+3.0%; 2B C1 pairs+1.7%/+1.5%, C8 Standard+0.8%,
   C8 1K mixed; 27B Standard pair neutral. Retained vLLM ratios and
   TTFT/output variations preserved. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-cached-gdn-coefficient-arithmetic).
-- [ ] Next X2-07: profile selected residual costs, then native projection
-  bandwidth and actual C1 prefill/TTFT based on measured traces.
-  2B largely native projection, 27B residual FFN down (screened
-  exact stock alternatives lost), broader exact projection economics
-  remain open. Complete older master/spec archival reading before
-  further hot-path math/eligibility. Other Medium caps, Long/Extended C8
+- [x] X2-07: selected GDN residual profile on all three actual
+  small-model 1K cells: 0.8B C1 cached log-shift181.192->22.859ms,
+  GPU union2.757->2.598s; C8 both models selected routes pass.
+  0.8B C1 prefill0.247s with0.186s active. Original0.8B R256
+  contiguous exact-reference64 singleton qualification all32 state/
+  readout checkpoints exact, no page eligibility expansion.
+  All13 gates pass; 42/42 native requests,6968 output, six clean
+  lifetimes; TTFT -19.3/-18.4/-12.3% in 1K/2K/8K ABBA,
+  -10.2% in actual16K single pair; rate +1.3/3.2/7.2/6.7%.
+  Generation cost stable, host/weight/state unchanged, +43.4MiB
+  workspace; retained vLLM throughput ahead on all four,
+  singleton TTFT still behind. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r256-singleton-prefill).
+- [ ] Next X2-07: residual C1 prefill/TTFT and shared native
+  projection bandwidth; use selected R256 trace (1K first text0.191s; 8K through first
+  text QK/PV/probability0.665s) to prioritize actual costs. 2B C8 1K
+  residual gap, 27B FFN down (screened exact stock alternatives
+  lost), and broader exact projection economics remain open.
+  Complete older master/spec archival reading before further
+  hot-path math/eligibility. Other Medium caps, Long/Extended C8
   where fit, prefill/decode/submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed

@@ -96,10 +96,19 @@ impl QwenForwardGeometry {
             && (self == Self::from(QwenModelVariant::Qwen800M)
                 || self == Self::from(QwenModelVariant::Qwen2B))
     }
+    /// Independently qualified singleton page storage; wider contiguous
+    /// regions do not confer page eligibility.
+    pub fn supports_hip_paged_singleton(self) -> bool {
+        self == Self::from(QwenModelVariant::Qwen2B)
+    }
     pub fn supports_hip_prefill_rows(self, rows: usize) -> bool {
         match rows {
             128 => self.supports_hip_prefill128(),
-            256 | 512 | 1024 => self == Self::from(QwenModelVariant::Qwen2B),
+            256 => {
+                self == Self::from(QwenModelVariant::Qwen800M)
+                    || self == Self::from(QwenModelVariant::Qwen2B)
+            }
+            512 | 1024 => self == Self::from(QwenModelVariant::Qwen2B),
             _ => false,
         }
     }

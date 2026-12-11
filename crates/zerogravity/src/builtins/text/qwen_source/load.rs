@@ -834,7 +834,7 @@ fn open_source_for_serving(
         {
             let geometry = seal.model_profile();
             let long_capacity = context >= 16 * 1024 && context.is_multiple_of(128);
-            let long_pages = long_capacity && geometry.supports_hip_prefill_rows(256);
+            let long_pages = long_capacity && geometry.supports_hip_paged_singleton();
             let admit = |candidate: &QwenForwardPlan, state| {
                 crate::gpu::ResidentModel::admit_hip_forward_source_with_state_policy(
                     Device::Hip(Default::default()),

@@ -524,12 +524,101 @@ retired including the two untimed harness starts; physical GPU idle.
 Selected shared arithmetic on repeatable smaller-model gains, neutral
 27B. No new vLLM run, no schedule-invariant/wire-ID claim, no broad
 all-model parity. Exact tested source and all13 gates retained.
-Next selected residual profile (prepared but not executed), native
-projection bandwidth and actual singleton prefill/TTFT attribution.
+Recovered selected residual SDK profiles at6fe0009f, same
+frozen1K:256 populations and original admitted routes:
+0.8B C1 256 output, wave3.158629s, first text0.246626s, device
+union2.597632s, dispatch112401. Cached log shift0.181192->0.022859s
+from preceding same-population trace; previous wave3.254677s,
+device union2.756763s. 0.8B C8 1728 output, wave7.505300s,
+last first text1.227741s, device union6.016685s, dispatch206317,
+cached log shift0.043226s vs earlier0.341983s. 2B C8 1234 output,
+wave9.460739s, last first text1.878165s, device union8.443389s,
+dispatch143227, cached log shift0.022285s. All three actual
+physical tests pass and retire. 0.8B C1 prefill dominated by
+0.186405s device activity and0.060221s complement through first
+text. Leading stock projection families0.072767s. Next target
+wider exact original projection64 region and remaining bandwidth.
+Raw traces in tmp/zg-cached-gdn-ieee-20261211/reprofile.
 Evidence: tmp/zg-cached-gdn-ieee-20261211 on L5/X2; compare.log,
 recovery-27b.log, operator.log and assembled-gate.log. Relevant older
 GDN/source/numerical design and decision records read; full older
 archival chain incomplete.
+
+## 11 Dec — original 0.8B exact R256 singleton prefill
+
+Base6fe0009f. Prior R256 exact provider projection primitive was
+operator-qualified but not selected for0.8B. Permit authenticated
+original0.8B R256 contiguous singleton plan, retaining existing
+projection reference64 and ordered64 recurrence, original cold
+admission/fallback, layouts, math and device owner. Separate
+singleton paging eligibility from prefill region support (2B
+only, unchanged), all other model/cohort region scopes unchanged.
+Existing serving guard context>=8192, active1/cohort0; no new R512
+or page selection for0.8B. Actual qualification context18432,
+24GiB device/16GiB host; other context/fit cells not freshly tested.
+
+Same executable, explicit R128/R256 and actual original prompt
+prefixes127,256,1023,1033,2047,2063,8191,8197; all32 state/
+full-vocabulary logit/greedy checkpoints exact including three
+next decode steps per prefix and withheld state. Both retire.
+Single direct prefill diagnostics (excluding state/logit readback
+and continuation, not serving medians):
+1033 0.210658->0.168083s,2063 0.419667->0.336107s,
+8197 2.183315->1.807230s. Model required4825074356->4870630068B
+(+45555712B, ~43.4MiB); host upper15010312988, resident
+1503789056, root247136256, state reserve988545024 unchanged.
+No additional weight/KV layout or kernel family.
+
+Actual ordinary HTTP balanced ABBA original frozen Medium and
+Extended prompts, C1 three distinct serial requests per cell,
+R128/R256 actual health and same configured context/budgets.
+Additional genuine Long single pair uses original16K corpus,
+cap256, same retained peer prompts/input usage. All42 complete,
+6968 output, no refusals/errors, all matched native text/output
+lengths and same-arm repeats exact. Six clean lifetimes.
+No new wire ID or schedule-invariance qualification.
+
+|Cell|TTFT A/B s|Raw tok/s A/B|Post A/B ms|Dispatch A/B|
+|---|---|---|---|---|
+|1024:256|0.216317/0.174598|84.7541/85.81915|10.757/10.783|267155/259487|
+|2048:256|0.427433/0.348605|73.50335/75.88485|11.051/11.036|248457/234129|
+|8192:128|2.262691/1.984978|32.932/35.31985|13.034/13.100|398502/338868|
+|16384:256|6.444876/5.786865|20.3444/21.7152|17.204/17.208|744601/625765|
+
+First three ABBA medians of two runs/arm; actual590/471/384
+output per arm. Long single pair594/594 output. TTFT reductions
+19.3/18.4/12.3/10.2%, throughput gains1.3/3.2/7.2/6.7%.
+Observed post-first-text service cost essentially unchanged.
+Both candidate TTFTs beat both controls for each repeated cell.
+Compared to retained matched optimized vLLM (not rerun here):
+candidate equal-output ratios1.029876/1.011623,1.202372/1.203721,
+1.551151/1.604676,1.631109. Peer TTFT0.099753/0.261482/
+1.802618/4.379492s; singleton TTFT still behind across all four.
+Peer post-first cost11.524/14.312/30.995/53.406ms. Normalizer
+anchors shorter measured output only; unlike-output longer arm
+estimated, no cross-provider math equivalence implied.
+
+Selected on repeatable actual TTFT and throughput, including Long
+context trend. Exact physical and all13 assembled phases pass.
+Post-selection actual SDK traces (same frozen populations) C1
+1K input1033/output256 wave3.061743s, first text0.190805s,
+device union2.562355s, dispatch109845. Through first text device
+union0.150625s, complement0.040179s, previous0.186405/0.060221s.
+Two leading stock projection families0.044248s, previously0.072767s.
+C1 8K input8197/output128 wave3.582645s, first text1.915800s,
+device union3.116477s, dispatch113117. Through first text device
+union1.657018s, complement0.258782s; packed QK0.407839s,
+temporal PV0.156970s, probability0.099956s and two leading
+stock projection families0.348543s. Both tests/retirement pass.
+No matching R128 trace at8K on the immediately preceding GDN base.
+Next inspect compact packed attention at larger frontiers, shared
+projection costs and prefill host gaps; raw reprofile in same scratch.
+Raw L5/X2 tmp/zg-08-r256-prefill-20261211, candidate.patch,
+r128/r256 state and logs, abba.log, long-pair.log,
+compare-long.log, assembled-gate.log. Next residual singleton
+prefill/TTFT and projection bandwidth, 2B C8 1K and27B FFN
+down remain open. No new push. Relevant exact-reference prefill
+history/source inspected; complete older archival reading incomplete.
 
 ## 11 Dec — native HIP 80K/16K capacity
 
