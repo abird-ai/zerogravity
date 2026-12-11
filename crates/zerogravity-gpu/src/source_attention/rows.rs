@@ -347,7 +347,19 @@ pub(crate) fn launch_active(
     let packed = tokens >= 128
         && packing.query.is_some()
         && (g.compact_kv || (packing.key.is_some() && packing.value.is_some()));
-    let grouped = if g.native_grouped() && rows >= 32 && tokens >= 64 {
+    let grouped = if rows == 1
+        && g.compact_kv
+        && g.native_grouped()
+        && g.shared_head_tile() == 4
+        && tokens >= 128
+    {
+        // Compact singleton histories reuse the same ordered shared-head
+        // score and four-stripe PV lowering as full native prefill.
+        Some(GroupedTiles {
+            score_rows: 1,
+            ..g.grouped_tiles()
+        })
+    } else if g.native_grouped() && rows >= 32 && tokens >= 64 {
         Some(GroupedTiles {
             score_rows: if tokens >= 4096 {
                 16

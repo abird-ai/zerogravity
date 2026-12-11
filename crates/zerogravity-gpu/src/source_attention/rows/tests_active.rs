@@ -64,7 +64,11 @@ fn compact_attention_case(client: &Client, g: Geometry) {
         (5, 3, 0),
         (0, 47, 0),
         (0, 64, 0),
+        (126, 1, 0),
+        (127, 1, 0),
         (513, 1, 0),
+        (1023, 1, 0),
+        (2047, 1, 0),
         (247, 9, 0),
         (457, 49, 0),
         (1023, 9, 0),
@@ -280,6 +284,31 @@ fn compact_attention_case(client: &Client, g: Geometry) {
                     assert_eq!(expected, got, "compact KV base={base} rows={rows}");
                 }
                 assert!(got[rows * qw..].iter().all(|&w| w == poison.to_bits()));
+            }
+            let dispatched = launch_active(
+                client,
+                g.with_compact_kv(true),
+                base,
+                rows,
+                &query,
+                &ck,
+                &cv,
+                &view,
+                &scratch,
+                &flag,
+                &zero,
+                Packing::default(),
+            )
+            .unwrap();
+            if rows == 1 && g.shared_head_tile() == 4 {
+                assert_eq!(dispatched, if tokens >= 128 { 3 } else { 2 });
+            }
+            if fault == 0 {
+                assert_eq!(
+                    expected,
+                    read(dst),
+                    "selected compact KV base={base} rows={rows}"
+                );
             }
             assert_eq!(
                 read(flag),

@@ -2363,15 +2363,27 @@ weights, trust or device-configuration changes implied.
   Post-change SDK same output populations show device union
   4.210->3.187s C1/8.148->6.318s C8. No new padding/27B math.
   [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--small-model-medium-attribution-and-exact-native-decode-projections).
-- [ ] Next X2-07: selected 0.8B singleton normalized-values
-  (~0.468s/3.667s trace), cached GDN log-shift and remaining
-  shared native weight bandwidth/1K prefill; choose exact
-  qualified real-context improvement. 2B already largely native
-  projection; residual27B FFN down (screened exact stock
-  alternatives lost) and broader exact projection economics
-  remain open. Complete older master/spec archival reading
-  before further hot-path math/eligibility. Other Medium caps,
-  Long/Extended C8 where fit, prefill/decode/submission remain open.
+- [x] X2-07: exact native compact singleton attention for
+  four-query shared-head tile, one row, history>=128, original
+  ordered score/probability/PV lowering; no new allocation.
+  Actual 0.8B/2B contiguous R128 all32 state/logit checkpoints
+  exact, withheld decode and existing physical operator suite pass.
+  All13 assembled phases pass; ABBA/guard52/52 exact text and
+  six clean lifetimes. C1 1K/2K/8K throughput +14.5%/+21.9%/+34.5%;
+  generation cost -13.0%/-21.4%/-45.3%; 8K TTFT regression retained.
+  C8 2K guard unchanged. Same-population1K device union3.187->2.757s.
+  Fresh optimized vLLM17/17, two clean lifetimes: equal-output
+  C1 95.7%/111.5%/143.4%, C8 2K103.0%; C1 TTFT still loses.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--native-compact-singleton-attention).
+- [ ] Next X2-07: exact cached GDN log-shift/decay reuse of existing
+  finite IEEE lowering where qualified; then residual shared native
+  projection bandwidth and C1 prefill/TTFT based on actual traces.
+  2B largely native projection, 27B residual FFN down (screened
+  exact stock alternatives lost), broader exact projection economics
+  remain open. GDN investigated only, not implemented or qualified.
+  Complete older master/spec archival reading before further
+  hot-path math/eligibility. Other Medium caps, Long/Extended C8
+  where fit, prefill/decode/submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

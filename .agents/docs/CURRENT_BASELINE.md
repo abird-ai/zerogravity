@@ -368,6 +368,94 @@ implemented source changes authored L5; X2 transient build
 overlays reversed before serving. No 27B or 2B new arithmetic,
 no additional head padding.
 
+## 11 Dec — native compact singleton attention
+
+Selected the existing ordered shared-head native score/probability/PV
+lowering for compact KV, native-grouped, four-query shared head tile,
+one row and at least128 visible tokens. Score rows1; prefill, paged
+cohorts, noncompact, six-query 27B and smaller history paths unchanged.
+No new kernel family, scratch, allocation, layout or arithmetic order.
+The former two-launch path becomes three launches for selected rows.
+Both original 0.8B/2B actual contiguous R128 singleton state/logit
+witnesses pass all16 checkpoints each: real nested prefixes
+127/1023/2047/8191 and next3 tokens through8194, all domains, full
+vocabulary, greedy ID/max bits, withheld decode preserves prior.
+This covers 2B contiguous fallback, not a new 2B paged selector.
+Existing physical attention operator suite extended at 127/128,
+1024/2048 boundaries; original reference, guard/status/fault cases
+pass, including selected dispatch boundary. All13 assembled phases
+pass. No new model/math eligibility beyond the tested selector.
+
+Actual 0.8B native ordinary HTTP, original frozen Medium prompts,
+context18432, 24GiB device/16GiB host, C1 contiguous R128 ABBA,
+C8 paged R64/page128 paired guard. Natural EOS/caps unchanged.
+52/52 complete,9592 actual output, zero errors/refusals, six clean
+lifetimes; exact output text for every matched pair and C1 same-arm
+repeat. No new wire-ID or general schedule-invariant claim.
+
+|Cell|Raw A/B tok/s|TTFT A/B s|Post A/B ms|Equal-output B/A pairs|
+|---|---|---|---|---|
+|C1 1024:256|70.41805/80.6149|0.216360/0.215987|13.078/11.374|1.147953/1.141672|
+|C1 2048:256|57.6733/70.318|0.429914/0.427472|14.794/11.635|1.219061/1.219434|
+|C1 8192:128|23.8614/32.088|2.212792/2.294930|25.017/13.673|1.339400/1.350157|
+|C8 2048:256|208.1699/208.5564|2.374013/2.362098|26.592/26.573|1.001857|
+
+C1 medians of two runs per arm; C8 single guard pair, no meaningful
+C8 improvement claimed. Same actual outputs590/471/384 per C1 arm,
+1906 per C8 arm. Throughput gains14.5%/21.9%/34.5%, post cost
+reductions13.0%/21.4%/45.3%. C1 8K TTFT regression3.7% retained.
+C1 dispatches263621->267155,245631->248457,396216->398502;
+C8 unchanged223947. Device savings rather than launch reduction.
+
+Fresh optimized vLLM refresh on the same actual prompts, cap,
+context, active slots and device budget: all17 complete, zero
+errors/refusals, both provider lifetimes clean. Not a new full-grid
+campaign. Native candidate C1 B1/B2 normalized against one fresh
+vLLM arm each; C8 B1 only. Post = median observed post-first-text
+service ms/token, not producer ITL or matched-token arithmetic.
+
+|Cell|vLLM output|vLLM raw tok/s|vLLM TTFT s|vLLM post ms|B/vLLM equal-output ratios|
+|---|---:|---:|---:|---:|---|
+|C1 1024:256|524|83.329|0.099753|11.524|0.957569/0.957100|
+|C1 2048:256|502|63.4606|0.261482|14.312|1.114759/1.114825|
+|C1 8192:128|384|22.3839|1.802618|30.995|1.431131/1.435929|
+|C8 2048:256|1819|200.0242|2.819180|28.741|1.030070|
+
+Measured smaller output arm anchored; longer arm estimated at same
+output. C1 8K both measured at identical output count. C1 TTFT
+still loses all three; C1 1K throughput still loses, near generation
+parity. C1 2K/8K throughput and generation win; C8 2K all three
+axes win in this pair. Native same-variant exact text does not imply
+vLLM text identity. Other profiles/models remain open.
+
+Selected post-change ordinary SDK traces: C1 1K input1033/output256,
+same frozen population, wave3.666988->3.254677s, device union
+3.186512->2.756763s, first text0.234592->0.235709s,
+dispatch110871->112401. Prior generic normalized-values wave
+0.468204s; new decode native score/probability/direct PV total
+~0.055s. No claim of host savings from dispatch count. Remaining
+wave vector_widened1.492737s, pair_packed0.433901s,
+cached_log_shift0.181192s, RMS0.103317s. New absolute C1 8K trace
+input8197/output128, wave4.015620s, first text2.270172s, device
+union3.479232s, dispatch133133; after first text score/probability/PV
+~0.176s. No previous matching 8K SDK trace for this base.
+Cached GDN log-decay currently uses widened software arithmetic;
+staged coefficients already have native IEEE finite fast path.
+Investigated reuse of that arithmetic, but no GDN implementation or
+physical qualification yet. Next prioritize exact GDN and remaining
+projection bandwidth/TTFT; retain 27B down and all-model objective.
+
+Evidence X2 tmp/zg-singleton-attention-20261211:
+08/2b control/candidate state/logs, operator.log, abba.log,
+compare.log, vllm-refresh.log, compare-fresh.log, per-arm JSON,
+receipts and reprofile. L5 candidate.patch/assembled-gate.log.
+All temporary X2 source overlays reversed; eight serving lifetimes
+and physical jobs retired, X2 idle. Intervening 8c6f7763 AGENTS-only
+commit preserved, runtime diff identical to all13-gate candidate.
+Relevant source/specs and sections of Dec3/6/8/9 historical
+handoffs reviewed; complete archival chain still unfinished.
+No new push.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config
