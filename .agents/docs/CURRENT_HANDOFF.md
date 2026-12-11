@@ -16,10 +16,16 @@ seven completions each cached2048, one independent cancellation,
 300->288 occupied pages on invalidation, zero after final cleanup,
 scope rotation misses. Two-entry FIFO alternating history miss observed.
 All13 workspace phases covered (reuse nine unchanged phases; four affected/remaining rerun).
-Outer X2 exact VRAM baseline remains +2MiB, no KFD/owned process/busy;
-model shutdown and pools retire. Do not report exact idle return.
+Recovery revalidated both actual pressure witnesses on signed
+`56d0bf23`; each returns exactly to its newly sampled starting VRAM
+276557824B, KFD0/busy0, zero occupied cache pages, successful shutdown.
+The earlier +2MiB against274460672B remains unexplained; no additional
+accumulation on either recheck. All13 recorded phases verified.
+No unfinished LRU source changes found; current policy remains FIFO.
 Next practical LRU plus useful admitted checkpoint capacity; preserve
 active/private backing and original physical owner, compare under churn.
+Broader listener retirement/reload and other provider/context cells
+remain open; do not claim global prefix-cache acceptance.
 No new upstream push; kernel checkpoint and open optimization work
 preserved. Original kernel handoffs follow.
 

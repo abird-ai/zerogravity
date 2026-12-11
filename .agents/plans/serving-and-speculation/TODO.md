@@ -192,7 +192,23 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   GPU busy0, no owned process; model pools retired and shutdown passed.
   This is unresolved host driver accounting, not a proven leak or a
   proven exact physical baseline return. No device reset or relaxed
-  baseline. Recheck before further physical runs.
+  original baseline.
+- **Recovery recheck, 11 Dec:** L5/X2 at signed runtime `56d0bf23`,
+  assembled crate patch byte-identical to the tested pressure candidate.
+  Re-ran both original physical witnesses under the mandatory private
+  network harness. 0.8B/2B pass in 18.69/30.64s, respectively; seven
+  successful siblings each reuse2048 tokens and one independently
+  cancels; 300->288 occupied pages during invalidation, zero after
+  cleanup; rotated scope misses, alternating reuse remains zero.
+  Both runs return exactly to the independently sampled starting
+  VRAM276557824B, KFD0, busy0. No further incremental accumulation.
+  Original +2MiB discrepancy remains unresolved and is not relabeled
+  as a return to the earlier baseline. Evidence on X2 in
+  `tmp/zg-prefix-pressure-20261211/retirement-recheck.log` and
+  `08-retirement-recheck.log`, `2b-retirement-recheck.log`.
+  All13 workspace phases independently checked against recorded logs.
+  Initial FIFO reuse is qualified for the measured HIP scope; keep the
+  broader listener retirement/reload and stage-two capacity/LRU work open.
 - Workspace recovery: original mixed encoder/generation CPU counter
   assertion passed isolated and full CPU recovery. CPU, SDK, cache,
   references, CPU product, serving, native protocol/UI, acquisition
