@@ -474,10 +474,11 @@ impl Admission {
             && native_policy == crate::hip::native::HipSourceNativePolicy::Gfx1151
             && stock_bbs
                 .as_mut()
-                .is_some_and(|provider| match projection_order {
-                    ProjectionOrder::Reference64 => provider.prepare_ordered_bf16_projections(),
-                    _ => provider.supports_full_k_projection(),
-                });
+                .is_some_and(|provider| provider.prepare_ordered_bf16_projections());
+        let projection_order = match projection_order {
+            ProjectionOrder::Stock if full_k => ProjectionOrder::StockEquivalent,
+            order => order,
+        };
 
         // Same original provider and native FP mode, with the independent
         // strided-batched FP32 table/image closure authenticated as well.

@@ -26,7 +26,6 @@ pub(crate) fn packed_factor_bytes(s: UnitLowerSolve) -> Result<usize> {
 
 /// Arithmetic contract for the original BF16 projection, not a model policy.
 #[derive(Clone, Copy)]
-#[allow(dead_code)] // Alternatives retained without default selection.
 pub(crate) enum ProjectionOrder {
     Stock,
     StockEquivalent,

@@ -159,6 +159,89 @@ on L5). Next reprofile selected 27B C8 Standard, measure residual
 prefill/attention/projection before changing kernels. Other
 geometry/capacity/profile eligibility and all-model parity open.
 
+### 11 Dec — selected 27B paged prefill attribution and stock-equivalent projection screen
+
+Actual ordinary SDK Standard2048:64 C8, selected0f78fd93,
+context2560/R64/page128, 75GiB device/16GiB host. Same eight
+original prompts and distinct warmup as the earlier contiguous
+trace. All512 output. Whole wave60.264884s, first/last first-text
+39.939743/41.971821s, 200513 dispatches. Device active union
+57.431532s and complement2.833352s over wave; through last
+first text40.219140/1.752680s. Earlier contiguous SDK wave99.584s,
+last first-text77.916s, not a fresh matched HTTP comparison.
+Largest stock BF16 family (TN BBS, MT128x128x32, SU0, SS1,
+WGM8) now22.012069s/11408 calls, 52.4% of elapsed through last
+first-text. Paged packed QK1.531476s, probability rows0.622842s,
+temporal PV6 0.599532s; these three total2.753850s (not the
+whole attention stage), previous four generic QK/PV39.049s.
+Other material families include cyclic stock1.806s, strided FP32
+1.936s and, across whole wave, vector-pair packed7.083s,
+vector-widened6.350s, vector-pair widened2.782s. Inclusive HIP
+API waits/launches not additive to elapsed.
+
+Actual 512 physical-row projection screen, original authenticated
+BF16 weights (one authentic matrix per shape), pitch K+64, same
+whole-product stock arithmetic. 45 listed solution IDs per shape;
+16 alternates plus default bit-exact on two independent input
+sets, 29 different per shape. Alternated events, three repetitions
+of four GEMMs; these are isolated event timings, not service.
+
+|M (outputs)|K|stock us|common WGM4 us|change|
+|---:|---:|---:|---:|---:|
+|5120|6144|837.138|755.660|-9.73%|
+|5120|17408|3269.564|3358.832|+2.73% (leave stock)|
+|6144|5120|854.438|781.749|-8.51%|
+|10240|5120|1457.112|1293.766|-11.21%|
+|12288|5120|1771.954|1646.717|-7.07%|
+|17408|5120|2562.043|2298.770|-10.28%|
+
+Use one common solution -1162084922 rather than a per-shape
+solution table (17408 best -1162084920, 2280.160us). Existing
+cold authenticated provider capability, same stock whole-product
+linear K16 order, physical pitch and 512-row geometry. No wider
+row selection or new resource; retain stock down projection.
+Previous dormant losing smaller-stock selector not enabled;
+reference64 separate unchanged. Actual same-paged-path control
+and candidate full-domain/readout comparison all32/32 exact at
+1024/1984/2001/2002 through all eight lanes, including withheld
+state and terminal/continuation logits. Candidate kernel trace
+confirms9424 full-width WGM4 calls and1984 stock WGM8 down calls.
+No new memory/ownership/dispatch model. All13 assembled workspace
+phases pass on tested source bytes. During validation cbfd4f3b
+landed planning docs only; actual crate diff unchanged.
+
+Selected after ordinary HTTP serving A/B. Everyday1024:64
+C8 one pair; Standard2048:64 C8 ABBA, context2560, same
+75GiB device/16GiB host and original ordered prompts. All48
+requests complete,3072 output (all64/request,length finish);
+all pairs/repeats exact native IDs/text, zero errors/refusals.
+No admission/dispatch change (143226/200513).
+
+|Profile/arm|TTFT s|tok/s|post-first-token ms (request median)|
+|---|---:|---:|---:|
+|Everyday A0|22.283298|12.5698|307.389|
+|Everyday B1|21.895926|12.6680|308.480|
+|Standard A0|41.982959|8.5109|297.897|
+|Standard B1|41.057162|8.6341|298.907|
+|Standard B2|41.137383|8.6269|298.486|
+|Standard A3|42.121672|8.4829|298.814|
+
+Standard arm medians42.052315->41.097273s TTFT (-2.27%),
+8.4969->8.6305tok/s (+1.57%). Everyday -1.74%/+0.78%.
+Both Standard B arms beat both A arms; decode proxy essentially
+unchanged. Retained matched vLLM (not rerun) Everyday17.774142s/
+14.0526tok/s, Standard36.887230s/8.9994tok/s. Selected reaches
+90.1%/95.9% of retained throughput; TTFT remains behind.
+All four lifecycle receipts clean, X2 idle274448384 VRAM bytes,
+busy0, empty KFD. Raw data and scripts on X2 under
+tmp/zg-27b-paged-profile-20261211 and
+tmp/zg-27b-stock-prefill-20261211; L5 candidate, gate and
+authorship records under same scratch names. Scope remains
+the authenticated closure/geometry; do not extrapolate to
+other widths/models. Next X2-07: residual FFN down and wider
+exact projection opportunities, with selected smaller-model
+Medium attribution and broader fit cells still open.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

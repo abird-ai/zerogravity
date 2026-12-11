@@ -70,15 +70,16 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
     Some(solution)
 }
 
-// Alternative load/workgroup mapping, not another accumulation order.
-// On this same closure, stock TN selects SU0/GSU1/SS1 for these
-// geometries. Retained independently of the tiled-reference contract.
+// Same linear K16 reduction as stock N512 on the authenticated closure.
+// Retain stock for the large down projection, where this solution loses.
 pub(super) fn stock_prefill_solution(op: RocBlasGemm) -> Option<i32> {
-    (op.bf16
-        && op.rows == 2048
-        && matches!(op.columns, 2048 | 6144)
-        && op.weight_pitch == op.columns + 64
-        && (192..384).contains(&op.requests))
+    if !op.bf16 || op.requests != 512 || op.weight_pitch != op.columns + 64 {
+        return None;
+    }
+    matches!(
+        (op.rows, op.columns),
+        (5120, 6144) | (6144 | 10240 | 12288 | 17408, 5120)
+    )
     .then_some(-1162084922)
 }
 

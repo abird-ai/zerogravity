@@ -278,14 +278,27 @@ fn pair_preserves_member_pitches_and_one_shared_input() {
         wide.extents().unwrap()
     );
     let stock = RocBlasGemm::bf16_strided(2048, 6144, 256, 6208).unwrap();
-    let equivalent = stock.stock_prefill_equivalent().unwrap();
-    assert_eq!(equivalent.extents().unwrap(), stock.extents().unwrap());
-    assert!(equivalent.pair_extents().is_err());
-    // A shape may admit both contracts when the original traversal agrees.
+    assert!(stock.stock_prefill_equivalent().is_none());
     let ordered = stock.reference64_region().unwrap();
     assert_eq!(ordered.extents().unwrap(), stock.extents().unwrap());
     assert!(ordered.pair_extents().is_err());
     assert!(wide.stock_prefill_equivalent().is_none());
+    let stock = RocBlasGemm::bf16_strided(17408, 5120, 512, 5184).unwrap();
+    let equivalent = stock.stock_prefill_equivalent().unwrap();
+    assert_eq!(equivalent.extents().unwrap(), stock.extents().unwrap());
+    assert!(equivalent.pair_extents().is_err());
+    for (m, k, n, pitch) in [
+        (5120, 17408, 512, 17472),
+        (17408, 5120, 511, 5184),
+        (17408, 5120, 512, 5120),
+    ] {
+        assert!(
+            RocBlasGemm::bf16_strided(m, k, n, pitch)
+                .unwrap()
+                .stock_prefill_equivalent()
+                .is_none()
+        );
+    }
     // Small live extents can still exceed the per-LD instruction bound.
     for (m, ld) in [(2, 1 << 24), (1 << 24, 64)] {
         assert!(

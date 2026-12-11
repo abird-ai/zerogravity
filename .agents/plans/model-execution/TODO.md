@@ -2338,12 +2338,23 @@ weights, trust or device-configuration changes implied.
   All13 assembled gates and clean retirement pass. Narrow geometry
   predicate, existing cold fallback, no six-head multiquery expansion
   or new arithmetic. [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--27b-c8-direct-paged-cohort).
-- [ ] Next X2-07: reprofile selected27B C8 Standard, attribute
-  residual prefill/attention/projection and choose measured largest
-  remaining cost. Complete remaining older master/spec archival
-  reading before new hot-path math/eligibility work. Then other
-  Medium caps, Long/Extended C8 where fit, residual small-model
-  prefill/decode/submission and27B.
+- [x] X2-07: selected27B C8 Standard actual paged reprofile.
+  Largest BF16 stock GEMM family22.012s/52.4% of elapsed
+  through last first text. Select common exact WGM4 stock
+  alternative for five authentic N512 shapes; unchanged down
+  projection and smaller/other geometries. All32 state/readout
+  checkpoints exact; all13 assembled phases pass; Everyday
+  pair and Standard ABBA48/48 complete,3072 output, exact IDs/text.
+  Standard median42.052->41.097s TTFT,8.4969->8.6305tok/s,
+  95.9% retained vLLM throughput. Clean retirement.
+  [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--selected-27b-paged-prefill-attribution-and-stock-equivalent-projection-screen).
+- [ ] Next X2-07: residual27B FFN down (screened exact stock
+  alternatives lost) and broader exact projection economics;
+  attribute selected smaller-model Medium residuals to prioritize
+  the largest measured remaining gap. Complete remaining older
+  master/spec archival reading before new hot-path math/eligibility
+  work. Other Medium caps, Long/Extended C8 where fit, residual
+  prefill/decode/submission and27B remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation
