@@ -2011,6 +2011,25 @@ weights, trust or device-configuration changes implied.
   is not serving eligibility. Qualify 64K and >512 outputs together
   with source-valid geometry, liveness and full original state/ownership
   before benchmarking; keep longer output natural EOS.
+  All three cached original source configs advertise262144 positions,
+  not execution eligibility. Shared guards: model-qwen35 plan/forward.rs
+  FORWARD_SOURCE_MAX_CONTEXT, engine router/dispatch.rs MAX_CONTEXT_TOKENS
+  and MAX_TOKEN_OBSERVATIONS/MAX_OUTPUT_TOKENS, qwen_source validate_base,
+  source_attention rows.rs/members.rs and resident text_execution/layout.rs.
+  Check actual geometry/offset/extent, rotary, page/score workspace, full
+  root/host/device admission and bounded token observations before changing
+  limits. No blanket constant lift or 64K timing claim.
+  First actual2B C1 Long32 native/vLLM24GiB/context32768 matched
+  input30714, output507/512 (cap512), TTFT16.887/12.542s,
+  tok/s15.4113/7.8447, one complete pair and clean retirement.
+  Native R512/page128,411618 dispatches, actual model upper8016382644B,
+  host upper16272392988B. This is a real serving observation, not
+  an independent full-state oracle, new capacity beyond32768 or C8 fit.
+  [Fresh results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md).
+  Complete missing baseline arms before new optimization: 0.8B C8
+  vLLM all six, native Extended/Long;27B Standard vLLM and remaining
+  feasible C8/longer scope; Long32 C8/0.8B actual fit. No replay of
+  completed cells for campaign-deadline failures.
   current32K/512 caps are software policy. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in
   a32K-configured model is not a32K-input test. Host-only exact fit,

@@ -1,5 +1,7 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
+> **11 Dec comparator refresh:** [Current measured baseline](ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md) at runtime9de02c4e; Long32/Long64 profiles added, actual Long32 C1 measured, incomplete cells preserved. No new runtime optimization. X2-07/08/09/11 own the next work.
+
 > **11 Dec continuation:** aligned packed-paged QK writer selected; [actual results](CURRENT_BASELINE.md#11-dec--aligned-packed-paged-qk-score-stores), all13 workspace phases passed. X2-07/08/09 remain active; original handoff below preserves the earlier complete history.
 
 > **Current comprehensive entrypoint — 10 Dec 2026:** [Comprehensive flight-boundary/workspace handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) · [complete history](ROCM_FLIGHT_BOUNDARY_HISTORY_AND_OPEN_WORK_2026-12-10.md) · [copyable prompt](NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md). Accepted runtime418f49f7; all13 workspace phases and actual state/ordered-call/tight-fit qualification pass. Older body and dated entries below are historical. Current source, executed results and live owning plans are authoritative.

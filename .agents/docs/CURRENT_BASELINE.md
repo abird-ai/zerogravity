@@ -11,6 +11,27 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — refreshed real-workload vLLM comparison and Long32
+
+[New matched baseline](ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md)
+uses accepted runtime9de02c4e and optimized vLLM0.33.0 on X2.
+Canonical full output caps (8/128/128/256/256/256), unlike prior
+64-output 8K/16K rapid diagnostic. All six2B C1/C8 and0.8B C1
+profiles measured; retain output-length guard and incomplete
+cells from actual campaign. New benchmark tooling ce71676d
+adds Long32 (30720/512,32768 context) and Long64 (61440/1024,
+65536 context) with actual original tokenizer counts and existing
+six-profile prompt hashes unchanged. First genuine2B C1 Long32
+actual30714 input,507/512 output, TTFT16.886612/12.541946s,
+rate15.4113/7.8447tok/s, latency32.892317/65.264653s, both
+retire. Length guard passes; one measured pair, not repeatability.
+Long64 corpus prepared, native forward/router/attention/layout
+and output-observation caps require X2-11 qualification.
+Actual209/218 complete,88 matched request pairs, all11 servers retired;
+0.8B C8 and27B Standard comparator incomplete, longer/27B C8
+not refreshed. Complete outstanding baseline before selecting more
+optimizations. No runtime change or new physical numerical claim.
+
 ## 11 Dec — aligned packed-paged QK score stores
 
 Control418f49f7. On the existing packed four-key wave, use one
