@@ -54,6 +54,7 @@ pub(crate) enum OrderedAttention {
     DirectValues {
         heads: usize,
         temporal: bool,
+        dimensions: usize,
     },
     PagedValues {
         heads: usize,
@@ -113,19 +114,33 @@ impl OrderedAttention {
             Self::DirectValues {
                 heads: 4,
                 temporal: false,
+                dimensions: 2,
             } => Some("zg_direct_pv_4_1"),
             Self::DirectValues {
                 heads: 4,
                 temporal: true,
+                dimensions: 2,
             } => Some("zg_direct_temporal_pv_4_1"),
+            Self::DirectValues {
+                heads: 4,
+                temporal: true,
+                dimensions: 4,
+            } => Some("zg_direct_temporal_pv_4_wide"),
             Self::DirectValues {
                 heads: 6,
                 temporal: false,
+                dimensions: 2,
             } => Some("zg_direct_pv_6_1"),
             Self::DirectValues {
                 heads: 6,
                 temporal: true,
+                dimensions: 2,
             } => Some("zg_direct_temporal_pv_6_1"),
+            Self::DirectValues {
+                heads: 6,
+                temporal: true,
+                dimensions: 4,
+            } => Some("zg_direct_temporal_pv_6_wide"),
             Self::PackScores => Some("zg_pack_score_vectors"),
             Self::PackedScores { keys: 2 } => Some("zg_packed_scores_2"),
             Self::PackedScores { keys: 4 } => Some("zg_packed_scores_4"),
@@ -520,16 +535,19 @@ impl OrderedAttention {
         page_tokens: Option<usize>,
         [p, v, y, zero, status]: [&Handle; 5],
     ) -> Result<()> {
-        let (ht, rt, temporal, direct) = match self {
+        let (ht, rt, temporal, direct, dimensions) = match self {
             Self::PackedValues {
                 heads,
                 rows,
                 temporal,
                 ..
-            } => (heads, rows, temporal, false),
-            Self::DirectValues { heads, temporal } | Self::PagedValues { heads, temporal } => {
-                (heads, 1, temporal, true)
-            }
+            } => (heads, rows, temporal, false, 2),
+            Self::DirectValues {
+                heads,
+                temporal,
+                dimensions,
+            } => (heads, 1, temporal, true, dimensions),
+            Self::PagedValues { heads, temporal } => (heads, 1, temporal, true, 2),
             _ => return Err(Error::State("packed attention PV kind".into())),
         };
         if self.entry().is_none()
@@ -547,7 +565,7 @@ impl OrderedAttention {
         } else {
             Self::packed_value_words(tokens, kv_heads)?
         };
-        let grid = [batch / rt * (heads / ht), 4];
+        let grid = [batch / rt * (heads / ht), 8 / dimensions];
         if temporal {
             if !tokens.is_multiple_of(16) {
                 return Err(Error::State("temporal probability tile extent".into()));

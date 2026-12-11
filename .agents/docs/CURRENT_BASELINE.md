@@ -705,6 +705,107 @@ Select shared exact writer on measured longer-context benefit.
 No new push. Relevant prior packed attention and direct-page
 history/source reviewed, full older archival chain incomplete.
 
+## 11 Dec — wider contiguous temporal PV and exact probability preparation
+
+Base65dc05a2. Original canonical BF16 V: shared direct temporal
+load loop uses two or four adjacent dimensions, one query row per
+block group, original four independent accumulation stripes and
+left fold. Unpack each loaded tile once before shared-head reuse;
+separate RN multiply/add, original output BF16 rounding/status
+unchanged. Select four dimensions on contiguous complete16-token
+temporal layout and batch>=16; smaller/tail and non-temporal
+paths retain two dimensions. Packed/paged PV retain their original
+lowering. No new state format, scratch, allocation, layout or
+admission policy. Shared native probability body unrolls each
+complete256-token ordered Vec8 stripe without changing addition
+order, preserving first-term initialization; partial tiles retain
+original loop. Widened native temporal probability permutation
+uses wave-local involutive 4x4 register transpose and contiguous
+stores instead of workgroup barrier. Original exp, max, reciprocal,
+BF16 rounding, masked zeros and fault checks unchanged. Packed
+probability and portable fallback retain existing behavior.
+
+Run-local PV exact operator screen on X2, both shared-head
+geometries, nine cells each with actual region-scale multirow
+batches at1K..16K and single-query long tails. All18 cells exact
+for screened legal variants, including signed zeros, subnormal
+inputs and overflow status; guard unchanged. R1D4 isolated
+8Q/2KV timings at1024 205.729->162.751us,2048
+236.694->176.285,4096 232.154->151.181,8192
+196.570->150.441,16384 261.623->230.059. D2 unpack hoist
+benefits singleton; wider D8 and R2/R4 variants mixed, no
+new multirow PV selection. This is a synthetic operator screen,
+not isolated timing of the final assembled template. Complete
+attention operator test passes. Actual contiguous0.8B R256
+32/32,2B R128 fallback16/16,27B R128 12/12; actual selected
+paged C8 R64 all32/32 each original model against retained
+fixed-call witnesses. All156 state/readout checkpoints exact,
+including withheld-state/continuation checks. All13 assembled
+workspace phases passed on source patch
+92f7cd0b857aef9e79b0839ebf86922cf4998cfe34a1fb50d491d846f2e348e1.
+
+Actual original BF16 ordinary HTTP,0.8B C1 R256/context18432/
+24GiB device/16GiB host ABBA all four real input sizes,
+2B C8 R64/page128/context18432 same budgets one pair for
+1K and8K;27B C1 R128/context2560/75GiB/16GiB host one
+Standard cap64 pair. All82/82 requests,12670 actual outputs,
+all matched native text/counts and small-model same-arm repeats
+exact; zero errors/refusals and eight clean lifetimes. Natural
+EOS/caps and actual dispatch counts unchanged. No new wire-ID
+or general schedule-invariant qualification.
+
+|Cell|TTFT A/B s|Raw tok/s A/B|Post A/B ms|Dispatches both|
+|---|---|---|---|---|
+|0.8B C1 1024:256|0.171968/0.172814|86.67505/87.03705|10.747/10.682|259487|
+|0.8B C1 2048:256|0.336803/0.334008|76.34395/76.5032|11.041/11.015|234129|
+|0.8B C1 8192:128|1.838580/1.752472|36.9313/37.927|12.990/12.874|338868|
+|0.8B C1 16384:256|5.412302/5.142461|22.81815/23.6199|17.211/16.953|625765|
+|2B C8 1024:256|1.808199/1.805641|133.0615/133.2333|34.238/34.218|143227|
+|2B C8 8192:128|19.673243/19.484589|35.5646/35.8157|59.134/59.134|249974|
+|27B C1 2048:64|6.668198/6.634911|2.7559/2.7578|262.752/263.029|121982|
+
+0.8B medians of two repetitions per arm, actual590/471/384/594
+tokens per arm. TTFT change +0.49/-0.83/-4.68/-4.99%;
+throughput +0.42/+0.21/+2.70/+3.51%. Both candidate arms beat
+both controls at8K/16K; 1K minor TTFT trade-off retained.
+2B 8K pair -0.96% TTFT/+0.71% rate,1K near-neutral;
+27B guard neutral. Post is observed median post-first-text
+service ms/token, not producer ITL. Admission unchanged.
+Retained matched vLLM candidate equal-output ratios small C1
+1.035157/1.035281,1.213230/1.212469,1.696782/1.691993,
+1.778865/1.769491;2B C8 0.920643/1.210385;27B C1 0.908426.
+No fresh vLLM. Existing remaining TTFT and model/grid gaps open.
+
+Actual selected SDK same frozen8197-input/128-output population,
+R256 contiguous. Wave3.498914->3.539020s, first text
+1.828747->1.837139s; device union3.015875->2.939338s,
+dispatch113117 unchanged. Through first text device union
+1.558149->1.492396s, complement0.270598->0.344743s.
+Temporal PV876 calls0.157195->0.115944s (-26.24%); probability
+876 calls0.099659->0.068949s (-30.82%). Packed QK0.308120->
+0.307249s; two leading stock GEMM families0.350421s remain.
+Single instrumented observation has more host/device gap and
+slightly higher elapsed despite lower device time; serving ABBA
+establishes real uninstrumented improvement. No isolated
+serving attribution between the two combined changes.
+Same output population and clean SDK retirement.
+Both selected8K C1 serving TTFTs1.742217/1.762726s beat
+retained matched vLLM1.802618s; throughput and observed
+post-first-text cost also win. 1K/2K/16K C1 TTFT gaps remain.
+2B C8 8K retained comparator wins on all three observed axes;
+2B C8 1K throughput still behind. Not a fresh comparator
+campaign or an all-grid parity claim.
+
+Evidence tmp/zg-temporal-pv-20261211 on L5/X2: screen.hip,
+screen.py, four/six.log, candidate.patch, operator.log,
+actual model witness/state logs, abba.log, compare.log,
+per-arm JSON/receipts, assembled-gate.log, reprofile.
+Select shared exact PV/probability candidate on repeatable
+long-context benefit. Do not infer isolated contribution of
+each combined change from serving. No new push. Relevant
+packed attention/direct page history and actual sources read;
+full older archival chain incomplete.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

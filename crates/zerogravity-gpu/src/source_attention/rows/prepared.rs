@@ -200,7 +200,15 @@ pub(crate) fn kernels(
                     kernels.push(Box::new(OrderedAttention::DirectValues {
                         heads: g.shared_head_tile(),
                         temporal,
+                        dimensions: 2,
                     }));
+                    if temporal {
+                        kernels.push(Box::new(OrderedAttention::DirectValues {
+                            heads: g.shared_head_tile(),
+                            temporal,
+                            dimensions: 4,
+                        }));
+                    }
                 }
             } else if packed_values && selected.native_value_dimensions.is_some() {
                 kernels.push(Box::new(OrderedAttention::PackValues));

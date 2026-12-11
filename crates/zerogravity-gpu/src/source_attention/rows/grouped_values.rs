@@ -67,6 +67,17 @@ fn probability_body(
                         + (lane % 16usize) / 8usize;
                     scores[start + at] = f32::reinterpret(word);
                 }
+            } else if comptime!(ieee) {
+                // The 4x4 transpose is an involution entirely within each
+                // complete 16-lane tile. Gather in-register on the qualified
+                // native wave, then write contiguous words. No other wave
+                // reads or writes this tile, so no workgroup barrier is needed.
+                let local = UNIT_POS_PLANE;
+                let source = local / 16u32 * 16u32 + (local % 4u32) * 4u32 + (local % 16u32) / 4u32;
+                let reordered = plane_shuffle(probability, source);
+                if first + lane < tokens {
+                    scores[start + first + lane] = reordered;
+                }
             } else {
                 sync_cube();
                 if first + lane < tokens {

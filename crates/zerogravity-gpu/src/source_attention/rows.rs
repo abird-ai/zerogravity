@@ -674,6 +674,8 @@ fn launch_active_ordered_with_pages(
                         OrderedAttention::DirectValues {
                             heads: tile,
                             temporal,
+                            // Retain enough parallel blocks for short/tail calls.
+                            dimensions: if temporal && batch >= 16 { 4 } else { 2 },
                         }
                     } else {
                         OrderedAttention::PackedValues {

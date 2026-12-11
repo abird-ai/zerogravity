@@ -2405,13 +2405,26 @@ weights, trust or device-configuration changes implied.
   text/counts; unchanged dispatch/admission. Four small-model
   throughput cells ahead of retained vLLM, TTFT still behind.
   [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-contiguous-packed-qk-score-writer).
-- [ ] Next X2-07: use selected contiguous attention profile for
-  residual prefill/TTFT; inspect temporal PV/probability and
-  projection bandwidth, avoid restoring rejected R2/R4 paged PV
-  without changed actual regime. 2B C8 1K residual and27B FFN down
-  remain open. Complete older archival reading before further
-  hot-path math/eligibility; remaining Medium caps and larger
-  real Long/Extended admission, prefill/decode/submission open.
+- [x] X2-07: exact wider contiguous temporal PV (D4 only
+  complete temporal batch>=16; D2 tail), shared ordered full-tile
+  sum and wave-local probability transpose. All18 PV screen
+  cells/status,156 actual contiguous/paged state/readout checks,
+  all13 workspace phases. 0.8B C1 1K/2K/8K/16K ABBA
+  TTFT +0.49/-0.83/-4.68/-4.99%, rate+0.42/+0.21/+2.70/+3.51%;
+  2B C8 1K neutral/8K pair+0.71%,27B C1 Standard guard neutral.
+  Native82/82,12670 outputs, eight clean lifetimes, exact matched
+  text/counts, no new scratch/dispatch/admission. Retained vLLM
+  0.8B C1 throughput ahead all four; 2B C8 1K and27B C1 Standard
+  still behind; TTFT remains open.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--wider-contiguous-temporal-pv-and-exact-probability-preparation).
+- [ ] Next X2-07: selected residual projection/TTFT economics
+  from actual traces; prioritize shared stock BF16 and remaining
+  QK on real workloads, including 2B C8 1K and27B FFN down.
+  Retain rejected wider row PV and stock alternatives until
+  meaningful changed shapes/economics. Complete older archival
+  reading before further hot-path math/eligibility. Remaining
+  Medium caps, larger admitted Long/Extended and all-model
+  prefill/decode/submission still open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

@@ -431,18 +431,32 @@ pub(super) fn normalize_scores(
         }
         sync_cube();
         if lane < 8usize && lane < n {
-            let mut at = lane;
-            if block == 0usize {
-                sum = tile[at];
-                at += 8usize;
-            }
-            while at < n {
-                sum = if comptime!(ieee) {
-                    add_ieee(sum, tile[at])
-                } else {
-                    add(sum, tile[at])
-                };
-                at += 8usize;
+            if comptime!(ieee) && n == 256usize {
+                // The full tile contains 32 consecutive values of each
+                // original Vec8 stripe. Unroll without changing their order.
+                #[unroll]
+                for j in 0..32usize {
+                    let value = tile[j * 8usize + lane];
+                    if j == 0usize && block == 0usize {
+                        sum = value;
+                    } else {
+                        sum = add_ieee(sum, value);
+                    }
+                }
+            } else {
+                let mut at = lane;
+                if block == 0usize {
+                    sum = tile[at];
+                    at += 8usize;
+                }
+                while at < n {
+                    sum = if comptime!(ieee) {
+                        add_ieee(sum, tile[at])
+                    } else {
+                        add(sum, tile[at])
+                    };
+                    at += 8usize;
+                }
             }
         }
         sync_cube();
