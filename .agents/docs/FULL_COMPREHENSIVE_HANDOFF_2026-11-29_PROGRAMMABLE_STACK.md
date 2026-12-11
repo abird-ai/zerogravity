@@ -70,7 +70,7 @@ Use [NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md](NEXT_AGENT_2026-11-29_PROGRAMM
 - L5 is the source-authoring host; X2 is the AMD execution/testing host.
 - `main` is the only persistent local branch and checkout.
 - Preserve the unrelated `Cargo.toml` development-profile `debug = "line-tables-only"` edit.
-- Preserve the older untracked `.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md` and `.agents/docs/NEXT_AGENT_2026-11-28_UX11D.md`; they are historical user work. Their old continuation instructions do not supersede this checkpoint or current plans.
+- Preserve the older untracked `.agents/archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md` and `.agents/archive/2026-q4/notes/NEXT_AGENT_2026-11-28_UX11D.md`; they are historical user work. Their old continuation instructions do not supersede this checkpoint or current plans.
 - The root README is user-authored and protected by current instructions.
 - No new model weights, mathematical engine, backend, physical resource path or deployment is implied by this recovery.
 - No push is authorized by a request to implement or commit.
@@ -268,7 +268,7 @@ This table preserves the architecture consequences; use original narratives for 
 
 Phase 1 exit was bounded to actual qualified native local text/portable consumers.
 It did not require every future architecture feature or concrete graph SDK.
-See [Phase1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) §§0–13 and appendices.
+See [Phase1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) §§0–13 and appendices.
 Its accepted implementation `5a7535e7` and exit `d5030ad4` preserve mapped backing, original upload accounting and source/state/resource contracts.
 
 The OA7D pack §7 preserves every UX1–UX-P and OA1–7D landing.
@@ -766,18 +766,18 @@ This pack extends retained history; it does not delete or duplicate the exhausti
 
 | Retained pack | What to read |
 | --- | --- |
-| [27 Nov OA7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) | §§0–13 architecture/source/UX/serving; Appendix A full engineering inventory; B dated unresolved markers; C complete Git ledger; D exact post-OA4B narratives; E earlier main body; F recovered OA7E context |
-| [27 Nov OA4B](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md) | All post-UX-P-M1 landings and original transport/Responses context |
-| [26 Nov UX-P-M1](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md) | Complete preceding UX/polish/default/error/live-performance design and chronology |
-| [26 Nov UX9B exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md) | Exact UX1–9B progression and shared native/Web product contracts |
-| [25 Nov Phase1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) | All 880 reachable commits at that exit; 49-commit foundation delta; exact accepted narratives; original previous body |
-| [25 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) | §3 original architecture; §6 October–Nov chronology; §9 rejected/held experiments; §12 specs/historical chain; inventories/ledger appendices |
-| [24 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md) | Whole-program preparation through 17e2b717 and earlier exact source/physical design |
-| [24 Nov morning](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md) | §§3–15 original mission, detailed historical decisions and retained experiments |
-| [23 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md) | Build/features/product convergence and original performance boundaries |
-| [22 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [21 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md) | Large original source/GPU/state/benchmark and evidence archives |
-| [20 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [18 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md) | Earlier GPU/capture/streaming/27B and ownership work |
-| [15 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [14 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md) | Early complete implementation recovery and prior design history |
+| [27 Nov OA7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) | §§0–13 architecture/source/UX/serving; Appendix A full engineering inventory; B dated unresolved markers; C complete Git ledger; D exact post-OA4B narratives; E earlier main body; F recovered OA7E context |
+| [27 Nov OA4B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md) | All post-UX-P-M1 landings and original transport/Responses context |
+| [26 Nov UX-P-M1](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md) | Complete preceding UX/polish/default/error/live-performance design and chronology |
+| [26 Nov UX9B exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md) | Exact UX1–9B progression and shared native/Web product contracts |
+| [25 Nov Phase1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) | All 880 reachable commits at that exit; 49-commit foundation delta; exact accepted narratives; original previous body |
+| [25 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) | §3 original architecture; §6 October–Nov chronology; §9 rejected/held experiments; §12 specs/historical chain; inventories/ledger appendices |
+| [24 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md) | Whole-program preparation through 17e2b717 and earlier exact source/physical design |
+| [24 Nov morning](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md) | §§3–15 original mission, detailed historical decisions and retained experiments |
+| [23 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md) | Build/features/product convergence and original performance boundaries |
+| [22 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [21 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md) | Large original source/GPU/state/benchmark and evidence archives |
+| [20 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [18 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md) | Earlier GPU/capture/streaming/27B and ownership work |
+| [15 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [14 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md) | Early complete implementation recovery and prior design history |
 
 Read an old main body for architecture, then the exact targeted experiment/landing appendix.
 Its then-next prompt and pending snapshot are historical.

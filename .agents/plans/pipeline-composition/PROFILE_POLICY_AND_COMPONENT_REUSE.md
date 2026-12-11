@@ -86,7 +86,7 @@ granting unrelated prompt/state access or new resource authority.
 
 ## Reuse first across all implementations and harnesses
 
-Apply the owner-approved [reuse/provenance policy](../../prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
+Apply the owner-approved [reuse/provenance policy](../../docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
 to mathematical kernels, allocators, codecs, compiler pieces, scheduling helpers
 and correctness/benchmark tooling alike:
 

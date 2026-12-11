@@ -1,6 +1,6 @@
 # zerogravity — One-command CLI, progressive configuration and OpenAI-compatible APIs (v4.3)
 
-**AUTHORITATIVE UX/API DESIGN · 2026-10-12 · NOT IMPLEMENTED.** Accompanies [multi-model routing](MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [model/artifact pipeline](PRODUCT_MODEL_PIPELINE_AND_EXTENSIONS.md), [stateful execution](MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md) and [trusted distributed placement](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md). External CLI and API products are named only in [attributed prior-art research](../prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
+**AUTHORITATIVE UX/API DESIGN · 2026-10-12 · NOT IMPLEMENTED.** Accompanies [multi-model routing](MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [model/artifact pipeline](PRODUCT_MODEL_PIPELINE_AND_EXTENSIONS.md), [stateful execution](MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md) and [trusted distributed placement](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md). External CLI and API products are named only in [attributed prior-art research](prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
 
 **UX philosophy:** *one useful command with almost no decisions*, and *every meaningful decision visible and configurable when needed*. A small terminal tool is the primary experience; device/quant/kernel/model/router/cluster controls appear through inspection and advanced settings. The commands and config examples below are **proposed**, not a finalized public binary/port/flag contract.
 

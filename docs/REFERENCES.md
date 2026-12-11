@@ -82,13 +82,13 @@ Zheng, L. et al. (2020). **Ansor: Generating High-Performance Tensor Programs fo
 ## Additional project research dossiers
 
 The historical research corpus provides deeper contemporaneous implementation comparisons and license records that should be retained as **non-normative**:
-- [Prior-art license and provenance policy](../.agents/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
-- [Compiler/runtime comparison](../.agents/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md)
-- [GPU/NPU cooperative compute source report](../.agents/prior-art/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md)
-- [Accelerator family research](../.agents/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md)
-- [Distributed placement and tunnel research](../.agents/prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md)
-- [Model router/API comparative research](../.agents/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md)
-- [Original source atlas](../.agents/prior-art/RESEARCH_SOURCE_ATLAS.md)
+- [Prior-art license and provenance policy](../.agents/docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
+- [Compiler/runtime comparison](../.agents/docs/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md)
+- [GPU/NPU cooperative compute source report](../.agents/plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md)
+- [Accelerator family research](../.agents/docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md)
+- [Distributed placement and tunnel research](../.agents/plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md)
+- [Model router/API comparative research](../.agents/docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md)
+- [Original source atlas](../.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md)
 
 **License/attribution policy:** reference content is cited and analyzed, not copied into executable source. Actual use of third-party code, compiler/runtime programs, pretrained weights, model assets and datasets must be separately reviewed at an exact revision/file and comply with the user's Rust source-ownership policy. Patent and trademark questions are independent of repository root licenses.
 

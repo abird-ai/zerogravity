@@ -609,7 +609,7 @@ without checking which build produced it.
 - [Numerical contract](../../docs/NUMERICS_QUALITY_AND_BENCHMARKS.md).
 - [Independent llama.cpp runbook](../../../tests/reference/llama_cpp/README.md).
 - [Joint serving/goodput contract](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZATION_AND_GOODPUT_CONTRACT_2026-10-15.md).
-- [36 serving acceptance gates](../../research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md).
+- [36 serving acceptance gates](../serving-and-speculation/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md).
 - [Accepted batching and performance evidence](../serving-and-speculation/FUSED_GPU_BATCHING.md).
 - Existing pinned runtime: vLLM0.31+cu129
   `db9527a46873454610df6dbedf79a36d6bf1a7f6`, Torch2.13+cu129

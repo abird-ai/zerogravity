@@ -260,7 +260,7 @@ combined losing Long variants (X2-07).**
   R4/R2 revival. Follow real ordered-call qualification where needed.
   See [direct-paged history](ROCM_DIRECT_PAGED_HISTORY_AND_OPEN_WORK_2026-12-10.md),
   [QK follow-up](ROCM_C8_LONG_ATTRIBUTION_2026-12-10.md) and
-  [archived patches](archive/rocm-long-attention-2026-12-10/README.md).
+  [archived patches](../plans/model-execution/evidence/rocm-long-attention-2026-12-10/README.md).
 
 ### Launch amortization and scheduler opportunities
 

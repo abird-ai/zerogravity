@@ -126,7 +126,7 @@ The latest upstream Gufo model suite is broader than decoder-only text: **Qwen3.
 
 Audio/image/video stage loops differ: streaming ASR with encoder/CTC or seq2seq as model-defined, TTS acoustic autoregression plus vocoder and PCM stream, image generation with iterative flow/diffusion/conditioning and denoise timestep state, video with frame/temporal conditioning and A/V sync. Some models have no KV cache, some have noncausal spans or long-lived latent state; `TaskProgram` models this explicitly and `CIR` schedules GPU/NPU/CPU resources. ModelStore supports encoder/projector/vocoder/decoder sidecars and individual licenses. All unsupported task paths refuse clearly while text-only remains usable.
 
-See [NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md](NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md) for the full stage graph and [GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md](../prior-art/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md) for source citations.
+See [NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md](NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md) for the full stage graph and [GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md](../plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md) for source citations.
 
 ## v4 refinement — TaskDriver, not universal workflow DSL
 

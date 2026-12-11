@@ -168,7 +168,7 @@ without precision loss. It rejects all exponent notation (including `1e3`),
 nonzero fractional parts and u64 overflow.
 
 **Gemma4:** preserve official source revisions in the
-[family technical contract](../research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md).
+[family technical contract](../plans/model-execution/research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md).
 E2B has35 layers,15 KV owners and20 consumers reusing compatible producers13/14,
 plus packed per-layer embeddings and doubled later FFN width. A missing optional
 weight index is a single-file observation, not complete header/name validation.

@@ -1154,7 +1154,7 @@ their relevant actual source/state/admission/physical qualification.
 ## References and code seams
 
 - [Joint scheduling, prefix-frontier and lifetime contract](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZATION_AND_GOODPUT_CONTRACT_2026-10-15.md),
-  especially sections4/5/7; [planned SERVOPT gates](../../research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md).
+  especially sections4/5/7; [planned SERVOPT gates](research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md).
 - [Numerical contracts and same-engine integration](../numerics-and-context/CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md).
 - [Worker](../../../crates/zerogravity-engine/src/router/worker.rs),
   [wave formation](../../../crates/zerogravity-engine/src/router/waves.rs),

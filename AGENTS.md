@@ -127,6 +127,39 @@ When working on a repo-owned Cargo project:
   `.agents/plans/TODO.md` for the index and `<plan>/TODO.md` for live work and
   verification. Only the coordinator reconciles shared plan state.
 
+### Agent material
+
+- Keep current repo-wide architecture, design, UX, contracts and runbooks in
+  `.agents/docs/`. Keep useful working notes in `.agents/docs/notes/`, organized
+  by subject or owner; promote durable conclusions into the owning doc.
+- Keep plan-specific design, research and verification with the plan in
+  `.agents/plans/`. Use `.agents/runs/` for scratch and coordination and
+  `.agents/skills/` for reusable agent instructions. Create optional directories
+  only when needed; do not sweep runs or skills into the archive.
+
+### Archive consolidation
+
+- `.agents/archive/` is the only archive root. Keep the archive tracked in Git.
+  Consolidate only on explicit user request, not at closeout or on a schedule.
+  Keep legacy paths readable until an authorized migration; do not add other
+  archive roots.
+- Verify the actual checklist, required gates and owning design before moving a
+  plan. A Closed label or an accepted checkpoint is not proof of full
+  completion. Do not archive an incomplete, blocked or paused plan without
+  explicit user authorization for that plan. Keep current guidance and evidence
+  with its owner. Archive a completed checkpoint or superseded snapshot from
+  unfinished work only when the remaining scope stays visible with the live
+  owner.
+- Use `.agents/archive/<year>-q<n>/{plans,docs,notes}/` (e.g. `2026-q4`). File
+  by plan closure, document supersession or the events a note records, not by
+  the move date. Create only populated buckets: `plans/` for plan records and
+  standalone checkpoints, `docs/` for superseded standalone docs, and `notes/`
+  for retired notes and handoffs.
+- Preserve stable plan IDs, multi-file plan directories, provenance and exact
+  verification. Update Closed index links and other references in the same
+  change. When reopening an archived plan, restore it to the live layout and
+  repair references.
+
 <!-- END common -->
 
 <!-- BEGIN repo-specific -->
@@ -168,9 +201,8 @@ identities and historical evidence while migrating actual consumers.
 
 - Commit verified implementation, tests and plan updates together with explicit
   paths. Keep interrupted run files until their work is recovered.
-- For long plans, archive only completed sections in
-  `.agents/plans/<plan>/archive/<date-or-milestone>/TODO.md` and link them from
-  the live TODO.
+- Keep qualification evidence with its owning plan. The live ROCm evidence is
+  under [model-execution](.agents/plans/model-execution/evidence/).
 - No mandatory run receipts, source snapshots, per-file hashes, archives or
   generated handoffs. Actual model/content hashes and numerical acceptance
   limits remain part of the implementation wherever needed.

@@ -62,8 +62,8 @@ independent; MCP completion is not their gate. Read their owners before touching
 - One authoritative dependency/lock/toolchain workflow. Ordinary declared build
   dependency acquisition is authorized; source/payload/device/host-policy boundaries remain.
 - Root README bytes and unrelated work. Recovery entry had an unrelated Cargo.toml
-  dev-profile edit plus untracked `.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md`
-  and `.agents/docs/NEXT_AGENT_2026-11-28_UX11D.md`; inspect current status before
+  dev-profile edit plus untracked `.agents/archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md`
+  and `.agents/archive/2026-q4/notes/NEXT_AGENT_2026-11-28_UX11D.md`; inspect current status before
   touching anything. Do not stage another owner's changes.
 - Signed commits; no push, tag, release, deployment or destructive operation without
   explicit authorization. L5 authors source; X2 is shared AMD execution/testing only.

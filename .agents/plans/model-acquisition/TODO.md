@@ -5,7 +5,7 @@ Provenance: 9239719
 Scope: P03; prerequisite to new acquisition/loader claims.
 Design: [README.md](README.md).
 Contracts: [A2/A3 specification](../MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md),
-[pull/provider parity](../../research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md).
+[pull/provider parity](research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md).
 
 ## Committed
 

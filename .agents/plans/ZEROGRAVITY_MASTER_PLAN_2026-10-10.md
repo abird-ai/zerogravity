@@ -3,7 +3,7 @@
 
 **Design baseline:** reviewed and extended 2026-10-12 (v4.3 local-first UX, native multi-model router, residency, profiles and API compatibility). This is an architectural specification, not an implementation-status ledger. [The plan index](TODO.md) and [accepted baseline](CURRENT_STATUS_AND_TRACKING.md) govern current completion; [numerics](numerics-and-context/TODO.md), [model execution](model-execution/TODO.md) and [CPU/GPU optimization](cpu-gpu-optimization/TODO.md) retain their unfinished gates. The October 13 progress prefixes have been retired rather than presented as live status.
 
-**Authority:** v4.3 supersedes the older v2/v3 sketches where they differ. The [critical review](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md) retains the rejected-design rationale; earlier document versions remain in Git. Work tracking follows [AGENTS.md](../../AGENTS.md) and [README.md](README.md), not archived handoff or manifest procedures.
+**Authority:** v4.3 supersedes the older v2/v3 sketches where they differ. The [critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md) retains the rejected-design rationale; earlier document versions remain in Git. Work tracking follows [AGENTS.md](../../AGENTS.md) and [README.md](README.md), not archived handoff or manifest procedures.
 
 **Latest integrated, publication-facing authority:** `../../docs/ENGINEERING_SPECIFICATION.md` (ES-00…ES-15 model/task/compiler/state/resource/distribution/router/API implementation contracts), `../../docs/WHITEPAPER.md` (technical argument and limitations), `../../docs/README.md` (documentation categories and authority), and [the current workflow](../../AGENTS.md) with [README.md](README.md) (implementation and verification tracking). These do **not** invalidate the exact mathematical/operator/protocol detail below; they resolve cross-document ambiguity and establish the shortest implementation reading path.
 
@@ -17,9 +17,9 @@
 7. `../docs/ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md` — one-command CLI, typed configuration, single API endpoint and tested OpenAI-compatible subset.
 8. `../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md` — precise state publication, async workers, hierarchical memory ownership and delivery semantics.
 9. `../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md` — two owning representations, dynamic shape/region guards, TaskDriver, optional gradients, performance.
-10. `../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md` — review findings R4-01…R4-24 and independently researched external prior art.
+10. `../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md` — review findings R4-01…R4-24 and independently researched external prior art.
 11. `fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md`, `INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md`, `IMPLEMENTATION_ROADMAP.md`, `EXPERIMENT_PROGRAM.md`, `RELEASE_ACCEPTANCE_GATES.md` — user requirements and practical work/evidence.
-12. The other subsystem specifications, with v4 supersession note, and separate `../prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md`.
+12. The other subsystem specifications, with v4 supersession note, and separate `../docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md`.
 
 ## 1. Mission, scope and central design argument
 
@@ -200,7 +200,7 @@ This is **one candidate/capability interface, not five new engines**. Native `Ke
 | Heterogeneous GPU + NPU / GPU + specialized processor | different compute owners, memory formats, power/fabric and link bandwidth | one CIR graph with device-owned subprograms and explicit first consumer/IO readiness, no unsafe auto offload |
 | Managed external model service | no mathematical intermediate program or trusted KV/RNG state API | **External TaskServiceAdapter** with independently declared model/session/privacy semantics, never native backend equivalence |
 
-Examples and verified first-party URLs—**NVIDIA DGX Spark/GB10; Blackwell RTX, B200/B300, GB200/GB300; Google TPU v6e/v7x Ironwood; Cerebras CS-3/WSE-3; AWS Trainium/Inferentia; Groq LPU; AMD Instinct CDNA; Intel Gaudi; Tenstorrent; SambaNova and others**—are catalogued exclusively as source-attributed **prior art**, not mandatory architecture types: `../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`. The user said “cerberus”; this is likely Cerebras but a distinct Cerberus parallel-decoding algorithm also exists, which fits the existing `DraftSource/TargetVerifier` seam and requires algorithm-specific quality proof.
+Examples and verified first-party URLs—**NVIDIA DGX Spark/GB10; Blackwell RTX, B200/B300, GB200/GB300; Google TPU v6e/v7x Ironwood; Cerebras CS-3/WSE-3; AWS Trainium/Inferentia; Groq LPU; AMD Instinct CDNA; Intel Gaudi; Tenstorrent; SambaNova and others**—are catalogued exclusively as source-attributed **prior art**, not mandatory architecture types: `../docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`. The user said “cerberus”; this is likely Cerebras but a distinct Cerberus parallel-decoding algorithm also exists, which fits the existing `DraftSource/TargetVerifier` seam and requires algorithm-specific quality proof.
 
 ### 12.3 New required capability detail
 
@@ -220,7 +220,7 @@ Never claim TPU, wafer-scale, Groq/LPU, Trainium or other ASICs actually run zer
 
 New optional **S0-FABRIC-A…H** fake graph/dataflow backend tests and **H44…H55** extension experiments cover graph program lifecycle, topology, state snapshots/refusal, external service misclassification, per-quant source correctness, cold compile/shape bands, rack collectives and source+vendor compiler policy. These **do not delay CPU/GPU Stage-0 vertical slice**. Existing P00–P23 unchanged; P01/P05/P07/P08/P10/P16/P19/P20/P21/P22/P23 now explicitly carry these backend family acceptance gates in the roadmap.
 
-**Reference:** `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` (normative, precise execution model), `../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md` (source-specific, not normative). Existing v4 state, TaskDriver, shape guard, CIR and physical allocator contracts remain authoritative.
+**Reference:** `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` (normative, precise execution model), `../docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md` (source-specific, not normative). Existing v4 state, TaskDriver, shape guard, CIR and physical allocator contracts remain authoritative.
 
 **Success test:** a second backend that requires a **whole static compiled model graph** and one stateless **streamed-weight dataflow program** can run source-verified regions through the same TaskCoordinator, StateRoot/lease/admission and TaskDriver, without forking source model math or service. A device lacking a compiler or suitable state bridge stays explicitly unsupported rather than being falsely represented as “seamless.”
 
@@ -229,7 +229,7 @@ New optional **S0-FABRIC-A…H** fake graph/dataflow backend tests and **H44…H
 
 **Latest user requirement U-020** extends the project beyond peak single-device runtime: *independently place mathematical execution, model layers, their parameters, live KV/recurrent/indexer state, reusable prefix caches and task stages across heterogeneous local and networked machines, including explicitly authorized tunnels*. Prefer the best topology for **each checkpoint/quant/task/context/concurrency/physical network**, while retaining a truly minimal one-machine fast path. No model-specific distributed inference engines.
 
-**New definitive references:** [Distributed placement and network execution](../docs/DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md) (full architecture and performance/correctness), [remote peer transport and state handoff](../docs/REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md) (trusted tunnel, leases and failure protocol), [distributed subsystem entrypoint](../docs/DISTRIBUTED_PARALLELISM.md), and [distributed prior-art source research](../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md) (attributed references only). The placement and peer contracts supersede earlier rank-local commit sketches: peers prepare and report actual readiness; only the session coordinator publishes the logical root. Earlier text remains available in Git, not as an independent live specification.
+**New definitive references:** [Distributed placement and network execution](../docs/DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md) (full architecture and performance/correctness), [remote peer transport and state handoff](../docs/REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md) (trusted tunnel, leases and failure protocol), [distributed subsystem entrypoint](../docs/DISTRIBUTED_PARALLELISM.md), and [distributed prior-art source research](distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md) (attributed references only). The placement and peer contracts supersede earlier rank-local commit sketches: peers prepare and report actual readiness; only the session coordinator publishes the logical root. Earlier text remains available in Git, not as an independent live specification.
 
 ### 13.1 Four independent placement axes and one derived transfer schedule
 
@@ -300,7 +300,7 @@ Optional **S0-DIST-A…L** design/transport/failure gates and **H56…H70** rese
 
 **Latest explicit user requirement U-021:** zerogravity must be both an extremely capable **hardware/model-specialized execution system** and a **joyfully simple local model tool**, with a built-in router/load balancer that can manage and serve many different model families and per-model settings through **one OpenAI-compatible API**. From a user's viewpoint, one `run model` command should work with sane defaults; every choice can be inspected and overridden safely when needed.
 
-**Authoritative design files:** [model router and residency](../docs/MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md) and [zero-config CLI/config/API](../docs/ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md). Names, source project implementations and current API features remain in [dated prior-art research](../prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md) (non-normative).
+**Authoritative design files:** [model router and residency](../docs/MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md) and [zero-config CLI/config/API](../docs/ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md). Names, source project implementations and current API features remain in [dated prior-art research](../docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md) (non-normative).
 
 ### 14.1 One engine across CLI, SDK, API and many models
 

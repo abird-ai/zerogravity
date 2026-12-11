@@ -11,7 +11,7 @@ User-directed follow-on [UX-P native TUI polish](TUI_POLISH_AND_MOUSE_INTERACTIO
 now precedes public OpenAI-compatible serving and ordinary benchmarks.
 Its interaction/appearance contracts extend §46A without changing owners.
 The bounded Phase 1 minimum exit is accepted at `d5030ad4`.
-See the [Phase 1 exit takeover](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
+See the [Phase 1 exit takeover](../../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
 and [live full plan](../FULL_IMPLEMENTATION_PLAN.md). The original design below
 remains authoritative for UX scope; reconcile historical prerequisite wording
 against live source. See the [CLI checkpoints](../cli-device-routing/TODO.md)

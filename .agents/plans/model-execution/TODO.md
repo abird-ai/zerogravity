@@ -519,8 +519,8 @@ Use the continuation queue below over historical milestone notes later in this f
 Provenance commit: `6d74f76`.
 Scope: P02/P03/P08/P11–P14/P17; CPU truth before GPU specialization.
 Contracts: [large immutable sources](../IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_SPEC.md),
-[Qwen basics](../../research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md),
-[Gemma family](../../research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md).
+[Qwen basics](../serving-and-speculation/research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md),
+[Gemma family](research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md).
 
 ## Uncommitted
 
@@ -4621,7 +4621,7 @@ or model support. Qwen parity/short benchmark/long→dense27B→Gemma remains bi
   17Python suites/182cases/10skips. Combined HIP gate exposed stale RMS preparation
   arguments in a separate consumer; corrected without changing qualified kernels.
   Numerical/physical acceptance is separate from the host gate.
-- [x] [Qualification history and retained failures](archive/populated-hip-serving/TODO.md).
+- [x] [Qualification history and retained failures](../../archive/2026-q4/plans/populated-hip-serving/TODO.md).
   External evidence remains under XDG state `qwen-context-serving-8SXpaZGt`.
 
 
@@ -5776,7 +5776,7 @@ build or general model/backend grant. Historical failures keep their source scop
 ### Source contracts — 023703f
 
 - [x] Qwen3.8 metadata/shard roles and CPU-free Gemma4 family contracts,14 Gemma tests and official metadata/config cases passed within metadata scope. No tokenizer, new learned weights, physical shard-header binding or trained inference follows.
-- [x] Preserve Qwen/Gemma source axes, metadata precision and routing/KV facts in the [model semantics reference](../../docs/MODEL_SEMANTICS_AND_COMPATIBILITY.md) and [Gemma technical contract](../../research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md). The executable-source4GiB cap remains.
+- [x] Preserve Qwen/Gemma source axes, metadata precision and routing/KV facts in the [model semantics reference](../../docs/MODEL_SEMANTICS_AND_COMPATIBILITY.md) and [Gemma technical contract](research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md). The executable-source4GiB cap remains.
 
 ### 93a5622 — original verified immutable source shard owner
 

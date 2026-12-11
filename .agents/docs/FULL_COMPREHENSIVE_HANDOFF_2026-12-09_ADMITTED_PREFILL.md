@@ -131,8 +131,8 @@ loading, routing and serving interfaces, and later programmable/elastic/
 distributed/multimodal execution. Do not reduce it to a Python inference
 wrapper, ONNX-only engine, per-model runtime, or collection of unconnected
 backends. Original [10 Oct master plan](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md),
-[vision](VISION_SCOPE_AND_PRINCIPLES.md), [architecture review](../prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md),
-and [authority reconciliation](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
+[vision](VISION_SCOPE_AND_PRINCIPLES.md), [architecture review](../archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md),
+and [authority reconciliation](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
 are still the source of the initial design. The full historic decision
 register distinguishes 70 user decisions, 96 proposals and 74 questions.
 
@@ -252,9 +252,9 @@ continuation from a2a0a027 (including the previous handoff). In outline:
 |---|---|
 |10–22 Oct|Initial architecture, Rust/Nix, GGUF and HF metadata/tokenizer, CPU correctness, resource/async/ownership and actual GPU operator/state qualification. [Beginning-to-November history](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md).|
 |23 Oct–3 Nov|Source-derived execution, single-binary product, actual device/context admission, fabric transition and bounded Q0/Q1/Q2. [Transition specs](../plans/fabric-vnext-transition/ARCHITECTURE_AND_CRATE_CONTRACTS.md).|
-|5–20 Nov|Populated HIP/27B, original windows/lifetime/budget repair, CUDA B2/B4/B8, GDN/attention, paged KV/COW/refill. [Completed archive](../plans/model-execution/archive/populated-hip-serving/TODO.md).|
-|21–25 Nov|Typed errors, authenticated materialization, closed regions, prepared resource/state/observation contracts, bounded Phase1 exit. [Exit handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md).|
-|25–28 Nov|Shared CLI/TUI/Web, OA supported subset and jobs, learned transcription/translation, text Realtime, optimized original-source comparisons. [OA-7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md).|
+|5–20 Nov|Populated HIP/27B, original windows/lifetime/budget repair, CUDA B2/B4/B8, GDN/attention, paged KV/COW/refill. [Completed archive](../archive/2026-q4/plans/populated-hip-serving/TODO.md).|
+|21–25 Nov|Typed errors, authenticated materialization, closed regions, prepared resource/state/observation contracts, bounded Phase1 exit. [Exit handoff](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md).|
+|25–28 Nov|Shared CLI/TUI/Web, OA supported subset and jobs, learned transcription/translation, text Realtime, optimized original-source comparisons. [OA-7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md).|
 |28–30 Nov|PS-F1/F2/F3, MCP/native attachment, durable receipts, exact control and transfer ownership. [Programmable stack](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), [native continuation](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md).|
 |30 Nov–3 Dec|Attached UIs, portable native transport/cache, Darwin APFS exact-name handling and cross-platform release foundations. [Desktop pack](FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md).|
 |3–8 Dec|Linux-first native ROCm/CUDA, exact cached decode, staggered and cyclic full-K, packed region lowering, root clears and matched baseline refreshes; cold upload/authentication/compiler and planned rocBLAS. [Provider workspace pack](FULL_COMPREHENSIVE_HANDOFF_2026-12-08_PROVIDER_WORKSPACE.md) and preceding complete records.|

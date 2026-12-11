@@ -37,7 +37,7 @@ source via authorized Git bundle or patch.
 
 Both hosts intentionally retain the same uncommitted six-file resident
 upload candidate; the handoff lists its exact paths and hash. A durable
-recovery copy is .agents/docs/RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch.
+recovery copy is .agents/plans/model-execution/evidence/RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch.
 Do not reapply if the candidate is already present. This is NOT
 an accepted implementation or a performance result.
 

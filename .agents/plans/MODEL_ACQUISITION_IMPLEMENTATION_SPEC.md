@@ -1,7 +1,7 @@
 # Acquisition next unit — bounded cache first, then HF/GitHub vertical slice
 
 Status: A1 local cache implementation VERIFIED; A2/A3 remain planned. The
-[A1 acceptance](../research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md) records actual API, source
+[A1 acceptance](model-acquisition/research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md) records actual API, source
 snapshot, tests, findings and limits. This specification retains the original
 full acquisition design; provider/loader/parity gates do not pass by implication.
 The [accepted checkpoint](CURRENT_STATUS_AND_TRACKING.md) settles the earlier

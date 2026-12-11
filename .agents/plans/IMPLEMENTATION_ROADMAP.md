@@ -336,7 +336,7 @@ only when the design changes. P00–P23 are architecture scope, not a completion
 | **P22** | actual GB10, native Blackwell discrete/HBM, TPU AOT, wafer-static, cloud ASIC performances only where physical source/toolchain and matching checkpoint/quant/quality exist; unmeasured cells marked blocked |
 | **P23** | add fake graph-only TPU-like and static-dataflow program with **same model/TaskDriver/state/allocator/server**, and independently choose another Arm64 coherent/native GPU kernel provider |
 
-**New optional stage:** `S0-FABRIC-A…H`. Existing 24 phases, Stage0/NPU/V4 tests remain intact. New **H44…H55** research experiments cover actual hardware families and compositional failure cases; none are run. Precise normative [region-backend contract](../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md); source-specific research [platform evidence](../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md).
+**New optional stage:** `S0-FABRIC-A…H`. Existing 24 phases, Stage0/NPU/V4 tests remain intact. New **H44…H55** research experiments cover actual hardware families and compositional failure cases; none are run. Precise normative [region-backend contract](../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md); source-specific research [platform evidence](../docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md).
 
 ## v4.2 distributed execution and tunneled-machine phase crosswalk (U-020)
 
@@ -357,7 +357,7 @@ only when the design changes. P00–P23 are architecture scope, not a completion
 | **P22** | test actual C1/C8 and long context capacity vs speed for LAN/direct overlay/relayed with source model/quant/quality, physical network link and coordinator fail/recovery |
 | **P23** | add one new hardware peer, new TransportProvider and remote attention/state placement **without edits to ModelDefinition, TaskDriver, TaskCoordinator or API**; standalone startup still zero cluster cost |
 
-**Proof gates:** new optional **S0-DIST-A…L** plus experiments **H56…H70**. CPU/GPU source reference and local fast model path cannot wait for remote access. Source prior art is in `../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md`, not an architectural dependency. User's tunneling requirement is capability support, not permission to touch networking credentials or machines.
+**Proof gates:** new optional **S0-DIST-A…L** plus experiments **H56…H70**. CPU/GPU source reference and local fast model path cannot wait for remote access. Source prior art is in `distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md`, not an architectural dependency. User's tunneling requirement is capability support, not permission to touch networking credentials or machines.
 
 ## v4.3 integrated ModelCatalog, ModelRouter, ResidencyManager and API/UX crosswalk (U-021)
 

@@ -4,7 +4,7 @@
 **Status:** Comprehensive, implementation-ready DESIGN PROPOSAL; no new runtime/code/hardware qualification.  
 **Lineage:** v4.3 core execution authority + additive 14 October v5 multimodal proposal + 15 October modality/real-time research.  
 **Authority:** This document is the preferred design for newly considered multimodal scope; the user explicitly requested design and documentation, **not a unilateral final approval of every illustrative ABI choice**. Where conflicts exist, preserve current user decisions and the v4.3 single-owner invariants.  
-**Companions:** REALTIME_MULTIMODAL_SERVING_AND_QOS_V5_1_2026-10-15.md, VERIFIED_MODEL_ASSEMBLIES_AND_SPECIALIZATION_V5_1_2026-10-15.md, the detailed research tracks under .agents/plans/multimodal-research, and MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md.
+**Companions:** REALTIME_MULTIMODAL_SERVING_AND_QOS_V5_1_2026-10-15.md, VERIFIED_MODEL_ASSEMBLIES_AND_SPECIALIZATION_V5_1_2026-10-15.md, the [detailed research tracks](../plans/multimodal/research/multimodal/), and the [acceptance roadmap](../plans/multimodal/research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md).
 
 ## 0. Nonnegotiable goals and non-goals
 

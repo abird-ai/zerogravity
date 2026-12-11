@@ -47,7 +47,7 @@ numerical/source/state/resource contracts retained.
 
 There are nine **uncommitted packed-QK/parallel-maximum source changes on L5**.
 The current source diff matches the recovery-only
-`.agents/docs/PACKED_QK_CANDIDATE_2026-12-09.patch`. Preserve it; **do not
+`.agents/plans/model-execution/evidence/PACKED_QK_CANDIDATE_2026-12-09.patch`. Preserve it; **do not
 apply the patch again on L5**. Prior X2 execution overlays were reversed.
 The candidate's 13-phase workspace gate and existing physical differential/
 1K–16K isolated operator screens passed. The earlier interrupted three

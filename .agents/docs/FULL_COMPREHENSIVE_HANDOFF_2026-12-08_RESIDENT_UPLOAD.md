@@ -23,7 +23,7 @@ delivery order or create another work queue.
 **Do not reset or clean.** The current dirty source is intentional; a
 fresh checkout from GitHub will be behind even the accepted implementation.
 Read the exact files and diff before applying anything. The one-off
-[resident-upload recovery patch](RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch)
+[resident-upload recovery patch](../plans/model-execution/evidence/RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch)
 contains the actual uncommitted source delta solely to prevent losing
 the user's interrupted work. It is not a production patch applied by
 the build, not a fixture, and not proof of correctness. If the exact
@@ -83,8 +83,8 @@ authoring from X2/A1.
 
 The original 10 Oct [master plan](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md),
 [vision](VISION_SCOPE_AND_PRINCIPLES.md),
-[final architecture review](../prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md)
-and [reconciliation and authority](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
+[final architecture review](../archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md)
+and [reconciliation and authority](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
 define the product: a native Rust mathematical engine and common execution
 fabric, faithful source semantics, local inference across hardware, simple
 product interfaces, low marginal cost for new models/devices, and eventually
@@ -196,9 +196,9 @@ failed/rejected experiments and remaining work in the linked records):
 |---|---|
 | 10–22 Oct | Architecture review and original Rust/Nix bootstrap, GGUF and real HF config/tokenizer, CPU correctness, P07-A–G3b resource/async/safety and H1–H25 GPU operator and state qualification. [Beginning-to-current chronology](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md#beginning-to-current-chronology). |
 | 23 Oct–3 Nov | Source-derived execution, single-binary product, device/context admission, fabric transition S/F and bounded Q0/Q1/Q2 at 8c43844. [Transition contracts](../plans/fabric-vnext-transition/ARCHITECTURE_AND_CRATE_CONTRACTS.md), [feature parity](../plans/fabric-vnext-transition/FEATURE_PARITY_MATRIX.md). |
-| 5–20 Nov | Populated HIP/27B, source windows and real lifetime/budget repair, CUDA B2/B4/B8, GDN/attention, paged KV/COW and refill. [Completed HIP archive](../plans/model-execution/archive/populated-hip-serving/TODO.md), 14–20 Nov handoffs in companion inventory. |
-| 21–25 Nov | Typed failures, exact source materialization, closed regions, prepared resources/state/observations, bounded Phase 1 exit; matched performance trials. [Phase 1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md). |
-| 25–28 Nov | Shared CLI/TUI/Web/UX; OA compatible supported-subset serving, OA-4B jobs, OA-7D learned transcription, OA-7E translation, text Realtime, P3A/B/C optimized comparisons. [OA-7D handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md). |
+| 5–20 Nov | Populated HIP/27B, source windows and real lifetime/budget repair, CUDA B2/B4/B8, GDN/attention, paged KV/COW and refill. [Completed HIP archive](../archive/2026-q4/plans/populated-hip-serving/TODO.md), 14–20 Nov handoffs in companion inventory. |
+| 21–25 Nov | Typed failures, exact source materialization, closed regions, prepared resources/state/observations, bounded Phase 1 exit; matched performance trials. [Phase 1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md). |
+| 25–28 Nov | Shared CLI/TUI/Web/UX; OA compatible supported-subset serving, OA-4B jobs, OA-7D learned transcription, OA-7E translation, text Realtime, P3A/B/C optimized comparisons. [OA-7D handoff](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md). |
 | 28–30 Nov | PS-F1/F2/F3 bounded service/SDK authoring/activation and M1/M2 authenticated MCP/native attachment; exact transfers, cancellation and receipt ownership. [Programmable stack](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), [native transfers](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md). |
 | 30 Nov–3 Dec | Attached UIs, original host controls, portable artifact/cache/transport, Darwin exact names/APFS and cross-platform release foundations. [Desktop pack](FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md). |
 | 3–7 Dec | Hosted desktop qualification, Linux-first delivery, CUDA provider/numerical improvements, X2 original 0.8B/2B cached decode and staggered K/V. [6 Dec](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md), [7 Dec](FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md). |
@@ -443,7 +443,7 @@ Do not build parallel transports or a model-specific ownership system.
 **Actual source delta** (relative to 3ead6187; same six files on L5 and X2).
 Previous turn implemented first, then started builds and gate; this handoff
 recovered their status and intentionally stopped before launching hardware.
-Source patch is separately retained [here](RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch).
+Source patch is separately retained [here](../plans/model-execution/evidence/RESIDENT_UPLOAD_CANDIDATE_2026-12-08.patch).
 
 - Existing uploader verifies complete source rows against immutable
   extent hashes, checks finite BF16, allocates placed physical row

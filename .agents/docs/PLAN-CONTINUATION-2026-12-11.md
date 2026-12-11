@@ -164,10 +164,10 @@ accepted F1/F2/F3, MCP/native attachment, attached Web and signed transfer contr
 at 196f5e05, with the original historical/design map and all owning open work.
 Read that prior main body for the original foundation and attachment contracts, after the new main handoff. The [29 Nov pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
 retains the exact foundation and operational MCP history. Broader TUI attachment and serialized UI attach-or-embed subsequently landed; see the live programmable-service checklist.
-The historical [comprehensive takeover through OA-7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
+The historical [comprehensive takeover through OA-7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
 §§0–13 and Appendix F preserve original architecture, chronology, accepted
 work and the recovered OA-7E work. The
-[OA-7E takeover prompt](NEXT_AGENT_2026-11-27_OA7E.md) is historical;
+[OA-7E takeover prompt](../archive/2026-q4/notes/NEXT_AGENT_2026-11-27_OA7E.md) is historical;
 OA-7E landed at signed 1585b579, actual learned SDK and assembled gate passed.
 User-priority [UX-11 A/B/C/D presentation, diagnostics and source-aware launch](../plans/cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md#28-nov--ux-11-follow-up-user-priority-before-rocm-continuation) accepted at 683ac065: actual native Nix package, physical L5 launch and joined retirement, complete assembled gate 2620/0/112 (327 Rust suites). The normal dependency acquisition policy is in AGENTS.md. The bounded programmable-stack PS-F1/F2/F3 common foundation is now accepted; [its owning checklist](../plans/programmable-service/TODO.md) records exact native scope and reused evidence. Preserve existing backend evidence and proceed with ready independent backend, adapter and capability lanes.
 Prior unit: [Phase 3 ROCm readiness](../plans/FULL_IMPLEMENTATION_PLAN.md#3-rocm--amd-parity) on X2 after bounded Phase 2 acceptance and [OA-10 closeout](../plans/serving-and-speculation/NEXT_ITERATION_OPENAI_COMPATIBLE_SERVING.md#oa-10--compatibility-closeout).
@@ -204,11 +204,11 @@ qualification caveats (old P4B blockers resolved).
 Appendices A–E preserve the engineering index, unresolved checklist,
 complete reachable Git ledger, every post-M1 landing and plan delta,
 and the complete previous main body. The retained
-[UX-P-M1 pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md),
-[UX-9B pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md),
-[Phase 1 exit pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md),
-[25 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md)
-and [24 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
+[UX-P-M1 pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md),
+[UX-9B pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md),
+[Phase 1 exit pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md),
+[25 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md)
+and [24 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
 link the original October design, exact chronology and accepted/rejected
 experiments. Old prompts are historical. Read the new main body first,
 then relevant appendices. The [full ordered plan](../plans/FULL_IMPLEMENTATION_PLAN.md),

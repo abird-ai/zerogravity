@@ -153,7 +153,7 @@ prove equality of hidden prefill/member ordering or physical shape.
 
 **Promising, unselected.** Do not dismiss the performance win or
 assume its numerical correctness from the aligned witness. Preserve
-the exact QK-only [source patch](archive/rocm-long-attention-2026-12-10/qk-page-writer.patch)
+the exact QK-only [source patch](../plans/model-execution/evidence/rocm-long-attention-2026-12-10/qk-page-writer.patch)
 and actual evidence. No runtime mutation accepted, no new full
 workspace gate (required last on a genuinely accepted assembled
 implementation). X2 overlay reversed, main clean, VRAM250830848,

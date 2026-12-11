@@ -522,7 +522,7 @@ Retain accepted UX-1–10 ownership and keyboard behavior.
     2,539 passed, zero failures, 109 explicit skips across 318 Rust suites.
     Strict lint, feature boundaries, release Web/TUI/installer/scripts pass.
     See [live checkpoint](../../docs/CURRENT_HANDOFF.md) and
-    [takeover context](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md).
+    [takeover context](../../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md).
 
 
 - [x] User follow-up: model-local Execution selector in native and Web cached

@@ -128,7 +128,7 @@ integrating. Do not claim a new serving speedup from this profile.
 
 ## Evidence
 
-[Archived exact diagnostic recipes and small result records](archive/rocm-extended-prefill-2026-12-11/README.md);
+[Archived exact diagnostic recipes and small result records](../plans/model-execution/evidence/rocm-extended-prefill-2026-12-11/README.md);
 X2 `tmp/zg-08-prefill-attribution-20261211/actual/`:
 run.log, trace_kernel_trace.csv (98,196,620B),
 trace_hip_api_trace.csv (53,926,521B), trace_memory_copy_trace.csv,

@@ -203,7 +203,7 @@ Benchmark current optimized vLLM V1 and vLLM-Omni on equal model/checkpoint/quan
 | P22 | pinned vLLM/vLLM-Omni benchmark parity and source-equivalent honest advantage proofs |
 | v5.1 / distributed | realtime media QoS, remote state/collective overlap and protocol capability receipts |
 
-Planned SERVOPT-01..SERVOPT-36 tests are specified in .agents/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md. **They are not implemented or passed.**
+Planned SERVOPT-01..SERVOPT-36 tests are specified in .agents/plans/serving-and-speculation/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md. **They are not implemented or passed.**
 
 ## 12. Primary sources and version caveat
 

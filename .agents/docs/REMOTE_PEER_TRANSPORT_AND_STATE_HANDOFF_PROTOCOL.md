@@ -1,6 +1,6 @@
 # zerogravity — Remote peer transport, state handoff and failure protocol (v4.2)
 
-**Normative design; 2026-10-12; no code written or network configured.** This is a **small peer/transfer capability**, not a separate distributed inference engine or Kubernetes-like control plane. Read with [distributed placement](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md), [minimal execution/state protocol](MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), and [universal backend contract](ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md). Source/vendor mechanisms live separately in [network prior art](../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
+**Normative design; 2026-10-12; no code written or network configured.** This is a **small peer/transfer capability**, not a separate distributed inference engine or Kubernetes-like control plane. Read with [distributed placement](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md), [minimal execution/state protocol](MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), and [universal backend contract](ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md). Source/vendor mechanisms live separately in [network prior art](../plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
 
 ## 1. One process can run standalone or offer a peer role
 

@@ -41,8 +41,8 @@ Recurrence`17aafa71` stays cancelled; no new acquisition or production permit.
 Provenance commit: `6d74f76`.
 Scope: P09/P12/P15/P16/P20/P22.
 Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZATION_AND_GOODPUT_CONTRACT_2026-10-15.md),
-[36 serving gates](../../research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md),
-[Qwen parity and decoding](../../research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md).
+[36 serving gates](research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md),
+[Qwen parity and decoding](research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md).
 
 ### fix(serve): expose model metadata and accept neutral Pi hints
 

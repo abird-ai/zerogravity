@@ -1,6 +1,6 @@
 # zerogravity — modular AI execution reference architecture v4.1
 
-**2026-10-12 · authoritative v4.1, design only.** This is the **smallest architectural contract** for a high-performance, composable Rust AI runtime, including native kernels and compiler-centric/device-graph/dataflow execution families. Exact formal execution/state details are in `MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md`; model/task/compiler details in `TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md`; critical review and decisions in `ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md`. Rejected v3 design choices are summarized in the [critical review](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md). No code or benchmark has been implemented.
+**2026-10-12 · authoritative v4.1, design only.** This is the **smallest architectural contract** for a high-performance, composable Rust AI runtime, including native kernels and compiler-centric/device-graph/dataflow execution families. Exact formal execution/state details are in `MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md`; model/task/compiler details in `TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md`; critical review and decisions in `ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md`. Rejected v3 design choices are summarized in the [critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md). No code or benchmark has been implemented.
 
 ## 1. Prime rule — compose execution capabilities, never new engines
 
@@ -160,7 +160,7 @@ The provider determines minimum efficient **region granularity** (tensor op, fus
 
 A source compiler/runtime inaccessible or forbidden under Rust-source/FFI policy produces `CAN_MODEL_BUT_NOT_COMPILE` rather than a false `SUPPORTED` status. A device graph with opaque **in-place state** but no safe snapshot/recompute cannot legally replace a general stateful speculative region. Tiny host kernel launches should not be used to emulate the static pipeline; match the *target's efficient native granularity*. **All of this remains within one SemanticProgram→ExecutableBundle execution spine.**
 
-**Detailed contract:** [accelerator execution families](ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md). **External prior art:** [accelerator platform research](../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md) (research only).
+**Detailed contract:** [accelerator execution families](ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md). **External prior art:** [accelerator platform research](prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md) (research only).
 
 ## 12. v4.2 — distributed machine and state placement as a core execution capability
 
@@ -170,7 +170,7 @@ Capabilities span single-host colocated, per-layer compute+KV colocated on remot
 
 **Peer connectivity:** explicit authorized peer enrollment; control over authenticated direct/tunneled links; measured separate bulk data transport over physically eligible RDMA/peer or bounded encrypted streams. Tunnels are connectivity, not RDMA or low P95 latency guarantees; relayed WAN often favors whole layer+cache placement over chatty per-layer splits. Remote failure returns Prepared/Failed, never another session writer; a partition stops or replays safely, without claiming transparent leader failover/exactly-once output.
 
-**Full specs:** [placement and physical cost](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md), [peer/tunnel and state protocol](REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md), and [subsystem entry](DISTRIBUTED_PARALLELISM.md). Source names/benchmark caveats remain [research-only](../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
+**Full specs:** [placement and physical cost](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md), [peer/tunnel and state protocol](REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md), and [subsystem entry](DISTRIBUTED_PARALLELISM.md). Source names/benchmark caveats remain [research-only](../plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
 
 ## 13. v4.3 — built-in multi-model request routing without another runtime
 
@@ -180,4 +180,4 @@ Separate `RegisteredModel` immutable checkpoint/quant/ModelDefinition, versioned
 
 The router chooses compatible warm replicas using measured queue/cold load/physical capacity/prefix affinity and authorized device/peer placement; stateful sessions remain sticky unless full compatible StateRoot handoff at a committed frontier. Model residency (verify→admit→load→warm→ready→idle/drain→unload) is safe under physical reservations, per-device local pools and lease/drain gates. Pin/keepalive/scale-to-zero are optional. A configured `auto` alias may deliberately choose a different target model under an explicit user/model-quality policy and reports the actual source.
 
-**Product surface:** proposed simple `zerogravity run <model>` and `zerogravity serve`, native `models list/ps/inspect/pull`, versioned model profiles and one loopback OpenAI-compatible `/v1` API subset with honest SDK/streaming/usage/tool-output conformance. Native model-management/admin rights are separate from public generation. Full reference: [model router and residency](MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [CLI/config/API design](ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md). Source project comparisons in [non-normative research](../prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
+**Product surface:** proposed simple `zerogravity run <model>` and `zerogravity serve`, native `models list/ps/inspect/pull`, versioned model profiles and one loopback OpenAI-compatible `/v1` API subset with honest SDK/streaming/usage/tool-output conformance. Native model-management/admin rights are separate from public generation. Full reference: [model router and residency](MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [CLI/config/API design](ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md). Source project comparisons in [non-normative research](prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).

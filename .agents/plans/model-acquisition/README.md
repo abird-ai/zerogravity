@@ -6,7 +6,7 @@ Explicitly acquire bounded, pinned source files into the existing XDG cache.
 This is data acquisition, separate from loading a model or granting execution
 support. Implementation and tests are tracked in [TODO.md](TODO.md); the
 [full acquisition specification](../MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md)
-and [provider parity research](../../research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md)
+and [provider parity research](research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md)
 retain the broader scope.
 
 ## Design
@@ -1412,5 +1412,5 @@ Numerical acceptance is tracked in TODO.md.
   [tmpfs implementation](https://raw.githubusercontent.com/torvalds/linux/v6.17/mm/shmem.c)
   and [Btrfs inode identities](https://raw.githubusercontent.com/torvalds/linux/v6.17/fs/btrfs/inode.c).
 - [Linux flock lifetime and advisory semantics](https://man7.org/linux/man-pages/man2/flock.2.html).
-- [A1 local cache contract](../../research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md),
+- [A1 local cache contract](research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md),
   [current workflow](../../../AGENTS.md) and [TODO rules](../README.md).

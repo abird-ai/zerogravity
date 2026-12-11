@@ -142,7 +142,7 @@ These rules supersede older shorthand claims of “all domains commit atomically
 7. **Rust-source/license capability:** using a vendor graph compiler for device executable is not evidence low-level kernels/compiler were written in Rust; classify it as optional authorized external toolchain policy, with exact source/program provenance and license. Missing SDK/compiler/hardware reports `ARCHITECTURE_COMPATIBLE` not `FUNCTIONAL`.
 8. **Physical qualification:** each hardware/model/quant/context/task/driver/compiler variant needs official/independent semantic/state/quality and matched real end-to-end throughput/p95/energy tests before `PERFORMANCE_QUALIFIED`. Theoretical peak and source-vendor reported speedups aren't our evidence.
 
-**New optional tests:** S0-FABRIC-A…H and experiments H44…H55. The portable CPU/GPU model remains valid when no external compiler/wafer/TPU/ASIC hardware can be accessed. Details: `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` and source-attributed `../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`.
+**New optional tests:** S0-FABRIC-A…H and experiments H44…H55. The portable CPU/GPU model remains valid when no external compiler/wafer/TPU/ASIC hardware can be accessed. Details: `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` and source-attributed `../docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`.
 
 ## v4.2 distributed placement and networked execution acceptance
 

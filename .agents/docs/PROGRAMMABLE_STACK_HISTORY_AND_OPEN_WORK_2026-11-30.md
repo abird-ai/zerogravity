@@ -52,20 +52,20 @@ The table summarizes durable consequences. Exact original evidence, formulas, fa
 
 | Period / checkpoint | Work and durable consequence | Exact navigation |
 | --- | --- | --- |
-| 10–13 Oct | Initial architecture, comparative compiler/runtime research, v4 critique and v4.3 local UX/router/API. One state writer, two enduring representations, coarse global admission and optional closed native/graph/static-dataflow regions. | [Master §§1–15](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md), [critical review](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [reconciliation](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [publication dossier](../../docs/README.md) |
+| 10–13 Oct | Initial architecture, comparative compiler/runtime research, v4 critique and v4.3 local UX/router/API. One state writer, two enduring representations, coarse global admission and optional closed native/graph/static-dataflow regions. | [Master §§1–15](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md), [critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [reconciliation](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [publication dossier](../../docs/README.md) |
 | 13–18 Oct | Immutable source and physical/state roots; sharded artifacts/cache transactions; CPU math; source/layout/tokenizer and Qwen/Gemma family contracts. Parser support stays distinct from trained execution. | [Immutable source spec](../plans/IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_SPEC.md), [acquisition spec](../plans/MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md), [Qwen/Gemma research inventory](#appendix-a--complete-current-document-inventory) |
-| 19–22 Oct | Audited CubeCL/native CUDA/HIP, resident ownership, fair waves, task drivers/runtime/serving; BF16/quantized/state/attention publication. | [21 Nov pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md), [22 Nov pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), owning model/numerics plans |
+| 19–22 Oct | Audited CubeCL/native CUDA/HIP, resident ownership, fair waves, task drivers/runtime/serving; BF16/quantized/state/attention publication. | [21 Nov pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md), [22 Nov pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), owning model/numerics plans |
 | 23–29 Oct | Single-binary CLI; source/device/PCI identities; ordinary source-derived CUDA versus finite captured qualification; context admission, aliases and acquisition. Captured-case success is not runtime generality. | [Numerics TODO](../plans/numerics-and-context/TODO.md), [routing TODO](../plans/cli-device-routing/TODO.md), [Fabric original decisions](../plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md) |
 | 29 Oct–3 Nov | Fabric vNext transition consolidates source/model/state/runtime/SDK/serving and cold preparation. Bounded S/F/Q0/Q1/Q2 acceptance; deferred expansion survives. | [Transition README](../plans/fabric-vnext-transition/README.md), [transition TODO](../plans/fabric-vnext-transition/TODO.md), [parity matrix](../plans/fabric-vnext-transition/FEATURE_PARITY_MATRIX.md), [decisions/acceptance](../plans/fabric-vnext-transition/DECISIONS_RISKS_AND_ACCEPTANCE.md) |
-| 5–8 Nov | Populated HIP, explicit total budget, resident 27B, real source/host lifetimes, source chunk reuse and feature-composition repairs. | [14 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md), [15 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), model-execution archive |
-| 9–13 Nov | CUDA B2/B4/B8, compact device feedback, GDN/attention/state kernels, temporal/chunked prefill, private state and single-root publication. Losing selectors retained as primitives. | [18 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md), [model execution](../plans/model-execution/TODO.md) |
-| 14–20 Nov | X2/27B recovery; paged/hybrid KV/COW; fair refill; graph/cache/lifecycle trials; SSD/source-window transport and physical accounting. | [20 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [memory TODO](../plans/memory-and-streaming/TODO.md), [serving TODO](../plans/serving-and-speculation/TODO.md) |
-| 21–23 Nov | Feature/build/product convergence, typed errors, public serving/UX designs, optimized-vLLM baselines, CUDA FA2/QK rotary/export and HIP cohorts. | [23 Nov §§5–16](FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md), [baseline](CURRENT_BASELINE.md) |
-| 24 Nov morning | gfx1150/gfx1151 exact projection/RMS/GDN trials, source-exact hoisted traversal and guarded triangular arithmetic, shared aligned prefill. Reuse mature native math while owning the fabric. | [24 Nov morning](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md), [25 Nov foundations §6.1](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md#61-detailed-24-nov-morning-to-first-foundation-work-historical) |
-| 24–25 Nov | Shared source preparation, closed semantic/provider regions, original parameter materialization and accounting, source-derived loading, state/checkpoint/source/device/control contracts. Bounded Phase 1 exit at implementation `5a7535e7`, closeout `d5030ad4`. | [24 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md), [25 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md), [Phase 1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) |
-| 25–26 Nov UX1–10 | Shared presentation/control/downloads; canonical run/serve/config/profiles; native TUI then embedded Web with original actions, receipts and lifecycle. | [UX9B exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md), [OA7D complete UX ledger §7](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md#7-complete-phase-2-and-public-serving-chronology), [CLI guide](../../docs/CLI.md) |
-| 26 Nov UX-P | Mouse/panes/theme/editor/ergonomics, toolbar-free contextual UI, full defaults/errors and source-bound live model observations. | [UX-P-M1](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md), [TUI design](../plans/cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md), [performance UI contract](../plans/cli-ux/LIVE_MODEL_PERFORMANCE.md) |
-| 26–27 Nov OA1–10 | Bounded public transport and semantic requests; Responses/Chat/Completions; capability-bound embedding/audio; OA7E learned translation `1585b579`; bounded native text Realtime `4735621b`; OA10 closes the tested supported subset. | [OA4B](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md), [OA7D + recovered OA7E appendix](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [OpenAI plan](../plans/serving-and-speculation/NEXT_ITERATION_OPENAI_COMPATIBLE_SERVING.md), [actual API guide](../../docs/OPENAI.md) |
+| 5–8 Nov | Populated HIP, explicit total budget, resident 27B, real source/host lifetimes, source chunk reuse and feature-composition repairs. | [14 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md), [15 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), model-execution archive |
+| 9–13 Nov | CUDA B2/B4/B8, compact device feedback, GDN/attention/state kernels, temporal/chunked prefill, private state and single-root publication. Losing selectors retained as primitives. | [18 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md), [model execution](../plans/model-execution/TODO.md) |
+| 14–20 Nov | X2/27B recovery; paged/hybrid KV/COW; fair refill; graph/cache/lifecycle trials; SSD/source-window transport and physical accounting. | [20 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [memory TODO](../plans/memory-and-streaming/TODO.md), [serving TODO](../plans/serving-and-speculation/TODO.md) |
+| 21–23 Nov | Feature/build/product convergence, typed errors, public serving/UX designs, optimized-vLLM baselines, CUDA FA2/QK rotary/export and HIP cohorts. | [23 Nov §§5–16](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md), [baseline](CURRENT_BASELINE.md) |
+| 24 Nov morning | gfx1150/gfx1151 exact projection/RMS/GDN trials, source-exact hoisted traversal and guarded triangular arithmetic, shared aligned prefill. Reuse mature native math while owning the fabric. | [24 Nov morning](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md), [25 Nov foundations §6.1](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md#61-detailed-24-nov-morning-to-first-foundation-work-historical) |
+| 24–25 Nov | Shared source preparation, closed semantic/provider regions, original parameter materialization and accounting, source-derived loading, state/checkpoint/source/device/control contracts. Bounded Phase 1 exit at implementation `5a7535e7`, closeout `d5030ad4`. | [24 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md), [25 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md), [Phase 1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) |
+| 25–26 Nov UX1–10 | Shared presentation/control/downloads; canonical run/serve/config/profiles; native TUI then embedded Web with original actions, receipts and lifecycle. | [UX9B exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md), [OA7D complete UX ledger §7](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md#7-complete-phase-2-and-public-serving-chronology), [CLI guide](../../docs/CLI.md) |
+| 26 Nov UX-P | Mouse/panes/theme/editor/ergonomics, toolbar-free contextual UI, full defaults/errors and source-bound live model observations. | [UX-P-M1](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md), [TUI design](../plans/cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md), [performance UI contract](../plans/cli-ux/LIVE_MODEL_PERFORMANCE.md) |
+| 26–27 Nov OA1–10 | Bounded public transport and semantic requests; Responses/Chat/Completions; capability-bound embedding/audio; OA7E learned translation `1585b579`; bounded native text Realtime `4735621b`; OA10 closes the tested supported subset. | [OA4B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md), [OA7D + recovered OA7E appendix](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [OpenAI plan](../plans/serving-and-speculation/NEXT_ITERATION_OPENAI_COMPATIBLE_SERVING.md), [actual API guide](../../docs/OPENAI.md) |
 | 27–28 Nov P3A/B/C | Restore optimized pinned X2 comparator; ordinary cohort/envelope readiness; compact HIP feedback; source-exact RMS/flattened GDN regions and paired C1/C8 baselines. P3D shutdown-rejected trace is diagnostic. | [Full plan §3](../plans/FULL_IMPLEMENTATION_PLAN.md#3-rocm--amd-parity), [baseline](CURRENT_BASELINE.md), backend/model TODOs |
 | 28 Nov UX11A–D | Search/focus/diagnostics/tasks/logging/source-aware choices, real native Nix package and physical L5 launch/retirement. Accepted `683ac065`, assembled 2620/0/112, 327 suites. | [UX11 follow-up](../plans/cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md#28-nov--ux-11-follow-up-user-priority-before-rocm-continuation), [29 Nov handoff §5](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#5-historical-implementation-beginning-through-ux-11d) |
 | 28–29 Nov discovery/reload | Native HF/GitHub/local discovery; exact immutable preview; HIP stable physical context with independent per-model lifetimes; CUDA stable ceiling/headroom; authenticated source diagnostics. Sequential reload is not simultaneous multi-model GPU support. | [29 Nov §§6–9](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#6-provider-discovery-and-gpu-launchreload-after-ux-11d), [platform TODO](../plans/platform-and-release/TODO.md) |
@@ -145,7 +145,7 @@ Queue ownership is current [plans/TODO.md](../plans/TODO.md). The source-marker 
 | cpu-gpu-optimization — Active P1, @pvl | [TODO](../plans/cpu-gpu-optimization/TODO.md#uncommitted), [next backend plan](../plans/cpu-gpu-optimization/NEXT_ITERATION_BACKEND_PARITY_AND_EXECUTION_PERFORMANCE.md), [parity](../plans/cpu-gpu-optimization/BACKEND_PARITY.md), [shared boundaries](../plans/cpu-gpu-optimization/SHARED_MEMORY_AND_BOUNDARIES.md), [container retirement](../plans/cpu-gpu-optimization/BENCHMARK_CONTAINER_TERMINATION.md) | Real correctness then whole-request optimized parity; source-exact native regions, shared prepared bindings and retained reusable candidates |
 | pipeline-composition — Active P1, @pvl | [TODO](../plans/pipeline-composition/TODO.md#uncommitted), [README](../plans/pipeline-composition/README.md), [regions/profiles](../plans/pipeline-composition/REGIONS_AND_PROFILES.md), [shared architecture](../plans/pipeline-composition/SHARED_EXECUTION_ARCHITECTURE.md), [naming](../plans/pipeline-composition/STRUCTURE_AND_NAMING.md), [reuse/profile policy](../plans/pipeline-composition/PROFILE_POLICY_AND_COMPONENT_REUSE.md), [formats](../plans/pipeline-composition/FORMATS.md) | Real generic region/provider/interop consumers; family/core separation; resident cross-stage values/chains/fusion/capture, recursive authoring/profiles and qualification |
 | cli-device-routing — Active P1, @pvl | [TODO](../plans/cli-device-routing/TODO.md#uncommitted), [README](../plans/cli-device-routing/README.md), [UX/lifecycle](../plans/cli-ux/NEXT_ITERATION_CLI_UX_AND_MODEL_LIFECYCLE.md), [TUI polish](../plans/cli-ux/TUI_POLISH_AND_MOUSE_INTERACTION.md) | Broader sources/CRUD/observations; ordinary source CPU capability; qualified local spill and explicit peer/NPU roles; historical Unit1 markers need reconciliation |
-| model-execution — Active P2, @pvl | [TODO](../plans/model-execution/TODO.md#uncommitted), [README](../plans/model-execution/README.md), [populated HIP archive](../plans/model-execution/archive/populated-hip-serving/TODO.md), [source/model semantics](MODEL_SEMANTICS_AND_COMPATIBILITY.md) | Independent CUDA/populated state/reference gaps; broader HIP/27B and family/context/concurrency cells; Gemma/sparse/media/codec execution |
+| model-execution — Active P2, @pvl | [TODO](../plans/model-execution/TODO.md#uncommitted), [README](../plans/model-execution/README.md), [populated HIP archive](../archive/2026-q4/plans/populated-hip-serving/TODO.md), [source/model semantics](MODEL_SEMANTICS_AND_COMPATIBILITY.md) | Independent CUDA/populated state/reference gaps; broader HIP/27B and family/context/concurrency cells; Gemma/sparse/media/codec execution |
 | model-acquisition — Active P2, @pvl | [TODO](../plans/model-acquisition/TODO.md#uncommitted), [README](../plans/model-acquisition/README.md), [implementation spec](../plans/MODEL_ACQUISITION_IMPLEMENTATION_SPEC.md), [immutable sources](../plans/IMMUTABLE_SHARDED_SOURCE_IMPLEMENTATION_SPEC.md) | Additional discovery/providers/quant/filter/release and component UX; cloud/Xet/import/cleanup/filesystem profiles; exact provenance/source/license authorization |
 | multimodal — Icebox | [TODO](../plans/multimodal/TODO.md#uncommitted), [V5.1 architecture](UNIVERSAL_MULTIMODAL_EXECUTION_ARCHITECTURE_V5_1_2026-10-15.md), [realtime/QoS](REALTIME_MULTIMODAL_SERVING_AND_QOS_V5_1_2026-10-15.md), research multimodal inventory | Source-real non-token/audio/TTS/image/video/decision tasks, rational clocks/commit/ACK/buffers/consent and MM-01–24 |
 | distributed-execution — Icebox | [TODO](../plans/distributed-execution/TODO.md#uncommitted), [placement contract](DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md), [peer/state transport](REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md), [parallelism](DISTRIBUTED_PARALLELISM.md) | Explicit authenticated peers, independent compute/weight/live-state/cache placement, exact partition algebra, all-or-none admission and unknown-transfer fencing |
@@ -162,28 +162,28 @@ Each pack retains exact then-current scopes, failed/interrupted results, accepte
 | Pack | Exact retained context |
 | --- | --- |
 | [29 Nov programmable stack](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md) | Entire 900-line main body and Appendices A–D: original mission/invariants, discovery/reload, F1/F2/F3, initial and operational MCP, performance/deferred contracts; Appendix B exact 39 post-UX11D commits plus `f9368ec1`; Appendix C stale-history corrections |
-| [27 Nov OA7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) | §§0–13 source/UX/serving, Appendix A engineering inventory, B dated unresolved markers, C complete reachable Git ledger, D every post-OA4B landing/plan delta and exact baseline, E prior OA4B main body, F interrupted OA7E recovery. OA7E subsequently accepted `1585b579`. |
-| [27 Nov OA4B](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md) | Original async/public transport, semantic requests, Responses resources/background/poll/cancel; prior UX/default/error/lifecycle context |
-| [26 Nov UX-P-M1](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md) | Original UX-P visual/interaction/default/error/live-performance decisions and preceding exact chronology |
-| [26 Nov UX9B exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md) | UX1–9B and native/Web shared product ownership; whole source/control/listener/download/settings lifecycle |
-| [25 Nov Phase1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) | Complete 880 reachable commits at exit, exact 49-commit foundation delta, accepted detailed narratives, prior main body and bounded native/portable acceptance |
-| [25 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) | §3 original architecture, §6 full October-to-Nov chronology, §6.1 exact 24 Nov changes, §7 new foundation acceptance, §9 retained/rejected experiments, §12 original specification map; exhaustive inventory/open snapshot/Git/narrative appendices |
-| [24 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md) | Source preparation through `17e2b717`, original region/source/physical design and earlier exact chronology |
-| [24 Nov morning](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md) | Original mission/history, exact HIP/GDN/projection and CUDA/SSD/graph A/B outcomes and holds in §§3–15 |
-| [23 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md) | §§5–8 features/errors/CUDA FA2/GDN and benchmark strategy; §§9–11 HIP/CUDA/SSD baselines; §§12–14 original full UX/OpenAI/backend designs; §15 exact delta; §16 then-open scopes |
-| [22 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [21 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md) | Large original source/GPU/state/benchmark/evidence archives. Read the targeted experiment rather than promoting dated snapshot markers. |
-| [20 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [18 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md) | GPU/capture/paging/streaming/27B and original ownership work |
-| [15 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [14 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md) | Early complete implementation recovery and prior design chain |
-| [28 Nov UX11D recovery](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md), [28 Nov prompt](NEXT_AGENT_2026-11-28_UX11D.md) | Preserved older user work, untracked at this recovery entry; historical continuation, not replacement authority |
+| [27 Nov OA7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) | §§0–13 source/UX/serving, Appendix A engineering inventory, B dated unresolved markers, C complete reachable Git ledger, D every post-OA4B landing/plan delta and exact baseline, E prior OA4B main body, F interrupted OA7E recovery. OA7E subsequently accepted `1585b579`. |
+| [27 Nov OA4B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md) | Original async/public transport, semantic requests, Responses resources/background/poll/cancel; prior UX/default/error/lifecycle context |
+| [26 Nov UX-P-M1](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md) | Original UX-P visual/interaction/default/error/live-performance decisions and preceding exact chronology |
+| [26 Nov UX9B exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md) | UX1–9B and native/Web shared product ownership; whole source/control/listener/download/settings lifecycle |
+| [25 Nov Phase1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md) | Complete 880 reachable commits at exit, exact 49-commit foundation delta, accepted detailed narratives, prior main body and bounded native/portable acceptance |
+| [25 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) | §3 original architecture, §6 full October-to-Nov chronology, §6.1 exact 24 Nov changes, §7 new foundation acceptance, §9 retained/rejected experiments, §12 original specification map; exhaustive inventory/open snapshot/Git/narrative appendices |
+| [24 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md) | Source preparation through `17e2b717`, original region/source/physical design and earlier exact chronology |
+| [24 Nov morning](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md) | Original mission/history, exact HIP/GDN/projection and CUDA/SSD/graph A/B outcomes and holds in §§3–15 |
+| [23 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md) | §§5–8 features/errors/CUDA FA2/GDN and benchmark strategy; §§9–11 HIP/CUDA/SSD baselines; §§12–14 original full UX/OpenAI/backend designs; §15 exact delta; §16 then-open scopes |
+| [22 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [21 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md) | Large original source/GPU/state/benchmark/evidence archives. Read the targeted experiment rather than promoting dated snapshot markers. |
+| [20 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md), [18 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md) | GPU/capture/paging/streaming/27B and original ownership work |
+| [15 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [14 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md) | Early complete implementation recovery and prior design chain |
+| [28 Nov UX11D recovery](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md), [28 Nov prompt](../archive/2026-q4/notes/NEXT_AGENT_2026-11-28_UX11D.md) | Preserved older user work, untracked at this recovery entry; historical continuation, not replacement authority |
 | [30 Nov main recovery](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md), [30 Nov next prompt](NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md) | Current recovered transfer acceptance and exact next unit; authored independently by the coordinator |
 
 Original October anchors that must survive:
 
 - [Master v4.3 §§1–15](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md): mission, StateRoot correction to v3, region substitution, physical resource hierarchy, task/training seams, v4.1 minimum efficient region, v4.2 distributed placement and v4.3 router/local UX.
 - [Integrated phase 0](../plans/INTEGRATED_PHASE_0_AND_DELIVERY_GATES.md), [implementation roadmap](../plans/IMPLEMENTATION_ROADMAP.md), [experiment program](../plans/EXPERIMENT_PROGRAM.md), [release gates](../plans/RELEASE_ACCEPTANCE_GATES.md), [requirements traceability](../plans/REQUIREMENTS_AND_TEST_TRACEABILITY.md): original phase/experiment/user requirement identifiers remain coverage references, not a command to rerun completed phases.
-- [10 Oct comparative research](../prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [12 Oct critical review](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [final review](../prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md), [architecture authority reconciliation](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [license/provenance policy](../prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md): original alternatives, risks and legal reuse basis.
+- [10 Oct comparative research](prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [12 Oct critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [final review](../archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md), [architecture authority reconciliation](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [license/provenance policy](prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md): original alternatives, risks and legal reuse basis.
 - [14 Oct multimodal v5](UNIFIED_MULTIMODAL_EXECUTION_CONTRACT_V5_2026-10-14.md), [15 Oct v5.1](UNIVERSAL_MULTIMODAL_EXECUTION_ARCHITECTURE_V5_1_2026-10-15.md), [verified assemblies](VERIFIED_MODEL_ASSEMBLIES_AND_SPECIALIZATION_V5_1_2026-10-15.md), [realtime QoS](REALTIME_MULTIMODAL_SERVING_AND_QOS_V5_1_2026-10-15.md), [specialization/derived quant](DERIVED_QUANTIZATION_CONTRACT_2026-10-15.md), [virtual tensors/SSD](UNIFIED_VIRTUAL_TENSOR_RESIDENCY_AND_SSD_STREAMING_2026-10-15.md): actual geometry, clocks/effects, code/source/calibration identity and qualification remain precise.
-- [15 Oct multimodal decisions/provenance](../research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md), [acceptance roadmap](../research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md), [16 Oct Qwen basics](../research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md), [Gemma family contracts](../research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md), [GPU frontend roadmap](../research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md): research/candidate sources are distinct from normative contracts and implemented support.
+- [15 Oct multimodal decisions/provenance](../plans/multimodal/research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md), [acceptance roadmap](../plans/multimodal/research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md), [16 Oct Qwen basics](../plans/serving-and-speculation/research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md), [Gemma family contracts](../plans/model-execution/research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md), [GPU frontend roadmap](../plans/cpu-gpu-optimization/research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md): research/candidate sources are distinct from normative contracts and implemented support.
 - [20 Oct correctness-first plan](../plans/numerics-and-context/CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md), [21 Oct regions/profile reuse](../plans/pipeline-composition/REGIONS_AND_PROFILES.md), [27 Oct benchmark campaign](../plans/serving-and-speculation/BENCHMARK_CAMPAIGN_2026-10-27.md): exact source/ref/state/measurement limits survive later architectural simplification.
 
 ## Conflicts, obsolete instructions and how to read markers
@@ -231,22 +231,22 @@ Inventory retrieved from the existing checkout. Every current file under these f
 - [.agents/docs/EXAMPLE_EXECUTION_TRACES.md](EXAMPLE_EXECUTION_TRACES.md)
 - [.agents/docs/EXTREME_HYBRID_MODELS_AND_SPECULATIVE_DRAFTER_SEMANTICS_2026-10-15.md](EXTREME_HYBRID_MODELS_AND_SPECULATIVE_DRAFTER_SEMANTICS_2026-10-15.md)
 - [.agents/docs/FORMATS_QUANTIZATION_AND_LOADING.md](FORMATS_QUANTIZATION_AND_LOADING.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
-- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md)
+- [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md)
 - [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md)
 - [.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md)
 - [.agents/docs/GFX1151_ROCM_KERNEL_COST_AND_UNIFIED_MEMORY_SAFETY_CONTRACT_2026-10-15.md](GFX1151_ROCM_KERNEL_COST_AND_UNIFIED_MEMORY_SAFETY_CONTRACT_2026-10-15.md)
@@ -259,11 +259,11 @@ Inventory retrieved from the existing checkout. Every current file under these f
 - [.agents/docs/MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md](MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md)
 - [.agents/docs/MODEL_SEMANTICS_AND_COMPATIBILITY.md](MODEL_SEMANTICS_AND_COMPATIBILITY.md)
 - [.agents/docs/MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md](MODULAR_AI_SYSTEMS_REFERENCE_ARCHITECTURE.md)
-- [.agents/docs/NEXT_AGENT_2026-11-26_UX9C.md](NEXT_AGENT_2026-11-26_UX9C.md)
-- [.agents/docs/NEXT_AGENT_2026-11-26_UX_P4B.md](NEXT_AGENT_2026-11-26_UX_P4B.md)
-- [.agents/docs/NEXT_AGENT_2026-11-27_OA4C.md](NEXT_AGENT_2026-11-27_OA4C.md)
-- [.agents/docs/NEXT_AGENT_2026-11-27_OA7E.md](NEXT_AGENT_2026-11-27_OA7E.md)
-- [.agents/docs/NEXT_AGENT_2026-11-28_UX11D.md](NEXT_AGENT_2026-11-28_UX11D.md)
+- [.agents/docs/NEXT_AGENT_2026-11-26_UX9C.md](../archive/2026-q4/notes/NEXT_AGENT_2026-11-26_UX9C.md)
+- [.agents/docs/NEXT_AGENT_2026-11-26_UX_P4B.md](../archive/2026-q4/notes/NEXT_AGENT_2026-11-26_UX_P4B.md)
+- [.agents/docs/NEXT_AGENT_2026-11-27_OA4C.md](../archive/2026-q4/notes/NEXT_AGENT_2026-11-27_OA4C.md)
+- [.agents/docs/NEXT_AGENT_2026-11-27_OA7E.md](../archive/2026-q4/notes/NEXT_AGENT_2026-11-27_OA7E.md)
+- [.agents/docs/NEXT_AGENT_2026-11-28_UX11D.md](../archive/2026-q4/notes/NEXT_AGENT_2026-11-28_UX11D.md)
 - [.agents/docs/NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md](NEXT_AGENT_2026-11-29_PROGRAMMABLE_STACK.md)
 - [.agents/docs/NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md](NEXT_AGENT_2026-11-30_NATIVE_CONTINUATION.md)
 - [.agents/docs/NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md](NPU_GPU_COOPERATIVE_EXECUTION_AND_TASK_PIPELINES.md)
@@ -340,7 +340,7 @@ Inventory retrieved from the existing checkout. Every current file under these f
 - [.agents/plans/model-acquisition/TODO.md](../plans/model-acquisition/TODO.md)
 - [.agents/plans/model-execution/README.md](../plans/model-execution/README.md)
 - [.agents/plans/model-execution/TODO.md](../plans/model-execution/TODO.md)
-- [.agents/plans/model-execution/archive/populated-hip-serving/TODO.md](../plans/model-execution/archive/populated-hip-serving/TODO.md)
+- [.agents/archive/2026-q4/plans/populated-hip-serving/TODO.md](../archive/2026-q4/plans/populated-hip-serving/TODO.md)
 - [.agents/plans/multimodal/TODO.md](../plans/multimodal/TODO.md)
 - [.agents/plans/numerics-and-context/CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md](../plans/numerics-and-context/CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md)
 - [.agents/plans/numerics-and-context/CORRECTNESS_POLICY.md](../plans/numerics-and-context/CORRECTNESS_POLICY.md)
@@ -369,44 +369,44 @@ Inventory retrieved from the existing checkout. Every current file under these f
 - [.agents/plans/serving-and-speculation/TODO.md](../plans/serving-and-speculation/TODO.md)
 
 ### .agents/prior-art — 12 files
-- [.agents/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md](../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md)
-- [.agents/prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
-- [.agents/prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md)
-- [.agents/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md](../prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md)
-- [.agents/prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md](../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md)
-- [.agents/prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md](../prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md)
-- [.agents/prior-art/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md](../prior-art/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md)
-- [.agents/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md](../prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md)
-- [.agents/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md](../prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
-- [.agents/prior-art/RESEARCH_SOURCE_ATLAS.md](../prior-art/RESEARCH_SOURCE_ATLAS.md)
-- [.agents/prior-art/SSD_STREAMING_AND_RELATED_PRIOR_ART_2026-10-15.md](../prior-art/SSD_STREAMING_AND_RELATED_PRIOR_ART_2026-10-15.md)
-- [.agents/prior-art/VLLM_CONCURRENCY_PRIOR_ART_AND_ARCH_RECONCILIATION_2026-10-15.md](../prior-art/VLLM_CONCURRENCY_PRIOR_ART_AND_ARCH_RECONCILIATION_2026-10-15.md)
+- [.agents/docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md](prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md)
+- [.agents/archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
+- [.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md)
+- [.agents/docs/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md](prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md)
+- [.agents/plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md](../plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md)
+- [.agents/archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md](../archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md)
+- [.agents/plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md](../plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md)
+- [.agents/docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md](prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md)
+- [.agents/docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md](prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md)
+- [.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md](prior-art/RESEARCH_SOURCE_ATLAS.md)
+- [.agents/plans/memory-and-streaming/research/SSD_STREAMING_AND_RELATED_PRIOR_ART_2026-10-15.md](../plans/memory-and-streaming/research/SSD_STREAMING_AND_RELATED_PRIOR_ART_2026-10-15.md)
+- [.agents/plans/serving-and-speculation/research/VLLM_CONCURRENCY_PRIOR_ART_AND_ARCH_RECONCILIATION_2026-10-15.md](../plans/serving-and-speculation/research/VLLM_CONCURRENCY_PRIOR_ART_AND_ARCH_RECONCILIATION_2026-10-15.md)
 
 ### .agents/research — 24 files
-- [.agents/research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md](../research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md)
-- [.agents/research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md](../research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md)
-- [.agents/research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md](../research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md)
-- [.agents/research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md](../research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md)
-- [.agents/research/INITIAL_HARDWARE_TARGETS_AND_OPTIMIZATION_2026-10-16.md](../research/INITIAL_HARDWARE_TARGETS_AND_OPTIMIZATION_2026-10-16.md)
-- [.agents/research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md](../research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md)
-- [.agents/research/MULTIMODAL_MODEL_FAMILY_SOURCE_ATLAS_AND_IMPLEMENTATION_2026-10-14.md](../research/MULTIMODAL_MODEL_FAMILY_SOURCE_ATLAS_AND_IMPLEMENTATION_2026-10-14.md)
-- [.agents/research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md](../research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md)
-- [.agents/research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md](../research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md)
-- [.agents/research/NATIVE_FP32_FMA_QUALIFICATION_PROPOSAL_2026-10-16.md](../research/NATIVE_FP32_FMA_QUALIFICATION_PROPOSAL_2026-10-16.md)
-- [.agents/research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md](../research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md)
-- [.agents/research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md](../research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md)
+- [.agents/plans/cpu-gpu-optimization/research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md](../plans/cpu-gpu-optimization/research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md)
+- [.agents/plans/model-execution/research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md](../plans/model-execution/research/GEMMA4_FAMILY_CONTRACTS_2026-10-16.md)
+- [.agents/plans/cpu-gpu-optimization/research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md](../plans/cpu-gpu-optimization/research/GPU_TEXT_FRONTEND_AND_DEVICE_ORCHESTRATION_ROADMAP_2026-10-16.md)
+- [.agents/plans/cpu-gpu-optimization/research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md](../plans/cpu-gpu-optimization/research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md)
+- [.agents/plans/cpu-gpu-optimization/research/INITIAL_HARDWARE_TARGETS_AND_OPTIMIZATION_2026-10-16.md](../plans/cpu-gpu-optimization/research/INITIAL_HARDWARE_TARGETS_AND_OPTIMIZATION_2026-10-16.md)
+- [.agents/plans/model-acquisition/research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md](../plans/model-acquisition/research/MODEL_PULL_XDG_CACHE_AND_SOURCE_PARITY_2026-10-16.md)
+- [.agents/plans/multimodal/research/MULTIMODAL_MODEL_FAMILY_SOURCE_ATLAS_AND_IMPLEMENTATION_2026-10-14.md](../plans/multimodal/research/MULTIMODAL_MODEL_FAMILY_SOURCE_ATLAS_AND_IMPLEMENTATION_2026-10-14.md)
+- [.agents/plans/multimodal/research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md](../plans/multimodal/research/MULTIMODAL_V5_1_ACCEPTANCE_AND_ROADMAP_2026-10-15.md)
+- [.agents/plans/multimodal/research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md](../plans/multimodal/research/MULTIMODAL_V5_1_DECISIONS_AND_PROVENANCE_2026-10-15.md)
+- [.agents/plans/cpu-gpu-optimization/research/NATIVE_FP32_FMA_QUALIFICATION_PROPOSAL_2026-10-16.md](../plans/cpu-gpu-optimization/research/NATIVE_FP32_FMA_QUALIFICATION_PROPOSAL_2026-10-16.md)
+- [.agents/plans/model-acquisition/research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md](../plans/model-acquisition/research/PULL_A1_LOCAL_XDG_CACHE_2026-10-16.md)
+- [.agents/plans/serving-and-speculation/research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md](../plans/serving-and-speculation/research/QWEN_BASICS_PARITY_AND_ADVANCED_DECODING_ROADMAP_2026-10-16.md)
 - [.agents/research/README_PRE_PRODUCT_REWRITE_SNAPSHOT_2026-10-15.md](../research/README_PRE_PRODUCT_REWRITE_SNAPSHOT_2026-10-15.md)
-- [.agents/research/SPECIALIZATION_SOURCE_ATLAS_2026-10-15.md](../research/SPECIALIZATION_SOURCE_ATLAS_2026-10-15.md)
-- [.agents/research/SSD_STREAMING_IMPLEMENTATION_ROADMAP_AND_ACCEPTANCE_2026-10-15.md](../research/SSD_STREAMING_IMPLEMENTATION_ROADMAP_AND_ACCEPTANCE_2026-10-15.md)
-- [.agents/research/STRIX_HALO_OPTIMIZATION_DOSSIER.md](../research/STRIX_HALO_OPTIMIZATION_DOSSIER.md)
-- [.agents/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md](../research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md)
-- [.agents/research/multimodal/ASR_AND_STREAMING_SPEECH_UNDERSTANDING_2026-10-15.md](../research/multimodal/ASR_AND_STREAMING_SPEECH_UNDERSTANDING_2026-10-15.md)
-- [.agents/research/multimodal/CROSS_STREAM_ARCHITECTURE_RECONCILIATION_2026-10-15.md](../research/multimodal/CROSS_STREAM_ARCHITECTURE_RECONCILIATION_2026-10-15.md)
-- [.agents/research/multimodal/DECISION_MODELS_TERNARY_AND_SPECIALIST_TEXT_2026-10-15.md](../research/multimodal/DECISION_MODELS_TERNARY_AND_SPECIALIST_TEXT_2026-10-15.md)
-- [.agents/research/multimodal/IMAGE_GENERATION_EDITING_AND_FLOW_MODELS_2026-10-15.md](../research/multimodal/IMAGE_GENERATION_EDITING_AND_FLOW_MODELS_2026-10-15.md)
-- [.agents/research/multimodal/SERVING_API_AND_REALTIME_PRIOR_ART_2026-10-15.md](../research/multimodal/SERVING_API_AND_REALTIME_PRIOR_ART_2026-10-15.md)
-- [.agents/research/multimodal/TTS_VOICE_CODECS_AND_FULL_DUPLEX_2026-10-15.md](../research/multimodal/TTS_VOICE_CODECS_AND_FULL_DUPLEX_2026-10-15.md)
-- [.agents/research/multimodal/VIDEO_TEMPORAL_MODELS_AND_SYNCHRONIZED_AV_2026-10-15.md](../research/multimodal/VIDEO_TEMPORAL_MODELS_AND_SYNCHRONIZED_AV_2026-10-15.md)
+- [.agents/docs/prior-art/SPECIALIZATION_SOURCE_ATLAS_2026-10-15.md](prior-art/SPECIALIZATION_SOURCE_ATLAS_2026-10-15.md)
+- [.agents/plans/memory-and-streaming/research/SSD_STREAMING_IMPLEMENTATION_ROADMAP_AND_ACCEPTANCE_2026-10-15.md](../plans/memory-and-streaming/research/SSD_STREAMING_IMPLEMENTATION_ROADMAP_AND_ACCEPTANCE_2026-10-15.md)
+- [.agents/docs/prior-art/STRIX_HALO_OPTIMIZATION_DOSSIER.md](prior-art/STRIX_HALO_OPTIMIZATION_DOSSIER.md)
+- [.agents/plans/serving-and-speculation/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md](../plans/serving-and-speculation/research/VLLM_PARITY_AND_COMBINATORY_SPECIALIZATION_ACCEPTANCE_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/ASR_AND_STREAMING_SPEECH_UNDERSTANDING_2026-10-15.md](../plans/multimodal/research/multimodal/ASR_AND_STREAMING_SPEECH_UNDERSTANDING_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/CROSS_STREAM_ARCHITECTURE_RECONCILIATION_2026-10-15.md](../plans/multimodal/research/multimodal/CROSS_STREAM_ARCHITECTURE_RECONCILIATION_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/DECISION_MODELS_TERNARY_AND_SPECIALIST_TEXT_2026-10-15.md](../plans/multimodal/research/multimodal/DECISION_MODELS_TERNARY_AND_SPECIALIST_TEXT_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/IMAGE_GENERATION_EDITING_AND_FLOW_MODELS_2026-10-15.md](../plans/multimodal/research/multimodal/IMAGE_GENERATION_EDITING_AND_FLOW_MODELS_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/SERVING_API_AND_REALTIME_PRIOR_ART_2026-10-15.md](../plans/multimodal/research/multimodal/SERVING_API_AND_REALTIME_PRIOR_ART_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/TTS_VOICE_CODECS_AND_FULL_DUPLEX_2026-10-15.md](../plans/multimodal/research/multimodal/TTS_VOICE_CODECS_AND_FULL_DUPLEX_2026-10-15.md)
+- [.agents/plans/multimodal/research/multimodal/VIDEO_TEMPORAL_MODELS_AND_SYNCHRONIZED_AV_2026-10-15.md](../plans/multimodal/research/multimodal/VIDEO_TEMPORAL_MODELS_AND_SYNCHRONIZED_AV_2026-10-15.md)
 
 ### docs — 12 files
 - [docs/CLI.md](../../docs/CLI.md)
@@ -424,7 +424,7 @@ Inventory retrieved from the existing checkout. Every current file under these f
 
 ## Appendix B — exact post-29-Nov-handoff accepted-source chronology
 
-Actual Git history after implementation `f9368ec1be366cc2453eeadacb6e0005a84786a4` through `e98a66370914edc804ecc3bb840554f5d9173a7e`, in ancestry order. Git UTC dates can precede local 30 Nov labels in the original task notes. Inclusion is a source-history statement, not new qualification. Exact prior 39-commit history is retained in the [29 Nov Appendix B](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#appendix-b--exact-complete-post-ux11d-accepted-commit-ledger). [OA7D Appendix C](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md#appendix-c--complete-implementation-and-decision-ledger) retains all 939 reachable commits through that checkpoint; the 22-entry bridge below supplies every intervening commit through UX11D `683ac065`.
+Actual Git history after implementation `f9368ec1be366cc2453eeadacb6e0005a84786a4` through `e98a66370914edc804ecc3bb840554f5d9173a7e`, in ancestry order. Git UTC dates can precede local 30 Nov labels in the original task notes. Inclusion is a source-history statement, not new qualification. Exact prior 39-commit history is retained in the [29 Nov Appendix B](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#appendix-b--exact-complete-post-ux11d-accepted-commit-ledger). [OA7D Appendix C](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md#appendix-c--complete-implementation-and-decision-ledger) retains all 939 reachable commits through that checkpoint; the 22-entry bridge below supplies every intervening commit through UX11D `683ac065`.
 
 | Full SHA / UTC commit date | Actual subject | Recorded assembled pass/fail/ignored | Significant contract and original owner |
 | --- | --- | --- | --- |
@@ -455,7 +455,7 @@ Actual Git history after implementation `f9368ec1be366cc2453eeadacb6e0005a84786a
 
 ### Earlier bridge — every post-OA7D commit through UX11D
 
-The preserved [28 Nov recovery Appendix A/B](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md#appendix-a--complete-committed-post-oa-7d-landing-narratives) holds the original post-OA7D accepted narratives and document deltas through the initial native package implementation. Its interrupted package hold is superseded by later qualified closeout `683ac065`, recorded in the [29 Nov main body](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#5-historical-implementation-beginning-through-ux-11d) and current owning plans. The exact Git bridge also retains `3bab5e48` (qualification/recurrent-cost localization), `780985a4` (separate scheduling proposal), and both Nix source/cache repairs; the old 28 Nov pack does not contain those later commits. Commit subjects below are historical source facts, not independent execution acceptance.
+The preserved [28 Nov recovery Appendix A/B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md#appendix-a--complete-committed-post-oa-7d-landing-narratives) holds the original post-OA7D accepted narratives and document deltas through the initial native package implementation. Its interrupted package hold is superseded by later qualified closeout `683ac065`, recorded in the [29 Nov main body](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md#5-historical-implementation-beginning-through-ux-11d) and current owning plans. The exact Git bridge also retains `3bab5e48` (qualification/recurrent-cost localization), `780985a4` (separate scheduling proposal), and both Nix source/cache repairs; the old 28 Nov pack does not contain those later commits. Commit subjects below are historical source facts, not independent execution acceptance.
 
 | Full SHA / UTC commit date | Actual subject |
 | --- | --- |
@@ -1277,7 +1277,7 @@ Owning section: [Owner follow-up — 21 Oct, reuse/harness/target coverage](../p
 
 - **Source [ ] · L891:** Consider read-mostly publication only after representative contention and ownership evidence. If left-right fits, test deterministic dual replay without IO/RNG/admission/state/device effects, one writer, persistent non-Sync readers, short guards without await/load/device work and explicit publish/drain/shutdown. Account for both indexes/logs while sharing one payload; do not reopen the rejected cold-catalog migration.
 
-- **Source [ ] · L893:** Resolve applicable SYK-011..016 source/derived-quality/LLVM/SLO/pressure/steering choices from the [specialization reference](../research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md) before that slice; proposed SYK-002..010 are not frozen user approvals. Preserve negative candidates and the default disabled steering policy.
+- **Source [ ] · L893:** Resolve applicable SYK-011..016 source/derived-quality/LLVM/SLO/pressure/steering choices from the [specialization reference](../plans/cpu-gpu-optimization/research/EXTREME_MODEL_SPECIALIZATION_INTEGRATION_AND_ACCEPTANCE_2026-10-15.md) before that slice; proposed SYK-002..010 are not frozen user approvals. Preserve negative candidates and the default disabled steering policy.
 
 
 ### C — distributed-execution

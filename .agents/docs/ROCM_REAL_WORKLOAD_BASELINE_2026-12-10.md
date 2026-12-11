@@ -470,7 +470,7 @@ Raw X2 trace-A/trace-B/{run.log,summary.jsonl,gaps.jsonl,bands.json,
 long-gaps.json,trace*csv}; L5-authored gap-bands.py, long-gaps.py,
 profile.sh reuse original trace-summary/gaps helpers.
 
-Disposition: preserve the [coalesced serial-table candidate](archive/rocm-long-attention-2026-12-10/coalesced-serial-tables.patch)
+Disposition: preserve the [coalesced serial-table candidate](../plans/model-execution/evidence/rocm-long-attention-2026-12-10/coalesced-serial-tables.patch)
 as exact tested source bytes for subsequent composable staging/capture
 work. Not selected: no repeatable end-to-end speedup in the SDK, clean
 HTTP and physical diagnostic scopes. No large small-context trade-off

@@ -159,7 +159,7 @@ new branch/worktree, or network/trust changes.
    measured evidence remain authoritative at the recorded scope.
 5. Follow §3's complete chronological chain, each earlier handoff/history
    pair and the actual original architecture/design/decision specifications
-   linked in §2, §3 and §8. The [original October archive](archive/original-design-2026-10/README.md)
+   linked in §2, §3 and §8. The [original October archive](../archive/2026-q4/docs/original-design-2026-10/README.md)
    retains the four recovered retired original records. Preserve the
    documented missing-history limitations. The companion §F inventories
    all currently surviving records, including .agents/prior-art,
@@ -172,8 +172,8 @@ new branch/worktree, or network/trust changes.
    [prefill/submission history](ROCM_PERFORMANCE_HISTORY_AND_OPEN_WORK_2026-12-08.md),
    [cold-load history](ROCM_COLD_LOAD_HISTORY_AND_OPEN_WORK_2026-12-08.md)
    and [workspace history](ROCM_WORKSPACE_HISTORY_AND_OPEN_WORK_2026-12-08.md).
-   Review the [old Long variant archive](archive/rocm-long-attention-2026-12-10/README.md)
-   and [new diagnostic/reproduction archive](archive/rocm-flight-boundary-2026-12-10/README.md)
+   Review the [old Long variant archive](../plans/model-execution/evidence/rocm-long-attention-2026-12-10/README.md)
+   and [new diagnostic/reproduction archive](../plans/model-execution/evidence/rocm-flight-boundary-2026-12-10/README.md)
    as historical source and recipes, not as patches to apply automatically.
 
 Establish the entire relevant architectural and technical context before
@@ -190,8 +190,8 @@ loading, routing and serving interfaces, and later programmable/elastic/
 distributed/multimodal execution. Do not reduce it to a Python inference
 wrapper, ONNX-only engine, per-model runtime, or collection of unconnected
 backends. Original [10 Oct master plan](../plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md),
-[vision](VISION_SCOPE_AND_PRINCIPLES.md), [architecture review](../prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md),
-and [authority reconciliation](../prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
+[vision](VISION_SCOPE_AND_PRINCIPLES.md), [architecture review](../archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md),
+and [authority reconciliation](../archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md)
 are still the source of the initial design. The full historic decision
 register distinguishes 70 user decisions, 96 proposals and 74 questions.
 
@@ -314,7 +314,7 @@ concordances; no older document is deleted or replaced by this snapshot.
 
 | Reachable ordinal range | Last implementation or documentation checkpoint | Full preserved history |
 |---|---|---|
-|1–939|05c54e5d|[27 Nov OA7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) Appendix C; its earlier detailed records|
+|1–939|05c54e5d|[27 Nov OA7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md) Appendix C; its earlier detailed records|
 |940–961|683ac065|[30 Nov programmable history](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) Appendix B earlier bridge|
 |962–1001|f9368ec1|[29 Nov programmable stack](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md) Appendix B|
 |1002–1023|196f5e05|[30 Nov native history](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md) Appendix B|
@@ -354,7 +354,7 @@ recommendations. The original register bytes came from the readable
 1b761119:.agents/plans/DECISION_REGISTER.md; they are now retained in this
 docs snapshot, not reactivated as a live plan.
 
-These four original documents are now preserved verbatim under [the original October archive](archive/original-design-2026-10/README.md). Their source objects are still readable; consult the archived files (or these exact original Git bytes) where historical rationale is needed:
+These four original documents are now preserved verbatim under [the original October archive](../archive/2026-q4/docs/original-design-2026-10/README.md). Their source objects are still readable; consult the archived files (or these exact original Git bytes) where historical rationale is needed:
 ```sh
 git show 1a22597d:.agents/docs/FULL_COMPREHENSIVE_AGENT_HANDOFF_2026-10-17.md
 git show 7e61cb63:.agents/prior-art/PRIOR_ART_HISTORICAL_MASTER_HANDOFF_V2.md
@@ -374,9 +374,9 @@ handoff retains all currently known surviving paths and that limitation.
 |---|---|
 |10–22 Oct|Original architecture/master plan, source identity and Rust/Nix foundations, CPU BF16/GGUF math, Qwen/Gemma source semantics, typed resource/state/async ownership, actual early GPU math. Original specs in §2; [beginning-to-Nov history](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md).|
 |23 Oct–3 Nov|Source-derived execution, product CLI/device/context admission, fabric transition and bounded Q0/Q1/Q2. [Transition design](../plans/fabric-vnext-transition/README.md), all transition specs/checklist; [fabric-vnext](../plans/fabric-vnext/README.md), decisions and remaining scopes.|
-|5–20 Nov|Populated HIP/27B, original windows/lifetime/budget repair, CUDA B2/B4/B8, GDN/attention and paged KV/COW/refill. [Populated HIP archive](../plans/model-execution/archive/populated-hip-serving/TODO.md); [14 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md), [15 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [18 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md), [20 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md).|
-|21–25 Nov|Typed failures, authenticated materialization and original resource/page boundaries, actual prepared regions, observation/state transactions, bounded Phase1 exit. [21 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md), [22 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [23 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md), [24 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md), [24 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md), [25 Nov foundations](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md), [Phase1 exit](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md).|
-|25–28 Nov|CLI/TUI/Web usability, actual OA supported subset, async jobs, learned transcription/translation and text Realtime. [UX9B](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md), [UX-PM1](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md), [OA4B](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md), [OA7D](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md). OA7E later accepted; no blanket API claim.|
+|5–20 Nov|Populated HIP/27B, original windows/lifetime/budget repair, CUDA B2/B4/B8, GDN/attention and paged KV/COW/refill. [Populated HIP archive](../archive/2026-q4/plans/populated-hip-serving/TODO.md); [14 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-14.md), [15 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-15.md), [18 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-18.md), [20 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-20.md).|
+|21–25 Nov|Typed failures, authenticated materialization and original resource/page boundaries, actual prepared regions, observation/state transactions, bounded Phase1 exit. [21 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md), [22 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-22.md), [23 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-23.md), [24 Nov](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md), [24 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md), [25 Nov foundations](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md), [Phase1 exit](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md).|
+|25–28 Nov|CLI/TUI/Web usability, actual OA supported subset, async jobs, learned transcription/translation and text Realtime. [UX9B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md), [UX-PM1](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md), [OA4B](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA4B.md), [OA7D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md), [UX11D](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-28_UX11D_RECOVERY.md). OA7E later accepted; no blanket API claim.|
 |28–30 Nov|PS-F1/F2/F3 bounded common service foundation, MCP/native attach, original grants/receipts and transfer control, reconnect and retirement. [29 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-29_PROGRAMMABLE_STACK.md), [30 Nov](FULL_COMPREHENSIVE_HANDOFF_2026-11-30_NATIVE_TRANSFERS_RECOVERY.md) and [history](PROGRAMMABLE_STACK_HISTORY_AND_OPEN_WORK_2026-11-30.md).|
 |30 Nov–3 Dec|Attached UI source, cache, profile, listener and original owner operations; portable native transport, APFS exact-name fix, desktop/package/build foundations. [Desktop handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-03_DESKTOP_PORTABILITY_AND_RELEASE.md) and [history](DESKTOP_PORTABILITY_HISTORY_AND_OPEN_WORK_2026-12-03.md).|
 |3–7 Dec|Linux-first cached decode, actual full-K/cyclic/staggered projection geometry, shared packed paths and precise numerical contracts. [6 Dec](FULL_COMPREHENSIVE_HANDOFF_2026-12-06_CACHED_DECODE.md), [7 Dec](FULL_COMPREHENSIVE_HANDOFF_2026-12-07_STAGGERED_KV.md), [projection history](ROCM_WEIGHT_PROJECTION_HISTORY_AND_OPEN_WORK_2026-12-07.md).|
@@ -830,7 +830,7 @@ All detailed work is in the live [model-execution TODO](../plans/model-execution
 
 |Owning lane and specification|Remaining independent work|
 |---|---|
-|[model-execution](../plans/model-execution/TODO.md), [spec](../plans/model-execution/README.md), [archive](../plans/model-execution/archive/populated-hip-serving/TODO.md)|X2 above; separate CUDA27B correctness; model/backends/actual source geometry and compatible native lowering.|
+|[model-execution](../plans/model-execution/TODO.md), [spec](../plans/model-execution/README.md), [archive](../archive/2026-q4/plans/populated-hip-serving/TODO.md)|X2 above; separate CUDA27B correctness; model/backends/actual source geometry and compatible native lowering.|
 |[cpu-gpu-optimization](../plans/cpu-gpu-optimization/TODO.md), [parity](../plans/cpu-gpu-optimization/BACKEND_PARITY.md), [optimization](../plans/cpu-gpu-optimization/NEXT_ITERATION_BACKEND_PARITY_AND_EXECUTION_PERFORMANCE.md), [shared boundaries](../plans/cpu-gpu-optimization/SHARED_MEMORY_AND_BOUNDARIES.md)|CPU/GPU parity, efficiency, actual ROCm first, CUDA optimized small/wide/long and numerical scope, Vulkan later.|
 |[numerics-and-context](../plans/numerics-and-context/TODO.md), [correctness policy](../plans/numerics-and-context/CORRECTNESS_POLICY.md), [vLLM correctness-first](../plans/numerics-and-context/CORRECTNESS_FIRST_VLLM_PLAN_2026-10-20.md)|Actual original full-vocab/all-domain reference, independent CUDA27B same-contract, populated context/reference inputs, original semantic/quantization policies.|
 |[memory-and-streaming](../plans/memory-and-streaming/TODO.md), [elastic residency](../plans/memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md)|Actual elastic state/root/COW/trim/rollback, backing credits, direct page consumption and host/SSD tiers, parking; X2-10/11 actual fit/liveness.|
@@ -886,9 +886,9 @@ as current controls. The detailed records retain every actual
 measurement and artifact path, including the complete fresh
 vLLM matrix and native/SDK state/ordered histories.
 All original historical records remain in the earlier masters
-and the [original October archive](archive/original-design-2026-10/README.md).
-[Prior Long source variants](archive/rocm-long-attention-2026-12-10/README.md)
-and [post-direct-paged recipe archive](archive/rocm-flight-boundary-2026-12-10/README.md)
+and the [original October archive](../archive/2026-q4/docs/original-design-2026-10/README.md).
+[Prior Long source variants](../plans/model-execution/evidence/rocm-long-attention-2026-12-10/README.md)
+and [post-direct-paged recipe archive](../plans/model-execution/evidence/rocm-flight-boundary-2026-12-10/README.md)
 retain useful source and reproduction context. Archived scripts
 are inert and may assume old base/closure; reconcile, never blindly
 run. Host-local raw traces, caches and binaries remain in their

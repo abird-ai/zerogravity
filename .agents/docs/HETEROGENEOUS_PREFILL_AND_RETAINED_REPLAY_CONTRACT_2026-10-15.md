@@ -3,7 +3,7 @@
 **15 October 2026 · U-048/U-049 · NORMATIVE DESIGN REFINEMENT; not implemented
 capability or measured performance.** Architecture ownership, qualification
 requirements and **40 PLANNED acceptance gates** live in the
-[acceptance plan](../research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md).
+[acceptance plan](../plans/cpu-gpu-optimization/research/HETEROGENEOUS_PREFILL_AND_REPLAY_ACCEPTANCE_2026-10-15.md).
 
 **Authority:** this additive contract refines existing v4.3 SemanticProgram →
 ExecutableBundle, RegionExecutionProvider, CIR effects, v5.1 ModelAssembly and the

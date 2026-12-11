@@ -196,8 +196,8 @@ serial backend/dependency-acquisition rules.
 Canonical cross-window entry point for `/home/pvl/spaces/abird/src/zerogravity`.
 
 **Latest complete takeover (27 Nov, through OA-7D):**
-[FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md](FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md).
-Read §§0–13 and Appendix F. The [OA-7E continuation prompt](NEXT_AGENT_2026-11-27_OA7E.md)
+[FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-27_OA7D.md).
+Read §§0–13 and Appendix F. The [OA-7E continuation prompt](../archive/2026-q4/notes/NEXT_AGENT_2026-11-27_OA7E.md)
 is historical: the interrupted work landed at signed 1585b579.
 Use the live checkpoint below for subsequent work.
 OA-4A–E and OA-5 current-capability Chat/legacy Completions accepted.
@@ -227,9 +227,9 @@ Spanish speech reference, focused checks, actual learned SDK and
 complete assembled workspace gate passed. Built-in Gemma stays native-only.
 Appendix D preserves every post-M1 landing narrative, changed paths and
 exact engineering prose delta; Appendix B records unresolved markers.
-The preceding [UX-P-M1 pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md),
-[UX-9B pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md),
-[Phase 1 exit pack](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
+The preceding [UX-P-M1 pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX_PM1.md),
+[UX-9B pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-26_UX9B_EXIT.md),
+[Phase 1 exit pack](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_PHASE1_EXIT.md)
 and earlier linked handoffs preserve the original design, chronology,
 experiments, rejected choices, reusable primitives and historical work items.
 Their earlier continuation prompts are historical. These requested snapshots
@@ -5268,16 +5268,16 @@ Whole-program source preparation is accepted; the bounded next region
 slice is described above. The broader Phase 1 foundations remain open. See the full plan and composition TODO.
 
 Full dated takeover snapshot:
-[`FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md`](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md).
+[`FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md`](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md).
 The 25 Nov pack covers the original architecture, complete historical chain,
 all accepted checkpoints through `fdfb467f`, all 830 reachable commits
 through the last acceptance documentation checkpoint, open work and the
-next parameter-staging unit. The [24 Nov foundations handoff](FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
+next parameter-staging unit. The [24 Nov foundations handoff](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24_FOUNDATIONS.md)
 and earlier packs remain intact; their dated continuation prompts are
 superseded. The newest main body is the first reading; inventories and
 historical packs are navigation aids, not a competing task ledger.
 
-The earlier [24 Nov morning takeover](FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md)
+The earlier [24 Nov morning takeover](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-24.md)
 preserves the pre-native chronology at `e1929762`. The previously concurrent
 FlashInfer/paired-GDN slice was committed/pushed as
 `6d5dc72d3711cd3b0e14db0a3c007851984a0745`; source is landed but fresh
@@ -6564,7 +6564,7 @@ A new agent should read in this order:
 2. `AGENTS.md`.
 3. `.agents/plans/README.md`.
 4. `.agents/docs/CURRENT_HANDOFF.md`.
-5. `.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md`.
+5. `.agents/archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md`.
 6. `.agents/plans/TODO.md`.
 7. `.agents/plans/model-execution/TODO.md`.
 8. `.agents/plans/numerics-and-context/CORRECTNESS_POLICY.md`.
@@ -7570,7 +7570,7 @@ is already green; repeat it only if host/runtime state changes.
 
 ## Historical next-agent prompt (superseded)
 
-Use §13 of the [25 Nov takeover](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) for the actual starting prompt. The following is retained only as history.
+Use §13 of the [25 Nov takeover](../archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATIONS.md) for the actual starting prompt. The following is retained only as history.
 
 > Use `dotlink---l5` as the only source-authoring connector. Continue in
 > `/home/pvl/spaces/abird/src/zerogravity` on the single persistent `main`
@@ -7586,7 +7586,7 @@ Use §13 of the [25 Nov takeover](FULL_COMPREHENSIVE_HANDOFF_2026-11-25_FOUNDATI
 > Read first, in order:
 > 1. `AGENTS.md`
 > 2. `.agents/plans/README.md`
-> 3. `.agents/docs/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md`
+> 3. `.agents/archive/2026-q4/notes/FULL_COMPREHENSIVE_HANDOFF_2026-11-21.md`
 > 4. `.agents/docs/CURRENT_HANDOFF.md`
 > 5. `.agents/plans/TODO.md`
 > 6. `.agents/plans/model-execution/TODO.md`

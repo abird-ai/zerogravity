@@ -47,7 +47,7 @@ preparation results follow the same host-owned read path.
 | **Technical reader, collaborator or reviewer** | [Whitepaper](WHITEPAPER.md) | [References](REFERENCES.md) and [Publication/Review Checklist](PUBLICATION_AND_REVIEW_CHECKLIST.md) |
 | **Systems/ML engineer implementing the runtime** | [Engineering Specification](ENGINEERING_SPECIFICATION.md) | [Agent Implementation Playbook](../.agents/plans/README.md) and the relevant subsystem contract |
 | **Coding LLM or autonomous agent** | [Plan TODO index](../.agents/plans/TODO.md) | [AGENTS.md](../AGENTS.md), the selected plan TODO and its linked specifications |
-| **Architecture/product lead** | [Whitepaper](WHITEPAPER.md) + [Master Architecture](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md) | [Open decisions](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md), [Critical Review](../.agents/prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [Final Architecture/Publication Review](../.agents/prior-art/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md), [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) |
+| **Architecture/product lead** | [Whitepaper](WHITEPAPER.md) + [Master Architecture](../.agents/plans/ZEROGRAVITY_MASTER_PLAN_2026-10-10.md) | [Open decisions](../.agents/plans/fabric-vnext/DECISIONS_AND_OPEN_QUESTIONS.md), [Critical Review](../.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [Final Architecture/Publication Review](../.agents/archive/2026-q4/docs/FINAL_ARCHITECTURE_REVIEW_2026-10-12.md), [Release Gates](../.agents/plans/RELEASE_ACCEPTANCE_GATES.md) |
 | **Performance or correctness reviewer** | [Engineering Spec ES-11…13](ENGINEERING_SPECIFICATION.md) | [Benchmark/Numerics](../.agents/docs/NUMERICS_QUALITY_AND_BENCHMARKS.md), [State/Failure Invariants](../.agents/docs/INVARIANTS_AND_FAILURE_SEMANTICS.md), [Experiments](../.agents/plans/EXPERIMENT_PROGRAM.md) |
 
 ## Documentation categories and authority
@@ -99,10 +99,10 @@ The public Engineering Specification governs cross-component consistency. For mo
 
 Retained for context and legal/provenance review, **not as additional architectural authorities**:
 
-- [Prior-art and License Policy](../.agents/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md) and [Original Source Atlas](../.agents/prior-art/RESEARCH_SOURCE_ATLAS.md).
-- [Compiler/Runtime Research](../.agents/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [Historical Reconciliation](../.agents/prior-art/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [Strix Halo Dossier](../.agents/research/STRIX_HALO_OPTIMIZATION_DOSSIER.md).
-- [GPU/NPU Source Investigation](../.agents/prior-art/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md), [Accelerator Platform Research](../.agents/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md), [Distributed/Tunnel Research](../.agents/prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md), [Router/API Research](../.agents/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
-- Retired design snapshots are available in Git history. Their useful rejected-design rationale is retained in the [critical review](../.agents/prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md); current work is tracked in [plan TODOs](../.agents/plans/TODO.md).
+- [Prior-art and License Policy](../.agents/docs/prior-art/PRIOR_ART_LICENSE_AND_PROVENANCE_POLICY.md) and [Original Source Atlas](../.agents/docs/prior-art/RESEARCH_SOURCE_ATLAS.md).
+- [Compiler/Runtime Research](../.agents/docs/prior-art/COMPARATIVE_COMPILER_AND_RUNTIME_RESEARCH_2026-10-10.md), [Historical Reconciliation](../.agents/archive/2026-q4/docs/ARCHITECTURE_RECONCILIATION_AND_AUTHORITY.md), [Strix Halo Dossier](../.agents/docs/prior-art/STRIX_HALO_OPTIMIZATION_DOSSIER.md).
+- [GPU/NPU Source Investigation](../.agents/plans/distributed-execution/research/GUFO_FORK_AND_XDNA2_PREFILL_SOURCE_RESEARCH_2026-10-12.md), [Accelerator Platform Research](../.agents/docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md), [Distributed/Tunnel Research](../.agents/plans/distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md), [Router/API Research](../.agents/docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md).
+- Retired design snapshots are available in Git history. Their useful rejected-design rationale is retained in the [critical review](../.agents/archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md); current work is tracked in [plan TODOs](../.agents/plans/TODO.md).
 - The external pre-existing research library is **READ-ONLY**.
 
 ## Invariants in one paragraph

@@ -95,7 +95,7 @@ Per experiment/phase record commit/source, actual machine topology (CPU/GPU/NPU/
 
 ## v4 correction and dedicated proof gates — 2026-10-12
 
-**Authority:** [Critical review](../prior-art/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [execution/state](../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), [compiler/task](../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md). Stable S0-00…S0-14 and S0-NPU-A…F remain PLANNED; **S0-V4-A…J** are *review closure tests*, not extra compulsory crates or a new entire implementation phase. Fold their smallest proofs into P04–P09 during the first vertical slice; later tests are deferred appropriately.
+**Authority:** [Critical review](../archive/2026-q4/docs/ARCHITECTURE_V4_CRITICAL_REVIEW_2026-10-12.md), [execution/state](../docs/MINIMAL_EXECUTION_SPINE_AND_PROTOCOL_V4.md), [compiler/task](../docs/TASK_PROGRAM_AND_COMPILER_REFINEMENT_V4.md). Stable S0-00…S0-14 and S0-NPU-A…F remain PLANNED; **S0-V4-A…J** are *review closure tests*, not extra compulsory crates or a new entire implementation phase. Fold their smallest proofs into P04–P09 during the first vertical slice; later tests are deferred appropriately.
 
 | Review gate | Why | Minimum convincing proof |
 |---|---|---|
@@ -133,13 +133,13 @@ Per experiment/phase record commit/source, actual machine topology (CPU/GPU/NPU/
 
 **Release/maturity ladder:** `ARCHITECTURE_COMPATIBLE → SDK_FEASIBLE → COMPILES → FUNCTIONAL → STATE_SAFE → PERFORMANCE_QUALIFIED → PRODUCTION_QUALIFIED`, each tied to a specific region/model/task/quant/driver/shape/topology. Mock backend qualifies **architecture only**, never a real TPU/wafer or Blackwell program. Native GB10/B200 GPU paths can be real P01/P07 device qualification if hardware available; graph/wafer/Trainium style requires authorized vendor compiler plus state/quant/shape tests.
 
-**Main gating rule:** stateful full-model program must provide privately prepared versions or safe snapshot/recompute. A compiler that only exposes opaque in-place state, or an API that returns text, is not an interchangeable region backend. No source-unknown kernel copied, no unapproved foreign-language compiler/FFI, no new runtime servers. See `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` and separately sourced `../prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`.
+**Main gating rule:** stateful full-model program must provide privately prepared versions or safe snapshot/recompute. A compiler that only exposes opaque in-place state, or an API that returns text, is not an interchangeable region backend. No source-unknown kernel copied, no unapproved foreign-language compiler/FFI, no new runtime servers. See `../docs/ACCELERATOR_EXECUTION_FAMILIES_AND_BACKEND_CONTRACT.md` and separately sourced `../docs/prior-art/ACCELERATOR_PRIOR_ART_AND_PLATFORM_RESEARCH_2026-10-12.md`.
 
 **Phase mapping:** P01/P05 for RegionExecutionProvider + lowerer, P07 DeviceBackend program lifecycle, P08 POC graph fake, P10 memory/resident program, P16 cost+shape, P17–18 compiled task stages, P19 topology/collective/fabric, P20 compiler program cache/tuning, P21 vendor/trust/privacy, P22 physical performance, P23 new-accelerator extension drill. Existing task/runtime ownership remains unchanged.
 
 ## v4.2 optional Stage Distributed — topology, remote state and tunnel execution
 
-**S0-DIST-A…L are NOT_STARTED architecture/transport proof gates, not additional mandatory crates or blockers for the first CPU/GPU end-to-end model.** They complement original S0-00…14, optional NPU A…F, v4 A…J and Fabric A…H. The authoritative rules are [distributed placement](../docs/DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md) and [remote peer/state handoff](../docs/REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md). Names from current research remain [prior-art only](../prior-art/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
+**S0-DIST-A…L are NOT_STARTED architecture/transport proof gates, not additional mandatory crates or blockers for the first CPU/GPU end-to-end model.** They complement original S0-00…14, optional NPU A…F, v4 A…J and Fabric A…H. The authoritative rules are [distributed placement](../docs/DISTRIBUTED_PLACEMENT_AND_NETWORK_EXECUTION_CONTRACT.md) and [remote peer/state handoff](../docs/REMOTE_PEER_TRANSPORT_AND_STATE_HANDOFF_PROTOCOL.md). Names from current research remain [prior-art only](distributed-execution/research/DISTRIBUTED_PRIOR_ART_AND_TUNNEL_RESEARCH_2026-10-12.md).
 
 | Gate | Objective proof | Honest limit |
 |---|---|---|
@@ -162,7 +162,7 @@ Per experiment/phase record commit/source, actual machine topology (CPU/GPU/NPU/
 
 ## v4.3 optional Stage Serve — minimal CLI, model router and API conformance
 
-**S0-SERVE-A…J are NOT_STARTED proof gates.** They add no new implementation phase IDs and do not block the original single-model CPU/GPU vertical slice. They validate that built-in multi-model serving can be added through existing TaskCoordinator/ResourceArbiter/RegionExecutionProvider with *no extra inference engine*. Source-attributed comparisons in `../prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md`; normative [router](../docs/MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [CLI/config/API](../docs/ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md).
+**S0-SERVE-A…J are NOT_STARTED proof gates.** They add no new implementation phase IDs and do not block the original single-model CPU/GPU vertical slice. They validate that built-in multi-model serving can be added through existing TaskCoordinator/ResourceArbiter/RegionExecutionProvider with *no extra inference engine*. Source-attributed comparisons in `../docs/prior-art/MULTI_MODEL_ROUTER_AND_API_PRIOR_ART_RESEARCH_2026-10-12.md`; normative [router](../docs/MODEL_ROUTING_RESIDENCY_AND_MULTI_MODEL_SERVING_CONTRACT.md), [CLI/config/API](../docs/ZERO_CONFIG_CLI_CONFIG_AND_OPENAI_API_CONTRACT.md).
 
 | Gate | Minimum convincing test | Unqualified/incorrect if |
 |---|---|---|
