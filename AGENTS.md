@@ -89,11 +89,11 @@ When working on a repo-owned Cargo project:
   assume it is active in every shell or that a reflink hits.
 - Never prune the primary `target/` to retire a worktree.
 
-#### JavaScript package installs
+### Plans and parallel work
 
-- Use the package manager and lockfile declared by the project. Let it manage
-  its own ignored `node_modules/`; do not share mutable installs across
-  checkouts.
+- Follow the [TODO spec](.agents/plans/README.md#todo-spec). Use
+  `.agents/plans/TODO.md` for the index and `<plan>/TODO.md` for live work and
+  verification. Only the coordinator reconciles shared plan state.
 
 <!-- END common -->
 
@@ -101,27 +101,31 @@ When working on a repo-owned Cargo project:
 
 ## Repository
 
-**Topology override:** `main` is the only persistent local branch and checkout.
-Do not keep side branches/checkouts as coordination state. If exceptional isolated
-scratch is required for a bounded investigation, reconcile or discard it and
-remove it before the checkpoint/closeout.
-
-Start with [.agents/plans/TODO.md](.agents/plans/TODO.md), choose the relevant
-plan, and read its `TODO.md` plus the specifications it links. These TODO files
-replace the old handoffs, status ledgers, evidence workflow and SHA inventories.
-Git history retains superseded material; current source, tests and live plans are
-the only tracking authority.
-
-Read [.agents/plans/README.md](.agents/plans/README.md) before opening a plan —
-it is the rulebook for the layout. A plan is `.agents/plans/<plan>/` with an
-optional `README.md` (what it is and why it exists, plus design, decisions and
-references sections, opened with its `Author:`/`Co-authors:`) and a required,
-extensive `TODO.md` whose completed work is grouped under the commit that landed
-it and whose open work sits under `## Uncommitted`.
-
 - **XDG project:** `abird/zerogravity`.
 
-### Plans and parallel work
+### Read first
+
+- Use the [plan index](.agents/plans/TODO.md) and the owning plan TODO for
+  current work, delivery order, holds and required checks.
+- For continuation context, see the
+  [current handoff](.agents/docs/CURRENT_HANDOFF.md). The
+  [former planning preface](.agents/docs/PLAN-CONTINUATION-2026-12-11.md) is
+  historical context, not a second checklist or authority to act.
+
+### Checkout and host ownership
+
+- L5 owns repository and source changes. `main` is the only persistent local
+  branch and checkout. Do not add worktrees for routine implementation,
+  profiling or review. Use bounded external scratch for exceptional isolation;
+  reconcile or discard it before the checkpoint or closeout. Do not duplicate
+  primary build caches. Keep transient runners, logs and outputs out of Git
+  unless promoted to stable fixtures.
+- X2 is for authorized AMD execution and testing, not source work. Before a
+  physical run, record the VRAM/KFD baseline, stay within admitted capacity, and
+  verify that our incremental resource use is released. Never reset, reclaim,
+  restart or kill another owner's workloads.
+
+### Plan-specific rules
 
 Architecture, structure and naming follow
 [STRUCTURE_AND_NAMING.md](.agents/plans/pipeline-composition/STRUCTURE_AND_NAMING.md).
@@ -130,26 +134,14 @@ remain shared. Workload sizes and test ordinals are data, not production names.
 Existing boundary debt is tracked in the owning plan; preserve numerical/source
 identities and historical evidence while migrating actual consumers.
 
-- `.agents/plans/TODO.md`: one checkbox and link per plan. Check it only when
-  the whole plan is implemented and tested; partial milestones stay in its file.
-- Keep transient agent scratch and execution logs outside tracked repository
-  state. Durable decisions, open work and accepted results belong in the owning
-  plan TODO and landing commit; Git history retains superseded checkpoints.
-- The coordinator alone reconciles the shared plan: one writer, one serialized
-  atomic update; parallel appends must not overwrite each other. A finished run
-  file can be removed once its items are in the main plan; keep an interrupted
-  run file until its work is recovered.
 - Commit verified implementation, tests and plan updates together with explicit
-  paths. After each commit, move completed items under that commit and carry
-  unfinished items forward; do not create commits merely to record their own
-  IDs. On a finished plan, check its one line in the plan index.
-- When a plan grows long, move only completed sections into
+  paths. Keep interrupted run files until their work is recovered.
+- For long plans, archive only completed sections in
   `.agents/plans/<plan>/archive/<date-or-milestone>/TODO.md` and link them from
   the live TODO.
-
-No mandatory run receipts, source snapshots, per-file hashes, archives or
-generated handoffs. Actual model/content hashes and numerical acceptance limits
-remain part of the implementation wherever needed.
+- No mandatory run receipts, source snapshots, per-file hashes, archives or
+  generated handoffs. Actual model/content hashes and numerical acceptance
+  limits remain part of the implementation wherever needed.
 
 ### Production code and qualification support
 
