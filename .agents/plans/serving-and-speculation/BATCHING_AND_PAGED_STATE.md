@@ -145,6 +145,12 @@ or component-by-component acceptance cycle. See the owning TODOs.
 
 ## Complete-domain prefix reuse and COW — memory plan
 
+11 Dec delivery follow-up: [prefix reuse and cache retention](PREFIX_REUSE_AND_RETENTION.md)
+orders practical prefix reuse, practical eviction, better prefix reuse,
+then advanced retention and tiering. This work is deferred until the
+user explicitly parks kernel optimization. The original semantic and
+ownership invariants below remain unchanged.
+
 - Build lookup identity from exact source/component and effective loader/quant
   profile, tokenizer/template/processor/adapter, input tokens/content, position
   policy, numerical contract, state schema and sharing authorization. Matching

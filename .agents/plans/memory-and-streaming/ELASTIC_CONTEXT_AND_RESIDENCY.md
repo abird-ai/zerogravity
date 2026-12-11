@@ -227,6 +227,17 @@ store bytes does not qualify a state layout or resume path.
 
 ### Ownership and policy
 
+11 Dec user-directed sequencing: [prefix reuse and cache retention](../serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md)
+first delivers a practical resident cache, then reference-aware
+byte-bounded LRU (FIFO retained), then improved prefix reuse, then
+advanced cache eviction and retention per tier. Keep FIFO, recency,
+idle/absolute age, size and frequency/cost policy choices composable
+with capacity and expiry; evaluate adaptive/exotic options only after
+simple baselines. GPU/UMA, RAM and SSD may have independent effective
+policies and budgets. Tiering is optional and must not delay the first
+two resident milestones. This follow-up waits for the user's explicit
+decision to park kernel optimization.
+
 - Separate reusable prefix cache from parked live continuations.
   Prefix entries are dispensable immutable cache; evict/recompute on
   miss. A suspended live session retains an authoritative continuation

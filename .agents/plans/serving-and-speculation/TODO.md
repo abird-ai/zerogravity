@@ -91,6 +91,44 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
 
 ## Uncommitted
 
+### Deferred prefix reuse and cache retention
+
+**Hold: user must explicitly park kernel optimization before activating.**
+11 Dec direction: deliver a useful, simple resident cache and eviction
+policy first, then progressively improve prefix reuse and eviction.
+[Authoritative design and acceptance](PREFIX_REUSE_AND_RETENTION.md);
+[physical ownership and tiers](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md).
+These are ordered end-to-end milestones, not separate gates for helpers.
+
+- [ ] **1 — Practical prefix reuse:** existing exact complete-domain
+  cache/fork/COW plus qualified HIP resident paging; ordinary authorized
+  multi-turn and repeated-request reuse including eligible generated
+  history. Preserve scoped CUDA capability. Start with existing bounded
+  FIFO; validate actual skipped prefill, exact history/continuation,
+  cache miss/recompute and retirement. Useful backend/model cells first.
+- [ ] **2 — Practical eviction:** simple physically byte-bounded,
+  reference-aware LRU default, FIFO selectable, bounded metadata,
+  sensible automatic capacity and optional idle expiry. Make several
+  alternating sessions work well under pressure. Account for actual
+  unique/reclaimable backing, pins and completion; don't duplicate
+  ownership or require radix/tier work.
+- [ ] **3 — Better prefix reuse:** measured compressed radix/index
+  economics, sparse complete checkpoints and generated history,
+  branching/rollback, authorized in-flight prefix producers and
+  cache-aware fair scheduling. Benchmark real agent/chat reuse against
+  the first working implementation before adding sophisticated policy.
+- [ ] **4 — Better eviction and retention:** selectable per-tier FIFO,
+  recency, age/TTL, frequency, size/reclaimable-byte and cost/value
+  policies; qualified local GPU/RAM/SSD promotion/demotion and
+  restore-versus-recompute. Later adaptive/exotic policies (e.g. ARC,
+  2Q/TinyLFU, GreedyDual) only when measured useful; optional remote/
+  distributed placement after local. Reuse physical owners and existing
+  policy controls; keep ordinary defaults simple.
+
+The first two milestones are the practical initial product boundary.
+Tiering and advanced index/policy experiments must not delay them.
+Current kernel optimization and all its open parity work stay intact.
+
 ### Elastic context / direct paged execution — 28 Nov
 
 [Shared memory contract](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md)
