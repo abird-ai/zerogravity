@@ -937,6 +937,7 @@ fn execute(
                     settings.enable_per_request_metrics.unwrap_or(false),
                     settings.enable_error_details.unwrap_or(false),
                     settings.response_timeout_secs,
+                    settings.response_mib,
                 )?;
                 if cancel.load(Ordering::Acquire) {
                     return Ok("Cancelled before listener start".into());

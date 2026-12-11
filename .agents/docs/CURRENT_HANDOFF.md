@@ -1,5 +1,7 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
+> **11 Dec 80K/16K capacity:** [Qualified native context/output](CURRENT_BASELINE.md#11-dec--native-hip-80k16k-capacity). Real2B 77824-input contiguous/paged exact state/logits; ordinary 61440:16384 C1 completes5446 output natural EOS, TTFT55.619s/rate19.0697. All13 assembled phases pass. vLLM comparator separate; retained replay quota and other model/cohort fits open. Next measured0.8B C8 prefill attribution.
+
 > **11 Dec explicit host allowance:** [0.8B Extended paired baseline](CURRENT_BASELINE.md#11-dec--explicit-native-hip-host-allowance). Native --host-mib20480 enabled actual contiguous64K, matched1024 outputs; throughput4.1919/4.7811tok/s, TTFT63.471/33.147s. All13 assembled phases pass; 80K/16K remains separate capacity work.
 
 > **11 Dec host envelope:** [Actual full-length contiguous/paged comparison](CURRENT_BASELINE.md#11-dec--caller-owned-hip-host-envelope). Caller-owned native HIP host policy, real20GiB contiguous/paged same-state/full-logits through61446, all13 assembled phases passed. Explicit native ROCm host-mib setting and other larger capacity work follow.

@@ -29,6 +29,15 @@ pub struct TextProfile {
 impl TextProfile {
     /// Cold validation. A valid description is not source or execution authority.
     pub fn validate(&self) -> Result<(), ServiceError> {
+        if self.max_context > crate::run_policy::STANDARD_SERVING_CONTEXT_TOKENS
+            || self.max_output > crate::run_policy::STANDARD_SERVING_OUTPUT_TOKENS
+        {
+            return Err(ServiceError::new(
+                400,
+                "invalid_config",
+                "legacy serving context/output capacity",
+            ));
+        }
         if self.max_pending_requests == Some(0) {
             return Err(ServiceError::new(
                 400,

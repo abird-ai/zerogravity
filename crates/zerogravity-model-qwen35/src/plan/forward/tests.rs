@@ -265,7 +265,7 @@ fn native_hip_larger_context_keeps_other_contract_bounds() {
         assert_eq!(record(max).unwrap().plan.prefix_capacity(), max);
         assert!(record(max + 1).is_err());
         assert_eq!(
-            record(65_536).is_ok(),
+            record(81_920).is_ok(),
             numerical == NumericalContract::HipRocBlasBf16MixedV2
         );
     }

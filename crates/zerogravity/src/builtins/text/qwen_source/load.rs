@@ -27,6 +27,15 @@ pub(crate) enum SourceBackend {
 }
 impl SourceBackend {
     fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {
+        if self.contract() != NumericalContract::HipRocBlasBf16MixedV2
+            && profile.output > crate::run_policy::STANDARD_SERVING_OUTPUT_TOKENS
+        {
+            return Err(ServiceError::new(
+                400,
+                "invalid_source_profile",
+                "output exceeds selected source numerical contract capacity",
+            ));
+        }
         if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {
             return Err(ServiceError::new(
                 400,

@@ -9,11 +9,12 @@ use bytes::Bytes;
 use hyper::{Response, body::Frame, header};
 use std::sync::{Arc, Mutex};
 use tokio::{sync::Notify, time};
-use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, MAX_TOKEN_OBSERVATIONS, ServiceError};
+use zerogravity_engine::router::{MAX_OUTPUT_TOKENS, ServiceError};
 
 // Four opening events, at most one delta per original output token,
 // four terminal events. Refuse an embedding adapter that exceeds the bound.
 const CONTROL_EVENTS: usize = 8;
+const BASE_OUTPUT_EVENTS: usize = 512;
 
 pub(in crate::http::responses) struct Replay {
     log: Mutex<Log>,
@@ -110,7 +111,7 @@ impl Replay {
         // Payload/growth overlap and terminal fallback remain byte-bounded.
         let metadata = 128usize.checked_mul(1024)?.checked_add(
             max_tokens
-                .saturating_sub(MAX_TOKEN_OBSERVATIONS)
+                .saturating_sub(BASE_OUTPUT_EVENTS)
                 .checked_mul(256)?,
         )?;
         limit.checked_mul(6)?.checked_add(metadata)

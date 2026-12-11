@@ -282,8 +282,8 @@ reservation ceiling, not physical usage or guaranteed fit. The
 0.8B C1 61440:1024 contiguous pair completed with this20GiB cap.
 Other original-source arithmetic/backend overrides remain refused.
 
-The current native HIP V2 Qwen source/serving ceiling is65,536
-context /1024 ordinary text output; detailed per-token observations
+The current native HIP V2 Qwen source/serving ceiling is81,920
+context /16,384 ordinary text output; detailed per-token observations
 remain512. Other numerical/source routes retain their32K limits.
 Actual selected source/physical plan still decides fit.
 Oversized observation requests refuse before admission rather than
@@ -302,9 +302,10 @@ actual small-model C1 physical execution. The first2B C1
 61440:1024 pair completed at65536/24GiB/16GiB with exact1024
 outputs on both providers. Other models, wider cohorts and
 larger output extents still require actual source/physical fit
-and numerical qualification. Extended
-61440:16384 additionally needs longer generation and wire/retention
-qualification.
+and numerical qualification. The2B C1 61440:16384 native arm completed5446 tokens at natural
+EOS with cap16384, context81920/24GiB/20GiB host, explicit
+`--response-mib 16` and finite lifetime. Full physical16384-token
+model output and retained background replay remain unqualified.
 Do not silently truncate, pad, force EOS or lift an unqualified guard
 for a benchmark. Natural EOS remains mandatory: a larger output cap
 and request for a longer answer do not guarantee that output length.

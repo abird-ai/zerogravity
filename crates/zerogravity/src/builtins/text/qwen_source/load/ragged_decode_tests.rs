@@ -517,7 +517,10 @@ fn native_hip_context_crosses_32k_with_exact_state() {
     let root = std::env::var_os("ZG_QWEN_CACHE_ROOT").map(std::path::PathBuf::from);
     let arbiter = ResourceArbiter::process_shared();
     let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
-    let compare_storage = std::env::var_os("ZG_LONG_CONTEXT_COMPARE_STORAGE").is_some();
+    let extended = std::env::var_os("ZG_LONG_CONTEXT_EXTENDED").is_some();
+    let capacity = if extended { 81_920 } else { 65_536 };
+    let boundary = if extended { 65_536 } else { 32_768 };
+    let compare_storage = extended || std::env::var_os("ZG_LONG_CONTEXT_COMPARE_STORAGE").is_some();
     // The caller explicitly prices the larger contiguous reference. This
     // changes only this test process's reservation envelope.
     let host_bytes = if compare_storage { 20 } else { 16 } * 1024 * 1024 * 1024;
@@ -535,7 +538,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
         "source-long-context",
         CacheOptions::new(root, 96 * 1024 * 1024 * 1024),
         select_snapshot(&snapshot).unwrap(),
-        65_536,
+        capacity,
         &host,
         NumericalContract::HipRocBlasBf16MixedV2,
     )
@@ -544,17 +547,17 @@ fn native_hip_context_crosses_32k_with_exact_state() {
     let prompt = std::fs::read_to_string(std::env::var("ZG_LONG_CONTEXT_PROMPT").unwrap()).unwrap();
     let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
     assert!(ids.len() >= 61_000);
-    const BOUNDARY: usize = 32_768;
     // The storage differential reaches an actual prepared long prompt,
     // including the final partial region, rather than just crossing 32K.
     let end = if compare_storage {
         ids.len()
     } else {
-        BOUNDARY + 17
+        boundary + 17
     };
-    assert!(end + 1 < 65_536);
+    assert!(end + 1 < capacity);
+    assert!(end > boundary);
     let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
-    let old_plan = plan.source_seal().build_plan(BOUNDARY).unwrap();
+    let old_plan = plan.source_seal().build_plan(boundary).unwrap();
     let mut reference = None;
     let mut continuation = None;
     let paged = ResidentStatePolicy::Paged {
@@ -567,7 +570,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
         [(&old_plan, paged), (plan, paged)]
     };
     for (index, (plan, policy)) in cases.into_iter().enumerate() {
-        let expanded = plan.context_capacity_tokens() > BOUNDARY;
+        let expanded = plan.context_capacity_tokens() > boundary;
         let model = block_on(
             ResidentModel::admit_hip_forward_source_with_state_policy(
                 Device::Hip(Default::default()),
@@ -590,7 +593,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
         let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             block_on(async {
                 let mut session = model.session().await.unwrap();
-                for base in (0..BOUNDARY).step_by(64) {
+                for base in (0..boundary).step_by(64) {
                     let call = plan
                         .bind_invocation(
                             InvocationPhase::Prefill,
@@ -617,7 +620,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                     };
                     assert_eq!(read.state_only_steps, 1);
                 }
-                let state = domains(&session, BOUNDARY, plan).await;
+                let state = domains(&session, boundary, plan).await;
                 if index == 0 {
                     reference = Some(state);
                 } else {
@@ -626,7 +629,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                 if !expanded {
                     return;
                 }
-                let mut base = BOUNDARY;
+                let mut base = boundary;
                 let read = loop {
                     let rows = (end - base).min(64);
                     let terminal = base + rows == end;
@@ -719,7 +722,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                 drop(read);
                 drop(session);
                 eprintln!(
-                    "HIP_LONG_CONTEXT_STATE_PASS expanded={expanded} policy={policy:?} frontiers={BOUNDARY},{end},{} domains={} withheld=true",
+                    "HIP_LONG_CONTEXT_STATE_PASS expanded={expanded} policy={policy:?} context={capacity} frontiers={boundary},{end},{} domains={} withheld=true",
                     end + 1,
                     plan.model_profile().state_domains()
                 );

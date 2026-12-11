@@ -2270,7 +2270,40 @@ weights, trust or device-configuration changes implied.
   all13 assembled workspace phases pass. Other model/cohort fits,16K output/
   wire/replay and independent high-position rotary oracle open.
 
-  Current source/context64K for HIP V2, serving text output1024, detailed
+  80K/16K native capacity accepted: native HIP V2 extent81920,
+  transport81920/16384, other source/legacy/one-shot bounds retained;
+  response_mib1..16 default1, original wire admission and separate
+  body/store quota; replay event baseline independent of observation512.
+  Actual2B R64/context81920/24GiB device/20GiB host, real77824 input,
+  contiguous/paged host20471898908/17522819868B, all42 domains exact
+  at65536/77824/77825, full terminal/following logits exact, withheld
+  unchanged, physical304.43s pass/clean retirement. Source binding,
+  HIP profile, original presenter16384 terminal and serving phase pass.
+  Native real61440:16384 now completed C1/2B context81920/24GiB/
+  20GiB host, R512/page128:61441 input,5446 actual output natural
+  stop at full cap16384, TTFT55.619s/rate19.0697tok/s/post-first
+  42.233ms,2527810 dispatches, no refusals/errors and clean retirement.
+  Live oversized observation refusal; actual wire allowance16MiB
+  supports this stream, not arbitrary retained/background output.
+  Full physical output16384 not observed; actual native run plus
+  positional state witness and source-free presenter bound are
+  distinct. All13 assembled phases pass (11 plus recovered2). Matched
+  vLLM underway. Retained replay
+  independent bounded store quota remains, no unlimited log.
+  Native long-generation mean chunk intervals41.278->43.120ms;
+  existing full-prefix tokenizer decode is a later host-cost lead
+  (Python binding diagnostic, no runtime attribution).
+  Next real0.8B C8 8192:128 profile same frozen medium family and
+  R64 contiguous actual route, native source performance priority;
+  run-local ordinary-text SDK trace prepared in
+  tmp/zg-08-prefill-attribution-20261211/profile.patch, uncompiled/
+  unexecuted. Validate actual profile and trace before changing
+  direct paging selector. Do not introduce new per-token tracing
+  overhead or wider projection math just to obtain a comparison. Candidate
+  SHA4c8fdc3c... qualified on acceptedfa84793c plus unrelated
+  L5 docs-only d75eedd6. Other model/cohort fits and independent
+  high-position source oracle open. Keep all-model vLLM goal.
+  Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation
   bound. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in

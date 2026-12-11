@@ -105,6 +105,9 @@ fn help(key: &str) -> &'static str {
         }
         "serve.max_context" => "Serving context capacity; may inherit run.task.context.",
         "serve.max_output" => "Serving output capacity; may inherit run.task.max_tokens.",
+        "serve.response_mib" => {
+            "Finite emitted HTTP bytes per connection in MiB (1..=16, default1)."
+        }
         "serve.response_timeout_secs" => {
             "Finite response lifetime in seconds (1..=3600, default 180)."
         }

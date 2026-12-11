@@ -11,6 +11,62 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — native HIP 80K/16K capacity
+
+Accepted host policy8cc88102 and native explicit host config
+fa84793c, both all13 workspace phases pass. X2 atfa84793c;
+L5 subsequently received unrelated docs-only d75eedd6
+(.gitignore/AGENTS.md), same accepted crate source.
+Selected native HIP V2 extent81920, transport81920/16384;
+original non-native source/legacy/one-shot bounds retained.
+Ordinary text generation16K independent of detailed observations512.
+Explicit finite --response-mib/serve.response_mib1..16 default1
+uses original connection output-byte admission; body/store quotas
+unchanged. Replay metadata baseline independent of observation
+cap; original per-request presentation/tokenizer charges retained.
+Actual2B R64/context81920/24GiB device/20GiB test host:
+real natural77824 input, contiguous/page128 paged both admitted,
+host20471898908/17522819868B, model10273573556/10273583796B,
+root1027276800B/reserve4109107200B. All42 actual domains exact at
+65536/77824/77825, full terminal/following logits exact, withheld
+unchanged. Actual304.43s physical test pass, both owners retired.
+Same native arithmetic storage comparison, not independent Torch
+oracle. Original source-binding/optional HIP profile bounds pass,
+original presenter stream/nonstream16384 length terminal and
+observation512 limit, full serving phase including CLI/lifecycle/
+comparator pass. Actual2B C1 61440:16384 complete native:
+context81920/24GiB device/20GiB host, R512/page128,
+61441 input/5446 actual output, natural stop, full cap16384.
+TTFT55.618992s, latency285.577083s, rate19.0697tok/s,
+post-first42.232891ms/token; native2527810 forward dispatches,
+no refusals/errors, actual model10457473716B/host17522819868B.
+Wire allowance16MiB, lifetime1400s, text-only, oversized detailed
+observation probe400 before generation. Clean owned retirement.
+This qualifies real generation beyond1024 and the actual long
+HTTP stream, not all16384 physical output tokens or full retained
+background replay. Actual chunk mean intervals by generation quarter
+41.278/41.874/42.627/43.120ms (delivery, not physical ITL).
+Matched vLLM arm running; do not claim a paired rate yet.
+All13 assembled phases pass (original11, recovered portable-release/
+tooling on identical source after outer build deadline). Other model/
+cohort fit and independent high-position numerical oracle remain open.
+Exact qualified crate patch SHA256
+4c8fdc3ce3b0792fed62f4f750995ee1bf7573b86a472326e76fd36a582948c6,
+tmp/zg-extended-output-20261211/selected-candidate.patch.
+Exact CLI built and native full-cap measurement complete. Finish
+matched vLLM; preserve both actual lengths,
+no cap substitution. Do not repeat completed state/serving cases
+merely for closeout. Retained replay remains separately byte-limited.
+Next performance work: actual0.8B C8 8192:128 attribution (ordinary
+SDK text, same shared corpus/shape), then independently qualify
+R64 paged storage rather than tie to wider singleton projection.
+Long-generation presentation re-decodes every accumulated prefix;
+run-local original-tokenizer screen0.021ms at128 IDs,0.955ms at5446,
+2.942ms at16384 (Python binding, not runtime timing). Investigate
+only against measured host/device costs; no claim of causation.
+Native owner retired; matched vLLM measurement separate. No new
+weights, OS config or push.
+
 ## 11 Dec — explicit native HIP host allowance
 
 Original-source native ROCm serving accepts explicit --host-mib

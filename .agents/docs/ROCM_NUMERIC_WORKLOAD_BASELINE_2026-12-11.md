@@ -518,3 +518,52 @@ native1136266 dispatches, zero refusals. Both owned server receipts
 clean. Combined585/609 attempts,59 paired cells/292 pairs,
 39 clean retirements. Exact host config patch and raw samples
 tmp/zg-host-config-20261211. All13 assembled phases pass.
+
+### 2B first sustained-output native measurement
+
+80K/16K candidate exact selected-candidate.patch
+SHA2564c8fdc3ce3b0792fed62f4f750995ee1bf7573b86a472326e76fd36a582948c6,
+runtime basefa84793c. Original BF16 source/tokenizer, frozen
+engineering-v1 61440:16384 prepared workload, actual61441 input.
+Context81920/24GiB device/20GiB native host, C1/R512/page128,
+response lifetime1400s and emitted wire allowance16MiB.
+Ordinary text-only HTTP stream, greedy natural EOS, distinct cap8
+warmup. Live detailed-observation request at16384 refuses400
+token_metrics_capacity before inference. Actual admitted model
+upper10457473716B, host17522819868B, root1027276800B.
+
+|Metric|ZG|
+|---|---:|
+|Actual input|61441|
+|Actual output|5446|
+|Output cap|16384|
+|Finish|stop|
+|TTFT s|55.618992|
+|Request latency s|285.577083|
+|Actual tok/s|19.0697|
+|Post-first ms/token|42.232891|
+|Forward dispatches|2527810|
+
+One measured request, no admission refusals or errors, clean
+lifecycle receipt. Actual61441+5446 extent; earlier real state
+comparison through77825 independently covers its full-cap positional
+extent, source-free presenter exercises16384 output. Do not claim
+actual16384 generated tokens. Chunk count5446; actual mean intervals
+by generation quarters41.277672/41.874480/42.626503/43.120359ms
+(median41.199900/41.804263/42.396587/42.996572ms).
+No physical ITL or causal tokenizer attribution.
+Run-local original-tokenizer Python binding diagnostic on natural
+corpus prefix IDs, 51 calls per length, median0.020604/0.075359/
+0.174743/0.368484/0.731171/0.954874/1.404095/2.941587ms at
+128/512/1024/2048/4096/5446/8192/16384. Existing streaming presenter
+decodes complete accumulated output; screen is not native binary
+or actual model-generated token timing. Future incremental text
+presentation must preserve exact replacement/flush semantics.
+
+Native run complete; all13 assembled phases passed (first11 plus
+recovered portable-release/tooling after outer build timeout, unchanged
+crate source). vLLM matched full-cap arm underway. Retained
+background replay still has independent per-record byte and total
+store quotas; no full-length retained replay guarantee. Evidence
+tmp/zg-extended-output-20261211/{2b-extended-native.log,2b-extended-vllm.log,
+matrix.jsonl,extended-output-*,decode-screen.log,assembled.log}.

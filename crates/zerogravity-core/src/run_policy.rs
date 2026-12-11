@@ -11,9 +11,21 @@ pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// Text generation policy, independent of detailed per-token observations.
 /// Prepared model/context and resource admission still decide actual fit.
-pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
+pub const STANDARD_SERVING_OUTPUT_TOKENS: usize = 1024;
+pub const MAX_SERVING_OUTPUT_TOKENS: usize = 16_384;
 /// Transport ceiling; the selected model/backend owns its admitted capacity.
-pub const MAX_SERVING_CONTEXT_TOKENS: usize = 65_536;
+pub const STANDARD_SERVING_CONTEXT_TOKENS: usize = 65_536;
+pub const MAX_SERVING_CONTEXT_TOKENS: usize = 81_920;
+
+/// Explicit finite emitted wire-byte allowance for CLI serving, distinct
+/// from request body, token observations and retained response storage.
+pub fn serving_response_bytes(mib: Option<usize>) -> Result<usize> {
+    let mib = mib.unwrap_or(1);
+    if !(1..=16).contains(&mib) {
+        return Err(Error::Limit("serve.response_mib must be 1..=16".into()));
+    }
+    Ok(mib * 1024 * 1024)
+}
 
 pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
     if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
@@ -468,7 +480,14 @@ impl Request {
     /// Serving reuses the same source/device policy, with the original
     /// serving adapter's output bound rather than the one-shot CPU bound.
     pub fn validate_serving_policy(&self) -> Result<()> {
-        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)
+        if self.numerical.as_deref() == Some("native") {
+            self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)
+        } else {
+            self.validate_text_policy(
+                STANDARD_SERVING_OUTPUT_TOKENS,
+                STANDARD_SERVING_CONTEXT_TOKENS,
+            )
+        }
     }
 
     fn validate_text_policy(&self, max_output: usize, max_context: usize) -> Result<()> {
