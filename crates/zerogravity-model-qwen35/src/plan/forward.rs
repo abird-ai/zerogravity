@@ -16,11 +16,21 @@ pub const FORWARD_SOURCE_MAX_CHUNK_ROWS: usize = 64;
 /// Larger original HIP V2 region; the ordered recurrent chunk remains 64.
 pub const FORWARD_HIP_NATIVE_PREFILL_ROWS: usize = 128;
 pub const FORWARD_SOURCE_MIN_CONTEXT: usize = 512;
-pub const FORWARD_SOURCE_MAX_CONTEXT: usize = 32_768;
+pub const FORWARD_SOURCE_MAX_CONTEXT: usize =
+    zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT;
 // Existing CUDA callers retain the same bounds and source plan.
 pub use FORWARD_SOURCE_MAX_CHUNK_ROWS as FORWARD_CUDA_MAX_CHUNK_ROWS;
-pub use FORWARD_SOURCE_MAX_CONTEXT as FORWARD_CUDA_MAX_CONTEXT;
+pub const FORWARD_CUDA_MAX_CONTEXT: usize = 32_768;
 pub use FORWARD_SOURCE_MIN_CONTEXT as FORWARD_CUDA_MIN_CONTEXT;
+
+/// Selected source arithmetic/provider boundary, before any model preparation.
+pub fn forward_source_context_limit(numerical: NumericalContract) -> usize {
+    if numerical == NumericalContract::HipRocBlasBf16MixedV2 {
+        FORWARD_SOURCE_MAX_CONTEXT
+    } else {
+        FORWARD_CUDA_MAX_CONTEXT
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct QwenForwardPlan {
@@ -233,11 +243,12 @@ fn record_forward_plan(
     mut parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
 ) -> Result<RecordedForwardPlan> {
     let profile = profile.into();
-    if !(FORWARD_SOURCE_MIN_CONTEXT..=FORWARD_SOURCE_MAX_CONTEXT).contains(&context_capacity_tokens)
-    {
-        return Err(Error::Unsupported(
-            "forward source context capacity must be 512..32768".into(),
-        ));
+    let max_context =
+        forward_source_context_limit(numerical).min(profile.max_position_embeddings());
+    if !(FORWARD_SOURCE_MIN_CONTEXT..=max_context).contains(&context_capacity_tokens) {
+        return Err(Error::Unsupported(format!(
+            "forward source context capacity must be 512..{max_context} for selected contract"
+        )));
     }
     // Wider regions are physical capacity, not permission to change the
     // original projection arithmetic. Other geometries retain the 64-row plan.

@@ -2217,7 +2217,35 @@ weights, trust or device-configuration changes implied.
   reported output, deadline/ownership and numerical witnesses;
   extend other models/cohorts only where the actual plan fits.
   Reuse completed vLLM arms when identities/settings match.
-  Current source/context32K, serving text output1024, detailed
+  Context64K accepted (11 Dec): source/resident HIP V2 bound65536,
+  transport65536 distinct from physical admission. Other source
+  contracts/CUDA retain32768. Existing page-size and4096 member-
+  address table bound unchanged, cold group fit/fallback retained.
+  Actual2B contiguous64K under16GiB refused host18860204828B
+  vs17179869184B. Paged host admission corrected to3x actual
+  vector initialization plus unchanged4x full-root snapshot.
+  Actual32K/64K R64/page128/24GiB/16GiB host both admit
+  host15064433436/16703357724B, model7832492724/9459886772B.
+  All42 domains exact at32768, actual17-token prefill, withheld
+  decode preserves binding/state; repeated full logits exact
+  through32786. Physical105.96s pass/clean retirement.
+  Actual2B C1 Extended61440:1024 at65536/24GiB/16GiB, R512/page128,
+  61433 input,1024/1024 output, TTFT56.284/37.112s,
+  raw10.4004/4.4655tok/s, post-first41.219/187.876ms,
+  826650 native dispatches. Model9643776692B host16703357724B.
+  Both measured, no normalization; both servers retired.
+  All13 assembled phases pass. Keep original passed physical
+  boundary test in this checkpoint. Other model/width fit,
+  independent high-position rotary/source reference remain open.
+  User-authorized20GiB contiguous test exposed fixed native
+  compiler host-domain equality to16GiB. Separate host-envelope
+  work should carry the actual declared process HOST allowance
+  through original retained compiler lease and context checks,
+  without changing production default or captured profile bounds.
+  Source/canonical key/arbiter identity and physical budget
+  validation must stay intact. Explicit original-source CLI host
+  configuration remains to design if needed, not silent increase.
+  Current source/context64K for HIP V2, serving text output1024, detailed
   observations512. The context limit remains a real implementation
   bound. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in

@@ -11,6 +11,37 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — native HIP context64K
+
+Accepted source/resident65536 only native HIP V2, transport65536
+distinct from actual fit, one-shot/other profiles/CUDA32K unchanged.
+Original1024 text output/512 detailed observations retained.
+Contiguous64K under16GiB refused host18860204828B vs17179869184B.
+Corrected paged host initialization bound:3x actual vector planes
+plus unchanged4x full-root snapshot and all other resource charges.
+Actual32K/64K R64 page128 same source/prefix,24GiB device/16GiB host:
+host upper15064433436/16703357724B, model7832492724/9459886772B.
+All42 actual state domains exact at32768; expanded prefill32785
+and decode32786, withheld state unchanged, repeated full logits
+exact, actual105.96s pass. Capacity/continuation differential, not
+an independent complete arithmetic oracle above32K.
+Actual2B C1 Extended61440:1024 at65536/24GiB/16GiB, R512 page128:
+61433 actual input,1024/1024 output; TTFT56.284126/37.112138s,
+raw10.4004/4.4655tok/s, post-first41.218553/187.875901ms,
+latency98.450706/229.309185s. Both measured, no normalization.
+Native model9643776692B host16703357724B, zero refusals,826650
+dispatches. Both lifetimes retired; one actual pair, not repeatability.
+Full assembled13 phases pass; production bytes unchanged from
+physical candidate. Restore original passed optional state witness
+for this checkpoint; separate20GiB contiguous comparison found
+fixed native host-domain constraint, not numerical failure.
+User-authorized host-envelope generalization is a separate
+candidate, not included in this checkpoint. Other model/width
+fit, high-position independent numerical reference and16K output
+remain open. Combined583/607 requests,58 paired cells/291 pairs,
+37 clean server retirements. Evidence tmp/zg-context64-20261211.
+No host default or model acquisition change, no push.
+
 ## 11 Dec — independent text output capacity1024
 
 X2-11 shared serving CLI/router output cap1024, independent detailed

@@ -35,7 +35,7 @@ pub const MAX_TOKEN_OBSERVATIONS: usize = 512;
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
 pub const MAX_ACTIVE_PER_WORKER: usize = zerogravity_core::provider::MAX_COHORT_MEMBERS;
 /// Transport bounds only; each prepared source still limits its own context.
-pub const MAX_CONTEXT_TOKENS: usize = 32768;
+pub use zerogravity_core::run_policy::MAX_SERVING_CONTEXT_TOKENS as MAX_CONTEXT_TOKENS;
 pub use zerogravity_core::run_policy::MAX_SERVING_OUTPUT_TOKENS as MAX_OUTPUT_TOKENS;
 
 /// Conservative allocator header/rounding for a `Vec`/`VecDeque` backing.

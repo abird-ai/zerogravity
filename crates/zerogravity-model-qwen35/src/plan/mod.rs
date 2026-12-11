@@ -19,6 +19,7 @@ pub use forward::{
     FORWARD_CUDA_MAX_CHUNK_ROWS, FORWARD_CUDA_MAX_CONTEXT, FORWARD_CUDA_MIN_CONTEXT,
     FORWARD_HIP_NATIVE_PREFILL_ROWS, FORWARD_SOURCE_MAX_CHUNK_ROWS, FORWARD_SOURCE_MAX_CONTEXT,
     FORWARD_SOURCE_MIN_CONTEXT, QwenForwardGeometry, QwenForwardInvocation, QwenForwardPlan,
+    forward_source_context_limit,
 };
 mod prompt;
 pub use prompt::{PromptInvocation, PromptSpan, PromptWorkload};

@@ -274,8 +274,10 @@ minimum gain, and no compulsory all-profile run for every helper.
   ordered calls and meaningful state/operation witnesses when needed.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
-The current native Qwen source/serving ceiling is32,768 context /1024
-ordinary text output; detailed per-token observations remain512.
+The current native HIP V2 Qwen source/serving ceiling is65,536
+context /1024 ordinary text output; detailed per-token observations
+remain512. Other numerical/source routes retain their32K limits.
+Actual selected source/physical plan still decides fit.
 Oversized observation requests refuse before admission rather than
 truncate. Use text-only mode above512; background replay prices actual
 requested event slots and retains finite byte quotas. Existing wire
@@ -288,9 +290,11 @@ SDK builders expose `response_timeout(Duration)`. Both previously
 timed-out native cells (0.8B C8 16384:256 and2B C8 30720:512)
 completed with540 seconds; no model capacity or arithmetic changed.
 30720:1024 fits the current context on the prepared corpus and has
-actual small-model C1 physical execution. Wider cohorts and both
-64K input variants still require X2-11 source-valid capacity,
-host/device liveness/fit and numerical qualification. Extended
+actual small-model C1 physical execution. The first2B C1
+61440:1024 pair completed at65536/24GiB/16GiB with exact1024
+outputs on both providers. Other models, wider cohorts and
+larger output extents still require actual source/physical fit
+and numerical qualification. Extended
 61440:16384 additionally needs longer generation and wire/retention
 qualification.
 Do not silently truncate, pad, force EOS or lift an unqualified guard

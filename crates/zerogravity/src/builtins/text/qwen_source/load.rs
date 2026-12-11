@@ -27,6 +27,13 @@ pub(crate) enum SourceBackend {
 }
 impl SourceBackend {
     fn validate(self, profile: QwenServingProfile) -> Result<(), ServiceError> {
+        if profile.context > crate::qwen35::plan::forward_source_context_limit(self.contract()) {
+            return Err(ServiceError::new(
+                400,
+                "invalid_source_profile",
+                "context exceeds selected source numerical contract capacity",
+            ));
+        }
         #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
         if let Self::Cuda {
             provider_bytes,

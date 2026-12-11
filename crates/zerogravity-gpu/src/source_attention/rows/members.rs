@@ -112,7 +112,7 @@ pub(crate) fn launch_append_members<'a>(
         return Ok(None);
     }
     if priors.len() != candidates.len()
-        || !(1..=32768).contains(&capacity)
+        || !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&capacity)
         || !(256..=1024).contains(&width)
         || !width.is_multiple_of(256)
         || value_offset

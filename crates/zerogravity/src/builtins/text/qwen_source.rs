@@ -43,7 +43,7 @@ impl QwenServingProfile {
             return Err(ServiceError::new(
                 400,
                 "invalid_source_profile",
-                "source GPU requires active=1..64, context=512..32768, bounded configured output and a positive pending bound",
+                "source GPU requires active=1..64, context=512..65536, bounded configured output and a positive pending bound",
             ));
         }
         // Keep every shared worker refusal before source IO or device creation.
@@ -239,7 +239,7 @@ mod tests {
                 .cohort_width,
             4
         );
-        for context in [8192, 16384, 32768] {
+        for context in [8192, 16384, 32768, 65536] {
             assert!(valid(QwenServingProfile { context, ..good }).is_ok());
         }
         for bad in [
@@ -250,7 +250,7 @@ mod tests {
                 ..good
             },
             QwenServingProfile {
-                context: 32769,
+                context: 65537,
                 ..good
             },
             QwenServingProfile {

@@ -90,7 +90,7 @@ impl Geometry {
         if !(1..=24).contains(&heads)
             || !(1..=4).contains(&kv_heads)
             || !heads.is_multiple_of(kv_heads)
-            || !(1..=32768).contains(&capacity)
+            || !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&capacity)
         {
             return Err(Error::Unsupported(
                 "source attention complete-call geometry".into(),

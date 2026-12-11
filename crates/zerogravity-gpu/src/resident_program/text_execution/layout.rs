@@ -296,6 +296,11 @@ impl Layout {
     }
 
     pub(super) fn derive(plan: Arc<ForwardPlan>) -> Result<Self> {
+        let max_context = if plan.numerical_profile() == NumericalProfile::HipRocBlasBf16MixedV2 {
+            zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT
+        } else {
+            32768
+        };
         if plan.text_invocation().is_some()
             || plan.frontier_delta() != 0
             || plan.is_operator_slice()
@@ -307,7 +312,7 @@ impl Layout {
             )
             || plan.standalone_exp_profile()
                 != Some(StandaloneExpProfile::MklExHaSse2HaFtzOffNormalV1)
-            || !(1..=32768).contains(&plan.prefix_capacity())
+            || !(1..=max_context).contains(&plan.prefix_capacity())
             || plan.nodes().is_empty()
             || plan.nodes().len() > 8192
             || plan.values().is_empty()

@@ -455,7 +455,8 @@ impl OrderedAttention {
         vectors: usize,
         [source, packed, status]: [&Handle; 3],
     ) -> Result<()> {
-        if !(1..=32768 * 24).contains(&vectors) {
+        if !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT * 24).contains(&vectors)
+        {
             return Err(Error::Limit("packed attention score vectors".into()));
         }
         let grid = [(vectors * 32).div_ceil(128), 1];
@@ -475,7 +476,9 @@ impl OrderedAttention {
 
     /// A private packed V plane, with 16-token padded temporal tiles.
     pub(crate) fn packed_value_words(tokens: usize, kv_heads: usize) -> Result<usize> {
-        if !(1..=32768).contains(&tokens) || !(1..=4).contains(&kv_heads) {
+        if !(1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
+            || !(1..=4).contains(&kv_heads)
+        {
             return Err(Error::Limit("packed attention value geometry".into()));
         }
         Ok(tokens.div_ceil(16) * 16 * kv_heads * 128)
@@ -630,7 +633,8 @@ pub(crate) fn page_geometry(
         (true, Some(n))
             if (16..=32768).contains(&n)
                 && n.is_power_of_two()
-                && (1..=32768).contains(&tokens) =>
+                && (1..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT)
+                    .contains(&tokens) =>
         {
             Ok(Some((tokens.div_ceil(n) * 2, n.trailing_zeros() as usize)))
         }
@@ -662,7 +666,7 @@ fn valid(
         && batch > 0
         && batch.is_multiple_of(rt)
         && row.checked_add(batch).is_some_and(|end| end <= rows)
-        && (rows..=32768).contains(&tokens)
+        && (rows..=zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT).contains(&tokens)
 }
 
 impl OrderedAttention {

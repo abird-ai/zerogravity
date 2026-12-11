@@ -1897,7 +1897,11 @@ impl ResidentProgram {
                     .checked_add(1)
                     .ok_or_else(|| Error::Limit("resident position overflow".into()))?
                 || p.valid_tokens > self.plan.prefix_capacity()
-                || p.position > 32768)
+                || (p.position > 32768
+                    && !(self.plan.source_plan_geometry().is_some()
+                        && self.plan.numerical_profile()
+                            == zerogravity_core::numerics::NumericalProfile::HipRocBlasBf16MixedV2
+                        && p.position < zerogravity_core::numerics::HIP_NATIVE_SOURCE_MAX_CONTEXT)))
         {
             return Err(Error::Limit(
                 "resident runtime prefix exceeds prepared capacity".into(),

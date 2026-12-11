@@ -12,6 +12,8 @@ pub const MAX_RESPONSE_TIMEOUT: Duration = Duration::from_secs(3600);
 /// Text generation policy, independent of detailed per-token observations.
 /// Prepared model/context and resource admission still decide actual fit.
 pub const MAX_SERVING_OUTPUT_TOKENS: usize = 1024;
+/// Transport ceiling; the selected model/backend owns its admitted capacity.
+pub const MAX_SERVING_CONTEXT_TOKENS: usize = 65_536;
 
 pub fn validate_response_timeout(timeout: Duration) -> Result<()> {
     if timeout.is_zero() || timeout > MAX_RESPONSE_TIMEOUT {
@@ -460,16 +462,16 @@ pub struct Request {
 }
 impl Request {
     pub fn validate_policy(&self) -> Result<()> {
-        self.validate_text_policy(128)
+        self.validate_text_policy(128, 32_768)
     }
 
     /// Serving reuses the same source/device policy, with the original
     /// serving adapter's output bound rather than the one-shot CPU bound.
     pub fn validate_serving_policy(&self) -> Result<()> {
-        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS)
+        self.validate_text_policy(MAX_SERVING_OUTPUT_TOKENS, MAX_SERVING_CONTEXT_TOKENS)
     }
 
-    fn validate_text_policy(&self, max_output: usize) -> Result<()> {
+    fn validate_text_policy(&self, max_output: usize, max_context: usize) -> Result<()> {
         self.devices.validate_backend(&self.backend)?;
         for m in &self.graph.models {
             for path in [&m.model_config, &m.tokenizer, &m.native_artifacts]
@@ -494,7 +496,7 @@ impl Request {
             }
         }
         if self.task.context == 0
-            || self.task.context > 32768
+            || self.task.context > max_context
             || self.task.max_tokens == 0
             || self.task.max_tokens > max_output
             || self.task.prefill_chunk == 0

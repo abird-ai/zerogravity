@@ -379,6 +379,13 @@ impl Admission {
                 root_count,
             )?
         };
+        let initializing_root_bytes = if let Some(direct) = &direct {
+            // Empty paged KV has no allocated history to initialize.
+            // allocate_hybrid_state zeroes only the original vector leases.
+            layout::sum(direct.pool.vector_layout.iter().map(|plane| plane.bytes))?
+        } else {
+            root_bytes
+        };
         let host_upper_bytes = layout::sum([
             factored_metadata,
             usize::try_from(source.metadata_reserved_bytes())
@@ -387,8 +394,10 @@ impl Admission {
             32 * 1024 * 1024,
             (max_sessions + 1) * 32 * 1024 * 1024,
             (max_sessions + 2) * 64 * 1024,
-            // One initializing root (3x) plus one admitted snapshot read (4x).
-            7 * root_bytes,
+            // Initialization and full snapshot may overlap. Keep the
+            // complete snapshot allowance even for lazily allocated pages.
+            3 * initializing_root_bytes,
+            4 * root_bytes,
             root_metadata,
             source_page::transport_host_bytes(&source)?,
             3 * layout.preflight.parameter_bytes,

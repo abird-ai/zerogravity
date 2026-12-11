@@ -241,6 +241,37 @@ fn wider_prefill_is_an_explicit_original_source_region() {
 }
 
 #[test]
+fn native_hip_larger_context_keeps_other_contract_bounds() {
+    let source = SourceIdentity::for_new_allocation().unwrap();
+    let profile = QwenModelVariant::Qwen2B;
+    for numerical in [
+        NumericalContract::HipRocBlasBf16MixedV2,
+        NumericalContract::HipRocBlasBf16MixedV1,
+        NumericalContract::TorchCpuAvx2Bf16MixedV1,
+        NumericalContract::CudaSm86Bf16ReferenceV1,
+    ] {
+        let record = |capacity| {
+            record_forward_plan(
+                source,
+                profile,
+                numerical,
+                capacity,
+                64,
+                |role| Ok(matrix(source, profile, role)),
+                |role| Ok(parameter(source, profile, role)),
+            )
+        };
+        let max = forward_source_context_limit(numerical);
+        assert_eq!(record(max).unwrap().plan.prefix_capacity(), max);
+        assert!(record(max + 1).is_err());
+        assert_eq!(
+            record(65_536).is_ok(),
+            numerical == NumericalContract::HipRocBlasBf16MixedV2
+        );
+    }
+}
+
+#[test]
 fn one_static_plan_serves_runtime_lengths_ids_and_emit_policy_for_both_profiles() {
     for profile in [QwenModelVariant::Qwen800M, QwenModelVariant::Qwen2B] {
         let source = SourceIdentity::for_new_allocation().unwrap();

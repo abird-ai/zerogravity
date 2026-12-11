@@ -431,3 +431,46 @@ All5 new lifecycle receipts accepted, cleanup complete, endpoints
 closed, owned groups gone, returncode0. X2 idle274448384B,busy0,
 no KFD owners. Original timeout attempts remain in historical data.
 No new weights, host config, inference math or upstream push.
+
+### First actual Extended 61440:1024 pair
+
+64K candidate from accepted e346b2de, runtime HIP V2 capacity
+65536 only; shared transport cap distinct from actual source and
+physical admission. Ordinary source-serving default16GiB host
+envelope unchanged. Correct paged cold root initialization bound
+(3x vector planes, unchanged4x full snapshot) enables actual
+2B R512 paged page128. Same original cached BF16 source/tokenizer,
+engineering-v1 numeric-grid61440:1024 frozen prompt/warmup hashes,
+actual context65536/24GiB/C1,900s native response lifetime. Both
+provider requests complete at cap1024, exactly61433 input and
+1024 output. Both measured; no output length normalization.
+
+|Metric|ZG|vLLM|
+|---|---:|---:|
+|TTFT s|56.284126|37.112138|
+|Request latency s|98.450706|229.309185|
+|Offered window s|98.457601|229.311252|
+|Actual tok/s|10.4004|4.4655|
+|Post-first ms/token|41.218553|187.875901|
+
+Native dispatches826650, zero refusals, model upper9643776692B,
+host upper16703357724B, root825950208B/state reserve3303800832B.
+TTFT+51.66%, throughput2.329x, observed post-first cost4.558x
+lower. One matched request, not repeatability or physical ITL.
+Native finish length, actual output1024, both observed work equal.
+Both providers retired, owner cleanup verified; X2 idle.
+Runtime patch context64-final.patch and full actual sample/lifecycle
+evidence under tmp/zg-context64-20261211 on X2. Production bytes
+identical in context64-storage.patch; additional physical test
+extends contiguous/paged storage comparison using20GiB host
+admission authorized by user, no host default change.
+All13 assembled workspace phases pass on unchanged production
+bytes. Accepted64K checkpoint retains original physically passed
+32K/64K paged state/continuation test; larger20GiB storage
+comparison is separate host-envelope work. First attempt at20GiB
+found fixed native compiler HOST domain equality to16GiB;
+no numerical failure. Other model/cohort fits and independent
+high-position source reference remain open.
+Combined campaign583/607 completions,58 complete paired cells/
+291 matched request pairs,37 clean server retirements (historical
+populations retained).

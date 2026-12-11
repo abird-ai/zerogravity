@@ -98,6 +98,10 @@ pub enum NumericalContract {
     /// Also uses batched FP32 unit-lower triangular solves.
     HipRocBlasBf16MixedV2,
 }
+/// Bounded native HIP source-attention/liveness extent, not a model or
+/// physical admission guarantee. Other arithmetic profiles retain their bounds.
+pub const HIP_NATIVE_SOURCE_MAX_CONTEXT: usize = 65_536;
+
 impl NumericalProfile {
     pub const fn uses_hip_native_dense(self) -> bool {
         matches!(
