@@ -291,18 +291,22 @@ fn pair_preserves_member_pitches_and_one_shared_input() {
         (4096, 1024, 1088),
         (6144, 1024, 1088),
     ] {
-        let op = RocBlasGemm::bf16_strided(m, k, 512, pitch).unwrap();
-        assert_eq!(
-            op.reference64_region().unwrap().extents().unwrap(),
-            op.extents().unwrap()
+        for rows in [129, 255, 256, 257, 511, 512] {
+            let op = RocBlasGemm::bf16_strided(m, k, rows, pitch).unwrap();
+            assert_eq!(
+                op.reference64_region().unwrap().extents().unwrap(),
+                op.extents().unwrap()
+            );
+        }
+    }
+    for rows in [129, 255, 257, 511, 512] {
+        assert!(
+            RocBlasGemm::bf16_strided(5120, 6144, rows, 6208)
+                .unwrap()
+                .reference64_region()
+                .is_none()
         );
     }
-    assert!(
-        RocBlasGemm::bf16_strided(5120, 6144, 512, 6208)
-            .unwrap()
-            .reference64_region()
-            .is_none()
-    );
     let stock = RocBlasGemm::bf16_strided(17408, 5120, 512, 5184).unwrap();
     let equivalent = stock.stock_prefill_equivalent().unwrap();
     assert_eq!(equivalent.extents().unwrap(), stock.extents().unwrap());

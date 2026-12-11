@@ -914,6 +914,127 @@ bandwidth; larger-model lanes remain open. Relevant prior
 exact-reference64 history/source read; full older archival
 chain incomplete. No new push.
 
+## 11 Dec — exact R512 terminal and narrow projection recovery
+
+Runtime base66768f3a; intervening2c0f53ad planning-only prefix
+reuse/retention roadmap preserved, identical runtime source.
+Reuse existing authenticated reference64 rocBLAS IDs
+-1162084922 (linear) and -1162084925 (cyclic) over65..512
+for the original six small-model pitched weight shapes. Same
+K16 arithmetic, logical output tile, original BF16 rounding
+and provider closure; larger original27B shape bounds retain
+65..128 or256, existing2B solution range unchanged. Extend
+existing cached linear K128 native512x1024 through512 rows
+only under Reference64 (old <=384 stock selection unchanged).
+No new kernel family, shape-specific tuning table, scratch,
+layout, owner or admission policy. Existing exact fallback
+retained outside qualified shapes/order. Focused extent/scope
+test extends original shared provider regression.
+
+Actual authenticated original BF16 weights, two independent
+finite activation patterns including signed zero, against
+original64+tail stock partition.20 widths each of six shapes
+(129,160,191,192,255,256,257,320,383,384,385,449,488,492,
+498,500,506,510,511,512): all120 cells exact. These are
+representative range boundaries/real tails, not exhaustive
+all-width enumeration; same inspected provider traversal.
+Five alternating event repetitions of four operators.
+
+|Weight M x K|N511 tiled64 us|Exact region us|
+|---|---:|---:|
+|1024x2048|325.511|62.668|
+|1024x3584|600.543|105.637|
+|2048x1024|193.135|72.788|
+|3584x1024|286.912|96.397|
+|4096x1024|290.962|121.497|
+|6144x1024|586.534|155.186|
+
+Original512x1024,pitch1088, native cached linear K128 screen
+at12 widths385,400,448,480,488,492,498,500,506,510,511,512:
+all exact to original64 stock partition, two input patterns,
+sticky finite status unchanged. N512 isolated stock184.395us
+to native30.669us. Do not extrapolate operator timing to
+serving or change stock whole-product eligibility.
+
+Actual identical retained R512 witness, original0.8B/context18432/
+24GiB device/16GiB host, eleven real prefix frontiers127,256,511,
+512,529,1023,1033,2047,2063,8191,8197 and three following decode
+steps each: all44 state/readout checkpoints exact including
+withheld-state preservation. Original full vocabulary logits and
+all committed domain hashes match; retirement passes. Direct
+single observations (not serving medians):511 .112279->.068879s,
+1023 .184919->.139948s,2047 .334615->.285932s,8197
+1.574250->1.537879s. Same model required4961741492B,
+host15010312988B, resident1503789056B, root247136256B and
+state reserve988545024B. All13 assembled quality gates pass
+on unchanged crate patch233a4aef0da5afab98b038fe51de4b3dfcfeb15f4e81e86d8aad78c650daf826.
+
+Actual ordinary HTTP C1 original frozen prompts and natural EOS,
+same selected R512/context18432/device24GiB/host16GiB. All
+48 native requests complete,8156 actual outputs, zero errors/
+refusals, all matched and same-arm repeat text/counts exact.
+Four clean native lifetimes. Two repetitions per arm,3 distinct
+serial requests per cell.
+
+|Workload|TTFT A/B s|Raw tok/s A/B|Post A/B ms|Forward dispatches A/B|
+|---|---|---|---|---|
+|1024:256|0.162626/0.158012|87.1690/87.48555|10.6917/10.6915|257147/256571|
+|2048:256|0.342063/0.308117|76.42475/77.901|11.0175/11.0055|230553/227469|
+|8192:128|1.675263/1.640501|38.87895/39.30575|12.8154/12.8640|320862/315288|
+|16384:256|4.971075/4.908262|24.01885/24.26885|17.0661/17.0468|590023/578875|
+
+Both candidate TTFTs beat both controls at every cell; median
+TTFT -2.84/-9.92/-2.08/-1.26%, rate+0.36/+1.93/+1.10/+1.04%.
+Recovers prior R512 Standard tail regression. Post-first-text
+cost essentially stable;8K +0.38% retained, not a pure producer
+ITL measurement. No new capacity, dispatch accounting or memory.
+
+Fresh optimized vLLM0.33.0 same original C1 four cells, same
+actual prompts/input usage/caps/context/device budget, one arm,
+12/12 complete,2035 actual output, clean lifecycle. Native
+actual outputs per arm590/471/384/594 vs vLLM524/502/384/625.
+No cross-provider output or arithmetic equivalence implied.
+Equal-output normalization anchors smaller observed output,
+estimates longer arm using observed service intervals.
+
+|Workload|vLLM TTFT s|vLLM raw tok/s|vLLM post ms|Native candidate normalized ratios B1/B2|
+|---|---:|---:|---:|---|
+|1024:256|0.098308|85.3313|11.2427|1.015969/1.017733|
+|2048:256|0.260552|64.1992|14.0543|1.220800/1.220919|
+|8192:128|1.802209|22.4746|30.8006|1.749976/1.747818|
+|16384:256|4.324974|13.5551|53.4841|1.818820/1.813724|
+
+8K both sides384 tokens, actual measured rates, native wins
+TTFT/throughput/post-first-text cost. Other three still lose
+TTFT despite normalized throughput and generation-cost wins.
+Total60 measured requests/10191 outputs across native and
+fresh peer, all five provider lifetimes clean.
+
+Actual selected SDK same8197-input/128-output, R512:
+wave3.339356->3.288903s, first text1.682506->1.635870s,
+device union2.895908->2.863531s, dispatch106931->105395.
+Through first text device union1.452416->1.420714s and
+complement0.230090->0.215157s. Stock BF16 BBS TN
+3882->2346 calls,0.287635->0.252356s. The1536 narrow
+stock fallback calls (0.035683s) absent. Packed QK
+0.321497->0.322309s, temporal PV0.121124->0.121318s,
+probability0.072253->0.072222s; these remain major residuals.
+Single matched-population physical trace, not a separate
+serving attribution proof. SDK retirement and X2 clean idle.
+
+Select exact tail/native scope; no change to model/page/fit
+eligibility, no fresh2B/27B measurements here, all-grid
+objective remains open. Raw L5/X2 scratch
+tmp/zg-08-tail-projections-20261211 (tails.log,screen.log,
+candidate.patch,witness-attempt.log,r512.state,abba.log,
+compare.log,vllm-refresh.log,compare-fresh.log,per-arm
+JSON/receipts,reprofile,assembled-gate.log). Next prioritize
+remaining measured 2B C8 1K and27B C8 Standard deficits
+and exact packed-QK/host gaps; retain 0.8B singleton TTFT
+and larger-capacity work. Relevant earlier exact-reference
+and native projection history inspected; full older archival
+chain incomplete. No new push.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

@@ -61,14 +61,14 @@ pub(super) fn reference64_solution(op: RocBlasGemm) -> Option<i32> {
             _ => {}
         }
     }
-    if !matches!(op.requests, 65..=128 | 256 | 512) {
+    if !(65..=512).contains(&op.requests) {
         return None;
     }
     let solution = match (op.rows, op.columns, op.weight_pitch) {
         (1024, 2048, 2112) | (1024, 3584, 3584) | (2048, 1024, 1088) => -1162084922,
         (3584 | 4096 | 6144, 1024, 1088) => -1162084925,
         (5120, 6144, 6208) | (5120, 17408, 17472) | (6144 | 10240 | 12288 | 17408, 5120, 5184)
-            if op.requests != 512 =>
+            if matches!(op.requests, 65..=128 | 256) =>
         {
             -1162084925
         }

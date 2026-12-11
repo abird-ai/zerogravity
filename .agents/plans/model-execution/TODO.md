@@ -2430,15 +2430,29 @@ weights, trust or device-configuration changes implied.
   stock fallback0.0357s/1536 calls. Retained vLLM8K all three
   axes win, other C1 TTFT still behind.
   [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r512-contiguous-prefill).
-- [ ] Next X2-07: recover wider-region terminal projection
-  economics using exact reference partitions and narrow512x1024
-  full-K atR512 where measured/qualified; reuse current operators.
-  Residual packed QK/host submission and2B C8 1K/27B projection
-  gaps remain open. R1024 screen only; don't widen based on
-  isolated operators. Complete older archival reading before
-  further hot-path math/eligibility. Remaining Medium caps,
-  larger admitted Long/Extended and all-model prefill/decode/
-  submission remain open.
+- [x] X2-07: exact R512 tail/narrow projection recovery,
+  six existing reference64 shapes through512 and narrow512x1024
+  native through512 only for reference64.120 stock/12 narrow
+  operator cells exact,44 retained actual state/readout checks,
+  all13 gates. Native48/48,8156 output, exact matched/repeat
+  text/counts, unchanged admission. ABBA TTFT
+  -2.84/-9.92/-2.08/-1.26% at1K/2K/8K/16K,
+  +0.36/+1.93/+1.10/+1.04% rate. Previous2K regression
+  recovered. Fresh vLLM12/12,2035 output; all five lifetimes
+  clean. Equal-output ratios1.017/1.221/1.749/1.816,
+  8K all three observed axes win; other singleton TTFT gaps.
+  Actual SDK8K stock BBS0.288->0.252s,1536 fallback calls
+  removed, dispatch106931->105395, first text1.683->1.636s.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--exact-r512-terminal-and-narrow-projection-recovery).
+- [ ] Next X2-07: prioritize actual selected2B C8 1K and27B C8
+  Standard residual deficits; reprofile and choose largest
+  credible exact shared improvement, including packed QK/host
+  submission and larger-model projection. Keep remaining0.8B
+  singleton TTFT and context-scaling costs tracked. R1024
+  screen only; don't widen on isolated operators. Complete
+  older archival reading before further hot-path math/eligibility.
+  Remaining Medium caps, larger admitted Long/Extended and
+  all-model prefill/decode/submission remain open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

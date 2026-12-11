@@ -480,7 +480,13 @@ impl PreparedBf16Projection {
                 small_decode
                     || match (self.matrix.rows(), self.matrix.columns()) {
                         (16, 1024 | 2048) => (1..=512).contains(&input_rows),
-                        (512, 1024) => (1..=384).contains(&input_rows),
+                        (512, 1024) => {
+                            (1..=384).contains(&input_rows)
+                                || (matches!(
+                                    order,
+                                    crate::hip::dense::ProjectionOrder::Reference64
+                                ) && (385..=512).contains(&input_rows))
+                        }
                         // Same original pitched stock64 K16 order on gfx1151.
                         // Keep wider/reference-partitioned products on the
                         // existing provider until independently qualified.
