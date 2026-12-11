@@ -769,6 +769,40 @@ impl ResidentService {
         Ok(disjoint_ranges(&mut ranges))
     }
 
+    /// Independent writable ranges, with exact immutable lease reuse allowed.
+    /// A repeated Read must retain the same initialized original lease, not
+    /// merely an overlapping physical view. Every Write remains disjoint.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn independent_accesses<'a>(
+        self: &Arc<Self>,
+        accesses: impl Iterator<Item = (&'a ResidentLease, DeviceAccess)>,
+    ) -> Result<bool> {
+        let mut ranges = Vec::with_capacity(accesses.size_hint().0);
+        {
+            let ledger = self
+                .ledger
+                .lock()
+                .map_err(|_| Error::State("resident alias ledger poisoned".into()))?;
+            for (lease, access) in accesses {
+                self.check_lease(lease)?;
+                ranges.push((ledger.buffer_identity(lease.id())?, lease, access));
+            }
+        }
+        // As in disjoint_ranges, overlapping intervals imply an overlapping
+        // neighbor. Only identical retained Read intervals can repeat.
+        ranges.sort_unstable_by_key(|(range, _, _)| *range);
+        Ok(ranges.windows(2).all(|pair| {
+            let (a, left, left_access) = pair[0];
+            let (b, right, right_access) = pair[1];
+            !a.overlaps(b)
+                || (a == b
+                    && left_access == DeviceAccess::Read
+                    && right_access == DeviceAccess::Read
+                    && Arc::ptr_eq(&left.0, &right.0)
+                    && left.is_initialized())
+        }))
+    }
+
     /// Caller holds the selected fair worker slot and begins it immediately
     /// before this method. Accesses are whole-lease, unique, and retain every
     /// actual source/input/scratch/candidate handle until physical retirement.

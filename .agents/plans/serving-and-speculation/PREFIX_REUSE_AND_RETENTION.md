@@ -11,8 +11,10 @@ Owner: @pvl
 **Activated explicitly by the user on 11 Dec 2026.** Kernel optimization
 is parked at signed checkpoint `6a0bf4eb`; its baseline, evidence and open
 work remain intact. The serving TODO owns ordered delivery and validation.
-The first practical resident prefix-reuse candidate is implemented and
-physically measured, with final assembled qualification still pending.
+The first practical resident prefix reuse path works on original native
+HIP 0.8B/2B, including independent shared-prefix cohorts. See the serving
+TODO for exact measured scope, remaining gate/retirement work and the
+next practical eviction milestone.
 
 Deliver in this order: **practical prefix reuse → practical eviction →
 better prefix reuse → better eviction/retention, including tiering.**

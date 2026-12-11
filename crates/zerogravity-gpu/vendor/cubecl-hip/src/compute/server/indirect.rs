@@ -52,7 +52,7 @@ impl HipServer {
                     return Err(failure("HIP indirect read table physical extent"));
                 }
                 let mut data = command.reserve_cpu(table_bytes, None);
-                let mut ranges = Vec::with_capacity(pages.len() + 1);
+                let mut ranges = Vec::with_capacity(pages.len());
                 let range = |start: usize, bytes: usize| {
                     start
                         .checked_add(bytes)
@@ -60,7 +60,7 @@ impl HipServer {
                         .map(|end| (start, end))
                         .ok_or_else(|| failure("HIP indirect read physical range"))
                 };
-                ranges.push(range(target.ptr as usize, table_bytes)?);
+                let table_range = range(target.ptr as usize, table_bytes)?;
                 // Resolve and guard on the same actor, before producing the
                 // pointer. Keep the resolved bindings until all guards exist.
                 let mut resources = Vec::with_capacity(pages.len());
@@ -70,12 +70,26 @@ impl HipServer {
                     if actual.size != page_bytes as u64 || !start.is_multiple_of(16) {
                         return Err(failure("HIP indirect read page physical extent"));
                     }
-                    ranges.push(range(start, page_bytes)?);
+                    let page_range = range(start, page_bytes)?;
+                    if table_range.0 < page_range.1 && page_range.0 < table_range.1 {
+                        return Err(failure("HIP indirect read table aliases page"));
+                    }
+                    ranges.push((page_range, i));
                     data[i * 8..(i + 1) * 8].copy_from_slice(&(start as u64).to_ne_bytes());
                     resources.push(actual);
                 }
-                ranges.sort_unstable();
-                if ranges.windows(2).any(|w| w[0].1 > w[1].0) {
+                // Shared immutable prefix pages may occur in several logical
+                // table slots. Allow only the same exact managed read binding;
+                // distinct overlapping views and table writes remain forbidden.
+                ranges.sort_unstable_by_key(|(range, _)| *range);
+                if ranges.windows(2).any(|pair| {
+                    let (left, i) = pair[0];
+                    let (right, j) = pair[1];
+                    left.1 > right.0
+                        && (left != right
+                            || pages[i].stream != pages[j].stream
+                            || pages[i].claim_key() != pages[j].claim_key())
+                }) {
                     return Err(failure("HIP indirect read bindings overlap"));
                 }
                 let touched: Vec<_> = pages

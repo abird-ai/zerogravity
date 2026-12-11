@@ -1123,3 +1123,196 @@ fn native_hip_shared_prefix_fork_matches_replay() {
         "HIP_SHARED_PREFIX_COW_PASS prefix=127 suffix=17 all_domains=exact logits=exact independent_root=true retirement=true"
     );
 }
+
+#[test]
+#[ignore = "approved original HIP source; scoped concurrent prefix ownership and eviction"]
+fn native_hip_scoped_prefix_pressure() {
+    use std::time::{Duration, Instant};
+    use zerogravity_engine::{
+        router::{Request, RequestEvents, ResponseEvent, TokenMetricsRequest},
+        state_cache::PrefixSharingScope,
+    };
+    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
+        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
+    }
+    let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
+    let mut router = load_router(
+        vec!["source".into()],
+        CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
+        snapshot,
+        QwenServingProfile {
+            active: 8,
+            context: 18432,
+            output: 128,
+            max_pending: Some(16),
+            cohort_width: 8,
+        },
+        SourceBackend::Hip(
+            crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
+            NumericalContract::HipRocBlasBf16MixedV2,
+        ),
+        &crate::operational::Log::default(),
+    )
+    .unwrap();
+    let corpus: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let prompt = corpus["requests"][0]["prompt"].as_str().unwrap();
+    let other = corpus["requests"][1]["prompt"].as_str().unwrap();
+    let idle = |router: &Router| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while router.active_sessions() != 0
+            || router.queue_snapshot().in_progress != 0
+            || router.queue_snapshot().pending != 0
+        {
+            assert!(Instant::now() < deadline, "worker did not retire");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let report = |router: &Router| router.admission().unwrap()["source_models"][0].clone();
+    let occupied = |router: &Router| {
+        report(router)["paged_pool"]["occupied_pages"]
+            .as_u64()
+            .unwrap()
+    };
+    let request = |router: &Router, scope: PrefixSharingScope, text: &str, cap| {
+        router
+            .request_scoped(
+                Request {
+                    model: "source".into(),
+                    input: text.into(),
+                    chat: false,
+                    max_tokens: cap,
+                    stream: true,
+                    token_metrics: Some(TokenMetricsRequest {
+                        started: Instant::now(),
+                        wire_request_id: None,
+                    }),
+                },
+                scope,
+            )
+            .unwrap()
+    };
+    fn finish(events: &RequestEvents) -> Result<(String, usize, usize, usize), String> {
+        loop {
+            match events.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                ResponseEvent::Done {
+                    output,
+                    prompt_tokens,
+                    cached_prompt_tokens,
+                    completion_tokens,
+                    ..
+                } => {
+                    return Ok((
+                        output,
+                        prompt_tokens,
+                        cached_prompt_tokens,
+                        completion_tokens,
+                    ));
+                }
+                ResponseEvent::Error(error) => return Err(error.code.to_string()),
+                _ => {}
+            }
+        }
+    }
+    let run = |router: &Router, scope, text: &str| {
+        let events = request(router, scope, text, 16);
+        let outcome = finish(&events).unwrap();
+        idle(router);
+        outcome
+    };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let a = PrefixSharingScope::fresh().unwrap();
+        let b = PrefixSharingScope::fresh().unwrap();
+        let cold = run(&router, a, prompt);
+        assert_eq!(cold.2, 0);
+        assert!(cold.3 > 0);
+        let warm = run(&router, a, prompt);
+        assert!(warm.2 > 0);
+        assert_eq!((&warm.0, warm.1, warm.3), (&cold.0, cold.1, cold.3));
+        let isolated = run(&router, b, prompt);
+        assert_eq!(isolated.2, 0);
+        assert_eq!((&isolated.0, isolated.3), (&cold.0, cold.3));
+        router.invalidate_prefix_scope(b).unwrap();
+        router.invalidate_prefix_scope(a).unwrap();
+        assert_eq!(occupied(&router), 0, "no cache or active owners");
+        let producer = run(&router, a, prompt);
+        assert_eq!(producer.2, 0);
+        let mut rows = Vec::new();
+        for _ in 0..8 {
+            rows.push(request(&router, a, prompt, 128));
+        }
+        // Every reader has advanced the retained prefix before eviction.
+        // The bounded event channel parks long-running readers independently.
+        for events in &rows {
+            match events.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                ResponseEvent::TokenText { .. } => {}
+                ResponseEvent::Error(error) => panic!("first token refused: {error:?}"),
+                ResponseEvent::Text(text) => panic!("missing token observation: {text:?}"),
+                ResponseEvent::Done {
+                    completion_tokens, ..
+                } => panic!("early terminal: {completion_tokens}"),
+            }
+        }
+        assert!(router.active_sessions() >= 2, "need outstanding readers");
+        let before = occupied(&router);
+        let evicted = router.invalidate_prefix_scope(a).unwrap();
+        let after = occupied(&router);
+        assert!(evicted.entries > 0);
+        assert!(after > 0, "cache eviction cannot retire live readers");
+        assert_eq!(report(&router)["prefix_cache"]["entries"], 0);
+        rows[0].cancel();
+        let outcomes = std::thread::scope(|scope| {
+            let jobs = rows
+                .iter()
+                .map(|row| scope.spawn(move || finish(row)))
+                .collect::<Vec<_>>();
+            jobs.into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(outcomes[0].as_ref().unwrap_err(), "cancelled");
+        for value in &outcomes[1..] {
+            let value = value.as_ref().unwrap();
+            assert_eq!(value.1, cold.1);
+            assert!(value.2 > 0 && value.2 < value.1);
+        }
+        let counts = outcomes[1..]
+            .iter()
+            .map(|x| {
+                let v = x.as_ref().unwrap();
+                (v.2, v.3)
+            })
+            .collect::<Vec<_>>();
+        drop(rows);
+        idle(&router);
+        // Invalidation is an eviction operation, not permanent revocation.
+        // Retire old authorization by rotating scope; clear any late completed
+        // immutable entries after its in-flight requests have retired.
+        router.invalidate_prefix_scope(a).unwrap();
+        assert_eq!(occupied(&router), 0);
+        let rotated = run(&router, b, prompt);
+        assert_eq!(rotated.2, 0);
+        assert_eq!((&rotated.0, rotated.3), (&cold.0, cold.3));
+        let unrelated = run(&router, b, other);
+        assert_eq!(unrelated.2, 0);
+        let replay = run(&router, b, prompt);
+        assert_eq!((&replay.0, replay.3), (&cold.0, cold.3));
+        let bound = report(&router)["prefix_cache"].clone();
+        assert!(bound["entries"].as_u64().unwrap() <= 2);
+        assert!(bound["weight"].as_u64().unwrap() <= bound["max_weight"].as_u64().unwrap());
+        router.invalidate_prefix_scope(b).unwrap();
+        assert_eq!(occupied(&router), 0);
+        eprintln!(
+            "HIP_PREFIX_PRESSURE_PASS cold={} warm={} siblings={counts:?} cancelled=1 invalidated={} occupied_before={} occupied_after={} rotated_miss=true alternating_reuse={} final_occupied=0",
+            cold.1, warm.2, evicted.entries, before, after, replay.2
+        );
+    }));
+    let closed = router.shutdown();
+    if let Err(error) = result {
+        eprintln!("prefix pressure retirement: {closed:?}");
+        std::panic::resume_unwind(error);
+    }
+    closed.unwrap();
+}

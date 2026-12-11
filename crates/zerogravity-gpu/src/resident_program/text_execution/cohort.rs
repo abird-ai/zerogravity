@@ -323,12 +323,12 @@ impl Cold {
         // Each row's original source, exact state geometry and live lease
         // identities were checked above. One proof covers the complete union
         // including all new scratch, instead of repeating every subset.
-        if !self.service.pairwise_disjoint_iter(
+        if !self.service.independent_accesses(
             self.accesses
                 .iter()
-                .map(|(lease, _)| lease)
-                .chain(roots.iter().map(|(lease, _)| *lease))
-                .chain(extra.iter()),
+                .map(|(lease, access)| (lease, *access))
+                .chain(roots.iter().copied())
+                .chain(extra.iter().map(|lease| (lease, DeviceAccess::Write))),
         )? {
             return Err(Error::State(
                 "text-execution cohort physical roots overlap".into(),

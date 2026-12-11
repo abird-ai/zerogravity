@@ -9,11 +9,19 @@ change or dirty-worktree inclusion; authenticate the intended L5 account
 before retrying. Existing signed commits retained.
 
 See [active serving checklist](../plans/serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
-for the physically measured but not final-gated HIP prefix candidate.
-Source/GPU passed; isolated CPU counter failure recheck passed, CPU and
-later assembled phases remain. Preserve this candidate and evidence,
-complete gate recovery before acceptance, then proceed to alternating
-sessions and reference-aware eviction. Original kernel handoffs follow.
+for the current native HIP prefix reuse checkpoint. Original0.8B/2B
+sequential chat reuse is measured; corrected both resident and HIP actor
+shared-read alias proofs. Both actual C8 pressure witnesses pass:
+seven completions each cached2048, one independent cancellation,
+300->288 occupied pages on invalidation, zero after final cleanup,
+scope rotation misses. Two-entry FIFO alternating history miss observed.
+All13 workspace phases covered (reuse nine unchanged phases; four affected/remaining rerun).
+Outer X2 exact VRAM baseline remains +2MiB, no KFD/owned process/busy;
+model shutdown and pools retire. Do not report exact idle return.
+Next practical LRU plus useful admitted checkpoint capacity; preserve
+active/private backing and original physical owner, compare under churn.
+No new upstream push; kernel checkpoint and open optimization work
+preserved. Original kernel handoffs follow.
 
 # ZeroGravity current handoff — 30 Nov 2026
 

@@ -163,20 +163,63 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   `serving-2b-and-eos.log`, final 0.8B in `serving.log`, per-arm
   results/receipts, `08-cow.log` and `2b-cow.log`. Earlier rendered-chat
   fixture refusal and natural-EOS fixture assertion retained separately.
-- **Not final phase acceptance:** source and GPU gate phases passed;
-  assembled CPU gate stopped on scheduler test
-  `mixed_encoder_and_generation_share_fifo_slots_and_rounds`
-  (output counter 1 vs 2). Isolated exact test re-run passed.
-  Do not assume flakiness established: recover CPU and all ten later
-  gate phases on the assembled candidate before phase acceptance.
-  Inspect actual scheduling counter publication boundary if it recurs.
-- Next: finish assembled gate, qualify cache scope invalidation/rotation
-  under active requests, bounded alternating histories and actual
-  concurrent reuse/pressure; then practical reference-aware eviction.
-  Cache invalidation currently removes entries, not an irrevocable
-  generation revocation; rotate scope when retiring authorization.
-  Keep cold-vs-resumed numerical shape sensitivity explicit. No new
-  CUDA physical, 27B, tiering or cached-vLLM comparison yet.
+- **11 Dec concurrent ownership correction:** original
+  `9e9a3424` physical pressure run refused shared roots at the HIP
+  cohort alias proof. The first exact-read correction reached the
+  actor's indirect-address overlap refusal. Both corrected together:
+  repeated initialized reads of the exact original retained lease
+  are legal; distinct overlapping views and every overlapping Write
+  remain forbidden. Actor table slots may repeat only the same managed
+  read claim/stream and exact physical range, with a disjoint writable
+  table and original per-slot guards. No changes to numerical kernels,
+  page/COW layout, active admission or completion authority.
+- Real X2 BF16 0.8B and 2B, active8/cohort8, context18432, R64,
+  page128/max-append64, 24GiB device and16GiB host. Warm prompt2063
+  tokens, cached2048. All eight requests observed a first token before
+  clearing two retained entries; seven completed and one was
+  independently cancelled per model. Completed siblings each reused
+  2048 tokens, natural output93 (0.8B) /104 (2B) each. Occupied pages
+  300->288 on invalidation in both cases, demonstrating outstanding
+  ownership; after readers and any late cache inserts retired, clearing
+  old scope leaves zero occupied pages. Rotated scope and unrelated
+  history miss; cold/warm/recomputed singleton text and counts match.
+  No general cross-schedule numerical equivalence claim. Both model
+  tests pass (18.08s/30.81s), router shutdown succeeds. Alternating
+  independent histories miss under the two-entry FIFO: one history's
+  prompt and completed continuation can consume both slots.
+- Wrapper exact idle-baseline check failed after both successful tests:
+  before274460672B, after276557824B (+2MiB). No KFD processes,
+  GPU busy0, no owned process; model pools retired and shutdown passed.
+  This is unresolved host driver accounting, not a proven leak or a
+  proven exact physical baseline return. No device reset or relaxed
+  baseline. Recheck before further physical runs.
+- Workspace recovery: original mixed encoder/generation CPU counter
+  assertion passed isolated and full CPU recovery. CPU, SDK, cache,
+  references, CPU product, serving, native protocol/UI, acquisition
+  passed on `9e9a3424`. The recovery timed out entering portable
+  release. Source/GPU and remaining release/tooling rerun against the
+  assembled shared-read correction. All13 workspace phases covered (reuse nine unchanged phases; four affected/remaining rerun).
+- Evidence L5/X2 `tmp/zg-prefix-pressure-20261211`: original diagnostic
+  refusal logs, `shared-read.patch`, `witness-r2.patch`, assembled diff,
+  final `08-pressure.log`, `2b-pressure.log`, `run.log`, gate recovery.
+  Previous `tmp/zg-prefix-reuse-20261211` retains actual HTTP and
+  physical exact COW results. Concurrent pressure regression kept in
+  existing ragged-decode test module; no new fixture framework.
+- Next practical retention: bounded LRU recency only after a successful
+  complete-state fork, with FIFO retained as comparison. Address the
+  measured two-root alternating-history miss: reserve additional
+  checkpoint capacity through the existing physical admission only
+  where it fits, without stealing active/private root credit. Price
+  retained token metadata and physical vector/page backing, keep
+  conservative root bounds and actual pool owner accounting. No
+  speculative reclaim credit from dropping cache references; measure
+  shared/live/idle and actual retirement. Compare several alternating
+  histories with a hot older history under churn, same admitted bytes.
+  Keep the initial scoped HIP behavior and cold-path economics intact.
+  Invalidation is eviction, not permanent authorization revocation;
+  rotate scope and clear after old producers retire. Remaining listener
+  retirement/reload and fresh CUDA/27B, larger-context and peer-cached
+  qualification stay open. No new push.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
