@@ -11,6 +11,35 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — numeric workload families and equal-output baseline
+
+[Current numeric/crossed baseline](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md)
+at unchanged runtime9de02c4e; tooling7bccce41/1997e925.
+Thirteen profiles: Short32:8/128:128; Medium1024/2048/8192
+x128/256; Long16384:256/30720:512/30720:1024; Extended
+61440:1024/61440:16384. Medium byte-identical cap pairs and
+nested excerpts across input sizes, actual8-request corpus.
+New1K/2K populations explicitly versioned, old bytes/results
+retained; 8K/256 reused only on matching actual hashes and counts.
+All24 paired Medium cells on0.8B/2B C1/C8 complete;132 matched
+request pairs,220 fresh completions and44 reused completions.
+Equal-output estimates preserve one actual arm and actual TTFT,
+contract longer post-first intervals only, serial/single-wave
+windows with actual dispatch overhead. Raw measures and length
+guard retained; no estimate on incomplete cells.
+2B C8 normalized1024:128 near parity,1024:256 -10.6% rate,
+2K/8K both caps native ahead; 0.8B C8 8192:128 equal1024 output
+but TTFT82.187/19.037s, rate11.378/39.541. Different model/
+geometry attribution required. Native 180s response deadline
+actually blocks0.8B C8 16384:256 (0/8) and2B C8 30720:512
+(1/8), despite admission. X2-11 owns finite configured lifetime,
+priced longer generation/observations and source-valid capacity;
+no new runtime optimization. Actual total545/569 completed,
+51 complete paired cells/256 matched request pairs including
+historical families; all28 lifecycle receipts clean. 27B C8
+two reduced-cap Medium comparators unrun; new full-cap27B
+Medium unmeasured. Prior baseline below is historical.
+
 ## 11 Dec — refreshed real-workload vLLM comparison and Long32
 
 [New matched baseline](ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md)

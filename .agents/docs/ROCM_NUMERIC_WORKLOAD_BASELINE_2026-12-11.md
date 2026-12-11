@@ -1,0 +1,282 @@
+# 11 Dec — numeric workload baseline and crossed Medium grid
+
+Selected inference runtime `9de02c4e3cb7d890d54ec8299cdaeb36bb8e624f`.
+No inference source changes. Benchmark tooling checkpoints `7bccce41`
+(equal-output normalization and bounded long-output client) and
+`1997e925` (numeric labels and crossed Medium family).
+Earlier [11 Dec baseline](ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md)
+remains the record of the original six-profile campaign and first
+actual30,714-input/512-cap pair. This continuation reuses only actual
+verified identical cells; original prompt families stay distinct.
+
+## Current workload family
+
+Numeric display labels are input target:output cap, with no nominal
+K ambiguity. Portable file stems/IDs use hyphens, old aliases accepted.
+Short diagnoses fixed costs; Medium is the primary input/output
+separation regime; Long tracks scaling; both64K variants are Extended.
+No extra32K/2K-output tier. Natural EOS, no repeated padding/filler,
+source-bound tokenizer, frozen original raw completion prompts.
+
+|Group|Label|Prepared max input+cap|Conservative context bound|
+|---|---|---:|---:|
+|Short|32:8|40|1024|
+|Short|128:128|261|1024|
+|Medium|1024:128|1172|2048|
+|Medium|1024:256|1300|2048|
+|Medium|2048:128|2191|3072|
+|Medium|2048:256|2319|3072|
+|Medium|8192:128|8379|9216|
+|Medium|8192:256|8507|9216|
+|Long|16384:256|16661|18432|
+|Long|30720:512|31320|32768|
+|Long|30720:1024|31832|33792|
+|Extended|61440:1024|62507|65536|
+|Extended|61440:16384|77839|80896|
+
+Actual original tokenizer validation all13,8 distinct measured requests
+and1 warmup each. New `medium-shared-256-v1` generates the three input
+sizes together using the same150-word task and source start, nested
+natural excerpts. At each input size the128/256 cap variants have
+byte-identical prompts/warmup. All9 input triples (including warmup)
+verified nested. Actual 1024 inputs1033,1044,1029,1026,1005,1022,1028,1029;
+2048 inputs2063,2046,2046,2040,2053,2049,2017,2053;
+8192 inputs8197,8180,8213,8251,8190,8177,8184,8188.
+Both original small models share tokenizer files; independently
+rendered27B Medium also has identical prompt bytes, counts and warmup
+but its tokenizer identity is separately verified. New1024/2048
+prompt populations differ from old engineering-v1. Retained8192:256
+matches its actual prior prompt and warmup bytes; non-medium existing
+populations unchanged. Do not rename historical1K/2K as new family.
+Actual caps are part of labels, including historical27B1024:64/2048:64.
+Long30720:1024 answer instruction differs from30720:512; this is
+not a fixed-prompt cap-only A/B.
+
+## Method and normalized comparison
+
+Same cached BF16 sources, X2 gfx1151, native ROCm7.2.4, retained
+optimized vLLM0.33.0 ROCm7.2; serial owned providers in the mandatory
+private-network harness, verified original sources, original tokenizer,
+no prefix reuse, greedy raw completions. Small-model context18432,
+24GiB budget, C1 three distinct requests, C8 one eight-request wave;
+larger cells context32768 and indicated populations. Warmups are
+distinct capped8. Actual27B context2560/75GiB (or explicit separately
+admitted alternatives). Canonical Medium cap128/256.
+The new small-model Medium runs cover five fresh cells each; the
+8192:256 cell is reused only after actual per-request prompt hash,
+input count, cap and family verification. This is a baseline
+checkpoint, not a repeated controlled runtime-optimization A/B.
+
+For an actual matched pair of completed populations, common output
+S=min(actual totals). Preserve shorter measured arm entirely, including
+offered window and rate. For longer L, scale only each post-first-text
+service duration by (S-n)/(L-n), n=request count; preserve TTFT, client
+backlog and dispatch offsets. C1 subtract summed saved service time
+from original offered window. Single-wave C8 subtract changed last
+completion, not summed overlapping savings. Both arms remain measured
+when totals equal. This estimates equal-total work, not identical
+per-request truncation, exact token generation or true token ITL;
+content, contention, scheduling, EOS and delivery may differ. Require
+complete actual input/usage and source/tokenizer match. Withhold on
+incomplete cells, missing timing or unmodeled refill/open-loop
+schedules. Retain raw per-request length guard and actual measurements
+even when the guard fails. No normalization of timeout cells.
+Post-first ms/token is median of (service elapsed - service TTFT) /
+(actual output -1) for each actual request, not provider physical ITL.
+For fixed-input/variable-output studies inspect actual delivered
+length and post-first time; fixed-output/variable-input inspect
+TTFT and generation cost versus context at the same cap. Do not
+pretend cap equals actual output. Short may be dominated by TTFT.
+
+Source-free bench, comparator, owned lifecycle and matrix tests pass
+for normalization/client-cap checkpoint. Actual tokenizer tests
+qualify final numeric grouping and prompt family. No new inference
+runtime gate needed for tooling-only changes; the selected runtime's
+prior all13 gate remains applicable to its unchanged source.
+
+## Actual baseline results
+
+Provider columns are ZG/vLLM. Asterisk = estimated equal-total-output arm;
+unmarked values measured. A missing/incomplete provider has no valid
+rate or TTFT comparison. Partial delivered output is retained only as
+an incomplete request count. Window is the normalized offered window
+including measured client overhead, not p95 service latency.
+
+### 0.8B C1
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|18432|32:8|Prior|24/24|0.023/0.033|61.607/91.510|0.390/0.262|61.607/91.510|15.28/8.17|
+|18432|128:128|Prior|172/169|0.030/0.037|62.838/111.505|2.690*/1.516|62.821*/111.505|15.68/8.43|
+|18432|1024:128|Prior|262/262|0.200/0.091|51.888/83.937|5.049/3.121|51.888/83.937|17.18/10.97|
+|18432|1024:128|Medium shared|384/366|0.217/0.095|53.651/84.844|6.850*/4.314|53.430*/84.844|17.05/11.09|
+|18432|1024:256|Medium shared|590/524|0.218/0.098|54.882/85.510|9.615*/6.128|54.498*/85.510|17.20/11.22|
+|18432|2048:128|Medium shared|349/350|0.432/0.257|44.965/62.170|7.762/5.616*|44.965/62.147*|18.78/14.00|
+|18432|2048:256|Prior|598/590|0.433/0.263|47.684/64.817|12.389*/9.102|47.622*/64.817|18.94/14.18|
+|18432|2048:256|Medium shared|471/502|0.428/0.257|46.606/64.191|10.106/7.382*|46.606/63.803*|18.90/14.09|
+|18432|8192:128|Medium shared|384/384|2.252/1.802|21.627/22.467|17.756/17.092|21.627/22.467|29.10/30.80|
+|18432|8192:256|Medium shared (reused)|633/639|2.263/1.805|25.245/25.441|25.074/24.930*|25.245/25.391*|29.27/31.02|
+|18432|16384:256|Prior|594/625|6.549/4.379|11.449/13.506|51.884/44.618*|11.449/13.313*|55.30/53.41|
+|32768|30720:512|Prior|512/512|18.903/10.797|7.779/8.798|65.815/58.197|7.779/8.798|91.80/92.76|
+
+### 0.8B C8
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|18432|32:8|Prior|64/64|0.081/0.066|285.985/356.270|0.224/0.180|285.985/356.270|20.18/15.69|
+|18432|128:128|Prior|557/522|0.329/0.107|180.991/368.650|2.894*/1.416|180.377*/368.650|27.48/15.61|
+|18432|1024:128|Prior|828/762|2.068/1.331|141.133/211.419|5.561*/3.604|137.018*/211.419|32.03/19.82|
+|18432|1024:128|Medium shared|1005/1006|2.102/1.347|180.173/255.615|5.578/3.933*|180.173/255.529*|27.33/20.36|
+|18432|1024:256|Medium shared|1704/1685|2.117/1.342|154.261/269.962|10.944*/6.242|153.962*/269.962|36.51/20.37|
+|18432|2048:128|Medium shared|1024/986|6.291/2.894|102.482/162.017|9.854*/6.086|100.065*/162.017|29.43/29.51|
+|18432|2048:256|Prior|1699/1792|6.300/2.880|114.377/195.399|14.854/8.843*|114.377/192.126*|34.01/27.19|
+|18432|2048:256|Medium shared|1906/1758|6.304/2.831|109.615/191.756|16.524*/9.168|106.391*/191.756|43.46/29.01|
+|18432|8192:128|Medium shared|1024/1024|82.187/19.037|11.378/39.541|90.001/25.897|11.378/39.541|62.79/104.56|
+|18432|8192:256|Medium shared (reused)|1895/1870|81.141/16.974|18.677/61.104|101.192*/30.604|18.480*/61.104|80.74/88.30|
+|18432|16384:256|Prior (incomplete)|0/1940|—/37.466|—/31.928|—|—|—|
+
+### 2B C1
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|18432|32:8|Prior|24/24|0.033/0.038|43.455/46.234|0.552/0.519|43.455/46.234|21.43/19.34|
+|18432|128:128|Prior|156/162|0.043/0.052|44.953/49.635|3.470/3.146*|44.953/49.584*|21.89/19.61|
+|18432|1024:128|Prior|260/275|0.201/0.167|41.766/42.111|6.225/6.197*|41.766/41.955*|21.86/22.22|
+|18432|1024:128|Medium shared|326/330|0.222/0.176|42.290/42.808|7.709/7.621*|42.290/42.778*|21.88/22.00|
+|18432|1024:256|Medium shared|358/351|0.221/0.175|42.502/42.983|8.270*/8.166|42.442*/42.983|21.87/21.98|
+|18432|2048:128|Medium shared|360/358|0.429/0.389|39.492/35.742|9.072*/10.016|39.463*/35.742|21.99/25.00|
+|18432|2048:256|Prior|404/428|0.430/0.403|39.801/35.867|10.150/11.325*|39.801/35.672*|22.17/25.36|
+|18432|2048:256|Medium shared|421/408|0.426/0.434|40.066/36.072|10.219*/11.311|39.924*/36.072|22.21/24.94|
+|18432|8192:128|Medium shared|325/320|2.195/2.288|22.654/15.947|14.225*/20.066|22.496*/15.947|24.22/41.87|
+|18432|8192:256|Medium shared (reused)|466/405|2.178/2.325|26.319/16.996|16.220*/23.829|24.970*/16.996|24.46/42.17|
+|18432|16384:256|Prior|408/478|6.047/5.341|14.096/10.286|28.945/41.967*|14.096/9.722*|26.90/64.35|
+|32768|30720:512|Prior|507/512|16.887/12.542|15.411/7.845|32.898/64.751*|15.411/7.830*|31.63/103.18|
+
+### 2B C8
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|18432|32:8|Prior|64/64|0.077/0.094|246.063/210.581|0.260/0.304|246.063/210.581|25.76/29.51|
+|18432|128:128|Prior|530/522|0.469/0.168|156.989/209.642|3.332*/2.490|156.685*/209.642|33.65/29.49|
+|18432|1024:128|Prior|780/776|1.880/1.815|115.131/132.708|6.748*/5.847|114.990*/132.708|44.26/33.86|
+|18432|1024:128|Medium shared|940/940|1.806/1.839|151.134/151.854|6.220/6.190|151.134/151.854|34.73/34.24|
+|18432|1024:256|Medium shared|1234/1210|1.876/1.835|129.406/144.239|9.382*/8.389|128.975*/144.239|35.03/34.15|
+|18432|2048:128|Medium shared|1016/1021|3.752/3.828|134.303/115.711|7.565/8.799*|134.303/115.467*|30.14/45.09|
+|18432|2048:256|Prior|1245/1309|3.753/3.810|109.576/106.103|11.362/11.918*|109.576/104.467*|34.83/43.50|
+|18432|2048:256|Medium shared|1545/1463|3.713/3.783|127.245/117.431|11.692*/12.458|125.124*/117.431|34.85/44.14|
+|18432|8192:128|Medium shared|959/966|19.470/23.894|35.691/29.749|26.869/32.409*|35.691/29.590*|59.99/127.98|
+|18432|8192:256|Medium shared (reused)|1506/1443|19.633/23.365|45.283/37.620|32.684*/38.357|44.149*/37.620|54.79/113.02|
+|18432|16384:256|Prior|1679/1758|52.755/46.769|25.428/24.150|66.031/71.620*|25.428/23.443*|52.65/180.78|
+|32768|30720:512|Prior (incomplete)|309/3763|—/117.849|—/18.273|—|—|—|
+
+### 27B C1
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|2560|32:8|Prior|8/8|0.308/0.306|3.849/3.975|2.078/2.013|3.849/3.975|252.82/243.18|
+|2560|128:128|Prior|74/75|0.403/0.359|3.872/4.054|19.113/18.257*|3.872/4.053*|256.30/245.15|
+|2560|1024:64|Prior|64/64|3.288/1.992|3.277/3.543|19.530/18.063|3.277/3.543|257.79/255.08|
+|2560|2048:64|Prior|64/64|6.744/4.244|2.738/3.036|23.374/21.081|2.738/3.036|263.95/266.97|
+
+### 27B C8
+
+|Context|Profile|Prompt family|Actual output|TTFT s|Raw tok/s|Normalized window s|Normalized tok/s|Post-first ms/token|
+|---:|---|---|---|---|---|---|---|---|
+|2560|32:8|Prior|64/64|0.894/0.959|22.622/22.218|2.829/2.881|22.622/22.218|275.53/273.32|
+|2560|128:128|Prior|650/676|5.233/2.257|17.197/22.419|37.798/29.067*|17.197/22.362*|370.80/280.75|
+|2560|1024:64|Prior (incomplete)|512/—|29.774/—|10.283/—|—|—|—|
+|2560|2048:64|Prior (incomplete)|512/—|79.150/—|5.078/—|—|—|—|
+
+## Read the crossed axes
+
+All24 small-model Medium paired cells complete: 132 matched request
+pairs, 220 fresh completed requests across40 provider cells, and four
+verified reused8192:256 pairs (44 prior completions). Both providers
+use the same rendered prompt population at each cap. Actual EOS can
+end before the cap; this is not a forced-output benchmark.
+
+- 2B C1: cap128/256 TTFT near-identical at each input size. At cap128,
+  median post-first time per additional reported token (ms)
+  21.88/22.00,21.99/25.00,24.22/41.87 (ZG/vLLM). Native
+  1K prefill gap remains, while singleton generation is relatively
+  stable over the input curve. Separate 2B R512 from 0.8B R128.
+- 2B C8: normalized native/vLLM rate at1024:128
+  151.134/151.854,1024:256 128.975/144.239,2048:128
+  134.303/115.467,2048:256 125.124/117.431,8192:128
+  35.691/29.590,8192:256 44.149/37.620. The 1K larger-output
+  scheduling/generation gap is visible despite near-parity at128.
+  Both cap variants at2K/8K favor native in this measurement scope.
+- 0.8B C1: native slower in both1K/2K cap variants, near
+  parity in generation at8K, still slower TTFT. Do not hide its
+  costs with the 2B aggregate.
+- 0.8B C8: 8192:128 both actually generated1024 tokens;
+  TTFT82.187/19.037s, rate11.378/39.541, no normalization.
+  8192:256 TTFT81.141/16.974s; native input-side costs dominate
+  both caps, while post-first timing also varies with actual
+  cohort/scheduling. This identifies a regime, not a physical
+  mechanism; reprofile actual prefill path before changing kernels.
+
+## Actual recovered larger cells and blockers
+
+0.8B C1 30720:512 both completed512 tokens, TTFT18.903/10.797s,
+tok/s7.7793/8.7977. 27B C1 prior2048:64 comparator retry
+completed with64/64 output, TTFT6.744/4.244s, rate2.7381/3.0358.
+Prior0.8B C8 8192:256 recovered; earlier client deadline failure
+retained in journal/lifecycle, successful sample replaces its raw
+sample file. 27B C1 comparator original timeout JSON separately
+retained. 0.8B C8 16384:256 all8 native requests hit provider:timeout
+even with sufficient client allowance. 2B C8 30720:512 native
+admitted at24GiB/context32768/R64/page128; required model upper
+13840747680B, host upper16618535744B, root reserve7619346432B.
+Only1/8 completed (309 tokens),7 provider:timeout; vLLM8/8,
+3763 output,TTFT117.849s,18.2731tok/s. Do not use incomplete
+native throughput or infer hardware refusal from timeout. Both
+successful model and HTTP owners retire normally.
+
+Native HTTP fixed180s deadline blocks these longer C8 tests.
+30720:1024 and both61440 profiles exceed the native512 output cap;
+the two61440 input cases also exceed native32768 context.
+Client text-only tooling now supports16K outputs, but does not
+extend serving or numerical eligibility. X2-11 owns finite
+configured response lifetime, longer output retention/observation
+pricing, ingress/wire/replay bounds and source-valid context
+geometry. Recover blocked native arms, use retained matching
+vLLM arms, qualify30720:1024 and61440:1024 before61440:16384.
+No forced truncation, guard bypass, new model acquisition, trust
+or host configuration change.
+
+Raw evidence on X2:
+`tmp/zg-refresh-20261211/{matrix.jsonl,primary.log,large-and-27b.log,
+resume-08.log,resume-large.log,medium-2b.log,medium-08.log,
+resume-27b.log,numeric-normalized.json,numeric-report.txt,
+numeric-tables.md}`, per-provider directories and lifecycle receipts.
+L5 authored numeric-grid manifest, original27B tokenizer manifest,
+run-medium/report-numeric/render-numeric-tables scripts and exact
+runner inputs. No new inference source optimization.
+
+## 27B C8 continuation and remaining scope
+
+Actual context2560/75GiB, native R64, admitted model upper62752090272B,
+host upper15830057792B, root reserve5879365632B. All32 native
+requests complete. vLLM cold readiness119.811s; two Short cells
+complete (16 requests), remaining1024:64/2048:64 vLLM arms not
+started before the bounded campaign ended. Native completed
+those cells, TTFT29.774/79.150s, rates10.283/5.078tok/s.
+Keep them as unpaired measurements, not comparative results.
+27B new shared full-cap Medium family is tokenizer-verified but
+unmeasured; 27B larger contexts/widths require actual fit.
+The two actual native deadline failures above, 0.8B C8 30720:512
+(unrun), 30720:1024 and both61440 profiles remain outstanding.
+Do not repeat completed arms merely because a campaign ended.
+
+## Coverage and retirement
+Actual campaign attempts: 569 offered, 545 completed, 106 fully measured provider cells; 51 complete paired cells / 256 matched request pairs (historical and new prompt families retained separately).
+Verified 28/28 lifecycle receipts clean, exit0, endpoints closed and owned groups gone. Non-ready/admission failures and any different terminal outcome are explicit below, not speed data.
+- full-08-c8 / zerogravity / extended: incomplete, {'TimeoutError': 8}
+- full-27b-c1 / vllm / standard: incomplete, {'TimeoutError': 1}
+- full-08-c8 / zerogravity / long: incomplete, {'provider:timeout': 8}
+- large-2b-c8 / zerogravity / long32: incomplete, {'provider:timeout': 7}
+
+All owned benchmark jobs terminal and acknowledged. X2 final
+VRAM274448384B, busy0, no KFD owners; unchanged runtime source.
+No upstream push.

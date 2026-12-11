@@ -169,3 +169,10 @@ no KFD owners. Remaining baseline scope is explicit: 0.8B C8
 missing arms; 27B Standard vLLM, C8 and longer contexts; Long32
 C8 and0.8B subject to actual fit; Long64 after X2-11. No new
 runtime optimization, model download, host setting or upstream push.
+
+## Subsequent numeric continuation
+
+See [numeric workload baseline and crossed Medium grid](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md)
+for the recovered comparator arms, new prompt family, equal-total-output
+estimates and actual native deadline limitations. The above remains the
+original measurement checkpoint, not the current incomplete-cell list.

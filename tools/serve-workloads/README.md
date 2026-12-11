@@ -218,7 +218,10 @@ The explicit form does not expand to a compulsory concurrency campaign.
 Use C1 and the actual cohort being optimized, not every width/model for
 each change. Three measured requests per C1 sample and one full population
 at the selected cohort are useful bounded defaults. Freeze the prepared
-workload and provider settings once per comparison. Refresh optimized
+workload and provider settings once per comparison. For C1/C8 scaling
+comparisons prepare the same eight-request population once and use the
+explicit first-three subset for C1 or all eight for C8. Separately
+preparing three versus eight requests can change source anchors. Refresh optimized
 vLLM at meaningful checkpoints, not after each helper.
 
 ## Selection policy (10 Dec user direction)

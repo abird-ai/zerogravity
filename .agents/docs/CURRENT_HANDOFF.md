@@ -1,5 +1,7 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
+> **11 Dec numeric benchmark continuation:** [Current crossed Medium and length-normalized baseline](ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md). Tooling7bccce41/1997e925, unchanged inference runtime9de02c4e. Both small-model C1/C8 grids complete; larger cells explicitly incomplete or not eligible. X2-11 finite response lifetime and source/output capacity are required for the remaining Long/Extended baseline.
+
 > **11 Dec comparator refresh:** [Current measured baseline](ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md) at runtime9de02c4e; Long32/Long64 profiles added, actual Long32 C1 measured, incomplete cells preserved. No new runtime optimization. X2-07/08/09/11 own the next work.
 
 > **11 Dec continuation:** aligned packed-paged QK writer selected; [actual results](CURRENT_BASELINE.md#11-dec--aligned-packed-paged-qk-score-stores), all13 workspace phases passed. X2-07/08/09 remain active; original handoff below preserves the earlier complete history.

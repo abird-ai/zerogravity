@@ -2058,20 +2058,53 @@ weights, trust or device-configuration changes implied.
   host upper16272392988B. This is a real serving observation, not
   an independent full-state oracle, new capacity beyond32768 or C8 fit.
   [Fresh results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-11.md).
-  Complete missing baseline arms before new optimization: 0.8B C8
-  vLLM all six, native Extended/Long;27B Standard vLLM and remaining
-  feasible C8/longer scope; Long32 C8/0.8B actual fit. No replay of
-  completed cells for campaign-deadline failures.
-  Native HTTP response deadline is currently a fixed180s
+  Complete baseline continuations before new optimization:0.8B C8
+  and27B C1 missing comparators recovered except explicitly timed-out
+  cells; actual0.8B C1 30720:512 complete. Both new small-model
+  Medium grids use the actual shared prompt family. Do not replay
+  completed cells solely for campaign-deadline failures.
+  Numeric continuation final: all24 small-model shared Medium
+  pairs (132 request pairs,220 fresh/44 reused completions).
+  27B C8 context2560/75GiB native R64 all32 complete,
+  both Short comparators complete; only1024:64/2048:64 vLLM
+  missing (cold readiness119.811s, bounded campaign).
+  New27B shared full-cap Medium remains unmeasured.
+  0.8B C8 30720:512 unrun. Complete remaining arms with
+  actual matched settings after deadline/capacity prerequisites.
+  [Current numeric baseline](../../docs/ROCM_NUMERIC_WORKLOAD_BASELINE_2026-12-11.md).
+  Native HTTP response deadline is a fixed180s
   (zerogravity-serving/http/body.rs RESPONSE_TIMEOUT; shared text,
   Responses/background, realtime and embedding consumers). Actual
-  0.8B C8 In16k-Out256 returned provider:timeout for all8, despite
-  longer client allowance and successful prior admission; incomplete,
-  not a speed or fit result. Extend finite response-lifetime policy
-  through the owning transport/configuration surfaces before retrying
-  this blocked cell or sustained outputs. Preserve cancellation,
-  bounded ingress/observations, completion and shutdown. No global
-  timeout removal or silent benchmark-only production guard bypass.
+  0.8B C8 16384:256 provider:timeout all8,2B C8 30720:512
+  1/8 completed and7 provider:timeout after successful native
+  admission, longer client allowances. These are incomplete
+  serving cells, not a speed or hardware-fit result.
+  First implement a finite, explicitly configured response lifetime
+  through serving ServerBuilder/ServeConfig, control ServeOptions
+  and canonical ServeDoc/CLI/configuration surfaces (retain default
+  behavior for unchanged deployments). Carry one deadline through
+  the actual request owner and relevant response/stream consumers;
+  preserve cancellation, charged retention, progress-write bounds,
+  and shutdown; do not remove the deadline or use a benchmark-only
+  global override. Qualify deadline/timeout/retirement before
+  recovering these missing native arms under matched settings.
+  For sustained outputs, separate generation eligibility from
+  MAX_TOKEN_OBSERVATIONS (currently both512). Price actual requested
+  generation/observation bounds, not a giant default preallocation.
+  Review generated-token retention, token_metrics record capacity,
+  Responses replay MAX_EVENTS/log reservations, the listener's
+  IngressLimits output_bytes (currently1MiB per connection by
+  default), protocol serialization, terminal fallback and bounded
+  backpressure. Use explicit finite admitted wire/output capacity;
+  preserve existing safety and no unbounded output trace. Client
+  text-only support for16K outputs is not production support.
+  Then qualify source-valid larger context geometry, physical
+  state/rotary/addressing at32K/64K and real host/device fit.
+  Recover30720:1024 and61440:1024 first on small models, then
+  61440:16384 sustained generation, with exact actual input,
+  reported output, deadline/ownership and numerical witnesses;
+  extend other models/cohorts only where the actual plan fits.
+  Reuse completed vLLM arms when identities/settings match.
   current32K/512 caps are software policy. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in
   a32K-configured model is not a32K-input test. Host-only exact fit,
