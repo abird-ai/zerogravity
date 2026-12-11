@@ -25,7 +25,7 @@ pub(super) fn begin(
     source_owner: crate::physical_quarantine::CompletionOwner,
     profile: SingleSourceProfile,
 ) -> Result<ColdNativePreparation> {
-    source.require_process_host_workspace(SOURCE_HOST_BYTES)?;
+    let host_limit = profile.host_limit(source)?;
     let Device::Hip(selected) = &device else {
         return Err(Error::Unsupported(
             "original HIP source requires HIP device".into(),
@@ -38,6 +38,11 @@ pub(super) fn begin(
         .lock()
         .map_err(|_| Error::State("HIP context registry poisoned".into()))?;
     let (physical, context) = if let Some(owner) = owners.get(&key) {
+        if owner.context.host_limit != host_limit {
+            return Err(Error::State(
+                "HIP reusable context host allowance differs".into(),
+            ));
+        }
         // The source policy can change its model budget, never its live
         // actor's ABI or physical identity. Check before allocating anything.
         owner

@@ -2245,6 +2245,20 @@ weights, trust or device-configuration changes implied.
   Source/canonical key/arbiter identity and physical budget
   validation must stay intact. Explicit original-source CLI host
   configuration remains to design if needed, not silent increase.
+  Follow-up candidate implemented and physically tested: resident
+  HIP source retains actual process HOST allowance on Context
+  (minimum16GiB), detached compiler lease and reuse must match;
+  captured/shared qualification policy unchanged. Actual20GiB
+  test both contiguous/paged R64, context65536,24GiB device,
+  real61445 prompt and following61446, all42 domain digests
+  exact at32768/61445/61446, full terminal/decode logits exact,
+  discard preserves state. Host upper19062612764/16703357724B,
+  physical217.76s pass, clean owner retirement. Source/gpu phases
+  passed, then all13 assembled phases pass on candidate40e730d8...;
+  accepted host policy on context commit325ebe0b. No
+  external host configuration or default increase. Other model
+  fits, 16K output/wire/replay and independent rotary oracle open.
+
   Current source/context64K for HIP V2, serving text output1024, detailed
   observations512. The context limit remains a real implementation
   bound. Actual32K-scale input needs

@@ -474,3 +474,21 @@ high-position source reference remain open.
 Combined campaign583/607 completions,58 complete paired cells/
 291 matched request pairs,37 clean server retirements (historical
 populations retained).
+
+### User-authorized larger-host storage qualification
+
+The accepted64K runtime is325ebe0b. The separate larger HOST policy
+candidate carries the existing caller-owned finite allowance through
+the reusable HIP compiler context. The first20GiB test refused the
+fixed16GiB context policy before physical work; retain that failure.
+Corrected candidate actual20GiB process-local allowance, same
+original2B/R64/context65536/24GiB device, contiguous and page128
+paged state. Actual real61445 input (frozen warmup prompt),
+32768/61445/61446 frontiers, all42 domain digests exact, terminal
+and following full logits exact, withheld state unchanged.
+Contiguous host upper19062612764B, paged16703357724B. Both
+models admitted and shut down, actual217.76s differential pass.
+This is same native arithmetic across storage policies, not an
+independent Torch oracle. No new serving speed result. Source/gpu
+checks pass; all13 assembled workspace phases passed for host policy.
+Both new server receipts for the accepted61440:1024 pair clean.

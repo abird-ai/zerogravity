@@ -220,6 +220,7 @@ impl SharedHipNative {
             policy: POLICY,
             module_opaque_bytes: MODULE_OPAQUE,
             _host: persistent_host,
+            host_limit: SHARED_HOST_BYTES,
             reusable_compiler: None,
             compiler: Some(Arc::new(PersistentCompilerBudget::new(
                 arbiter.clone(),

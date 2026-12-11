@@ -235,6 +235,23 @@ enum SingleSourceProfile {
     ResidentText(HipSourceBudget, HipSourceNativePolicy),
 }
 impl SingleSourceProfile {
+    fn host_limit(self, source: &VerifiedTensorSource) -> Result<u64> {
+        // Resident text uses the caller's already registered finite HOST
+        // allowance. Captured qualification paths retain their exact cap.
+        let limit = if self.resident_text_native_policy().is_some() {
+            source.workspace_limit_bytes()?
+        } else {
+            SOURCE_HOST_BYTES
+        };
+        if limit < SOURCE_HOST_BYTES {
+            return Err(Error::Limit(
+                "HIP source host allowance below minimum".into(),
+            ));
+        }
+        source.require_process_host_workspace(limit)?;
+        Ok(limit)
+    }
+
     fn provider_cap(self) -> usize {
         match self {
             #[cfg(feature = "gemma-bf16-qualification")]
@@ -339,6 +356,8 @@ struct Context {
     policy: &'static str,
     module_opaque_bytes: usize,
     _host: Arc<PersistentHost>,
+    #[cfg(feature = "hip-source")]
+    host_limit: u64,
     #[cfg(feature = "hip-source")]
     reusable_compiler: Option<Arc<GlobalResourceLease>>,
     #[cfg(all(
@@ -465,7 +484,7 @@ impl HipNativeAdmission for Admission {
             // Reuse its existing charged allowance, not another HOST lease.
             let bytes = self
                 .source
-                .detached_host_workspace_bytes(owner, SOURCE_HOST_BYTES)
+                .detached_host_workspace_bytes(owner, self.context.host_limit)
                 .map_err(server)?;
             if bytes != COMPILER_HOST as u64 {
                 return Err(ServerError::graph_state(
@@ -719,7 +738,7 @@ fn bootstrap_context(
     source: &VerifiedTensorSource,
     profile: SingleSourceProfile,
 ) -> Result<(Arc<crate::resident_leases::ResidentPhysical>, Arc<Context>)> {
-    source.require_process_host_workspace(SOURCE_HOST_BYTES)?;
+    let host_limit = profile.host_limit(source)?;
     if !matches!(device, Device::Hip(_)) {
         return Err(Error::State(
             "Gemma exact pre-bound HIP host/provider policy".into(),
@@ -733,7 +752,7 @@ fn bootstrap_context(
     let host_key = PhysicalDeviceKey::new("host", "system-ram")?;
     let arbiter = ResourceArbiter::process_shared();
     // Register_matching never upgrades an existing128MiB CPU contract.
-    arbiter.register_matching(host_key.clone(), SOURCE_HOST_BYTES)?;
+    arbiter.register_matching(host_key.clone(), host_limit)?;
     let host_lease = context_host_lease(&arbiter, &host_key)?;
     #[cfg(feature = "hip-source")]
     let reusable_compiler = if matches!(profile, SingleSourceProfile::ResidentText(..)) {
@@ -741,7 +760,7 @@ fn bootstrap_context(
         // allowance. Actual module/metadata leases remain per source. All
         // compilation is serialized by the original physical queue.
         Some(Arc::new(source.reserve_detached_host_workspace(
-            SOURCE_HOST_BYTES,
+            host_limit,
             ResourceOwner::new("backend/hip", "compiler-context")?,
             COMPILER_HOST as u64,
         )?))
@@ -767,6 +786,8 @@ fn bootstrap_context(
         policy: profile.policy(),
         module_opaque_bytes,
         _host: persistent_host,
+        #[cfg(feature = "hip-source")]
+        host_limit,
         #[cfg(feature = "hip-source")]
         reusable_compiler,
         #[cfg(all(
@@ -1255,7 +1276,7 @@ impl ColdNativePreparation {
         #[cfg(feature = "hip-source")]
         let compiler_preparation = match &context.reusable_compiler {
             Some(owner) => {
-                if source.detached_host_workspace_bytes(owner, SOURCE_HOST_BYTES)?
+                if source.detached_host_workspace_bytes(owner, context.host_limit)?
                     != COMPILER_HOST as u64
                 {
                     return Err(Error::State(

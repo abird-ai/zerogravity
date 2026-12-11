@@ -517,8 +517,12 @@ fn native_hip_context_crosses_32k_with_exact_state() {
     let root = std::env::var_os("ZG_QWEN_CACHE_ROOT").map(std::path::PathBuf::from);
     let arbiter = ResourceArbiter::process_shared();
     let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let compare_storage = std::env::var_os("ZG_LONG_CONTEXT_COMPARE_STORAGE").is_some();
+    // The caller explicitly prices the larger contiguous reference. This
+    // changes only this test process's reservation envelope.
+    let host_bytes = if compare_storage { 20 } else { 16 } * 1024 * 1024 * 1024;
     arbiter
-        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
+        .register_matching(resource.clone(), host_bytes)
         .unwrap();
     let admission = TransferAdmission {
         arbiter,
@@ -541,15 +545,28 @@ fn native_hip_context_crosses_32k_with_exact_state() {
     let ids = parts.tokenizer.prompt_tokens(&prompt, false).unwrap();
     assert!(ids.len() >= 61_000);
     const BOUNDARY: usize = 32_768;
-    const END: usize = BOUNDARY + 17;
+    // The storage differential reaches an actual prepared long prompt,
+    // including the final partial region, rather than just crossing 32K.
+    let end = if compare_storage {
+        ids.len()
+    } else {
+        BOUNDARY + 17
+    };
+    assert!(end + 1 < 65_536);
     let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
     let old_plan = plan.source_seal().build_plan(BOUNDARY).unwrap();
     let mut reference = None;
-    let policy = ResidentStatePolicy::Paged {
+    let mut continuation = None;
+    let paged = ResidentStatePolicy::Paged {
         page_tokens: 128,
         max_append_tokens: 64,
     };
-    for plan in [&old_plan, plan] {
+    let cases = if compare_storage {
+        [(plan, ResidentStatePolicy::Contiguous), (plan, paged)]
+    } else {
+        [(&old_plan, paged), (plan, paged)]
+    };
+    for (index, (plan, policy)) in cases.into_iter().enumerate() {
         let expanded = plan.context_capacity_tokens() > BOUNDARY;
         let model = block_on(
             ResidentModel::admit_hip_forward_source_with_state_policy(
@@ -601,25 +618,54 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                     assert_eq!(read.state_only_steps, 1);
                 }
                 let state = domains(&session, BOUNDARY, plan).await;
-                if !expanded {
+                if index == 0 {
                     reference = Some(state);
+                } else {
+                    assert_eq!(&state, reference.as_ref().unwrap());
+                }
+                if !expanded {
                     return;
                 }
-                assert_eq!(&state, reference.as_ref().unwrap());
-                let call = plan
-                    .bind_invocation(
-                        InvocationPhase::Prefill,
-                        BOUNDARY,
-                        Arc::from(&ids[BOUNDARY..END]),
-                        true,
-                    )
-                    .unwrap();
-                let read = prefill(&mut session, &call, false).await;
-                let state = domains(&session, END, plan).await;
+                let mut base = BOUNDARY;
+                let read = loop {
+                    let rows = (end - base).min(64);
+                    let terminal = base + rows == end;
+                    let call = plan
+                        .bind_invocation(
+                            InvocationPhase::Prefill,
+                            base,
+                            Arc::from(&ids[base..base + rows]),
+                            terminal,
+                        )
+                        .unwrap();
+                    if terminal {
+                        break prefill(&mut session, &call, false).await;
+                    }
+                    let ResidentTextPreparation::Ready(pending) = session
+                        .prepare(
+                            call.bound_invocation(),
+                            InvocationPhase::Prefill,
+                            ResidentOutput::StateOnly,
+                            None,
+                        )
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("long prefill refused")
+                    };
+                    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
+                    else {
+                        panic!("long prefill discarded")
+                    };
+                    assert_eq!(read.state_only_steps, 1);
+                    base += rows;
+                };
+                let state = domains(&session, end, plan).await;
+                let terminal_bits = read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
                 let (id, _) = selected(&read, false);
                 drop(read);
                 let call = plan
-                    .bind_invocation(InvocationPhase::Decode, END, Arc::from([id]), true)
+                    .bind_invocation(InvocationPhase::Decode, end, Arc::from([id]), true)
                     .unwrap();
                 let before = session.binding();
                 let ResidentTextPreparation::Ready(withheld) = session
@@ -642,7 +688,7 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                     .collect::<Vec<_>>();
                 drop(withheld);
                 assert_eq!(session.binding(), before);
-                assert_eq!(domains(&session, END, plan).await, state);
+                assert_eq!(domains(&session, end, plan).await, state);
                 let ResidentTextPreparation::Ready(pending) = session
                     .prepare(
                         call.bound_invocation(),
@@ -661,12 +707,20 @@ fn native_hip_context_crosses_32k_with_exact_state() {
                 };
                 let actual = read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
                 assert_eq!(actual, expected);
-                let _ = domains(&session, END + 1, plan).await;
+                let next_state = domains(&session, end + 1, plan).await;
+                if compare_storage {
+                    let witness = (state, terminal_bits, next_state, actual);
+                    if index == 0 {
+                        continuation = Some(witness);
+                    } else {
+                        assert_eq!(&witness, continuation.as_ref().unwrap());
+                    }
+                }
                 drop(read);
                 drop(session);
                 eprintln!(
-                    "HIP_LONG_CONTEXT_STATE_PASS expanded={expanded} frontiers={BOUNDARY},{END},{} domains={} withheld=true",
-                    END + 1,
+                    "HIP_LONG_CONTEXT_STATE_PASS expanded={expanded} policy={policy:?} frontiers={BOUNDARY},{end},{} domains={} withheld=true",
+                    end + 1,
                     plan.model_profile().state_domains()
                 );
             })

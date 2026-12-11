@@ -1,5 +1,7 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
+> **11 Dec host envelope:** [Actual full-length contiguous/paged comparison](CURRENT_BASELINE.md#11-dec--caller-owned-hip-host-envelope). Caller-owned native HIP host policy, real20GiB contiguous/paged same-state/full-logits through61446, all13 assembled phases passed. Explicit native ROCm host-mib setting and other larger capacity work follow.
+
 > **11 Dec context64K:** [Native HIP V2 64K context and first Extended comparison](CURRENT_BASELINE.md#11-dec--native-hip-context64k). Actual 2B C1 61440:1024 matched, both1024 output, rate10.4004/4.4655tok/s, TTFT56.284/37.112s. Original 32K/64K paged state/continuation pass and all13 assembled phases pass. User-authorized20GiB contiguous comparison is separate host-envelope work. Other model/cohort fit and sustained16K output remain open.
 
 > **11 Dec output capacity:** [Independent 1024-token text cap](CURRENT_BASELINE.md#11-dec--independent-text-output-capacity1024), detailed observations512 remain. Actual0.8B/2B C1 30720:1024 paired, both exceed512 output; context32768 unchanged. X2-11 remaining larger-context/wire/output eligibility and cohort comparisons; then actual prefill performance work.

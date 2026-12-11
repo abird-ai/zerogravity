@@ -11,6 +11,32 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — caller-owned HIP host envelope
+
+Accepted64K checkpoint325ebe0b on L5/X2, full13 phases pass.
+User-authorized20GiB process-local contiguous reference exposed
+fixed16GiB native compiler host-domain equality. Selected
+resident HIP text uses the actual already registered finite
+source HOST allowance (minimum16GiB), checks canonical process-
+shared arbiter/key, retains it on Context and matches detached
+compiler leases and reusable-context allowance. Captured
+qualification/shared profiles retain original limits. No CLI
+default/host OS config/physical backing or source identity bypass.
+Actual2B R64/context65536/page128/24GiB/20GiB test: contiguous
+host upper19062612764B, paged16703357724B; both admit. Real
+61445 input, same complete42 state domains at32768/61445/61446,
+full terminal/following logits exact, withheld state unchanged.
+Actual217.76s test passes; both model owners shut down, X2 idle.
+Original16GiB serving pair remains accepted below. All13 assembled
+workspace phases pass. Exact
+selected crate patch SHA25640e730d8ece114475b7a7a34495e3a73db62062bdb2e8eb3211e369cec28a57c
+qualified before commit. Run-local tmp/zg-context64-20261211/host-selected.patch,
+host-storage.log, host-gate.log, record.md. No push. Independent
+Torch high-position operator oracle still distinct; no universal
+other-model/cohort fit claim. Next expose explicit original-source host admission, then
+other model/width fit and61440:16384 extent/output capacity.
+Do not rerun completed serving or storage tests for checkpointing.
+
 ## 11 Dec — native HIP context64K
 
 Accepted source/resident65536 only native HIP V2, transport65536
