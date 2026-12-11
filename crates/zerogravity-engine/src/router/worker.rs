@@ -208,6 +208,17 @@ impl<A: Executor> Active<A> {
         }
     }
     fn complete_output(&mut self) {
+        if self.prefix_sharing.is_some() && !self.cancelled.load(Ordering::Acquire) {
+            // Completion is already published. Optional retention must not
+            // change a successful response into an error.
+            let _ = A::cache_completed(
+                &self.model,
+                &self.state,
+                &self.prompt,
+                self.output.generated_tokens(),
+                self.prefix_sharing,
+            );
+        }
         if let Some(reader) = &mut self._model_reader {
             reader.complete();
         }
@@ -321,11 +332,12 @@ impl<A: Executor> Active<A> {
         } else {
             false
         };
-        if cache_prefix {
+        if cache_prefix && self.prefix_sharing.is_some() {
             A::cache_prefix(
                 &self.model,
                 &self.state,
                 &self.prompt[..self.cursor],
+                self.prompt.len() - self.cursor,
                 self.prefix_sharing,
             )?;
         }

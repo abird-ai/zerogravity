@@ -24,7 +24,6 @@ use std::{
     all(feature = "model-qwen35", feature = "hip")
 ))]
 use zerogravity_engine::router::waves::Phase;
-#[cfg(all(feature = "model-qwen35", feature = "cuda"))]
 use zerogravity_engine::state_cache::{PrefixCacheEviction, PrefixCompatibility};
 use zerogravity_engine::{
     model_instance::execution::*,
@@ -99,6 +98,56 @@ fn completion(read: &InferenceReadback, consumed: usize, readout: bool) -> Compl
         ..Completion::default()
     }
 }
+fn retain_prefix(
+    model: &Model,
+    state: &State,
+    prompt: &[u32],
+    continuation: &[u32],
+    sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+) -> Result<(), ServiceError> {
+    let Some(sharing) = sharing else {
+        return Ok(());
+    };
+    if !state.session.supports_shared_prefix() {
+        return Ok(());
+    }
+    let frontier = prompt
+        .len()
+        .checked_add(continuation.len())
+        .ok_or_else(|| ServiceError::new(500, "prefix_cache", "prefix length overflow"))?;
+    if frontier == 0 || state.session.binding().frontier() as usize != frontier {
+        return Err(ServiceError::new(
+            500,
+            "prefix_cache",
+            "committed prefix differs from source session frontier",
+        ));
+    }
+    let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
+    let Some(cache) = cache.as_mut() else {
+        return Ok(());
+    };
+    let snapshot = match state.session.snapshot() {
+        Ok(snapshot) => snapshot,
+        Err(crate::Error::Resource(_)) if state.session.supports_cached_continuations() => {
+            return Ok(());
+        }
+        Err(error) => return Err(ServiceError::inference(error)),
+    };
+    let compatibility = PrefixCompatibility::new(
+        snapshot.state_identity().map_err(ServiceError::inference)?,
+        sharing,
+    );
+    let units: Arc<[u32]> = if continuation.is_empty() {
+        Arc::from(prompt)
+    } else {
+        prompt.iter().chain(continuation).copied().collect()
+    };
+    cache
+        .cache
+        .insert(compatibility, units, Arc::new(snapshot), frontier)
+        .map_err(ServiceError::inference)
+}
+
 impl Executor for SourceText {
     type Model = Arc<Model>;
     type State = State;
@@ -154,53 +203,50 @@ impl Executor for SourceText {
         prompt: &[u32],
         sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
     ) -> Result<usize, ServiceError> {
-        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-        {
-            let Some(sharing) = sharing else {
-                return Ok(0);
-            };
-            if !state.session.supports_shared_prefix() {
-                return Ok(0);
-            }
-            // Cached state-only checkpoints have no logit feedback. At least
-            // the final prompt token must execute on the destination session.
-            let Some((_, prior)) = prompt.split_last() else {
-                return Ok(0);
-            };
-            let compatibility = PrefixCompatibility::new(
-                state
-                    .session
+        let Some(sharing) = sharing else {
+            return Ok(0);
+        };
+        if !state.session.supports_shared_prefix() {
+            return Ok(0);
+        }
+        // Cached state-only checkpoints have no logit feedback. At least
+        // the final prompt token must execute on the destination session.
+        let Some((_, prior)) = prompt.split_last() else {
+            return Ok(0);
+        };
+        let compatibility = PrefixCompatibility::new(
+            state
+                .session
+                .state_identity()
+                .map_err(ServiceError::inference)?,
+            sharing,
+        );
+        let hit = {
+            let cache = model.prefix_cache.lock().map_err(|_| poison())?;
+            cache
+                .as_ref()
+                .and_then(|cache| cache.cache.lookup(&compatibility, prior))
+        };
+        if let Some(hit) = hit {
+            if hit.payload.binding().frontier() != hit.frontier as u64
+                || hit
+                    .payload
                     .state_identity()
-                    .map_err(ServiceError::inference)?,
-                sharing,
-            );
-            let hit = {
-                let cache = model.prefix_cache.lock().map_err(|_| poison())?;
-                cache
-                    .as_ref()
-                    .and_then(|cache| cache.cache.lookup(&compatibility, prior))
-            };
-            if let Some(hit) = hit {
-                if hit.payload.binding().frontier() != hit.frontier as u64
-                    || hit
-                        .payload
-                        .state_identity()
-                        .map_err(ServiceError::inference)?
-                        != *compatibility.state()
-                {
-                    return Err(ServiceError::new(
-                        500,
-                        "prefix_cache",
-                        "cached snapshot differs from original key/frontier",
-                    ));
-                }
-                state
-                    .session
-                    .fork_shared_prefix(&hit.payload)
-                    .map_err(ServiceError::inference)?;
-                state.feedback = None;
-                return Ok(hit.frontier);
+                    .map_err(ServiceError::inference)?
+                    != *compatibility.state()
+            {
+                return Err(ServiceError::new(
+                    500,
+                    "prefix_cache",
+                    "cached snapshot differs from original key/frontier",
+                ));
             }
+            state
+                .session
+                .fork_shared_prefix(&hit.payload)
+                .map_err(ServiceError::inference)?;
+            state.feedback = None;
+            return Ok(hit.frontier);
         }
         Ok(0)
     }
@@ -208,73 +254,68 @@ impl Executor for SourceText {
         model: &Self::Model,
         state: &State,
         prefix: &[u32],
+        remaining: usize,
         sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
     ) -> Result<(), ServiceError> {
-        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
+        // Keep CUDA's original prompt-only cadence. For the bounded direct
+        // HIP cache retain the last complete state-only prompt checkpoint
+        // and the eventual completed continuation, not every intermediate root.
+        if state.session.supports_cached_continuations()
+            && remaining > model.source.plan.max_chunk_rows()
         {
-            let Some(sharing) = sharing else {
-                return Ok(());
-            };
-            if !state.session.supports_shared_prefix() {
-                return Ok(());
-            }
-            if prefix.is_empty() || state.session.binding().frontier() as usize != prefix.len() {
-                return Err(ServiceError::new(
+            return Ok(());
+        }
+        retain_prefix(model, state, prefix, &[], sharing)
+    }
+
+    fn cache_completed(
+        model: &Self::Model,
+        state: &State,
+        prompt: &[u32],
+        generated: &[u32],
+        sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+    ) -> Result<(), ServiceError> {
+        if sharing.is_none() || !state.session.supports_cached_continuations() {
+            return Ok(());
+        }
+        // The last presented token may not have been consumed. Only cache
+        // the history covered by the original committed root.
+        let consumed = (state.session.binding().frontier() as usize)
+            .checked_sub(prompt.len())
+            .filter(|&count| count <= generated.len())
+            .ok_or_else(|| {
+                ServiceError::new(
                     500,
                     "prefix_cache",
-                    "committed prefix differs from source session frontier",
-                ));
-            }
-            let snapshot = state.session.snapshot().map_err(ServiceError::inference)?;
-            let compatibility = PrefixCompatibility::new(
-                snapshot.state_identity().map_err(ServiceError::inference)?,
-                sharing,
-            );
-            let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
-            let cache = cache.as_mut().ok_or_else(|| {
-                ServiceError::new(500, "prefix_cache", "paged prefix cache is unavailable")
-            })?;
-            cache
-                .cache
-                .insert(
-                    compatibility,
-                    Arc::from(prefix),
-                    Arc::new(snapshot),
-                    prefix.len(),
+                    "completed continuation frontier differs from token history",
                 )
-                .map_err(ServiceError::inference)?;
-        }
-        Ok(())
+            })?;
+        retain_prefix(model, state, prompt, &generated[..consumed], sharing)
     }
+
     fn invalidate_prefix_scope(
         models: &BTreeMap<String, Self::Model>,
         sharing: zerogravity_engine::state_cache::PrefixSharingScope,
     ) -> Result<zerogravity_engine::state_cache::PrefixCacheEviction, ServiceError> {
-        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-        {
-            let mut seen = Vec::<Self::Model>::new();
-            let mut total = PrefixCacheEviction::default();
-            for model in models.values() {
-                if seen.iter().any(|prior| Arc::ptr_eq(prior, model)) {
-                    continue;
-                }
-                seen.push(model.clone());
-                let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
-                if let Some(cache) = cache.as_mut() {
-                    let evicted = cache.cache.invalidate_scope(sharing);
-                    total.entries =
-                        total.entries.checked_add(evicted.entries).ok_or_else(|| {
-                            ServiceError::new(500, "prefix_cache", "eviction entry count overflow")
-                        })?;
-                    total.weight = total.weight.checked_add(evicted.weight).ok_or_else(|| {
-                        ServiceError::new(500, "prefix_cache", "eviction weight overflow")
-                    })?;
-                }
+        let mut seen = Vec::<Self::Model>::new();
+        let mut total = PrefixCacheEviction::default();
+        for model in models.values() {
+            if seen.iter().any(|prior| Arc::ptr_eq(prior, model)) {
+                continue;
             }
-            return Ok(total);
+            seen.push(model.clone());
+            let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
+            if let Some(cache) = cache.as_mut() {
+                let evicted = cache.cache.invalidate_scope(sharing);
+                total.entries = total.entries.checked_add(evicted.entries).ok_or_else(|| {
+                    ServiceError::new(500, "prefix_cache", "eviction entry count overflow")
+                })?;
+                total.weight = total.weight.checked_add(evicted.weight).ok_or_else(|| {
+                    ServiceError::new(500, "prefix_cache", "eviction weight overflow")
+                })?;
+            }
         }
-        #[allow(unreachable_code)]
-        Ok(zerogravity_engine::state_cache::PrefixCacheEviction::default())
+        Ok(total)
     }
     #[cfg(any(
         all(feature = "model-qwen35", feature = "cuda"),
@@ -735,7 +776,6 @@ impl Executor for SourceText {
     }
     fn retire(models: &BTreeMap<String, Self::Model>) -> Result<(), ServiceError> {
         for model in models.values() {
-            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
             {
                 let cache = model.prefix_cache.lock().map_err(|_| poison())?.take();
                 // Retire cached readers and their host backing before the resident.
@@ -768,7 +808,6 @@ impl Executor for SourceText {
         let mut source_models = Vec::with_capacity(models.len());
         for (alias, model) in models {
             let metadata = &model.source.metadata;
-            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
             let prefix_cache = model
                 .prefix_cache
                 .lock()
@@ -798,7 +837,6 @@ impl Executor for SourceText {
                 report["max_rows"] = serde_json::json!(prepared.supported_rows().end());
                 Ok::<_, ServiceError>(report)
             }).transpose()?;
-            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
             let paged_pool = resident
                 .as_ref()
                 .map(|resident| resident.paged_pool_snapshot())
@@ -817,7 +855,6 @@ impl Executor for SourceText {
                 "numerical_contract": format!("{:?}", model.source.plan.source_seal().numerical_contract()),
                 "preparation": preparation,
             });
-            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
             {
                 model_report["prefix_cache"] = prefix_cache
                     .map(|cache| {

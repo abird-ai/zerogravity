@@ -622,32 +622,45 @@ pub(crate) fn load_router(
             },
         ),
     };
-    #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-    let prefix_cache = if matches!(
-        &policy,
+    // Retain the CUDA cache's accepted bounds. Direct HIP has two extra
+    // complete root slots beyond active and private candidate roots.
+    let cache_bounds = match &policy {
+        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
         ResidentTextPolicy::Cuda {
             state: crate::gpu::CudaSourceStatePolicy::Paged { .. },
             ..
+        } => Some((profile.active * 2, profile.context * profile.active)),
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        ResidentTextPolicy::Hip(_)
+            if hip_admission
+                .as_ref()
+                .is_some_and(|a| a.supports_shared_prefix()) =>
+        {
+            Some((2, profile.context * 2))
         }
-    ) {
-        // Existing validated profile bounds active <= 8 and context <= 32768.
-        // Include one incoming token array before FIFO eviction. Snapshot
-        // payloads separately retain their original resident reader credits.
-        let max_entries = profile.active * 2;
-        let max_weight = profile.context * profile.active;
-        let bytes = TextPrefixCache::storage_bytes(max_entries, max_weight + profile.context)
-            .map_err(ServiceError::inference)?;
-        let storage = host.admit(
+        _ => None,
+    };
+    let prefix_cache = if let Some((max_entries, max_weight)) = cache_bounds {
+        // Bound retained token history plus the incoming assembled history.
+        let bytes = TextPrefixCache::storage_bytes(
+            max_entries,
+            max_weight + (if hip_fill { 2 } else { 1 }) * profile.context,
+        )
+        .map_err(ServiceError::inference)?;
+        match host.admit(
             &aliases[0],
             "prefix-cache-storage",
             AllocationClass::RecurrentState,
             bytes as u64,
-        )?;
-        Some(CachedPrefixes {
-            cache: TextPrefixCache::new(max_entries, max_weight)
-                .map_err(ServiceError::inference)?,
-            _storage: storage,
-        })
+        ) {
+            Ok(storage) => Some(CachedPrefixes {
+                cache: TextPrefixCache::new(max_entries, max_weight)
+                    .map_err(ServiceError::inference)?,
+                _storage: storage,
+            }),
+            Err(error) if hip_fill && error.status == 503 => None,
+            Err(error) => return Err(error),
+        }
     } else {
         None
     };
@@ -677,8 +690,9 @@ pub(crate) fn load_router(
     };
     #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
     let resident = prepare()?;
-    #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-    if resident.supports_shared_prefix() != prefix_cache.is_some() {
+    if (!hip_fill && resident.supports_shared_prefix() != prefix_cache.is_some())
+        || (prefix_cache.is_some() && !resident.supports_shared_prefix())
+    {
         // No new cache allocation after the physical owner is prepared.
         block_on(resident.shutdown()).map_err(ServiceError::inference)?;
         return Err(ServiceError::new(
@@ -690,7 +704,6 @@ pub(crate) fn load_router(
     let unequal_decode = resident.supports_unequal_decode_frontiers();
     let model = Arc::new(Model {
         resident: Mutex::new(Some(resident)),
-        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
         prefix_cache: Mutex::new(prefix_cache),
         source,
         tokenizer,

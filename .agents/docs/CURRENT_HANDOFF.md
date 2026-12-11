@@ -1,3 +1,20 @@
+# 11 Dec — active prefix reuse and retention
+
+User explicitly parked kernel optimization after `6a0bf4eb` and authorized
+pushing its committed history. GitHub main verified at `586a04e2`;
+normal CA link unavailable, existing installed Nix CA bundle works.
+Push failed because configured credential helper executable was obsolete
+and installed GitHub CLI has no authenticated account. No force, trust
+change or dirty-worktree inclusion; authenticate the intended L5 account
+before retrying. Existing signed commits retained.
+
+See [active serving checklist](../plans/serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention)
+for the physically measured but not final-gated HIP prefix candidate.
+Source/GPU passed; isolated CPU counter failure recheck passed, CPU and
+later assembled phases remain. Preserve this candidate and evidence,
+complete gate recovery before acceptance, then proceed to alternating
+sessions and reference-aware eviction. Original kernel handoffs follow.
+
 # ZeroGravity current handoff — 30 Nov 2026
 
 > **11 Dec refined R512 projection tails:** [Selected exact tail/narrow recovery](CURRENT_BASELINE.md#11-dec--exact-r512-terminal-and-narrow-projection-recovery). Six original stock shapes65..512, narrow512x1024 through512 reference64 only;120 stock/12 narrow cells exact,44 actual readout checks,13 gates. Native48/48,8156 output, TTFT -2.84/-9.92/-2.08/-1.26%, rates+0.36/+1.93/+1.10/+1.04%; prior2K loss recovered, memory unchanged. Fresh vLLM12/12,2035 output, five clean lifetimes; ratios1.017/1.221/1.749/1.816,8K all axes win, remaining singleton TTFT gaps open. Actual8K SDK stock BBS0.288->0.252s,1536 fallback calls removed. Next actual2B C8 1K/27B C8 Standard and residual packed QK/host, broader grid/fit. Intervening2c0f53ad planning-only commit preserved. Relevant earlier history inspected, full archive chain incomplete. No new push.

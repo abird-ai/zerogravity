@@ -531,6 +531,8 @@ fn parse_command(args: &[String], g: &mut Globals) -> Result<Command, &'static s
                         && !matches!(
                             raw,
                             "--enable-per-request-metrics"
+                                | "--prefix-cache"
+                                | "--no-prefix-cache"
                                 | "--pull"
                                 | "--offline"
                                 | "-h"

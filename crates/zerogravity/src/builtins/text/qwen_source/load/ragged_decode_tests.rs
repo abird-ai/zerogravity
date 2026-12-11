@@ -978,3 +978,148 @@ fn paged_cohort_matches_contiguous(
         closed.unwrap();
     }
 }
+
+#[test]
+#[ignore = "approved original HIP source; complete-domain shared prefix COW"]
+fn native_hip_shared_prefix_fork_matches_replay() {
+    use zerogravity_core::provider::ResidentStatePolicy;
+    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
+        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
+    }
+    let arbiter = ResourceArbiter::process_shared();
+    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    arbiter
+        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
+        .unwrap();
+    let admission = TransferAdmission {
+        arbiter,
+        resource,
+        owner: ResourceOwner::new("shared-prefix", "differential").unwrap(),
+    };
+    let host = ServingHost::from_process_admission(&admission).unwrap();
+    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
+    let parts = open_source(
+        "shared-prefix",
+        CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
+        select_snapshot(&std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap()).unwrap(),
+        512,
+        &host,
+        NumericalContract::HipRocBlasBf16MixedV2,
+    )
+    .unwrap();
+    let plan = parts
+        .source
+        .plan
+        .source_seal()
+        .build_plan_with_rows(512, 64)
+        .unwrap();
+    let prompts: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let ids = parts
+        .tokenizer
+        .prompt_tokens(prompts["requests"][0]["prompt"].as_str().unwrap(), false)
+        .unwrap();
+    let model = block_on(
+        ResidentModel::admit_hip_forward_source_with_state_policy(
+            Device::Hip(Default::default()),
+            plan.source().clone(),
+            plan.plan().clone(),
+            2,
+            0,
+            crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
+            ResidentStatePolicy::Paged {
+                page_tokens: 128,
+                max_append_tokens: 64,
+            },
+            None,
+        )
+        .unwrap()
+        .prepare(parts.source.clone(), None),
+    )
+    .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(async {
+            assert!(model.supports_shared_prefix());
+            async fn prefix(
+                session: &mut ResidentTextSession,
+                plan: &QwenForwardPlan,
+                ids: &[u32],
+            ) {
+                for (base, tokens) in [(0, &ids[..64]), (64, &ids[64..127])] {
+                    let call = plan
+                        .bind_invocation(InvocationPhase::Prefill, base, Arc::from(tokens), false)
+                        .unwrap();
+                    let ResidentTextPreparation::Ready(pending) = session
+                        .prepare(
+                            call.bound_invocation(),
+                            InvocationPhase::Prefill,
+                            ResidentOutput::StateOnly,
+                            None,
+                        )
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("prefix admission")
+                    };
+                    let ResidentTextPublication::Committed(_) = session.commit(pending).unwrap()
+                    else {
+                        panic!("prefix publication")
+                    };
+                }
+            }
+            let mut producer = model.session().await.unwrap();
+            prefix(&mut producer, &plan, &ids).await;
+            let expected = domains(&producer, 127, &plan).await;
+            let cached = producer.snapshot().unwrap();
+            let cached_binding = cached.binding();
+            drop(producer);
+            let mut fork = model.session().await.unwrap();
+            let mut replay = model.session().await.unwrap();
+            let fresh = fork.binding();
+            assert!(fork.restore(&cached).is_err());
+            fork.fork_shared_prefix(&cached).unwrap();
+            assert_eq!(fork.binding().session(), fresh.session());
+            assert_ne!(fork.binding().session(), cached_binding.session());
+            assert_eq!(domains(&fork, 127, &plan).await, expected);
+            prefix(&mut replay, &plan, &ids).await;
+            // Cross the shared partial page with an independently owned suffix.
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Prefill,
+                    127,
+                    Arc::from(&ids[127..144]),
+                    true,
+                )
+                .unwrap();
+            let a = prefill(&mut fork, &call, false).await;
+            let b = prefill(&mut replay, &call, false).await;
+            assert_eq!(
+                a.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                b.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                domains(&fork, 144, &plan).await,
+                domains(&replay, 144, &plan).await
+            );
+            drop((a, b, replay));
+            let mut sibling = model.session().await.unwrap();
+            sibling.fork_shared_prefix(&cached).unwrap();
+            assert_eq!(domains(&sibling, 127, &plan).await, expected);
+            drop((sibling, fork, cached));
+            let pools = model.paged_pool_snapshot().unwrap().unwrap();
+            assert_eq!(pools.allocated_pages, pools.idle_pages);
+            assert_eq!(pools.vector_allocated_sets, pools.vector_idle_sets);
+        })
+    }));
+    let closed = block_on(model.shutdown());
+    if let Err(error) = result {
+        eprintln!("prefix retirement: {closed:?}");
+        std::panic::resume_unwind(error);
+    }
+    closed.unwrap();
+    eprintln!(
+        "HIP_SHARED_PREFIX_COW_PASS prefix=127 suffix=17 all_domains=exact logits=exact independent_root=true retirement=true"
+    );
+}

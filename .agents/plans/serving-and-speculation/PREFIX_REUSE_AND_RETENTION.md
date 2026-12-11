@@ -8,12 +8,11 @@ Owner: @pvl
 
 ## Activation and scope
 
-**Deferred until the user explicitly decides to park kernel optimization
-and start prefix/cache work.** The current kernel optimization path remains
-active. Do not interpret a kernel checkpoint, a parity milestone, or a
-generic continuation prompt as activation. At activation, inspect current
-source and accepted qualifications; preserve the kernel baseline and open
-optimization work so it can be resumed independently.
+**Activated explicitly by the user on 11 Dec 2026.** Kernel optimization
+is parked at signed checkpoint `6a0bf4eb`; its baseline, evidence and open
+work remain intact. The serving TODO owns ordered delivery and validation.
+The first practical resident prefix-reuse candidate is implemented and
+physically measured, with final assembled qualification still pending.
 
 Deliver in this order: **practical prefix reuse → practical eviction →
 better prefix reuse → better eviction/retention, including tiering.**

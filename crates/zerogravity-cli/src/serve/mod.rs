@@ -57,6 +57,8 @@ struct YamlConfig {
     enable_per_request_metrics: bool,
     #[serde(default)]
     enable_error_details: bool,
+    #[serde(default)]
+    prefix_cache: bool,
 }
 fn yaml_pending_limit<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
 where
@@ -180,6 +182,7 @@ impl YamlConfig {
             response_mib: None,
             enable_per_request_metrics: false,
             enable_error_details: false,
+            prefix_cache: false,
         };
         if args.first().is_some_and(|x| x == "--config") {
             if args.len() != 2 {
@@ -203,6 +206,10 @@ impl YamlConfig {
             }
             if flag == "--enable-error-details" {
                 config.enable_error_details = true;
+                continue;
+            }
+            if matches!(flag.as_str(), "--prefix-cache" | "--no-prefix-cache") {
+                config.prefix_cache = flag == "--prefix-cache";
                 continue;
             }
             let value = it.next().ok_or_else(|| {
@@ -304,7 +311,7 @@ pub(super) fn help() {
              [--host-mib 4096|8192] [--provider-mib 2048] [--device-mib 4096] \
              [--batch-mode interleaved|fused] [--batch-rows 2|4|8] \
              [--max-pending-requests N|none] \
-             [--enable-per-request-metrics] [--enable-error-details]\n\
+             [--enable-per-request-metrics] [--enable-error-details] [--prefix-cache|--no-prefix-cache]\n\
              ENDPOINTS (eligible loaded models only):\n\
              GET /health, GET /v1/models[/ID].\n\
              POST /v1/responses (text, streaming, resources), /v1/responses/input_tokens.\n\
@@ -363,6 +370,7 @@ pub(crate) struct Listener {
     error_details: bool,
     response_timeout: std::time::Duration,
     output_bytes: usize,
+    prefix_sharing_scope: Option<zerogravity::runtime::PrefixSharingScope>,
 }
 impl Listener {
     pub(crate) fn new(
@@ -393,7 +401,13 @@ impl Listener {
             error_details,
             response_timeout,
             output_bytes,
+            prefix_sharing_scope: None,
         })
+    }
+
+    pub(crate) fn with_prefix_cache(mut self, enabled: bool) -> Result<Self, ServiceError> {
+        self.prefix_sharing_scope = listener_prefix_scope(enabled, self.key.as_deref())?;
+        Ok(self)
     }
     pub(crate) fn options(self) -> zerogravity::control::ServeOptions {
         zerogravity::control::ServeOptions {
@@ -407,9 +421,28 @@ impl Listener {
             response_timeout: self.response_timeout,
             enable_per_request_metrics: self.metrics,
             enable_error_details: self.error_details,
-            prefix_sharing_scope: None,
+            prefix_sharing_scope: self.prefix_sharing_scope,
         }
     }
+}
+
+fn listener_prefix_scope(
+    enabled: bool,
+    key: Option<&str>,
+) -> Result<Option<zerogravity::runtime::PrefixSharingScope>, ServiceError> {
+    if !enabled {
+        return Ok(None);
+    }
+    if key.is_none_or(str::is_empty) {
+        return Err(ServiceError::new(
+            400,
+            "prefix_cache_auth",
+            "prefix caching requires ZEROGRAVITY_API_KEY",
+        ));
+    }
+    zerogravity::runtime::PrefixSharingScope::fresh()
+        .map(Some)
+        .map_err(ServiceError::inference)
 }
 
 fn legacy(options: YamlConfig, shutdown: &mut shutdown::Shutdown) -> Result<(), ServiceError> {
@@ -419,7 +452,8 @@ fn legacy(options: YamlConfig, shutdown: &mut shutdown::Shutdown) -> Result<(), 
         options.enable_error_details,
         options.response_timeout_secs,
         options.response_mib,
-    )?;
+    )?
+    .with_prefix_cache(options.prefix_cache)?;
     let profile = options.profile();
     profile.validate()?;
     let max_active = options
@@ -612,6 +646,23 @@ fn join_router(router: Arc<Router>) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prefix_cache_uses_a_fresh_authenticated_listener_scope() {
+        assert!(listener_prefix_scope(false, None).unwrap().is_none());
+        assert!(listener_prefix_scope(true, None).is_err());
+        let a = listener_prefix_scope(true, Some("test-key"))
+            .unwrap()
+            .unwrap();
+        let b = listener_prefix_scope(true, Some("test-key"))
+            .unwrap()
+            .unwrap();
+        assert_ne!(a, b);
+        assert_ne!(
+            a,
+            zerogravity::runtime::PrefixSharingScope::new(a.get()).unwrap()
+        );
+    }
+
     use super::*;
     #[test]
     fn source_profile_defaults_and_finite_hf_flags_are_cold() {

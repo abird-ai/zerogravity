@@ -55,7 +55,6 @@ use zerogravity_core::provider::ResidentStatePolicy;
 #[cfg(feature = "cuda-cublas")]
 pub use zerogravity_core::provider::ResidentStatePolicy as CudaSourceStatePolicy;
 
-#[cfg(feature = "cuda-cublas")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidentTextPagedPoolSnapshot {
     pub vector_allocated_sets: usize,
@@ -481,6 +480,12 @@ impl ResidentModel {
 
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 impl HipTextAdmission {
+    /// The direct paged pool already reserves two complete extra roots.
+    pub fn supports_shared_prefix(&self) -> bool {
+        self.contract == NumericalContract::HipRocBlasBf16MixedV2
+            && matches!(self.state_policy, ResidentStatePolicy::Paged { .. })
+    }
+
     pub async fn prepare(
         self,
         source_owner: Arc<dyn std::any::Any + Send + Sync>,
@@ -832,10 +837,17 @@ impl ResidentTextModel {
     ) -> Result<zerogravity_core::semantic::BoundTextCall<'a>> {
         self.prepared.bind(invocation, phase, observed)
     }
-    #[cfg(feature = "cuda-cublas")]
     pub fn supports_shared_prefix(&self) -> bool {
-        self.prepared.selected().provider == ProviderKind::Cuda
-            && matches!(self.state_policy, CudaSourceStatePolicy::Paged { .. })
+        matches!(self.state_policy, ResidentStatePolicy::Paged { .. })
+            && (self.prepared.selected().provider == ProviderKind::Cuda
+                || (self.prepared.selected().provider == ProviderKind::Hip
+                    && self.contract == NumericalContract::HipRocBlasBf16MixedV2))
+    }
+
+    /// Unlike CUDA's gathered-page envelope, direct HIP reserves complete
+    /// extra roots. Retain no more than those two independently cached roots.
+    pub fn supports_cached_continuations(&self) -> bool {
+        self.supports_shared_prefix() && self.prepared.selected().provider == ProviderKind::Hip
     }
 
     #[cfg(any(feature = "cuda-cublas", all(feature = "hip-source", feature = "hip")))]
@@ -1040,7 +1052,6 @@ impl ResidentTextModel {
         crate::physical_quarantine::quarantined_completion_owners_for(self.inner.service.client())
     }
 
-    #[cfg(feature = "cuda-cublas")]
     pub fn paged_pool_snapshot(&self) -> Result<Option<ResidentTextPagedPoolSnapshot>> {
         let states = self
             .inner
@@ -1145,9 +1156,11 @@ impl ResidentTextSession {
     pub fn state_identity(&self) -> Result<ResidentTextStateIdentity> {
         self.model.state_identity()
     }
-    #[cfg(feature = "cuda-cublas")]
     pub fn supports_shared_prefix(&self) -> bool {
         self.model.supports_shared_prefix()
+    }
+    pub fn supports_cached_continuations(&self) -> bool {
+        self.model.supports_cached_continuations()
     }
     pub fn snapshot(&self) -> Result<ResidentTextSnapshot> {
         // Keep the original control allowance and admit the actual variable

@@ -93,14 +93,14 @@ Contracts: [joint serving/goodput](../../docs/JOINT_CONCURRENT_SERVING_OPTIMIZAT
 
 ### Deferred prefix reuse and cache retention
 
-**Hold: user must explicitly park kernel optimization before activating.**
+**Activated 11 Dec by explicit user direction; kernel optimization parked at `6a0bf4eb`.**
 11 Dec direction: deliver a useful, simple resident cache and eviction
 policy first, then progressively improve prefix reuse and eviction.
 [Authoritative design and acceptance](PREFIX_REUSE_AND_RETENTION.md);
 [physical ownership and tiers](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md).
 These are ordered end-to-end milestones, not separate gates for helpers.
 
-- [ ] **1 — Practical prefix reuse:** existing exact complete-domain
+- [~] **1 — Practical prefix reuse:** existing exact complete-domain
   cache/fork/COW plus qualified HIP resident paging; ordinary authorized
   multi-turn and repeated-request reuse including eligible generated
   history. Preserve scoped CUDA capability. Start with existing bounded
@@ -124,6 +124,59 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   2Q/TinyLFU, GreedyDual) only when measured useful; optional remote/
   distributed placement after local. Reuse physical owners and existing
   policy controls; keep ordinary defaults simple.
+
+#### 11 Dec — practical prefix reuse candidate checkpoint
+
+- Reuse the original complete-domain snapshot/fork/COW and direct HIP V2
+  paged pool; retain at most two independent cache roots within the existing
+  `2*active+2` physical root envelope. FIFO index bounded by entries and
+  semantic tokens, with admitted metadata. No additional allocator or
+  device budget. Retain the last useful state-only prompt checkpoint and
+  the successfully consumed continuation; never cache the last emitted
+  token unless the actual root covers it. Preserve existing CUDA cadence.
+- Authenticated opt-in listener `--prefix-cache` (document
+  `serve.prefix_cache: true`), `--no-prefix-cache` override. Process-issued
+  scope distinct from trusted caller-supplied IDs; no request-selected
+  authorization. Default off. Unsupported storage misses.
+- X2 original BF16 0.8B/2B physical partial-page fork 127+17 tokens,
+  full logits and all state domains bit-exact to identical-shape replay,
+  second fork immutable; vector/pages idle and model shutdown pass.
+- Actual ordinary HTTP at context18432, 24GiB device and 16GiB host:
+  2B C1 R512/page128 and 0.8B eight-slot R64/page128 (sequential
+  requests, not C8 throughput). Six matched responses/model, all exact
+  text, counts and finish; actual reused tokens and TTFT below.
+  All four measured listeners retire. Unauthenticated request refused;
+  unrelated edited conversation misses. Cold requests essentially unchanged.
+
+  | Model | Cell | Reused / input | Cold / cached TTFT |
+  |---|---|---:|---:|
+  |2B|raw repeat|2048/2063|424.4/34.7 ms|
+  |2B|generated history extension|2078/2084|430.3/33.4 ms|
+  |2B|next chat turn|2057/2077|433.9/36.2 ms|
+  |0.8B|raw repeat|2048/2063|614.5/24.6 ms|
+  |0.8B|next chat turn|2057/2077|615.0/25.5 ms|
+
+  0.8B raw extension ends at natural EOS in both arms (zero output,
+  2078/2084 tokens reused; completion 616.3/23.6 ms, no TTFT).
+  Both model chat continuations reuse all 15 consumed generated tokens.
+  Evidence: L5/X2 `tmp/zg-prefix-reuse-20261211`; final 2B results in
+  `serving-2b-and-eos.log`, final 0.8B in `serving.log`, per-arm
+  results/receipts, `08-cow.log` and `2b-cow.log`. Earlier rendered-chat
+  fixture refusal and natural-EOS fixture assertion retained separately.
+- **Not final phase acceptance:** source and GPU gate phases passed;
+  assembled CPU gate stopped on scheduler test
+  `mixed_encoder_and_generation_share_fifo_slots_and_rounds`
+  (output counter 1 vs 2). Isolated exact test re-run passed.
+  Do not assume flakiness established: recover CPU and all ten later
+  gate phases on the assembled candidate before phase acceptance.
+  Inspect actual scheduling counter publication boundary if it recurs.
+- Next: finish assembled gate, qualify cache scope invalidation/rotation
+  under active requests, bounded alternating histories and actual
+  concurrent reuse/pressure; then practical reference-aware eviction.
+  Cache invalidation currently removes entries, not an irrevocable
+  generation revocation; rotate scope when retiring authorization.
+  Keep cold-vs-resumed numerical shape sensitivity explicit. No new
+  CUDA physical, 27B, tiering or cached-vLLM comparison yet.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

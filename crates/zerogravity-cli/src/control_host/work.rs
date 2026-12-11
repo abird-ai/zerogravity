@@ -938,7 +938,8 @@ fn execute(
                     settings.enable_error_details.unwrap_or(false),
                     settings.response_timeout_secs,
                     settings.response_mib,
-                )?;
+                )?
+                .with_prefix_cache(settings.prefix_cache.unwrap_or(false))?;
                 if cancel.load(Ordering::Acquire) {
                     return Ok("Cancelled before listener start".into());
                 }

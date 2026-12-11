@@ -461,6 +461,11 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
         yaml(serve.enable_error_details.unwrap_or(false)),
         None,
     )?;
+    add(
+        "serve.prefix_cache",
+        yaml(serve.prefix_cache.unwrap_or(false)),
+        None,
+    )?;
     Ok(rows)
 }
 

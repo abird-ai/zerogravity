@@ -17,17 +17,39 @@ use std::{
 /// The engine never derives this from model/source equality. A trusted caller
 /// must opt in by supplying a nonzero scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PrefixSharingScope(NonZeroU64);
+pub struct PrefixSharingScope(ScopeIdentity);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum ScopeIdentity {
+    Caller(NonZeroU64),
+    Issued(NonZeroU64),
+}
 
 impl PrefixSharingScope {
     pub fn new(value: u64) -> Result<Self> {
         NonZeroU64::new(value)
-            .map(Self)
+            .map(|id| Self(ScopeIdentity::Caller(id)))
             .ok_or_else(|| Error::State("prefix sharing scope must be nonzero".into()))
     }
 
+    /// A new process-local authorization domain, disjoint from caller IDs.
+    /// Use at trusted listener creation, never derive it from request data.
+    pub fn fresh() -> Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .map_err(|_| Error::Limit("prefix sharing scope exhausted".into()))?;
+        Ok(Self(ScopeIdentity::Issued(
+            NonZeroU64::new(id).expect("nonzero issued scope"),
+        )))
+    }
+
+    /// Numeric component only; equality also includes the issuance namespace.
     pub const fn get(self) -> u64 {
-        self.0.get()
+        match self.0 {
+            ScopeIdentity::Caller(id) | ScopeIdentity::Issued(id) => id.get(),
+        }
     }
 }
 

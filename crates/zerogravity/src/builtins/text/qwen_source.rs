@@ -6,7 +6,6 @@ use crate::{
     resource_arbiter::{AllocationClass, GlobalResourceLease},
 };
 use std::sync::{Arc, Mutex};
-#[cfg(all(feature = "model-qwen35", feature = "cuda"))]
 use zerogravity_engine::state_cache::PrefixCache;
 use zerogravity_engine::{
     model_instance::{PreparedModel, TextTokenizer},
@@ -104,17 +103,14 @@ struct Source {
     // Source/canonical metadata and plan allocation, not device/root storage.
     _control: GlobalResourceLease,
 }
-#[cfg(all(feature = "model-qwen35", feature = "cuda"))]
 type TextPrefixCache =
     PrefixCache<u32, crate::gpu::ResidentTextSnapshot, crate::gpu::ResidentTextStateIdentity>;
-#[cfg(all(feature = "model-qwen35", feature = "cuda"))]
 struct CachedPrefixes {
     cache: TextPrefixCache,
     _storage: GlobalResourceLease,
 }
 struct Model {
     resident: Mutex<Option<Arc<ResidentTextModel>>>,
-    #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     prefix_cache: Mutex<Option<CachedPrefixes>>,
     source: Arc<Source>,
     tokenizer: Arc<dyn TextTokenizer>,
@@ -161,14 +157,11 @@ impl PreparedModel for Model {
             crate::Error::State("original resident text preparation absent".into())
         })?;
         let metadata = &self.source.metadata;
-        #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
         let prefix_sharing = self
             .prefix_cache
             .lock()
             .map_err(|_| poison().into_core())?
             .is_some();
-        #[cfg(not(all(feature = "model-qwen35", feature = "cuda")))]
-        let prefix_sharing = false;
         Ok(ModelDetails {
             artifact: Some(ArtifactDescription {
                 family: metadata.family.into(),

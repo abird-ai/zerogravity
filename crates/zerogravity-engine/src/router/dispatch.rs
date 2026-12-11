@@ -440,6 +440,9 @@ impl GeneratedText {
     pub fn generated_token_count(&self) -> usize {
         self.generated.len()
     }
+    pub(super) fn generated_tokens(&self) -> &[u32] {
+        &self.generated
+    }
 
     /// Stage one already-committed token exactly once. The GPU owner resumes
     /// blocked delivery before advancing this packet or presenting another.

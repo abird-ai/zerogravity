@@ -192,6 +192,17 @@ pub trait Executor: Sized + Send + Sync + 'static {
         _model: &Self::Model,
         _state: &Self::State,
         _prefix: &[u32],
+        _remaining: usize,
+        _sharing: Option<PrefixSharingScope>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    /// Optional retention of the exact consumed history after successful output.
+    fn cache_completed(
+        _model: &Self::Model,
+        _state: &Self::State,
+        _prompt: &[u32],
+        _generated: &[u32],
         _sharing: Option<PrefixSharingScope>,
     ) -> Result<()> {
         Ok(())

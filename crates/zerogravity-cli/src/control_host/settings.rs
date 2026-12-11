@@ -119,6 +119,9 @@ fn help(key: &str) -> &'static str {
         "serve.enable_error_details" => {
             "Trusted diagnostic responses; requires an authenticated listener. Off by default."
         }
+        "serve.prefix_cache" => {
+            "Opt-in resident reuse within one authenticated inference listener."
+        }
         "ui.mouse" => {
             "Native mouse capture: auto/always on a capable terminal, never disables it; F8 toggles this session."
         }

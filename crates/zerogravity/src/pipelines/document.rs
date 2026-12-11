@@ -277,6 +277,8 @@ pub struct ServeDoc {
     pub response_mib: Option<usize>,
     pub enable_per_request_metrics: Option<bool>,
     pub enable_error_details: Option<bool>,
+    /// Opt in to one authenticated listener's resident prefix sharing.
+    pub prefix_cache: Option<bool>,
 }
 
 fn auto_usize<'de, D: serde::Deserializer<'de>>(

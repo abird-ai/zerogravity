@@ -88,7 +88,12 @@ impl Invocation {
             }
             if matches!(
                 flag,
-                "--pull" | "--offline" | "--enable-per-request-metrics" | "--enable-error-details"
+                "--pull"
+                    | "--offline"
+                    | "--enable-per-request-metrics"
+                    | "--enable-error-details"
+                    | "--prefix-cache"
+                    | "--no-prefix-cache"
             ) {
                 if inline.is_some() {
                     return Err(invalid("serve switch takes no value"));
@@ -105,6 +110,9 @@ impl Invocation {
                     "--enable-error-details" => {
                         p.settings.enable_error_details = Some(true);
                         p.canonical = true;
+                    }
+                    "--prefix-cache" | "--no-prefix-cache" => {
+                        p.settings.prefix_cache = Some(flag == "--prefix-cache");
                     }
                     _ => p.settings.enable_per_request_metrics = Some(true),
                 }
@@ -282,7 +290,8 @@ impl Invocation {
             response_timeout_secs,
             response_mib,
             enable_per_request_metrics,
-            enable_error_details
+            enable_error_details,
+            prefix_cache
         );
         settings.cohort_width = p.cohort.unwrap_or(settings.cohort_width);
         settings.device_mib = p.device_mib.unwrap_or(settings.device_mib);
@@ -318,7 +327,8 @@ pub(super) fn run(
         settings.enable_error_details.unwrap_or(false),
         settings.response_timeout_secs,
         settings.response_mib,
-    )?;
+    )?
+    .with_prefix_cache(settings.prefix_cache.unwrap_or(false))?;
     let offer = crate::run_cli::input::interaction().map_err(core)? && !offline && ask_before_pull;
     crate::output::operational::status(
         "models",
