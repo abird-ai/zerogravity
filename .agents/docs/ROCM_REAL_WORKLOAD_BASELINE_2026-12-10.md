@@ -1103,3 +1103,91 @@ reservation from deferred actor processing/retirement before any
 further reuse. Do not retain a general shape cache for .246s probe
 allocation alone or weaken original fit. Keep original private
 candidate/feedback publication and physical completion contracts.
+
+## Follow-up: aligned packed-paged QK score stores (11 Dec)
+
+Accepted418f49f7 comparison. Actual retained control attribution:
+Extended (normal/reverse) window22.106/22.064s, QK3.797/3.762s,
+PV1.725/1.752s, normalization.891/.912s, FFN+other projections/
+packing7.876/7.940s, device gaps3.107/2.927s. Long respectively
+58.500/58.210s,14.425/13.514s,8.280/8.627s,3.408/3.457s,
+15.048/15.115s,7.984/8.067s. Separate instrumented SDK
+observations, not disjoint wall time or matched clean HTTP.
+Long compact packed QK28728 calls,12.808/12.220s, 56VGPR/zero
+scratch; normal grid.y=2 accounts for22524 calls/9.572s.
+Actual launcher geometry checked independently of grid alone:
+four query heads share each KV head, long row tile16.
+
+Screen on X2 gfx1151 using actual ROCm7.2.4 HIPRTC, original
+arithmetic, shuffled page pointers, finite BF16 incl signed zero/
+subnormals and score guards. Eight counterbalanced device-event
+measurements, four calls each. Static 8Q/2KV geometry mostly
+1-2% faster, terminal single-row tail10.3%; fixed16 marginal,
+head unroll and2/8 keys slower. Aligned four-score vector stores
+with one fully-visible causal check gave static16K451.213->392.355us;
+exponent-bit scale alternative slower in combination, omit.
+Generic implementation exact for8Q/2KV and24Q/4KV, including
+misaligned subviews. Prefer shared generic writer rather than new
+geometry-specific selector. Original two ordered FMA chains,
+DPP reduction, BF16 add/round/scale and masked-dot status preserved.
+Vector store guarded by Paged/Packed/KT4, pitch multiple4 and
+actual16B pointer alignment; scalar writes elsewhere, exact same
+output extent/owners. No new allocation or dispatch.
+Integrated actual body screen20 cases, all bit-exact with guard
+bytes and masked-overflow/nonfinite status preserved. Aligned
+2K/4K/8K/12K/16K device us:222.459/438.514/442.173/333.811/
+450.383 ->205.234/398.405/400.095/307.397/405.344.
+No new full-model24Q/4KV qualification or fresh vLLM comparison.
+
+### Clean serving and real-state qualification
+
+Original2B BF16 C8 R64/page128/context18432/24GiB device,
+raw original prompts, greedy natural EOS, no prefix reuse. ABBA,
+one measured wave/profile/load,8 requests/wave, cap64 except
+Micro8; Short is capped64 here, not the canonical128 output cap.
+Median of two per-wave p95 TTFTs and throughput samples per arm.
+
+|Profile|A TTFT s|B TTFT s|A tok/s|B tok/s|Dispatches each|Output each|
+|---|---:|---:|---:|---:|---:|---:|
+|Micro|.076661|.077141|242.43615|241.09770|3522|64|
+|Short|.466821|.469483|184.34745|182.10445|41626|463|
+|Everyday|1.877666|1.876261|118.23920|118.10015|59746|497|
+|Standard|3.698086|3.717228|93.57720|93.28740|62117|512|
+|Extended|19.845023|19.576584|22.95770|23.26725|181071|511|
+|Long|54.256616|52.942069|8.84570|9.04905|397642|512|
+
+TTFT +.626/+.570/-.075/+.518/-1.353/-2.423%, rate
+-.552/-1.217/-.118/-.310/+1.348/+2.299%. Extended A rates
+23.1317/22.7837, B23.2978/23.2367; Long A8.8749/8.8165,
+B9.0700/9.0281. Both B beat both A in each long cell, with
+unchanged work. Short trade-off and middle-profile sample overlap
+retained. This satisfies real-workload priority, not universal
+speedup. All192 complete, actual prompt identity, usage, finish,
+dispatches and cohort widths match. All four owned processes
+gracefully exit0, joined, endpoints closed. Cross-arm94/96 exact
+output IDs/text, all80 through8K. Long A0/B1 6/8 (lanes0,6 differ),
+A3/B2 8/8; A/A6/8 (3,4), B/B4/8 (0,3,4,6).
+Existing shape sensitivity remains X2-09; untraced output
+differences not attributed to specific cause.
+
+Reused actual full-state witness on candidate exact final source:
+48/48 full-state/readout digests through frontier16018, including
+withheld terminal and next decode, match retained accepted runtime.
+Both real Long SDK lane orders match all760 ordered calls and
+16/16 output sequences,397642 dispatches/wave unchanged. Same
+five lanes0/1/2/4/6 change on reversal in both arms. SDK retirement
+and original physical checks pass. X2 clean idle274448384B,
+busy0 and no KFD owners. All operator/qualification/serving jobs
+terminal and acknowledged. All13 final assembled workspace phases passed;
+select tested generic writer under the real-workload priority.
+
+Run-local L5 authored inputs and X2 results:
+tmp/zg-qk-{static,writer,writer-generic,writer-integration}-20261211;
+actual candidate.patch, prepare.py, screen logs, state-B.log,
+B.log/compare.txt, serving.log/serving/; L5 integration gate.log.
+Original comparison trace in tmp/zg-workspace-reuse/boundary and
+takeover-extended-20261211. No repeated benchmark, new fixture
+infrastructure, new hardware/model grant or capture qualification.
+Next reprofile the selected real8K/16K path; exact PV and broader
+projection reuse, private candidate/flight gaps and shape-stable
+refill remain open. Do not repeat rejected R4/R2/grouped paths.

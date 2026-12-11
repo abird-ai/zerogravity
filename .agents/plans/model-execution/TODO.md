@@ -1792,6 +1792,26 @@ weights, trust or device-configuration changes implied.
 
 
 
+  11 Dec aligned packed-paged QK writer: same four-key wave/
+  reduction, BF16 round/scale and masked-dot certification; aligned
+  full four-score vector store and shared wholly-visible causal
+  check, original scalar fallback for ragged/misaligned/other paths.
+  No new kernel, scratch, dispatch, admission or owner.20 actual
+  operator cases bit-exact (8Q/2KV and24Q/4KV incl misalignment),
+  original status/guards. Actual integrated16K450.383->405.344us.
+  2B C8 clean ABBA all192 complete; same work and retirements.
+  TTFT+.626/+.570/-.075/+.518/-1.353/-2.423%, throughput
+  -.552/-1.217/-.118/-.310/+1.348/+2.299% (Micro through Long).
+  Both B beat both A at8K/16K; modest Short trade-off, no
+  arbitrary micro veto.94/96 paired outputs exact, all80 through8K;
+  Long A/A6/8, B/B4/8. Full-state48/48 and ordered Long replay
+  760/760 calls/16/16 outputs exact; same reversal variation.
+  All13 final assembled workspace phases passed; selected. Next reprofile selected8K/16K,
+  target remaining exact PV/projections and real host gaps with
+  X2-08/09. No static model-specific selector, no repeated
+  grouped R4/R2 path or new vLLM claim.
+  [Actual results](../../docs/ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-aligned-packed-paged-qk-score-stores-11-dec).
+
 - [ ] X2-08 — Compact greedy HIP graph replay, reuse prepared/capture
   ownership primitives, actual capture/provider/stream legality,
   stable controls and original graph completion/fencing. Compare

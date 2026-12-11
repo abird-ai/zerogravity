@@ -1,15 +1,45 @@
-# Current performance baseline — selected results through 10 Dec 2026
+# Current performance baseline — selected results through 11 Dec 2026
 
 [Current comprehensive handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_FLIGHT_BOUNDARY.md) ·
 [Full new history and owning work](ROCM_FLIGHT_BOUNDARY_HISTORY_AND_OPEN_WORK_2026-12-10.md) ·
 [Next-agent prompt](NEXT_AGENT_2026-12-10_FLIGHT_BOUNDARY.md).
-Accepted runtime418f49f7; this handoff is documentation-only. Original source, actual results and owning TODOs outrank dated prose.
+Handoff runtime418f49f7; the 11 Dec aligned packed-paged QK writer below is selected subsequently. Original source, actual results and owning TODOs outrank dated prose.
 [Preceding direct-paged handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-10_DIRECT_PAGED_LONG.md) remains integral historical context.
 Previous accepted runtime db77d1d8; current runtime selects the QK-only page-hoist/four-score writer and the subsequent scratch-bounded GDN lane-tiling policy, refined R512 direct-paged singleton selection and borrowed HIP cohort validation/access reuse plus compact ledger indexing and bounded packed GDN scratch retention described below. 5a34f8d8 records rejected grouped Long PV variants and recovery of the remaining four workspace phases. Direct compact paging, scoped C1/C8 selection, batched append/decode, tokenizer scratch lifetime and scoped whole-tile prefill landed. X2-07 active: actual accepted C8 Long traced, QK largest measured residual; QK-only optimization selected after extended C1/C8 results and exact ordered-call replays; both R4/R2 variants rejected despite exact fixed-shape state, with unresolved HTTP differences. Fresh 10 Dec real-workload native/vLLM baseline and physical attribution linked below; no new host/model authorization.
 The [9 Dec compact-KV handoff](FULL_COMPREHENSIVE_HANDOFF_2026-12-09_KV_STORAGE.md)
 records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
+
+## 11 Dec — aligned packed-paged QK score stores
+
+Control418f49f7. On the existing packed four-key wave, use one
+128-bit store for four consecutive independently rounded scores
+only when pitch is a multiple of four and the output view is
+16-byte aligned. Share the causal test for wholly visible tiles;
+retain per-score masked-dot certification, reduction order, BF16
+scale/rounding, sticky faults and scalar fallback for ragged pitch,
+misaligned views and other kernel geometry. No new model-specific
+kernel, launch, scratch, admission or state/publication contract.
+20 integrated operator cases exact (8Q/2KV,24Q/4KV, ragged and
+misaligned), both fault controls pass. Aligned16K operator
+450.383->405.344us (-10.00%). Static geometry/fixed-row and
+key/unroll/scale alternatives not selected; retain run-local screens.
+
+Actual clean ABBA2B BF16 C8/R64/page128/context18432,24GiB,
+six real profiles, cap64 except Micro8. All192 requests complete,
+same work, all four graceful retirements. TTFT changes
++.626/+.570/-.075/+.518/-1.353/-2.423%; throughput
+-.552/-1.217/-.118/-.310/+1.348/+2.299% in Micro/Short/Everyday/
+Standard/Extended/Long order. Both candidate arms beat both
+controls at8K/16K; modest Short trade-off and near-flat middle
+profiles. All80 paired IDs/text through8K exact, Long6/8+8/8;
+unchanged A/A6/8, B/B4/8. Real full-state/readout48/48 exact
+through16018, both ordered Long SDK histories760/760 and16/16
+outputs exact; reversal changes the same five lanes in both arms.
+No claim that untraced HTTP variation is fully explained.
+All13 final assembled workspace phases passed; selected. X2-07/08/09 remain active.
+[Detailed results](ROCM_REAL_WORKLOAD_BASELINE_2026-12-10.md#follow-up-aligned-packed-paged-qk-score-stores-11-dec).
 
 ## 10 Dec — retain already-priced packed GDN scratch
 
