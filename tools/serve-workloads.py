@@ -17,31 +17,38 @@ import re
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "serve-workloads" / "engineering.md"
 LONG_CORPUS = HERE / "serve-workloads" / "engineering-long.md"
-# Canonical nominal input/output IDs. Retain the original rendered targets
-# for the existing 32K/64K cases so historical inputs stay comparable.
+# Display labels use exact numeric rendered-input targets and output caps.
+# Colons are not portable filenames or workload.v1 request identifiers.
+MEDIUM_INPUTS = (1024, 2048, 8192)
 PROFILES = {
-    "In32-Out8": (32, 8),
-    "In128-Out128": (128, 128),
-    "In1k-Out128": (1024, 128),
-    "In2k-Out256": (2048, 256),
-    "In8k-Out256": (8192, 256),
-    "In16k-Out256": (16384, 256),
-    "In32k-Out512": (30720, 512),
-    "In32k-Out1k": (30720, 1024),
-    "In64k-Out1k": (61440, 1024),
-    "In64k-Out16k": (61440, 16384),
+    f"{inputs}:{output}": (inputs, output)
+    for inputs, output in (
+        (32, 8), (128, 128),
+        *((inputs, output) for inputs in MEDIUM_INPUTS for output in (128, 256)),
+        (16384, 256), (30720, 512), (30720, 1024),
+        (61440, 1024), (61440, 16384),
+    )
 }
-# Accept old CLI names during migration; generated IDs/files are canonical.
 ALIASES = dict(zip(
     ("micro", "short", "everyday", "standard", "extended", "long", "long32", "long64"),
-    ("In32-Out8", "In128-Out128", "In1k-Out128", "In2k-Out256",
-     "In8k-Out256", "In16k-Out256", "In32k-Out512", "In64k-Out1k"),
+    ("32:8", "128:128", "1024:128", "2048:256", "8192:256",
+     "16384:256", "30720:512", "61440:1024"),
 ))
+# Preserve previously documented CLI spellings, including their nominal
+# 32K/64K names; the new numeric labels report the actual input targets.
+for profile, (inputs, output) in PROFILES.items():
+    nominal = {30720: 32768, 61440: 65536}.get(inputs, inputs)
+    compact = lambda n: f"{n // 1024}k" if n >= 1024 and n % 1024 == 0 else str(n)
+    ALIASES[f"in{compact(nominal)}-out{compact(output)}"] = profile
+    ALIASES[profile.replace(":", "-")] = profile
 
 
-def profile_group(target: int, output: int) -> str:
-    # Extended is deliberately reserved for exceptional generation work.
-    if output >= 16384:
+def canonical_profile(name: str) -> str:
+    return ALIASES.get(name.lower(), name)
+
+
+def profile_group(target: int) -> str:
+    if target >= 61440:
         return "Extended"
     return "Short" if target < 1024 else "Medium" if target <= 8192 else "Long"
 
@@ -103,18 +110,20 @@ def in_band(count: int, target: int) -> bool:
     return abs(count - target) <= max(2, math.ceil(target * .05))
 
 
-def document_prompts(tokenizer, corpus: str, target: int, output: int, count: int):
+def document_prompts(tokenizer, corpus: str, targets: tuple[int, ...], output: int, count: int):
     # Choose contiguous excerpts at natural sentence/paragraph boundaries.
-    # No repeated filler, token-ID padding or truncation inside a sentence.
+    # For a crossed family, use the same task and source start at every
+    # input size; the longer excerpts contain the shorter ones. No filler.
     units = [x.strip() for x in re.split(r"(?<=[.!?])\s+|\n\s*\n", corpus) if x.strip()]
     lengths = [len(tokenizer.encode(x + "\n", add_special_tokens=False)) for x in units]
     prefix = [0]
     for length in lengths:
         prefix.append(prefix[-1] + length)
     import bisect
-    available = prefix[-1] - target * 1.08
+    available = prefix[-1] - max(targets) * 1.08
     if available <= 0:
         raise ValueError("real-text corpus too short for requested profile")
+    result = {target: [] for target in targets}
     for i in range(count):
         anchor = min(len(units)-1, bisect.bisect_left(prefix, available * .85 * i / max(1, count-1)))
         words = 80 if output == 128 else 150 * max(1, output // 256)
@@ -130,43 +139,50 @@ def document_prompts(tokenizer, corpus: str, target: int, output: int, count: in
             )
         task = f"{instruction} Answer in about {words} words, using only the supplied text.\n\nTechnical excerpt:\n"
         _, overhead = render(tokenizer, task)
-        best = None
-        # If a heading/table/paragraph is unusually long, choose a nearby
-        # natural start rather than padding or splitting a sentence.
+        # Nearby natural boundaries accommodate long paragraphs. Accept a
+        # start only when every requested input extent is in band.
         for attempt in range(128):
             shift = (attempt + 1) // 2 * (-1 if attempt % 2 else 1)
             start = anchor + shift
             if not 0 <= start < len(units):
                 continue
-            end = max(start+1, min(len(units), bisect.bisect_left(prefix, prefix[start] + target - overhead)))
-            # Check a few neighboring end boundaries; tokenization across
-            # boundaries is not perfectly additive.
-            for stop in range(max(start+1, end-2), min(len(units), end+2)+1):
-                candidate = render(tokenizer, task + "\n".join(units[start:stop]))
-                if best is None or abs(candidate[1]-target) < abs(best[1]-target):
-                    best = candidate
-            if best is not None and in_band(best[1], target):
+            candidates = {}
+            for target in targets:
+                end = max(start+1, min(len(units), bisect.bisect_left(prefix, prefix[start] + target - overhead)))
+                best = min(
+                    (render(tokenizer, task + "\n".join(units[start:stop]))
+                     for stop in range(max(start+1, end-2), min(len(units), end+2)+1)),
+                    key=lambda p: abs(p[1]-target))
+                if not in_band(best[1], target):
+                    break
+                candidates[target] = best
+            if len(candidates) == len(targets):
+                for target, prompt in candidates.items():
+                    result[target].append(prompt)
                 break
-        if best is None or not in_band(best[1], target):
-            raise ValueError(f"no natural boundary near {target} tokens for excerpt {i}: {best and best[1]}")
-        yield best
+        else:
+            raise ValueError(f"no shared natural boundary near {targets} tokens for excerpt {i}")
+    return result
 
 
-def prepare(tokenizer, corpus: str, profile: str, count: int):
+def prepare(tokenizer, corpus: str, profile: str, count: int, medium: dict | None = None):
     target, output = PROFILES[profile]
-    if profile == "In32-Out8":
+    if profile == "32:8":
         candidates = [min((render(tokenizer, task + suffix) for suffix in (
             "", " Use plain language.", " For a beginner.", " Avoid jargon.",
             " For a new developer.", " Explain simply.", " Be practical.",
         )), key=lambda p: abs(p[1]-target)) for task in MICRO]
         prompts = sorted((p for p in candidates if in_band(p[1], target)),
                          key=lambda p: abs(p[1]-target))[:count+1]
+    elif medium is not None and target in MEDIUM_INPUTS:
+        prompts = medium[target]
     else:
-        prompts = list(document_prompts(tokenizer, corpus, target, output, count+1))
+        prompts = document_prompts(tokenizer, corpus, (target,), output, count+1)[target]
     if len(prompts) != count+1 or len({p for p, _ in prompts}) != count+1:
         raise ValueError(f"not enough distinct in-band {profile} prompts for {count} requests plus warmup")
     warmup, *measured = prompts
-    rows = [dict(request_id=f"{profile}-{i+1}", prompt=p, arrival_seconds=0,
+    stem = profile.replace(":", "-")
+    rows = [dict(request_id=f"{stem}-{i+1}", prompt=p, arrival_seconds=0,
                  tenant="default", max_tokens=output) for i, (p, _) in enumerate(measured)]
     return warmup, measured, {"schema": "zerogravity.serving.workload.v1", "requests": rows}
 
@@ -175,13 +191,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokenizer", type=Path, required=True, help="local original model/tokenizer directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for frozen workload JSON and warmup text")
-    parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES) + tuple(ALIASES),
-                        default=["In1k-Out128", "In2k-Out256"],
-                        help="default: In1k-Out128 In2k-Out256; legacy names accepted as aliases")
+    parser.add_argument("--profiles", nargs="+", type=canonical_profile, choices=tuple(PROFILES),
+                        default=["1024:128", "2048:256"],
+                        help="default: 1024:128 2048:256; legacy names accepted as aliases")
     parser.add_argument("--requests", type=int, default=8, help="distinct measured prompts per profile (1..8)")
     parser.add_argument("--corpus", type=Path, help="optional local natural-language source (overrides the profile-specific default corpus)")
     args = parser.parse_args()
-    args.profiles = [ALIASES.get(name, name) for name in args.profiles]
     if not 1 <= args.requests <= 8 or len(set(args.profiles)) != len(args.profiles):
         parser.error("choose 1..8 requests and distinct profiles")
     if not args.tokenizer.is_dir() or args.output.exists():
@@ -202,19 +217,26 @@ def main() -> None:
     }, "request_kind": "completions", "temperature": 0, "top_p": 1,
         "reasoning": "enable_thinking=false passed to original template; inspect rendered prompt",
         "profiles": {}}
+    # The full family is generated even when only a subset of cells is
+    # requested, so its prompt bytes never depend on which caps are selected.
+    medium = (document_prompts(tokenizer, raw.decode(), MEDIUM_INPUTS, 256, args.requests+1)
+              if any(PROFILES[p][0] in MEDIUM_INPUTS for p in args.profiles) else None)
     prepared = {}
     for profile in args.profiles:
         target, output = PROFILES[profile]
         corpus = extended if target >= 30720 else raw
-        warm, measured, document = prepare(tokenizer, corpus.decode(), profile, args.requests)
+        warm, measured, document = prepare(tokenizer, corpus.decode(), profile, args.requests, medium)
         prepared[profile] = (warm, document)
         manifest["profiles"][profile] = {
             "corpus_sha256": sha(corpus),
-            "group": profile_group(target, output),
+            "group": profile_group(target),
+            "file_stem": profile.replace(":", "-"),
+            "prompt_family": "medium-shared-256-v1" if target in MEDIUM_INPUTS else "engineering-v1",
             "target_input_tokens": target, "max_output_tokens": output,
             "context_with_headroom_tokens": context_bound(target, output),
             "minimum_context_for_prepared_prompts": max([warm[1]] + [n for _, n in measured]) + output,
-            "warmup_input_tokens": warm[1], "input_tokens": [n for _, n in measured],
+            "warmup_input_tokens": warm[1], "warmup_prompt_sha256": sha(warm[0].encode()),
+            "input_tokens": [n for _, n in measured],
             "prompt_sha256": [sha(p.encode()) for p, _ in measured],
         }
     # Retain the original top-level identity for single-corpus manifests.
@@ -223,8 +245,9 @@ def main() -> None:
         manifest["corpus_sha256"] = corpus_hashes.pop()
     args.output.mkdir(parents=True)
     for profile, (warm, document) in prepared.items():
-        (args.output / f"{profile}.json").write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
-        (args.output / f"{profile}.warmup.txt").write_text(warm[0])
+        stem = manifest["profiles"][profile]["file_stem"]
+        (args.output / f"{stem}.json").write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n")
+        (args.output / f"{stem}.warmup.txt").write_text(warm[0])
     (args.output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))
 

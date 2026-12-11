@@ -92,18 +92,20 @@ scope exact on2B C32/C64 and27B C32. **Next:** remaining X2-07
 wider prefill/cohort eligibility and long stage/scratch economics, then
 compact graphs, mixed arrivals, independent streaming and actual
 context/output capacity.
-Real-context performance policy (10–11 Dec): canonical input/output
-IDs, grouped Short (<1K), Medium (1K–8K), Long (16K/32K/64K),
-Extended (64K/16K sustained output). Optimize primarily Medium/Long
-and longer source-valid admitted contexts; Short In32-Out8 and
-In128-Out128 are rapid diagnostics, not selection vetoes. Default
-preparation In1k-Out128 and In2k-Out256; 47+3 is historical.
-Regular Long includes32K/512 and32K/1K, no32K/2K tier. Actual
-context+output fit and provider limits mandatory. Raw and paired
+Real-context performance policy (10–11 Dec): numeric input:cap labels,
+Short32:8/128:128, Medium1024/2048/8192 x128/256,
+Long16384:256/30720:512/30720:1024, Extended61440:1024/
+61440:16384. Medium shared-prompt crossed grid isolates cap effects
+and varies nested excerpt length at a fixed cap. New1K/2K prompt
+family supersedes old populations for new comparisons; old results
+remain historical, 8K/256 same bytes. Optimize primarily Medium/
+Long and admitted larger contexts, Short rapid diagnostics;47+3
+historical exact witness. Default1024:128/2048:256. Actual
+input+output fit and provider limits mandatory. Raw and paired
 equal-total-output estimates retain one real arm and actual TTFT.
-For context changes measure relevant long and smaller anchor cells,
-not a compulsory matrix; accept modest Short trade-offs for verified
-real-context gains. Keep original correctness/ownership/admission.
+Use relevant cells rather than compulsory matrix; accept modest
+Short trade-offs for verified real-context gains. Keep original
+correctness/ownership/admission requirements.
 See [workload policy](../../tools/serve-workloads/README.md) and
 [historical retest review](../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
 Initial2B smoke was

@@ -2,58 +2,77 @@
 
 The old 47-input/3-output integer-continuation prompt remains a historical
 exact-dispatch and correctness witness, not a current performance gate.
-**Optimize for real workloads, not tiny-request scores.** Canonical
-workload IDs name nominal input and output cap; ordinary grouping is by
-input size, with Extended reserved for exceptional output length.
-Default corpus preparation is In1k-Out128 and In2k-Out256.
-All ten profiles are available. Short is below1K, Medium1K–8K inclusive,
-Long above8K, except the Extended In64k-Out16k stress case.
+**Optimize for real workloads, not tiny-request scores.** Numeric workload
+labels are rendered-input target : output cap. Ordinary groups follow input
+length; both64K-input variants are Extended. Default preparation remains
+1024:128 and2048:256. There are thirteen profiles.
 
-|Group|Canonical ID|Rendered input target|Output cap|Context incl. +5% headroom*|
+|Group|Label|Input target|Output cap|Context incl. headroom*|
 |---|---|---:|---:|---:|
-|Short|In32-Out8|32|8|1,024|
-|Short|In128-Out128|128|128|1,024|
-|Medium|In1k-Out128|1,024|128|2,048|
-|Medium|In2k-Out256|2,048|256|3,072|
-|Medium|In8k-Out256|8,192|256|9,216|
-|Long|In16k-Out256|16,384|256|18,432|
-|Long|In32k-Out512|30,720|512|32,768|
-|Long|In32k-Out1k|30,720|1,024|33,792|
-|Long|In64k-Out1k|61,440|1,024|65,536|
-|Extended|In64k-Out16k|61,440|16,384|80,896|
+|Short|32:8|32|8|1,024|
+|Short|128:128|128|128|1,024|
+|Medium|1024:128|1,024|128|2,048|
+|Medium|1024:256|1,024|256|2,048|
+|Medium|2048:128|2,048|128|3,072|
+|Medium|2048:256|2,048|256|3,072|
+|Medium|8192:128|8,192|128|9,216|
+|Medium|8192:256|8,192|256|9,216|
+|Long|16384:256|16,384|256|18,432|
+|Long|30720:512|30,720|512|32,768|
+|Long|30720:1024|30,720|1,024|33,792|
+|Extended|61440:1024|61,440|1,024|65,536|
+|Extended|61440:16384|61,440|16,384|80,896|
 
-*Rounded to 1024 tokens. These are workload bounds, not provider
-eligibility or required physical memory. The 32K/64K nominal input IDs
-preserve the existing rendered targets and exact historical prompts.
-Actual input+cap for every warmup and measured request must fit.
-Legacy CLI aliases micro/short/everyday/standard/extended/long/long32/long64
-map respectively to the original eight canonical IDs (new filenames and
-request IDs always canonical). Older raw records retain their original
-names; rename labels, never mutate the measured prompt or output cap.
-A cap override is a distinct workload (e.g. In2k-Out64), not a
-full-cap In2k-Out256 measurement.
+*Includes the natural input tolerance (5%, at least two tokens), rounded
+up to1024 tokens. This is a workload bound, not provider eligibility or
+physical memory. Numeric labels use exact input targets, including the
+previous nominal32K/64K labels'30720/61440 headroom. The manifest records
+actual input tokens, actual required extent, group, prompt family, portable
+file stem and hashes. Display labels contain a colon; filenames and wire
+request IDs use the corresponding hyphenated stem (1024-128.json).
+The CLI also accepts historical micro/short/everyday/standard/extended/
+long/long32/long64 and In...-Out... aliases. These are input aliases, not
+a promise to reproduce a superseded prompt family. Older raw results
+retain their original bytes, labels, source identities and caps. A cap
+override is a different workload (e.g.2048:64, not2048:256).
 
-The In32-Out8 questions are concise natural-language tasks. Other profiles use
-different natural sentence/paragraph excerpts from the frozen engineering
-review packet, with a brief explanatory or analytical task. The packet
-contains the project's own `docs/WHITEPAPER.md` and
-`docs/ENGINEERING_SPECIFICATION.md` as of `db3106d6`, not new runtime
-instructions, model-generated filler, duplicated random token sequences,
-or external downloads. It is supplied as document content to the model.
-Generated prompts have distinct task/excerpt pairs, not necessarily disjoint
-documents. The 32K/64K variants append the frozen `engineering-long.md`
-supplement to that original corpus: eleven additional architecture, compiler,
-memory, state, device, scheduler, numerics, cost and distributed-execution
-documents from `.agents/docs` at the same `db3106d6` cutoff (trailing
-line whitespace removed). No change to the original eight profiles'
-prompts. The Out512/Out1k cases request about300/600 words; the same
-nominal32K input target lets us study the512->1024 output transition
-without a redundant Out2k tier. Answer instructions differ, so this is
-not a controlled identical-prompt cap-only A/B. In64k-Out16k requests
-a detailed multi-section engineering review, about9600 words, without
-repetition or forced output. Each profile records its actual corpus hash;
-the top-level corpus hash remains available when all profiles use one corpus.
-Use a different local corpus via `--corpus` if appropriate.
+### Medium crossed input/output family
+
+The six Medium cells share one task style (about150 words) and one
+natural source start per lane across all three input lengths. At a fixed
+input length, the128/256 output caps use byte-identical pre-rendered
+prompts and a byte-identical distinct warmup. Across input lengths,
+the excerpts are nested, without repeated filler or mid-sentence
+truncation. The family is generated consistently even when only one
+cell is requested. A fixed input / variable output comparison changes
+only the cap; a fixed output / variable input comparison varies the
+source extent with matched task and source start. Record actual EOS
+and lengths; an output cap is not a forced completion length.
+
+The new manifest family `medium-shared-256-v1` intentionally changes
+the old1K/128 and2K/256 prompt populations. Their earlier measurements
+remain useful historical baselines but must not be relabeled as this
+family. The8K/256 population matches its prior prompt hashes for the
+tested eight-request corpus; reuse only where actual hashes, source,
+cap, configuration and warmup match. All other existing profile prompt
+and warmup bytes remain unchanged at the same preparation population.
+
+### Corpus and longer cases
+
+The32:8 questions diagnose fixed overhead. Other prompts use natural
+sentence/paragraph excerpts from the frozen engineering packet
+(`docs/WHITEPAPER.md` and `docs/ENGINEERING_SPECIFICATION.md` at
+`db3106d6`). The30720/61440 input variants append the existing
+`engineering-long.md` supplement, eleven local design documents at
+the same cutoff. It is supplied as quoted document content, not new
+runtime instructions. No external downloads or generated filler.
+30720:512 and30720:1024 request about300/600 words with natural EOS;
+they are a progression of intended answer length, not a same-prompt
+cap-only experiment. 61440:1024 requests about600 words;
+61440:16384 requests a substantial multi-section review (about9600
+words), without forced output or repetition. Use a different local
+corpus via `--corpus` if appropriate. Corpus/tokenizer and warmup/
+measured prompt identities remain explicit.
 
 ## Prepare once
 
@@ -68,19 +87,19 @@ python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
   --output /tmp/zg-workloads-c8 --requests 8
 # Fast iteration / fixed-cost and small-request diagnosis:
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
-  --output /tmp/zg-workloads-rapid --requests 3 --profiles In32-Out8 In128-Out128
-# Context-scaling checkpoint (select useful cells, not a compulsory matrix):
+  --output /tmp/zg-workloads-rapid --requests 3 --profiles 32:8 128:128
+# Medium crossed grid (select useful cells, not a compulsory matrix):
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
-  --output /tmp/zg-workloads-extended --requests 3 --profiles In1k-Out128 In2k-Out256 In8k-Out256 In16k-Out256
+  --output /tmp/zg-workloads-extended --requests 3 --profiles 1024:128 1024:256 2048:128 2048:256 8192:128 8192:256
 # Large-context checkpoints (larger routes need qualification):
 python tools/serve-workloads.py --tokenizer /absolute/original/model/files \
-  --output /tmp/zg-workloads-large --requests 8 --profiles In32k-Out512 In32k-Out1k In64k-Out1k In64k-Out16k
+  --output /tmp/zg-workloads-large --requests 8 --profiles 30720:512 30720:1024 61440:1024 61440:16384
 ```
 
 Each profile writes standard `workload.v1` JSON and a distinct unmeasured
 warmup prompt. Retain the generated directory and manifest with the comparison
 results. Actual token counts include the original chat template; accept
-approximately ±5% (at least two tokens for In32-Out8), not synthetic exact padding.
+approximately ±5% (at least two tokens for 32:8), not synthetic exact padding.
 The Qwen3.5 template is rendered with `enable_thinking=False`, including its
 empty thinking block. For another model inspect the actual rendered template;
 not all templates honor that parameter. Tokenizer files, corpus, and measured
@@ -92,7 +111,7 @@ raw completions prompt**, without applying chat framing again.
 Use the original weights and tokenizer, same physical device, BF16,
 equivalent active/concurrency/context bounds and optimized provider settings.
 Context must accommodate the longest actual input plus its output cap
-(e.g. 18,432 for In16k-Out256). Verify actual admission; a policy refusal
+(e.g. 18,432 for 16384:256). Verify actual admission; a policy refusal
 is not a speed result. For the primary uncached profile disable prefix reuse
 where supported (vLLM `--no-enable-prefix-caching`; native Qwen HIP does not
 enable the CUDA paged prefix cache). Use distinct warmup/measurement prompts
@@ -103,8 +122,8 @@ python tools/serve-compare.py \
   --zg-model source --vllm-model source \
   --zg-endpoint http://127.0.0.1:8000 --vllm-endpoint http://127.0.0.1:8001 \
   --request-kind completions --comparison-mode realistic --closed-loop-workload \
-  --workload /tmp/zg-workloads-c1/In1k-Out128.json \
-  --warmup-prompt-file /tmp/zg-workloads-c1/In1k-Out128.warmup.txt \
+  --workload /tmp/zg-workloads-c1/1024-128.json \
+  --warmup-prompt-file /tmp/zg-workloads-c1/1024-128.warmup.txt \
   --concurrency 1 --max-tokens 128 --repetitions 1 \
   --zg-source-sha256 VERIFIED_SOURCE_SHA --vllm-source-sha256 VERIFIED_SOURCE_SHA \
   --zg-tokenizer-sha256 VERIFIED_TOKENIZER_SHA --vllm-tokenizer-sha256 VERIFIED_TOKENIZER_SHA
@@ -182,14 +201,14 @@ the same schema with only explicit context cells. Example (replace
     "--request-kind", "completions", "--comparison-mode", "realistic",
     "--closed-loop-workload", "--max-tokens", "256"],
   "context_cells": [
-    {"name": "In1k-Out128-c1", "workload": "/tmp/zg-workloads-c1/In1k-Out128.json",
-      "warmup_prompt": "/tmp/zg-workloads-c1/In1k-Out128.warmup.txt", "concurrency": 1},
-    {"name": "In2k-Out256-c1", "workload": "/tmp/zg-workloads-c1/In2k-Out256.json",
-      "warmup_prompt": "/tmp/zg-workloads-c1/In2k-Out256.warmup.txt", "concurrency": 1},
-    {"name": "In1k-Out128-c8", "workload": "/tmp/zg-workloads-c8/In1k-Out128.json",
-      "warmup_prompt": "/tmp/zg-workloads-c8/In1k-Out128.warmup.txt", "concurrency": 8},
-    {"name": "In2k-Out256-c8", "workload": "/tmp/zg-workloads-c8/In2k-Out256.json",
-      "warmup_prompt": "/tmp/zg-workloads-c8/In2k-Out256.warmup.txt", "concurrency": 8}
+    {"name": "1024-128-c1", "workload": "/tmp/zg-workloads-c1/1024-128.json",
+      "warmup_prompt": "/tmp/zg-workloads-c1/1024-128.warmup.txt", "concurrency": 1},
+    {"name": "2048-256-c1", "workload": "/tmp/zg-workloads-c1/2048-256.json",
+      "warmup_prompt": "/tmp/zg-workloads-c1/2048-256.warmup.txt", "concurrency": 1},
+    {"name": "1024-128-c8", "workload": "/tmp/zg-workloads-c8/1024-128.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/1024-128.warmup.txt", "concurrency": 8},
+    {"name": "2048-256-c8", "workload": "/tmp/zg-workloads-c8/2048-256.json",
+      "warmup_prompt": "/tmp/zg-workloads-c8/2048-256.warmup.txt", "concurrency": 8}
   ]
 }
 ```
@@ -208,17 +227,18 @@ vLLM at meaningful checkpoints, not after each helper.
   performance, especially TTFT, actual output throughput and decode/ITL
   under admitted concurrency. Track actual output lengths, latency tails,
   fair refill/goodput and memory footprint; cold readiness separately.
-  In32-Out8 diagnoses fixed costs; In128-Out128 exercises small requests. Neither
+  32:8 diagnoses fixed costs; 128:128 exercises small requests. Neither
   establishes realistic context performance by itself. Historical 47+3
   is a correctness/dispatch witness, not an optimization objective.
 - **Rapid feedback vs selection:** use the Short group whenever useful for
-  quick feedback. For a material serving decision, include In1k-Out128 and/or
-  In2k-Out256 that actually exercises the changed path. For a context-scaling
+  quick feedback. Medium is the primary crossed input/output regime;
+  compare same-input cap pairs and same-cap input scales when useful.
+  TTFT can dominate Short. For a context-scaling
   change, include the relevant 8K/16K case and a smaller anchor to see the
-  trend. In32k-Out512 is a regular larger-context checkpoint when admitted.
-  In32k-Out1k and In64k-Out1k extend the regular Long regime;
-  Extended In64k-Out16k is a periodic generation stress checkpoint after
-  source/serving capacity qualification, not a per-helper requirement.
+  trend. 30720:512 is a regular larger-context checkpoint when admitted.
+  30720:1024 extends the Long regime. Both61440 cases belong to
+  Extended; use them at larger context/generation checkpoints after
+  source/serving capacity qualification, not for every helper.
   Measure relevant long-output and mixed-arrival cells for decode/scheduler changes.
   No mandatory matrix or repeated qualification of unchanged mechanisms.
 - **Accept trade-offs:** prefer no loss in any regime, but allow modest
@@ -244,7 +264,8 @@ vLLM at meaningful checkpoints, not after each helper.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
 The current native Qwen source/serving ceiling is32,768 context /512
-output. In32k-Out512 has been measured at C1. In32k-Out1k and both
+output and a fixed180-second HTTP response lifetime. 30720:512 has
+been measured at C1; C8 may fit but time out. 30720:1024 and both
 64K input variants need X2-11 source-valid larger capacity, host/device
 liveness/fit, bounded longer generation and numerical qualification.
 Do not silently truncate, pad, force EOS or lift an unqualified guard

@@ -1085,16 +1085,24 @@ weights, trust or device-configuration changes implied.
   Source math, state/ownership, admission and completion unchanged.
   [Durable rule](../../../AGENTS.md),
   [workload policy](../../../tools/serve-workloads/README.md).
-- [x] 11 Dec benchmark naming/output policy: canonical In32-Out8,
-  In128-Out128 (Short); In1k-Out128, In2k-Out256, In8k-Out256
-  (Medium); In16k-Out256, In32k-Out512, In32k-Out1k,
-  In64k-Out1k (Long); In64k-Out16k (Extended sustained output).
-  Existing eight rendered prompt populations unchanged; accept old
-  names as CLI aliases only. Nominal32K/64K rendered targets
-  30720/61440; record actual prompt+output extent and capacity.
-  User chose1K rather than2K output for32K; no extra Out2k tier.
-  Natural EOS, longer answer tasks, no synthetic padding or forced
-  minimum generation. Cap overrides receive distinct report IDs.
+- [x] 11 Dec benchmark naming/output policy: numeric input:cap labels.
+  Short32:8,128:128; Medium1024/2048/8192 crossed with128/256;
+  Long16384:256,30720:512,30720:1024; Extended61440:1024 and
+  61440:16384. Exact numeric rendered targets avoid nominal32K/64K
+  ambiguity. Portable hyphenated file stems/IDs; old CLI aliases.
+  Medium-shared-256-v1 uses identical rendered prompts across caps,
+  common tasks and nested excerpts across input sizes. Actual original
+  tokenizer verified all13 profiles, eight distinct lanes plus warmup,
+  every medium cap pair byte-identical and all9 excerpt triples
+  nested. New1K/2K prompt bytes differ from old populations; preserve
+  those raw measurements as historical; 8K/256 and all non-medium
+  existing prompt/warmup bytes unchanged in the8-request corpus.
+  Prefer Medium fixed-input/variable-output and fixed-output/variable-
+  input studies; Short TTFT/fixed cost may dominate. Actual output
+  lengths matter; natural EOS, no forced padding/minimum generation.
+  Retain same cap and prompt identities across providers; cap override
+  gets its own report label. 32K/1K instead of2K output, both64K
+  cases Extended.
   Text-only measurement bounds support16K output,512KiB prompts,
   3600s requests, original aggregate/SSE byte limits; existing
   provider-bound wire observations retain512/600s until qualified.
@@ -2027,14 +2035,14 @@ weights, trust or device-configuration changes implied.
   Do not force streaming into a fully resident serving default or
   revive the measured-losing one-page same-stream ring.
 - [ ] X2-11 — Context/output eligibility and liveness pricing:
-  11 Dec workload extension: regular In32k-Out512 and
-  In32k-Out1k (30720 target,512/1024 output, context32768/33792);
-  In64k-Out1k (61440/1024,65536) and Extended In64k-Out16k
-  (61440/16384,80896). Contexts include natural-text tolerance;
-  actual extents mandatory. Keep original eight prompt populations.
-  Corpus/tooling preparation is not runtime support. Qualify longer
-  generation, source-valid geometry, liveness, state/ownership and
-  bounded observation paths; maintain natural EOS.
+  11 Dec workload extension: regular Long30720:512/30720:1024
+  (context32768/33792); Extended61440:1024/61440:16384
+  (65536/80896). Actual prepared extents31320/31832/62507/77839.
+  Include natural-text tolerance and verify input+cap. Preserve
+  original non-medium prompt populations. Corpus/tooling preparation
+  is not runtime support. Qualify longer generation, source-valid
+  geometry, liveness/state/ownership and bounded observations;
+  natural EOS remains mandatory.
   All three cached original source configs advertise262144 positions,
   not execution eligibility. Shared guards: model-qwen35 plan/forward.rs
   FORWARD_SOURCE_MAX_CONTEXT, engine router/dispatch.rs MAX_CONTEXT_TOKENS
