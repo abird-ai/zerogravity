@@ -41,9 +41,9 @@ def validate_comparison_bounds(requests: int, concurrencies: list[int], max_toke
     if (type(requests) is not int or not 1 <= requests <= 1024
             or not all(type(n) is int and 1 <= n <= min(requests, 64) for n in concurrencies)):
         raise ValueError("comparison requests 1..1024 and concurrent 1..64")
-    if (type(max_tokens) is not int or not 1 <= max_tokens <= 512
+    if (type(max_tokens) is not int or not 1 <= max_tokens <= BENCH["MAX_OUTPUT_TOKENS"]
             or not isinstance(timeout, (int, float)) or isinstance(timeout, bool)
-            or not 1 <= timeout <= 600):
+            or not 1 <= timeout <= BENCH["MAX_REQUEST_SECONDS"]):
         raise ValueError("comparison timeout/token bounds")
     prompt_bytes = len(prompt.encode()) if isinstance(prompt, str) else 0
     if (not prompt_bytes or prompt_bytes > MAX_PROMPT_BYTES
@@ -60,6 +60,155 @@ def preflight(url: str, model: str, key: str | None) -> None:
         raise ValueError(f"{url}: not an OpenAI model listing")
     if model not in {m.get("id") for m in data["data"] if isinstance(m, dict)}:
         raise ValueError(f"{url}: required route {model!r} is not registered")
+
+
+def normalize_output_pair(zg: dict, vllm: dict) -> dict:
+    """Estimate equal-total-output cost, anchored to one measured workload.
+
+    Keep the smaller output population entirely measured. For the longer
+    population contract only its observed post-first-text service time,
+    proportionally to additional reported output tokens. Preserve TTFT,
+    backlog and original client overhead. Never invent a changed refill
+    schedule: window estimates cover serial closed-loop or a single wave.
+    """
+    samples = {"zerogravity": zg, "vllm": vllm}
+
+    def unavailable(reason):
+        return {"available": False, "reason": reason}
+
+    def rows(sample):
+        return {r["request_id"]: r for r in sample["requests"]}
+
+    actual = {name: rows(sample) for name, sample in samples.items()}
+    if not actual["zerogravity"] or actual["zerogravity"].keys() != actual["vllm"].keys():
+        return unavailable("different_request_population")
+    count = len(actual["zerogravity"])
+    for sample in samples.values():
+        if (sample["completed_requests"] != count or sample["offered_requests"] != count
+                or len(sample["requests"]) != count or sample["completions_without_usage"] != 0
+                or sample.get("errors")):
+            return unavailable("incomplete_requests_or_usage")
+    if zg["concurrency"] != vllm["concurrency"]:
+        return unavailable("different_concurrency")
+    fields = ("prompt_sha256", "max_tokens", "usage_reported_input_tokens")
+    for identity in actual["zerogravity"]:
+        a, b = (actual[name][identity] for name in samples)
+        if any(a.get(key) is None or a.get(key) != b.get(key) for key in fields):
+            return unavailable("different_or_missing_input_identity")
+    totals = {}
+    for name, population in actual.items():
+        for r in population.values():
+            output = r.get("usage_reported_completion_tokens")
+            inputs = r.get("usage_reported_input_tokens")
+            ttft, elapsed = r.get("service_ttft_seconds"), r.get("service_elapsed_seconds")
+            if (not r.get("completed") or type(output) is not int or not 1 <= output <= r["max_tokens"]
+                    or type(inputs) is not int or inputs < 0
+                    or r.get("usage_reported_total_tokens") != inputs + output
+                    or not BENCH["number"](elapsed, 0, float("inf"))
+                    or not BENCH["number"](ttft, 0, elapsed)):
+                return unavailable("missing_or_invalid_usage_or_timing")
+        totals[name] = sum(r["usage_reported_completion_tokens"] for r in population.values())
+        if totals[name] != samples[name]["usage_reported_completion_tokens"]:
+            return unavailable("inconsistent_output_total")
+
+    target = min(totals.values())
+    metrics = {}
+    for name, sample in samples.items():
+        total = totals[name]
+        window = sample["offered_window_seconds"]
+        if (not BENCH["number"](window, .000000001, float("inf"))
+                or not BENCH["number"](sample["reported_tokens_per_offered_second"], .000000001, float("inf"))):
+            return unavailable("invalid_offered_window_or_rate")
+        if total == target:
+            metrics[name] = {
+                "kind": "measured",
+                "actual_output_tokens": total,
+                "output_tokens": target,
+                "offered_window_seconds": window,
+                "output_tokens_per_second": sample["reported_tokens_per_offered_second"],
+                "latency_p95_seconds": sample["latency_p95_seconds"],
+                "ttft_p95_seconds": sample["ttft_p95_seconds"],
+                "post_first_text_scale": 1.,
+            }
+            continue
+
+        # Each completed response has an observed first text event. Keep
+        # that fixed cost; contract only the remaining generation interval.
+        scale = (target - count) / (total - count)
+        saved, latencies, ends, estimated_ends = [], [], [], []
+        for r in actual[name].values():
+            elapsed, ttft = r["service_elapsed_seconds"], r["service_ttft_seconds"]
+            dispatch, backlog = r.get("dispatched_at_seconds"), r.get("client_backlog_seconds")
+            if (not BENCH["number"](dispatch, 0, window)
+                    or not BENCH["number"](backlog, 0, window)):
+                return unavailable("missing_dispatch_timing")
+            duration = ttft + (elapsed - ttft) * scale
+            saved.append(elapsed - duration)
+            latencies.append(backlog + duration)
+            ends.append(dispatch + elapsed)
+            estimated_ends.append(dispatch + duration)
+        if sample["arrival_mode"] != "closed_loop_bounded_concurrency":
+            return unavailable("changed_open_loop_schedule_not_estimated")
+        if sample["concurrency"] == 1:
+            # Preserve the measured serial inter-request and client overhead.
+            estimate = window - sum(saved)
+        elif sample["concurrency"] == count:
+            # A single offered population: preserve actual dispatch offsets
+            # and client overhead after its last observed completion.
+            estimate = window - (max(ends) - max(estimated_ends))
+        else:
+            return unavailable("changed_refill_schedule_not_estimated")
+        if not BENCH["number"](estimate, .000000001, window):
+            return unavailable("invalid_normalized_window")
+        metrics[name] = {
+            "kind": "estimated",
+            "actual_output_tokens": total,
+            "output_tokens": target,
+            "offered_window_seconds": estimate,
+            "output_tokens_per_second": target / estimate,
+            "latency_p95_seconds": BENCH["percentile"](latencies, .95),
+            "ttft_p95_seconds": sample["ttft_p95_seconds"],
+            "post_first_text_scale": scale,
+        }
+    a, b = (metrics[label]["output_tokens_per_second"] for label in samples)
+    return {
+        "available": True,
+        "target_output_tokens": target,
+        "metrics_by_provider": metrics,
+        "zerogravity_over_vllm_output_throughput_ratio": a / b if a is not None and b else None,
+        "same_per_request_output_lengths": all(
+            actual["zerogravity"][key]["usage_reported_completion_tokens"]
+            == actual["vllm"][key]["usage_reported_completion_tokens"] for key in actual["zerogravity"]),
+        "semantics": "Equal-total-output estimate; the shorter workload remains measured. "
+                     "Only longer post-first-text service intervals are contracted at their observed mean rate. "
+                     "Actual TTFT is unchanged. Concurrent contention, EOS and delivery may change; "
+                     "this is not a measured rerun, token-level ITL or numerical equivalence.",
+    }
+
+
+def normalized_repetitions(group: list[dict], matched_source: bool, matched_tokenizer: bool) -> dict:
+    """Normalize each adjacent pair in ABBA/BAAB, not pooled synthetic arms."""
+    if not matched_source or not matched_tokenizer:
+        return {"available": False, "reason": "missing_matched_source_or_tokenizer_attestation"}
+    pairs = []
+    for rep in sorted({sample["repetition"] for sample in group}):
+        ordered = sorted((sample for sample in group if sample["repetition"] == rep),
+                         key=lambda sample: sample["order_position"])
+        for index in (0, 2):
+            pair = {sample["provider"]: sample for sample in ordered[index:index + 2]}
+            if pair.keys() != {"zerogravity", "vllm"}:
+                return {"available": False, "reason": "incomplete_pair"}
+            result = normalize_output_pair(pair["zerogravity"], pair["vllm"])
+            pairs.append(dict(repetition=rep, pair_index=index // 2, **result))
+    if not pairs or not all(pair["available"] for pair in pairs):
+        return {"available": False, "reason": "incomplete_or_unsupported_pair", "pairs": pairs}
+    return {
+        "available": True,
+        "pairs": pairs,
+        "median_pair_throughput_ratio": statistics.median(
+            pair["zerogravity_over_vllm_output_throughput_ratio"] for pair in pairs),
+        "semantics": "Median of pair-specific equal-output ratios. Each pair retains at least one actual arm.",
+    }
 
 
 def realistic_summary(group: list[dict], matched_source: bool, matched_tokenizer: bool) -> dict:
@@ -127,6 +276,7 @@ def realistic_summary(group: list[dict], matched_source: bool, matched_tokenizer
         "divergent_output_length_request_ids": divergent,
         "comparable_reported_workload": comparable,
         "metrics_by_provider": results,
+        "equal_output_normalization": normalized_repetitions(group, matched_source, matched_tokenizer),
         "zerogravity_over_vllm_output_throughput_ratio": round(a / b, 5) if comparable and a is not None and b else None,
         "semantics": "Reported work only; natural EOS, text/IDs may differ. Post-first-text timing includes delivery/terminal overhead, not provider token ITL. Source attestation remains caller-supplied.",
     }
@@ -165,6 +315,10 @@ def comparison(
         if closed_loop_workload and any(row["arrival_seconds"] != 0 for row in workload):
             raise ValueError("closed-loop workload cannot contain scheduled nonzero arrivals")
 
+    if return_token_ids and (timeout > BENCH["MAX_WIRE_SECONDS"]
+            or any(row["max_tokens"] > BENCH["MAX_WIRE_OUTPUT_TOKENS"]
+                   for row in (workload or [{"max_tokens": max_tokens}]))):
+        raise ValueError("wire token observations retain their original 512-token/600-second bounds")
     if comparison_mode not in {"exact", "realistic"}:
         raise ValueError("comparison mode must be exact or realistic")
     if warmup_prompt is not None and (not warmup_prompt or len(warmup_prompt.encode()) > MAX_PROMPT_BYTES):
@@ -478,6 +632,44 @@ def self_test() -> None:
         divergent = realistic_summary(longer, True, True)
         assert divergent["divergent_output_length_request_ids"] == ["real"]
         assert divergent["zerogravity_over_vllm_output_throughput_ratio"] is None
+        assert not divergent["equal_output_normalization"]["available"]
+        equal = summary["realistic"]["equal_output_normalization"]
+        assert equal["available"] and len(equal["pairs"]) == 2
+        assert all(m["kind"] == "measured" for pair in equal["pairs"]
+                   for m in pair["metrics_by_provider"].values())
+        # One side is measured; only post-first-text time of the longer
+        # side is contracted, including a one-token difference.
+        shorter, longer_sample = copy.deepcopy(real["runs"][:2])
+        for sample, outputs in ((shorter, (2, 2)), (longer_sample, (3, 2))):
+            sample.update(offered_window_seconds=10., usage_reported_completion_tokens=sum(outputs),
+                          reported_tokens_per_offered_second=sum(outputs)/10.,
+                          latency_p95_seconds=5., ttft_p95_seconds=1.)
+            for index, (row, output) in enumerate(zip(sample["requests"], outputs)):
+                row.update(usage_reported_completion_tokens=output,
+                           usage_reported_total_tokens=row["usage_reported_input_tokens"]+output,
+                           service_ttft_seconds=1., service_elapsed_seconds=4.,
+                           dispatched_at_seconds=5.*index, client_backlog_seconds=0.)
+        adjusted = normalize_output_pair(shorter, longer_sample)
+        assert adjusted["available"] and adjusted["target_output_tokens"] == 4
+        m = adjusted["metrics_by_provider"]
+        assert m["zerogravity"]["kind"] == "measured" and m["zerogravity"]["offered_window_seconds"] == 10.
+        assert m["vllm"]["kind"] == "estimated" and m["vllm"]["offered_window_seconds"] == 8.
+        assert m["vllm"]["ttft_p95_seconds"] == 1.
+        reversed_pair = normalize_output_pair(longer_sample, shorter)
+        assert reversed_pair["available"]
+        assert reversed_pair["metrics_by_provider"]["zerogravity"]["kind"] == "estimated"
+        assert reversed_pair["metrics_by_provider"]["vllm"]["offered_window_seconds"] == 10.
+        # With a single concurrent wave the critical finish, not the sum
+        # of the eight request savings, determines the normalized window.
+        for sample in (shorter, longer_sample):
+            sample["concurrency"] = 2
+            sample["offered_window_seconds"] = 5.
+            sample["reported_tokens_per_offered_second"] = sample["usage_reported_completion_tokens"]/5.
+            for row in sample["requests"]:
+                row["dispatched_at_seconds"] = 0.
+        concurrent = normalize_output_pair(shorter, longer_sample)
+        assert concurrent["metrics_by_provider"]["vllm"]["offered_window_seconds"] == 4.
+        assert concurrent["metrics_by_provider"]["zerogravity"]["offered_window_seconds"] == 5.
         observed = comparison(a,b,"fixture","fixture","Hi.",1,[1],1,None,None,
             ("a"*64,"a"*64),("b"*64,"b"*64),1,10,return_token_ids=True)
         assert observed["summaries"][0]["response_bound_output_token_ids_matched"] is True
@@ -503,7 +695,7 @@ def self_test() -> None:
             except ValueError:
                 pass
         try:
-            validate_comparison_bounds(129,[1],1,10,"x" * BENCH["MAX_PROMPT_BYTES"],None)
+            validate_comparison_bounds(BENCH["MAX_WORKLOAD_PROMPT_BYTES"] // BENCH["MAX_PROMPT_BYTES"] + 1,[1],1,10,"x" * BENCH["MAX_PROMPT_BYTES"],None)
             raise AssertionError("closed-loop 32 MiB total prompt cap was not enforced")
         except ValueError:
             pass

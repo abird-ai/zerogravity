@@ -92,15 +92,18 @@ scope exact on2B C32/C64 and27B C32. **Next:** remaining X2-07
 wider prefill/cohort eligibility and long stage/scratch economics, then
 compact graphs, mixed arrivals, independent streaming and actual
 context/output capacity.
-Real-context performance policy (10 Dec): optimize Everyday1K,
-Standard2K, Extended8K, Long16K and larger admitted source-valid contexts.
-Micro32+8 and Short128+128 remain rapid diagnostics, not selection vetoes;
-47+3 is a historical exact witness. Default corpus preparation is
-Everyday/Standard. For material context changes measure a relevant 8K/16K
-cell and a smaller anchor; use larger cases as fit permits, not a compulsory
-matrix. Prefer no regressions, but accept modest small-prompt costs for
-repeatable realistic gains or a correct longer-context foundation.
-Keep all original numerical/ownership/admission requirements.
+Real-context performance policy (10–11 Dec): canonical input/output
+IDs, grouped Short (<1K), Medium (1K–8K), Long (16K/32K/64K),
+Extended (64K/16K sustained output). Optimize primarily Medium/Long
+and longer source-valid admitted contexts; Short In32-Out8 and
+In128-Out128 are rapid diagnostics, not selection vetoes. Default
+preparation In1k-Out128 and In2k-Out256; 47+3 is historical.
+Regular Long includes32K/512 and32K/1K, no32K/2K tier. Actual
+context+output fit and provider limits mandatory. Raw and paired
+equal-total-output estimates retain one real arm and actual TTFT.
+For context changes measure relevant long and smaller anchor cells,
+not a compulsory matrix; accept modest Short trade-offs for verified
+real-context gains. Keep original correctness/ownership/admission.
 See [workload policy](../../tools/serve-workloads/README.md) and
 [historical retest review](../docs/REAL_WORKLOAD_PERFORMANCE_REVIEW_2026-12-10.md).
 Initial2B smoke was

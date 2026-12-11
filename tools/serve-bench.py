@@ -26,12 +26,18 @@ from pathlib import Path
 
 
 MIB = 1024 * 1024
-MAX_PROMPT_BYTES = 256 * 1024
+MAX_PROMPT_BYTES = 512 * 1024
 MAX_WORKLOAD_PROMPT_BYTES = 32 * MIB
 MAX_WORKLOAD_FILE_BYTES = 256 * MIB
 WORKLOAD_SCHEMA = "zerogravity.serving.workload.v1"
 REQUEST_KINDS = ("chat", "completions", "responses")
 MAX_SSE_BYTES = 16 * MIB
+# Client measurement bounds, not model/provider admission or token-trace
+# capacities. Long-output text-only tests may exceed the native 512 cap.
+MAX_OUTPUT_TOKENS = 16 * 1024
+MAX_REQUEST_SECONDS = 3600
+MAX_WIRE_OUTPUT_TOKENS = 512
+MAX_WIRE_SECONDS = 600
 
 
 @dataclass
@@ -115,7 +121,7 @@ def workload_records(value: object, max_tokens: int) -> list[dict]:
         if (not label(identity) or identity in seen or not label(tenant)
                 or not isinstance(prompt, str) or not prompt or len(prompt.encode()) > MAX_PROMPT_BYTES
                 or not number(arrival, 0, 600) or not isinstance(limit, int)
-                or isinstance(limit, bool) or not 1 <= limit <= 512):
+                or isinstance(limit, bool) or not 1 <= limit <= MAX_OUTPUT_TOKENS):
             raise ValueError("invalid/duplicate bounded workload request")
         total += len(prompt.encode())
         if total > MAX_WORKLOAD_PROMPT_BYTES:
@@ -438,6 +444,11 @@ def stream_one(url: str, model: str, prompt: str, max_tokens: int,
                timeout: float, key: str | None, *, request_id: str | None = None,
                return_token_ids: bool = False, request_kind: str = "chat") -> Outcome:
     request_kind_valid(request_kind, return_token_ids)
+    if (type(max_tokens) is not int or not 1 <= max_tokens <= MAX_OUTPUT_TOKENS
+            or not number(timeout, 1, MAX_REQUEST_SECONDS)):
+        raise ValueError("bounded token/deadline limits")
+    if return_token_ids and (max_tokens > MAX_WIRE_OUTPUT_TOKENS or timeout > MAX_WIRE_SECONDS):
+        raise ValueError("wire token observations retain their original 512-token/600-second bounds")
     payload = {
         "model": model,
         "temperature": 0, "top_p": 1, "n": 1, "stream": True,
@@ -507,7 +518,7 @@ def stream_one(url: str, model: str, prompt: str, max_tokens: int,
                     ended = True
                     break
                 data_events += 1
-                if data_events > 2048:
+                if data_events > max(2048, 4 * max_tokens + 16):
                     raise ValueError("too many bounded SSE data events")
                 parsed = json.loads(text)
                 if not isinstance(parsed, dict):
@@ -695,7 +706,7 @@ def bench(url: str, model: str, prompt: str, count: int, concurrency: int,
           closed_loop_workload: bool = False) -> dict:
     if not 1 <= count <= 1024 or not 1 <= concurrency <= min(64, count):
         raise ValueError("bounded requests/concurrency required (1..1024, 1..64)")
-    if not 1 <= max_tokens <= 512 or not number(timeout, 1, 600):
+    if type(max_tokens) is not int or not 1 <= max_tokens <= MAX_OUTPUT_TOKENS or not number(timeout, 1, MAX_REQUEST_SECONDS):
         raise ValueError("bounded token/deadline limits")
     request_kind_valid(request_kind, return_token_ids)
     for bound in [ttft_slo_seconds, chunk_slo_seconds, itl_slo_seconds, launch_deadline_seconds]:
@@ -720,10 +731,13 @@ def bench(url: str, model: str, prompt: str, count: int, concurrency: int,
         prompt_bytes = len(prompt.encode()) if isinstance(prompt, str) else 0
         if (not prompt_bytes or prompt_bytes > MAX_PROMPT_BYTES
                 or prompt_bytes * count > MAX_WORKLOAD_PROMPT_BYTES):
-            raise ValueError("nonempty prompt up to 256 KiB and workload up to 32 MiB required")
+            raise ValueError("nonempty prompt up to 512 KiB and workload up to 32 MiB required")
         items = [dict(request_id=f"request-{i}", prompt=prompt, arrival_seconds=0., tenant="default",
                       max_tokens=max_tokens, input_index=i) for i in range(count)]
         mode = "closed_loop_bounded_concurrency"
+    if return_token_ids and (timeout > MAX_WIRE_SECONDS
+            or any(item["max_tokens"] > MAX_WIRE_OUTPUT_TOKENS for item in items)):
+        raise ValueError("wire token observations retain their original 512-token/600-second bounds")
     before = snapshot(snapshot_url, key)
     began = time.monotonic()
     records = []
@@ -1207,9 +1221,16 @@ def self_test() -> None:
         assert len(workload_records(population,2)) == 1024
         full = [dict(request_id=f"large-{i}",prompt=long_prompt,arrival_seconds=0)
                 for i in range(MAX_WORKLOAD_PROMPT_BYTES // MAX_PROMPT_BYTES)]
-        assert len(workload_records({"schema":WORKLOAD_SCHEMA,"requests":full},2)) == 128
+        assert len(workload_records({"schema":WORKLOAD_SCHEMA,"requests":full},2)) == MAX_WORKLOAD_PROMPT_BYTES // MAX_PROMPT_BYTES
         bounded = bench(endpoint,"fixture",long_prompt,1,1,2,8,None)
         assert bounded["completed_requests"] == 1, bounded
+        long_output = bench(endpoint,"fixture","hello",1,1,MAX_OUTPUT_TOKENS,1200,None)
+        assert long_output["completed_requests"] == 1
+        try:
+            bench(endpoint,"fixture","hello",1,1,MAX_OUTPUT_TOKENS,1200,None,return_token_ids=True)
+            raise AssertionError("unqualified wire observation cap accepted")
+        except ValueError:
+            pass
         for bad in [[dict(request_id="same", prompt="a", arrival_seconds=0)] * 2,
                     [dict(prompt="a", arrival_seconds=float("nan"))],
                     [dict(prompt="a", arrival_seconds=True)],

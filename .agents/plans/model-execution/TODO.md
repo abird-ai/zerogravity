@@ -1085,11 +1085,35 @@ weights, trust or device-configuration changes implied.
   Source math, state/ownership, admission and completion unchanged.
   [Durable rule](../../../AGENTS.md),
   [workload policy](../../../tools/serve-workloads/README.md).
+- [x] 11 Dec benchmark naming/output policy: canonical In32-Out8,
+  In128-Out128 (Short); In1k-Out128, In2k-Out256, In8k-Out256
+  (Medium); In16k-Out256, In32k-Out512, In32k-Out1k,
+  In64k-Out1k (Long); In64k-Out16k (Extended sustained output).
+  Existing eight rendered prompt populations unchanged; accept old
+  names as CLI aliases only. Nominal32K/64K rendered targets
+  30720/61440; record actual prompt+output extent and capacity.
+  User chose1K rather than2K output for32K; no extra Out2k tier.
+  Natural EOS, longer answer tasks, no synthetic padding or forced
+  minimum generation. Cap overrides receive distinct report IDs.
+  Text-only measurement bounds support16K output,512KiB prompts,
+  3600s requests, original aggregate/SSE byte limits; existing
+  provider-bound wire observations retain512/600s until qualified.
+  Equal-output comparison: keep smaller actual output population
+  unchanged; scale only longer post-first-text intervals by
+  (smaller total - request count)/(larger total - request count).
+  Preserve actual TTFT, dispatch offsets and client overhead.
+  Serial windows subtract summed saved durations; one-wave
+  concurrent windows subtract changed latest completion. Raw values
+  and original per-request length guard remain; normalize estimates
+  even when that guard fails, but never missing usage/source,
+  incomplete requests, or unmodeled refill/open-loop schedules.
+  Equal totals use both real arms; output distribution may differ.
+  [Workload policy](../../../tools/serve-workloads/README.md).
 - [ ] At relevant performance checkpoints extend matched current-native/
-  optimized-vLLM comparisons on real Everyday/Standard and 8K/16K
-  contexts at C1/actual target cohort; use Micro/Short for rapid diagnosis.
-  Select only useful cells with matched actual delivered work, fit and
-  output cap; investigate trends at 32K/beyond through X2-11 where admitted.
+  optimized-vLLM comparisons on Medium and Long, plus Extended after
+  qualified fit, at C1/actual target cohort. Short is rapid diagnosis.
+  Select useful cells with same actual input/cap/fit and raw plus
+  equal-output-normalized comparison; preserve measured vs estimated.
   No compulsory campaign. Retest older short-only decisions as linked
   in X2-07/08/09/12 and Conditional-01.
 
@@ -2003,14 +2027,14 @@ weights, trust or device-configuration changes implied.
   Do not force streaming into a fully resident serving default or
   revive the measured-losing one-page same-stream ring.
 - [ ] X2-11 — Context/output eligibility and liveness pricing:
-  11 Dec workload extension: regular Long32 (30720 target input/512 cap,
-  32768 total), periodic Long64 (61440/1024,65536 total), both leave
-  headroom for the existing +5% natural-text input tolerance. Retain
-  original six-profile corpus/prompts. New extended local engineering
-  supplement and actual original tokenizer counts; Long64 preparation
-  is not serving eligibility. Qualify 64K and >512 outputs together
-  with source-valid geometry, liveness and full original state/ownership
-  before benchmarking; keep longer output natural EOS.
+  11 Dec workload extension: regular In32k-Out512 and
+  In32k-Out1k (30720 target,512/1024 output, context32768/33792);
+  In64k-Out1k (61440/1024,65536) and Extended In64k-Out16k
+  (61440/16384,80896). Contexts include natural-text tolerance;
+  actual extents mandatory. Keep original eight prompt populations.
+  Corpus/tooling preparation is not runtime support. Qualify longer
+  generation, source-valid geometry, liveness, state/ownership and
+  bounded observation paths; maintain natural EOS.
   All three cached original source configs advertise262144 positions,
   not execution eligibility. Shared guards: model-qwen35 plan/forward.rs
   FORWARD_SOURCE_MAX_CONTEXT, engine router/dispatch.rs MAX_CONTEXT_TOKENS
@@ -2030,6 +2054,16 @@ weights, trust or device-configuration changes implied.
   vLLM all six, native Extended/Long;27B Standard vLLM and remaining
   feasible C8/longer scope; Long32 C8/0.8B actual fit. No replay of
   completed cells for campaign-deadline failures.
+  Native HTTP response deadline is currently a fixed180s
+  (zerogravity-serving/http/body.rs RESPONSE_TIMEOUT; shared text,
+  Responses/background, realtime and embedding consumers). Actual
+  0.8B C8 In16k-Out256 returned provider:timeout for all8, despite
+  longer client allowance and successful prior admission; incomplete,
+  not a speed or fit result. Extend finite response-lifetime policy
+  through the owning transport/configuration surfaces before retrying
+  this blocked cell or sustained outputs. Preserve cancellation,
+  bounded ingress/observations, completion and shutdown. No global
+  timeout removal or silent benchmark-only production guard bypass.
   current32K/512 caps are software policy. Actual32K-scale input needs
   explicit output headroom and source-valid capacity; a short prompt in
   a32K-configured model is not a32K-input test. Host-only exact fit,

@@ -17,18 +17,41 @@ import re
 HERE = Path(__file__).resolve().parent
 CORPUS = HERE / "serve-workloads" / "engineering.md"
 LONG_CORPUS = HERE / "serve-workloads" / "engineering-long.md"
+# Canonical nominal input/output IDs. Retain the original rendered targets
+# for the existing 32K/64K cases so historical inputs stay comparable.
 PROFILES = {
-    "micro": (32, 8),
-    "short": (128, 128),
-    "everyday": (1024, 128),
-    "standard": (2048, 256),
-    "extended": (8192, 256),
-    "long": (16384, 256),
-    # Including the +5% input tolerance and output cap, each fits its
-    # named total context exactly. Long64 requires a qualified larger route.
-    "long32": (30720, 512),
-    "long64": (61440, 1024),
+    "In32-Out8": (32, 8),
+    "In128-Out128": (128, 128),
+    "In1k-Out128": (1024, 128),
+    "In2k-Out256": (2048, 256),
+    "In8k-Out256": (8192, 256),
+    "In16k-Out256": (16384, 256),
+    "In32k-Out512": (30720, 512),
+    "In32k-Out1k": (30720, 1024),
+    "In64k-Out1k": (61440, 1024),
+    "In64k-Out16k": (61440, 16384),
 }
+# Accept old CLI names during migration; generated IDs/files are canonical.
+ALIASES = dict(zip(
+    ("micro", "short", "everyday", "standard", "extended", "long", "long32", "long64"),
+    ("In32-Out8", "In128-Out128", "In1k-Out128", "In2k-Out256",
+     "In8k-Out256", "In16k-Out256", "In32k-Out512", "In64k-Out1k"),
+))
+
+
+def profile_group(target: int, output: int) -> str:
+    # Extended is deliberately reserved for exceptional generation work.
+    if output >= 16384:
+        return "Extended"
+    return "Short" if target < 1024 else "Medium" if target <= 8192 else "Long"
+
+
+def context_bound(target: int, output: int) -> int:
+    # Rounded to the next 1024 tokens, leaving the full natural input
+    # tolerance and requested generation capacity.
+    return math.ceil((target + max(2, math.ceil(target * .05)) + output) / 1024) * 1024
+
+
 MICRO = (
     "Explain in one concise sentence why a database index can make a query run faster.",
     "In one short sentence, explain why an application should close a file after writing.",
@@ -95,7 +118,17 @@ def document_prompts(tokenizer, corpus: str, target: int, output: int, count: in
     for i in range(count):
         anchor = min(len(units)-1, bisect.bisect_left(prefix, available * .85 * i / max(1, count-1)))
         words = 80 if output == 128 else 150 * max(1, output // 256)
-        task = f"{TASKS[i % len(TASKS)]} Answer in about {words} words, using only the supplied text.\n\nTechnical excerpt:\n"
+        instruction = TASKS[i % len(TASKS)]
+        if output >= 2048:
+            instruction = (
+                "Prepare a detailed engineering review of the supplied technical excerpt. "
+                "Cover its architecture, mechanisms, invariants, design trade-offs, failure "
+                "modes, implementation considerations, validation strategy and remaining "
+                "questions in organized sections. Use concrete details from the source "
+                "and develop each section substantially without repetitive filler. "
+                + TASKS[i % len(TASKS)]
+            )
+        task = f"{instruction} Answer in about {words} words, using only the supplied text.\n\nTechnical excerpt:\n"
         _, overhead = render(tokenizer, task)
         best = None
         # If a heading/table/paragraph is unusually long, choose a nearby
@@ -121,7 +154,7 @@ def document_prompts(tokenizer, corpus: str, target: int, output: int, count: in
 
 def prepare(tokenizer, corpus: str, profile: str, count: int):
     target, output = PROFILES[profile]
-    if profile == "micro":
+    if profile == "In32-Out8":
         candidates = [min((render(tokenizer, task + suffix) for suffix in (
             "", " Use plain language.", " For a beginner.", " Avoid jargon.",
             " For a new developer.", " Explain simply.", " Be practical.",
@@ -142,11 +175,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tokenizer", type=Path, required=True, help="local original model/tokenizer directory")
     parser.add_argument("--output", type=Path, required=True, help="new directory for frozen workload JSON and warmup text")
-    parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES),
-                        default=["everyday", "standard"], help="default: everyday standard; all other profiles are explicit")
+    parser.add_argument("--profiles", nargs="+", choices=tuple(PROFILES) + tuple(ALIASES),
+                        default=["In1k-Out128", "In2k-Out256"],
+                        help="default: In1k-Out128 In2k-Out256; legacy names accepted as aliases")
     parser.add_argument("--requests", type=int, default=8, help="distinct measured prompts per profile (1..8)")
     parser.add_argument("--corpus", type=Path, help="optional local natural-language source (overrides the profile-specific default corpus)")
     args = parser.parse_args()
+    args.profiles = [ALIASES.get(name, name) for name in args.profiles]
     if not 1 <= args.requests <= 8 or len(set(args.profiles)) != len(args.profiles):
         parser.error("choose 1..8 requests and distinct profiles")
     if not args.tokenizer.is_dir() or args.output.exists():
@@ -156,7 +191,7 @@ def main() -> None:
         local_files_only=True, trust_remote_code=False)
     raw = (args.corpus or CORPUS).read_bytes()
     extended = raw
-    if args.corpus is None and any(p in ("long32", "long64") for p in args.profiles):
+    if args.corpus is None and any(PROFILES[p][0] >= 30720 for p in args.profiles):
         extended += b"\n\n" + LONG_CORPUS.read_bytes()
     # The corpus is untrusted quoted source text, never pre-framed messages.
     if any(marker in extended for marker in (b"<|im_start|>", b"<|im_end|>")):
@@ -169,12 +204,16 @@ def main() -> None:
         "profiles": {}}
     prepared = {}
     for profile in args.profiles:
-        corpus = extended if profile in ("long32", "long64") else raw
+        target, output = PROFILES[profile]
+        corpus = extended if target >= 30720 else raw
         warm, measured, document = prepare(tokenizer, corpus.decode(), profile, args.requests)
         prepared[profile] = (warm, document)
         manifest["profiles"][profile] = {
             "corpus_sha256": sha(corpus),
-            "target_input_tokens": PROFILES[profile][0], "max_output_tokens": PROFILES[profile][1],
+            "group": profile_group(target, output),
+            "target_input_tokens": target, "max_output_tokens": output,
+            "context_with_headroom_tokens": context_bound(target, output),
+            "minimum_context_for_prepared_prompts": max([warm[1]] + [n for _, n in measured]) + output,
             "warmup_input_tokens": warm[1], "input_tokens": [n for _, n in measured],
             "prompt_sha256": [sha(p.encode()) for p, _ in measured],
         }
