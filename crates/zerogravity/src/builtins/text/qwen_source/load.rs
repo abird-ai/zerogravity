@@ -849,8 +849,7 @@ fn open_source_for_serving(
             };
             // Keep the original R64 cohort plan. Direct state is a storage
             // choice, not permission to change its projection arithmetic.
-            if long_capacity
-                && geometry.supports_hip_paged_cohort()
+            if geometry.supports_hip_paged_cohort(context)
                 && profile.active == 8
                 && profile.cohort_width == 8
             {

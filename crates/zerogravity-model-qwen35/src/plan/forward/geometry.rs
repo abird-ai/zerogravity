@@ -17,6 +17,17 @@ pub struct QwenForwardGeometry {
 }
 
 impl QwenForwardGeometry {
+    const LARGE_ORIGINAL: Self = Self {
+        hidden: 5120,
+        intermediate: 17408,
+        layers: 64,
+        query_heads: 24,
+        kv_heads: 4,
+        key_heads: 16,
+        value_heads: 48,
+        tied: false,
+    };
+
     /// Geometry only. The original source seal separately authenticates all
     /// config/index bytes, roles and storage before retaining this value.
     pub(crate) fn from_config(config: &QwenTextConfig) -> Result<Self> {
@@ -72,22 +83,18 @@ impl QwenForwardGeometry {
     pub fn supports_hip_prefill128(self) -> bool {
         self == Self::from(QwenModelVariant::Qwen800M)
             || self == Self::from(QwenModelVariant::Qwen2B)
-            || self
-                == Self {
-                    hidden: 5120,
-                    intermediate: 17408,
-                    layers: 64,
-                    query_heads: 24,
-                    kv_heads: 4,
-                    key_heads: 16,
-                    value_heads: 48,
-                    tied: false,
-                }
+            || self == Self::LARGE_ORIGINAL
     }
     /// Qualified native R64 paged cohorts, independently of singleton rows.
-    pub fn supports_hip_paged_cohort(self) -> bool {
-        self == Self::from(QwenModelVariant::Qwen800M)
-            || self == Self::from(QwenModelVariant::Qwen2B)
+    pub fn supports_hip_paged_cohort(self, context: usize) -> bool {
+        if self == Self::LARGE_ORIGINAL {
+            // Independently qualified six-head R64 storage route.
+            return context == 2560;
+        }
+        context >= 16 * 1024
+            && context.is_multiple_of(128)
+            && (self == Self::from(QwenModelVariant::Qwen800M)
+                || self == Self::from(QwenModelVariant::Qwen2B))
     }
     pub fn supports_hip_prefill_rows(self, rows: usize) -> bool {
         match rows {

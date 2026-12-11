@@ -2328,17 +2328,22 @@ weights, trust or device-configuration changes implied.
   union76.450s, all512 output, 178977 dispatches. Generic QK/PV
  39.049s before last first text, largest matrix family21.772s.
   Both jobs exit0/ack, clean GPU/owners. See [actual attribution](../../docs/CURRENT_BASELINE.md#11-dec--selected-08b-and-27b-c8-physical-reprofiling).
-- [ ] Next X2-07: independently screen explicit27B C8 R64/page128
-  at original context2560/75GiB device/16GiB host. Reuse existing
-  full-state differential and original matched1024:64/2048:64.
-  Six-head multiquery and actual C8 paging fit not established;
-  no default extension from singleton/C2 or small models. Check
-  actual route and all-domain state, readout, withheld, tails,
-  continuation before matched serving and narrow selector. Prior
-  vLLM 2048:64 36.887s/8.9994tok/s vs native79.150s/5.0782.
-  Finish remaining historical source reading before changing math
-  or eligibility. Then other Medium caps, Long/Extended C8 where
-  fit, residual small-model prefill/decode/submission and 27B.
+- [x] X2-07: independently qualify and select original27B C8
+  R64/page128 at context2560/75GiB device/16GiB host. All112-domain
+  eight-lane differential and terminal/continuation exact through2002;
+  withheld state preserved. Original1024:64/2048:64 ABBA64/64
+  complete,4096 output, native pairs/repeats exact IDs/text.
+  TTFT29.600->22.393s/78.725->42.099s, rate10.3308->12.50285/
+  5.1002->8.48135, 89.0%/94.2% retained optimized vLLM throughput.
+  All13 assembled gates and clean retirement pass. Narrow geometry
+  predicate, existing cold fallback, no six-head multiquery expansion
+  or new arithmetic. [Actual evidence](../../docs/CURRENT_BASELINE.md#11-dec--27b-c8-direct-paged-cohort).
+- [ ] Next X2-07: reprofile selected27B C8 Standard, attribute
+  residual prefill/attention/projection and choose measured largest
+  remaining cost. Complete remaining older master/spec archival
+  reading before new hot-path math/eligibility work. Then other
+  Medium caps, Long/Extended C8 where fit, residual small-model
+  prefill/decode/submission and27B.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation

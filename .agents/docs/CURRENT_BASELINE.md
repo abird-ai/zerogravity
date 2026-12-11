@@ -114,6 +114,51 @@ tmp/zg-27b-prefill-profile-20261211; jobs
 bc190f8f-0a97-43c5-8636-b03d58712d17.
 No push; preserve unrelated edits and untracked docs.
 
+### 11 Dec — 27B C8 direct-paged cohort
+
+Selected on authenticated original 27B geometry only, HIP V2,
+context2560, active8/cohort8 R64/page128, unchanged75GiB device
+and16GiB host. Small-model and singleton predicates unchanged;
+typed cold Resource/Unsupported may fall back to contiguous
+before GPU work. Existing member-wise direct-page route reused;
+six-head multiquery prefill still unqualified, no new math.
+
+Actual eight-lane original BF16 physical differential: original
+real prompt prefixes through2001 (31x64+17), all112-domain state
+hashes at1024/1984/2001/2002, terminal readout and following full
+logits exact, withheld prefill/decode preserves state. Contiguous
+85.646596s, paged49.284576s including snapshots (1.738x).
+First diagnostic at1985 refused one-row cached prefill under
+existing phase contract; corrected diagnostic to2001, no runtime
+phase change. Model-required bytes62752090272/62752092832,
+host upper15830057792/15355577152B, unchanged resident weights.
+
+Original matched HTTP Everyday1024:64 and Standard2048:64, C8,
+ABBA contiguous/paged/paged/contiguous, both actual512 output
+per arm/profile, identical native text and wire IDs across pairs
+and same-arm repeats; 64/64 complete,4096 tokens, zero errors or
+refusals. Producer observations remain unavailable on paged route.
+
+|Profile|A median TTFT s|B median TTFT s|A tok/s|B tok/s|retained vLLM TTFT s|retained vLLM tok/s|
+|---|---:|---:|---:|---:|---:|---:|
+|1024:64|29.599959|22.392945|10.3308|12.50285|17.774142|14.0526|
+|2048:64|78.725191|42.099096|5.1002|8.48135|36.887230|8.9994|
+
+B throughput +21.0%/+66.3%, TTFT -24.35%/-46.52%;
+89.0%/94.2% retained optimized vLLM throughput, actual equal
+output, no fresh vLLM execution. Standard median post-first-text
+service time ~299ms/token vs retained vLLM427ms/token, not
+producer ITL. Dispatches A/B132474/143226 and178977/200513;
+throughput improved despite more dispatches.
+
+All13 assembled workspace phases pass. Physical and ABBA jobs
+exit0 and ack, all4 model lifetimes clean; X2 VRAM274448384B,
+busy0, no KFD owners. Raw evidence tmp/zg-27b-paging-20261211
+(physical.log, abba.log, comparison.txt, assembled-gate.log
+on L5). Next reprofile selected 27B C8 Standard, measure residual
+prefill/attention/projection before changing kernels. Other
+geometry/capacity/profile eligibility and all-model parity open.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

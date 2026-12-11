@@ -593,6 +593,23 @@ fn cpu_source_cached_one_cannot_be_relabelled_as_chunk_prefill() {
 }
 
 #[test]
+fn hip_paged_cohort_preserves_qualified_context_scopes() {
+    for small in [QwenModelVariant::Qwen800M, QwenModelVariant::Qwen2B] {
+        let geometry = QwenForwardGeometry::from(small);
+        assert!(!geometry.supports_hip_paged_cohort(2560));
+        assert!(geometry.supports_hip_paged_cohort(16384));
+        assert!(!geometry.supports_hip_paged_cohort(16385));
+        assert!(geometry.supports_hip_paged_cohort(18432));
+    }
+    let large = geometry::large_fixture();
+    assert!(large.supports_hip_paged_cohort(2560));
+    assert!(!large.supports_hip_paged_cohort(2432));
+    assert!(!large.supports_hip_paged_cohort(2688));
+    assert!(!large.supports_hip_paged_cohort(18432));
+    assert!(!large.supports_hip_prefill_rows(256));
+}
+
+#[test]
 fn source_geometry_extends_the_same_plan_without_extending_captured_cuda() {
     let profile = geometry::large_fixture();
     assert!(QwenModelVariant::try_from(profile).is_err());

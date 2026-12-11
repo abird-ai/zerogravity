@@ -740,6 +740,30 @@ fn native_hip_context_crosses_32k_with_exact_state() {
 #[test]
 #[ignore = "approved original 0.8B source, same R64 C8 storage differential"]
 fn small_model_paged_cohort_matches_contiguous() {
+    paged_cohort_matches_contiguous(
+        18432,
+        1024,
+        24,
+        8177,
+        [4096, 8128],
+        "ZG_SMALL_MODEL_PROMPTS",
+    );
+}
+
+#[test]
+#[ignore = "approved original 27B source, same R64 C8 storage differential"]
+fn large_model_paged_cohort_matches_contiguous() {
+    paged_cohort_matches_contiguous(2560, 5120, 75, 2001, [1024, 1984], "ZG_LARGE_MODEL_PROMPTS");
+}
+
+fn paged_cohort_matches_contiguous(
+    context: usize,
+    hidden: usize,
+    device_gib: u64,
+    end: usize,
+    checkpoints: [usize; 2],
+    prompts_env: &str,
+) {
     use zerogravity_core::provider::ResidentStatePolicy;
     if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
         crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
@@ -752,30 +776,29 @@ fn small_model_paged_cohort_matches_contiguous() {
     let admission = TransferAdmission {
         arbiter,
         resource,
-        owner: ResourceOwner::new("small-model-paging", "differential").unwrap(),
+        owner: ResourceOwner::new("paged-cohort-differential", "differential").unwrap(),
     };
     let host = ServingHost::from_process_admission(&admission).unwrap();
     let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
     let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
     let parts = open_source(
-        "small-model-paging",
+        "paged-cohort-differential",
         CacheOptions::new(
             std::env::var_os("ZG_QWEN_CACHE_ROOT").map(Into::into),
             96 * 1024 * 1024 * 1024,
         ),
         select_snapshot(&snapshot).unwrap(),
-        18432,
+        context,
         &host,
         NumericalContract::HipRocBlasBf16MixedV2,
     )
     .unwrap();
     let plan = &parts.source.plan;
     assert_eq!(plan.max_chunk_rows(), 64);
-    assert_eq!(plan.model_profile().hidden_size(), 1024);
-    let corpus: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
-    )
-    .unwrap();
+    assert_eq!(plan.model_profile().hidden_size(), hidden);
+    let corpus: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(std::env::var(prompts_env).unwrap()).unwrap())
+            .unwrap();
     let tokens = corpus["requests"]
         .as_array()
         .unwrap()
@@ -788,9 +811,8 @@ fn small_model_paged_cohort_matches_contiguous() {
         })
         .collect::<Vec<_>>();
     assert_eq!(tokens.len(), 8);
-    const END: usize = 8177;
-    assert!(tokens.iter().all(|ids| ids.len() >= END));
-    let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
+    assert!(tokens.iter().all(|ids| ids.len() >= end));
+    let budget = crate::gpu::HipSourceBudget::new(device_gib * 1024 * 1024 * 1024).unwrap();
     let mut reference = BTreeMap::<(usize, usize), (Domains, Vec<u32>, Option<(u32, u32)>)>::new();
     for policy in [
         ResidentStatePolicy::Contiguous,
@@ -816,7 +838,7 @@ fn small_model_paged_cohort_matches_contiguous() {
         )
         .unwrap();
         eprintln!(
-            "SMALL_MODEL_PAGING_ADMISSION {policy:?} {}",
+            "PAGED_COHORT_ADMISSION {policy:?} {}",
             serde_json::to_string(model.admission()).unwrap()
         );
         let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -828,9 +850,9 @@ fn small_model_paged_cohort_matches_contiguous() {
                 let mut feedback = Vec::new();
                 let mut base = 0;
                 let started = std::time::Instant::now();
-                while base < END {
-                    let rows = (END - base).min(64);
-                    let emit = base + rows == END;
+                while base < end {
+                    let rows = (end - base).min(64);
+                    let emit = base + rows == end;
                     let calls = tokens
                         .iter()
                         .map(|ids| {
@@ -875,7 +897,7 @@ fn small_model_paged_cohort_matches_contiguous() {
                         .commit(&mut sessions.iter_mut().collect::<Vec<_>>())
                         .unwrap();
                     base += rows;
-                    if !emit && !matches!(base, 4096 | 8128) {
+                    if !emit && !checkpoints.contains(&base) {
                         continue;
                     }
                     for (lane, (session, read)) in sessions.iter().zip(&reads).enumerate() {
@@ -901,12 +923,12 @@ fn small_model_paged_cohort_matches_contiguous() {
                             assert!(reference.insert((base, lane), witness).is_none());
                         }
                     }
-                    eprintln!("SMALL_MODEL_PAGING_STATE paged={paged} frontier={base}");
+                    eprintln!("PAGED_COHORT_STATE paged={paged} frontier={base}");
                 }
                 let calls = feedback
                     .iter()
                     .map(|&id| {
-                        plan.bind_invocation(InvocationPhase::Decode, END, Arc::from([id]), true)
+                        plan.bind_invocation(InvocationPhase::Decode, end, Arc::from([id]), true)
                             .unwrap()
                     })
                     .collect::<Vec<_>>();
@@ -917,7 +939,7 @@ fn small_model_paged_cohort_matches_contiguous() {
                     before
                 );
                 for (lane, session) in sessions.iter().enumerate() {
-                    assert_eq!(domains(session, END, plan).await, reference[&(END, lane)].0);
+                    assert_eq!(domains(session, end, plan).await, reference[&(end, lane)].0);
                 }
                 let reads = decode(&model, &sessions, &calls, None)
                     .await
@@ -926,24 +948,25 @@ fn small_model_paged_cohort_matches_contiguous() {
                     .unwrap();
                 for (lane, (session, read)) in sessions.iter().zip(&reads).enumerate() {
                     let witness = (
-                        domains(session, END + 1, plan).await,
+                        domains(session, end + 1, plan).await,
                         read.logits.iter().map(|v| v.to_bits()).collect(),
                         Some(selected(read, false)),
                     );
                     if paged {
                         assert_eq!(
                             &witness,
-                            &reference[&(END + 1, lane)],
+                            &reference[&(end + 1, lane)],
                             "following decode lane={lane}"
                         );
                     } else {
-                        assert!(reference.insert((END + 1, lane), witness).is_none());
+                        assert!(reference.insert((end + 1, lane), witness).is_none());
                     }
                 }
                 drop((reads, sessions));
                 eprintln!(
-                    "SMALL_MODEL_PAGING_PASS paged={paged} seconds={} frontiers=4096,8128,8177,8178 lanes=8",
-                    started.elapsed().as_secs_f64()
+                    "PAGED_COHORT_PASS paged={paged} seconds={} hidden={hidden} context={context} frontiers={checkpoints:?},{end},{} lanes=8",
+                    started.elapsed().as_secs_f64(),
+                    end + 1
                 );
             })
         }));
