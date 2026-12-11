@@ -620,6 +620,91 @@ prefill/TTFT and projection bandwidth, 2B C8 1K and27B FFN
 down remain open. No new push. Relevant exact-reference prefill
 history/source inspected; complete older archival reading incomplete.
 
+## 11 Dec — shared exact contiguous packed QK score writer
+
+Runtime base3c15b267; intervening586a04e2 archive migration
+docs only, identical crate/script/tool/Nix source. Reuse existing
+packed-paged four-score writer for canonical compact contiguous
+packed-Q kernels. All independent wave reductions before one
+writer branch; 16-byte output alignment and multiple-of-four
+pitch required for float4 store. Ragged/misaligned scalar fallback,
+masked dot certification, BF16 scale/rounding and sticky status
+unchanged. Existing page/widened/unpacked paths and all tiling,
+scratch, admission, layouts and completion unchanged.
+
+Run-local exact QK screen on X2 current operator, 8Q/2KV aligned
+and misaligned score views, 24Q/4KV aligned, 12 cells each
+(1K..16K, actual region-sized batches, offset/ragged rows).
+All36 geometry/view cells exact with original score bytes,
+guard and masked-overflow/nonfinite status controls. Common
+K4 writer gives 8Q/2KV aligned1024 533.826->394.160us,
+2048 626.874->465.458,4096 552.121->415.794,
+8192 571.250->432.184,16384 575.015->428.554.
+At 8197 ragged pitch592.095->469.688; 8197 five-row tail
+137.052->132.592. Misaligned and six-head screens also exact.
+K2/K8 and larger row tile32 screened; no consistent additional
+gain, retain original K4/8-or16-row tiling. Operator timings
+not service. Existing complete attention differential passes
+with aligned/ragged packed and masked-overflow cases added.
+Actual0.8B R25632/32 and2B R12816/16 contiguous exact to
+retained witnesses; 27B R12812/12 fresh same-shape original
+control/candidate through2045; full state/logits, greedy and
+withheld decode exact. 0.8B8197 direct prefill1.807230->1.702007s
+(single observations). 27B direct2042 6.650997->6.606626s.
+All13 assembled gates pass on exact tested crate patch
+0b5b48355cb7d4d1d9b7eb184adbe8f0a5ab2575b96efd4db7c4cc8d381eeb6c.
+Initial diagnostic control build type mismatch corrected in
+run-local budget argument, no production source change.
+
+Actual0.8B ordinary C1 R256/context18432/24GiB/16GiB host
+ABBA all four original Medium/Extended/Long cells. 27B C1
+R128/context2560/75GiB/16GiB host one matched pair for each
+original cap64 Everyday/Standard. All52/52 measured requests,
+8412 actual output, zero errors/refusals, all matched native
+text/counts and small-model repeats exact, six clean lifetimes.
+Natural EOS unchanged; dispatch counts equal for every pair.
+No wire ID or general schedule-invariance claim.
+
+|Cell|TTFT A/B s|Raw tok/s A/B|Post A/B ms|Dispatches both|
+|---|---|---|---|---|
+|0.8B 1024:256|0.174486/0.171597|86.4939/86.7334|10.740/10.731|259487|
+|0.8B 2048:256|0.344821/0.337913|75.9245/76.3579|11.054/11.013|234129|
+|0.8B 8192:128|1.949666/1.838417|35.75055/36.9108|13.024/13.004|338868|
+|0.8B 16384:256|5.828299/5.390275|21.73925/22.84095|17.216/17.209|625765|
+|27B 1024:64|3.276625/3.257486|3.2897/3.2910|256.784/256.958|91174|
+|27B 2048:64|6.725377/6.679892|2.7477/2.7538|262.950/262.859|121982|
+
+Small-model medians across two repetitions/arm, actual590/471/
+384/594 tokens per arm. Both candidate TTFTs beat both controls
+at every cell; reductions1.66/2.00/5.71/7.52%, rate+0.28/
++0.57/+3.25/+5.07%. 27B pairs near-neutral, no repeatable
+27B speed claim. Post is median observed post-first-text
+service ms/token, not producer ITL. No admission change.
+Retained matched vLLM candidate equal-output ratios small
+1.031332/1.031940,1.211177/1.209915,1.655525/1.642453,
+1.715875/1.715462; 27B0.928821/0.907109. No fresh vLLM.
+All four small-model throughput cells ahead; TTFT still behind
+at all input lengths. Larger models and all-workload goals open.
+
+Actual selected SDK same frozen 8197-input/128-output population,
+R256 contiguous. Wave3.582645->3.498914s, first text
+1.915800->1.828747s; device union3.116477->3.015875s,
+dispatch113117 unchanged. Through first text device union
+1.657018->1.558149s, complement0.258782->0.270598s.
+Packed QK876 calls0.407839->0.308120s (-24.45%); temporal
+PV0.157195s, probability0.099659s and two leading stock GEMM
+families0.348983s now residual. Same output population and
+successful ordinary SDK retirement. Next optimize measured
+remaining attention/projection/TTFT costs, not more score
+writer variants absent a changed physical regime.
+
+Evidence L5/X2 tmp/zg-contiguous-qk-20261211 (screen*.log,
+candidate.patch, operator.log, physical model logs/states,
+abba.log, compare.log, per-arm JSON, gate and reprofile).
+Select shared exact writer on measured longer-context benefit.
+No new push. Relevant prior packed attention and direct-page
+history/source reviewed, full older archival chain incomplete.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config

@@ -64,6 +64,9 @@ fn compact_attention_case(client: &Client, g: Geometry) {
         (5, 3, 0),
         (0, 47, 0),
         (0, 64, 0),
+        (992, 32, 0),
+        (993, 32, 0),
+        (0, 32, 1), // packed four-score masked overflow
         (126, 1, 0),
         (127, 1, 0),
         (513, 1, 0),

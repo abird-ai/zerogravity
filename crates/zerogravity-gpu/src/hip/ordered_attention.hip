@@ -118,7 +118,7 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
     if(token>=tokens)return;
     // Only complete, aligned four-score tiles use vector stores. Ragged
     // pitches and subviews keep the exact scalar writer.
-    const bool vector_ok=Paged && Packed && KT==4 && (tokens&3u)==0 &&
+    const bool vector_ok=CompactKv && Packed && KT==4 && (tokens&3u)==0 &&
         (reinterpret_cast<unsigned long long>(scores)&15ull)==0;
     const unsigned group=attention_group(blockIdx.y,heads,ht,rt);
     const unsigned head=(group%heads)/(heads/kh);
@@ -184,7 +184,7 @@ __device__ __forceinline__ void ordered_scores(const void* query,const void* key
             auto store_score=[&](unsigned t,float dot) {
                 scores[g*tokens+token+t]=score_value(dot,token+t<limit);
             };
-            if constexpr(Paged && Packed) {
+            if constexpr(CompactKv && Packed) {
                 // Independent reductions run with the complete wave active.
                 // Narrow execution to the score writer once per key tile.
                 float dots[KT];

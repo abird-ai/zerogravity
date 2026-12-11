@@ -2395,14 +2395,23 @@ weights, trust or device-configuration changes implied.
   Generation cost stable, host/weight/state unchanged, +43.4MiB
   workspace; retained vLLM throughput ahead on all four,
   singleton TTFT still behind. [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--original-08b-exact-r256-singleton-prefill).
-- [ ] Next X2-07: residual C1 prefill/TTFT and shared native
-  projection bandwidth; use selected R256 trace (1K first text0.191s; 8K through first
-  text QK/PV/probability0.665s) to prioritize actual costs. 2B C8 1K
-  residual gap, 27B FFN down (screened exact stock alternatives
-  lost), and broader exact projection economics remain open.
-  Complete older master/spec archival reading before further
-  hot-path math/eligibility. Other Medium caps, Long/Extended C8
-  where fit, prefill/decode/submission remain open.
+- [x] X2-07: shared exact compact contiguous packed-Q writer;
+  reuse paged four-score branch, alignment/ragged fallback,
+  no new scratch or selector. All36 operator cells and status,
+  all60 actual state/readout checkpoints, all13 assembled gates.
+  0.8B R256 1K/2K/8K/16K ABBA TTFT -1.66/-2.00/-5.71/-7.52%,
+  +0.28/+0.57/+3.25/+5.07% rate; 27B singleton guard neutral.
+  Native52/52,8412 output, six clean lifetimes, exact paired
+  text/counts; unchanged dispatch/admission. Four small-model
+  throughput cells ahead of retained vLLM, TTFT still behind.
+  [Evidence](../../docs/CURRENT_BASELINE.md#11-dec--shared-exact-contiguous-packed-qk-score-writer).
+- [ ] Next X2-07: use selected contiguous attention profile for
+  residual prefill/TTFT; inspect temporal PV/probability and
+  projection bandwidth, avoid restoring rejected R2/R4 paged PV
+  without changed actual regime. 2B C8 1K residual and27B FFN down
+  remain open. Complete older archival reading before further
+  hot-path math/eligibility; remaining Medium caps and larger
+  real Long/Extended admission, prefill/decode/submission open.
   All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation
