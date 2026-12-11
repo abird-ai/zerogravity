@@ -833,9 +833,8 @@ fn open_source_for_serving(
         )) = _serving
         {
             let geometry = seal.model_profile();
-            let long_pages = geometry.supports_hip_prefill_rows(256)
-                && context >= 16 * 1024
-                && context.is_multiple_of(128);
+            let long_capacity = context >= 16 * 1024 && context.is_multiple_of(128);
+            let long_pages = long_capacity && geometry.supports_hip_prefill_rows(256);
             let admit = |candidate: &QwenForwardPlan, state| {
                 crate::gpu::ResidentModel::admit_hip_forward_source_with_state_policy(
                     Device::Hip(Default::default()),
@@ -850,7 +849,11 @@ fn open_source_for_serving(
             };
             // Keep the original R64 cohort plan. Direct state is a storage
             // choice, not permission to change its projection arithmetic.
-            if long_pages && profile.active == 8 && profile.cohort_width == 8 {
+            if long_capacity
+                && geometry.supports_hip_paged_cohort()
+                && profile.active == 8
+                && profile.cohort_width == 8
+            {
                 let candidate = seal.build_plan(context).map_err(ServiceError::inference)?;
                 match admit(
                     &candidate,

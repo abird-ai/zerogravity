@@ -84,6 +84,11 @@ impl QwenForwardGeometry {
                     tied: false,
                 }
     }
+    /// Qualified native R64 paged cohorts, independently of singleton rows.
+    pub fn supports_hip_paged_cohort(self) -> bool {
+        self == Self::from(QwenModelVariant::Qwen800M)
+            || self == Self::from(QwenModelVariant::Qwen2B)
+    }
     pub fn supports_hip_prefill_rows(self, rows: usize) -> bool {
         match rows {
             128 => self.supports_hip_prefill128(),

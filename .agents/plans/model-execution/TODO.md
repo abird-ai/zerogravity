@@ -2287,8 +2287,12 @@ weights, trust or device-configuration changes implied.
   supports this stream, not arbitrary retained/background output.
   Full physical output16384 not observed; actual native run plus
   positional state witness and source-free presenter bound are
-  distinct. All13 assembled phases pass (11 plus recovered2). Matched
-  vLLM underway. Retained replay
+  distinct. All13 assembled phases pass (11 plus recovered2).
+  Recovered matched vLLM61441 input/5687 output natural stop,
+  TTFT36.985s, raw4.9889tok/s, post-first193.976ms.
+  Common5446 output: measured ZG19.0697, estimated vLLM4.981747,
+  native3.8279x; TTFT+50.38%. Both owned lifetimes clean.
+  Accepted a4f31139 synced. Retained replay
   independent bounded store quota remains, no unlimited log.
   Native long-generation mean chunk intervals41.278->43.120ms;
   existing full-prefix tokenizer decode is a later host-cost lead
@@ -2303,6 +2307,23 @@ weights, trust or device-configuration changes implied.
   SHA4c8fdc3c... qualified on acceptedfa84793c plus unrelated
   L5 docs-only d75eedd6. Other model/cohort fits and independent
   high-position source oracle open. Keep all-model vLLM goal.
+  Actual0.8B C8 prefill attribution and direct-paged candidate
+  complete physical and balanced serving qualification; see
+  [current measured record](../../docs/CURRENT_BASELINE.md#11-dec--08b-c8-direct-paged-cohort-candidate).
+  8192:128 TTFT81.114->14.985s, normalized pair speed4.693/4.814x,
+  prior optimized vLLM1.378/1.383x. 8192:256 TTFT81.490->14.752s,
+  normalized speed3.886/4.106x, prior vLLM1.175/1.236x.
+  Smaller1K/2K still trail vLLM despite material gains.
+  Same R64/page128 exact controlled8-lane states/readout, actual
+  128-request ABBA and8 wire-ID probes clean. Paged producer
+  observations None; existing wire token ID contract retained.
+  Final assembled gate13/13 passed: original11 plus recovered
+  portable-release/tooling on unchanged SHA75322ac7...;
+  recovery891ead8d-b73f-4ab2-baeb-7317d5c3ef63 exit0/ack.
+  Selected scoped candidate; no repeated physical work.
+  Next qualify other Medium caps, Long/Extended C8 where fit,
+  actual selected paged attribution, residual prefill/decode
+  and27B. All-model objective remains open; no aggregate exemption.
   Current source/context80K for HIP V2, serving text output16384, detailed
   observations512. The context limit remains a real implementation
   bound. Actual32K-scale input needs

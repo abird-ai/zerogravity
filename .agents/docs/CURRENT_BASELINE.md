@@ -11,6 +11,63 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — 0.8B C8 direct-paged cohort candidate
+
+Accepted base a4f31139 synchronized; recovered2B Extended pair
+native3.8279x normalized throughput, TTFT+50.38%, both clean.
+Actual0.8B C8 ordinary SDK8192:128 trace at18432/R64 contiguous,
+24GiB device/16GiB host: all1024 output, wave87.867187s,
+last first-text80.179775s, device union78.472457s before that,
+idle1.707318s. Value members41.893991s and score members28.656954s
+(88.0% elapsed). Original model8343223456B/host15246355264B.
+Independent R64 storage selector for exact sealed0.8B/2B geometry,
+aligned context>=16K, active/cohort8, page128, original cold fallback.
+No widened singleton or27B geometry, no new source arithmetic.
+Actual physical C8 same8 distinct real prefixes8177, R64, both
+storage policies: all42 state domains/lane at4096/8128/8177/8178,
+terminal readout/following full logits exact; withheld preserved.
+88.755858/19.796014s including snapshots, clean owners.
+Model8343223456/8343241888B, host15246355264/14644775744B.
+
+Actual ordinary HTTP ABBA at18432/24GiB/16GiB, R64/C8,
+same frozen shared Medium prompts/caps, lifetime540 both. All128
+requests complete, zero refusals, all4 lifetimes clean.
+Medians per-arm measured TTFT/rate; pair normalized B/A ratios:
+
+|Profile|TTFT A/B s|Raw rate A/B tok/s|Normalized B/A pairs|B/prior vLLM normalized pairs|
+|---|---|---|---|---|
+|1024:128|2.063559/1.215684|181.4889/230.92055|1.2466/1.3006|0.888807/0.920081|
+|2048:256|6.159451/2.472053|111.1532/170.12685|1.5167/1.5446|0.868096/0.874401|
+|8192:128|81.113591/14.985153|11.41105/54.5727|4.6927/4.8144|1.377627/1.382675|
+|8192:256|81.489514/14.751628|18.60925/73.91095|3.8861/4.1062|1.175279/1.235613|
+
+Prior matched vLLM actual input/prompt hashes/cap/context/active/budget
+checked. Legacy8192:256 request labels aligned only in temporary
+comparator view after ordered prompt/length checks; no raw mutation.
+Not a fresh vLLM run. Actual output totals A0/B1/B2/A3:
+1005/1000/1005/1005;1906/1906/1906/1906;
+1024/1024/1024/1008;1895/1866/1895/1895.
+Paired identical text counts B1/A0 and B2/A3:4/8,8/8,6/6,6/8
+(each denominator8); same-arm A/A and B/B:8/4,8/8,6/6,8/6.
+Fixed-call state exact; no universal schedule-invariant output
+claim or causal explanation for untraced concurrent differences.
+Existing paged route advertises observation_support None rather
+than AtProducer; wire probe Bwire all8 provider-bound complete
+token IDs,1005 output, no errors, clean retirement. Producer
+timestamp capability remains unavailable on paged route.
+Selected for strong real-context gains. All13 assembled phases pass:
+original11 plus portable-release/tooling recovered on unchanged crate
+bytes, job891ead8d-b73f-4ab2-baeb-7317d5c3ef63 exit0/ack.
+Candidate SHA25675322ac7cfa67ee219ff41a462ae080e232bd55986058d620262ba24a6a8d268
+verified against the L5 diff from a4f31139 before and after recovery.
+Original timeout and recovered log retained separately. Physical and
+serving jobs already exit0/ack; X2 idle at recovery. This checkpoint
+accepts only the previously qualified scoped selector and witness.
+Do not repeat completed measurements. Next Long/other cap coverage,
+reprofile paged0.8B, then remaining1K/2K generation/submission gaps
+and27B qualification. Raw evidence tmp/zg-08-prefill-attribution-20261211.
+No push; preserve unrelated edits and untracked docs.
+
 ## 11 Dec — native HIP 80K/16K capacity
 
 Accepted host policy8cc88102 and native explicit host config
@@ -46,16 +103,23 @@ This qualifies real generation beyond1024 and the actual long
 HTTP stream, not all16384 physical output tokens or full retained
 background replay. Actual chunk mean intervals by generation quarter
 41.278/41.874/42.627/43.120ms (delivery, not physical ITL).
-Matched vLLM arm running; do not claim a paired rate yet.
+Recovered vLLM arm completed5687 output natural stop, identical
+actual61441 input/prompt/cap/context/device configuration.
+TTFT36.985218s, latency1139.934985s, raw4.9889tok/s,
+post-first193.976392ms. Equal-total5446: native measured
+19.0697tok/s /285.583498s offered window; vLLM estimated
+4.981747tok/s /1093.190702s, TTFT unchanged. Native3.8279x rate,
+TTFT+50.38%. One matched pair, not repeated measurement.
+Both lifecycle receipts accepted/clean exit0. Combined587/611
+attempts,60 paired cells/293 matched pairs,41 clean lifetimes.
 All13 assembled phases pass (original11, recovered portable-release/
 tooling on identical source after outer build deadline). Other model/
 cohort fit and independent high-position numerical oracle remain open.
 Exact qualified crate patch SHA256
 4c8fdc3ce3b0792fed62f4f750995ee1bf7573b86a472326e76fd36a582948c6,
 tmp/zg-extended-output-20261211/selected-candidate.patch.
-Exact CLI built and native full-cap measurement complete. Finish
-matched vLLM; preserve both actual lengths,
-no cap substitution. Do not repeat completed state/serving cases
+Exact CLI built and native/vLLM full-cap pair complete; preserve
+both actual lengths, no cap substitution. Do not repeat completed state/serving cases
 merely for closeout. Retained replay remains separately byte-limited.
 Next performance work: actual0.8B C8 8192:128 attribution (ordinary
 SDK text, same shared corpus/shape), then independently qualify
@@ -64,8 +128,8 @@ Long-generation presentation re-decodes every accumulated prefix;
 run-local original-tokenizer screen0.021ms at128 IDs,0.955ms at5446,
 2.942ms at16384 (Python binding, not runtime timing). Investigate
 only against measured host/device costs; no claim of causation.
-Native owner retired; matched vLLM measurement separate. No new
-weights, OS config or push.
+Accepted a4f31139 synchronized both hosts; both measured owners
+retired. No new weights, OS config or push.
 
 ## 11 Dec — explicit native HIP host allowance
 

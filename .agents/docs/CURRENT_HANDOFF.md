@@ -1,6 +1,8 @@
 # ZeroGravity current handoff — 30 Nov 2026
 
-> **11 Dec 80K/16K capacity:** [Qualified native context/output](CURRENT_BASELINE.md#11-dec--native-hip-80k16k-capacity). Real2B 77824-input contiguous/paged exact state/logits; ordinary 61440:16384 C1 completes5446 output natural EOS, TTFT55.619s/rate19.0697. All13 assembled phases pass. vLLM comparator separate; retained replay quota and other model/cohort fits open. Next measured0.8B C8 prefill attribution.
+> **11 Dec 0.8B C8 paging:** [Measured prefill attribution and qualified candidate](CURRENT_BASELINE.md#11-dec--08b-c8-direct-paged-cohort-candidate). Actual fixed-call state exact, balanced128 HTTP requests complete, 8K TTFT81s->15s, 8K rate4.75x/4.00x normalized vs contiguous, both caps beat retained vLLM. Selected after all13 assembled phases passed, including only the two remaining recovered phases on unchanged source. Wire IDs pass; producer observations unavailable on paged path.
+
+> **11 Dec 80K/16K capacity:** [Qualified native context/output](CURRENT_BASELINE.md#11-dec--native-hip-80k16k-capacity). Real2B 77824-input contiguous/paged exact state/logits; ordinary 61440:16384 C1 completes5446 output natural EOS, TTFT55.619s/rate19.0697. All13 assembled phases pass. Recovered matched vLLM5687 output, normalized4.981747 tok/s at5446, native3.83x; TTFT55.619/36.985s. Accepted a4f31139 synchronized. Retained replay quota and other model/cohort fits open. Next measured0.8B C8 prefill attribution.
 
 > **11 Dec explicit host allowance:** [0.8B Extended paired baseline](CURRENT_BASELINE.md#11-dec--explicit-native-hip-host-allowance). Native --host-mib20480 enabled actual contiguous64K, matched1024 outputs; throughput4.1919/4.7811tok/s, TTFT63.471/33.147s. All13 assembled phases pass; 80K/16K remains separate capacity work.
 

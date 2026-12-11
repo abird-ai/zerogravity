@@ -562,8 +562,35 @@ presentation must preserve exact replacement/flush semantics.
 
 Native run complete; all13 assembled phases passed (first11 plus
 recovered portable-release/tooling after outer build timeout, unchanged
-crate source). vLLM matched full-cap arm underway. Retained
+crate source). vLLM matched full-cap arm completed. Retained
 background replay still has independent per-record byte and total
 store quotas; no full-length retained replay guarantee. Evidence
 tmp/zg-extended-output-20261211/{2b-extended-native.log,2b-extended-vllm.log,
 matrix.jsonl,extended-output-*,decode-screen.log,assembled.log}.
+
+### Recovered sustained-output comparison
+
+Both providers complete original2B C1 61440:16384,
+actual61441 input/prompt hash identical, context81920/24GiB,
+natural EOS. Native explicit20GiB host/16MiB wire/1400s lifetime.
+Original native5446 and vLLM5687 outputs, both stop.
+
+|Metric|ZG|vLLM|
+|---|---:|---:|
+|Actual output|5446|5687|
+|TTFT s|55.618992|36.985218|
+|Request latency s|285.577083|1139.934985|
+|Raw tok/s|19.0697|4.9889|
+|Equal-output offered window s|285.583498|1093.190702*|
+|Equal-output tok/s|19.0697|4.981747*|
+|Observed post-first ms/token|42.232891|193.976392|
+
+*Only vLLM estimated at native's actual5446 output; TTFT remains
+measured. Native equal-output rate3.827914x; TTFT+50.38%.
+No actual full16384-token generation or independent numerical
+oracle claim. One measured request/provider; both original
+prompt identities and terminal usage verified. Both owned
+server receipts clean. Combined587/611 attempts,60 paired
+cells/293 matched pairs,41 clean lifetimes.
+Accepted a4f311393f8f707d07c80f35ac0ffc7821b1d63e synchronized.
+No new inference kernel or numerical policy improvement.
