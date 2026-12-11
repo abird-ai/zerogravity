@@ -1,19 +1,21 @@
 //! Original HIP device envelope; context is a partition, never an extra charge.
-use super::{CONTEXT_DEVICE, DEVICE_CAP, GIB};
+use super::{CONTEXT_DEVICE, DEVICE_CAP, GIB, SOURCE_HOST_BYTES};
 use zerogravity_core::{Error, Result};
 
-/// Cold source-service limits. Host and native compiler/cache policy stay unchanged.
+/// Cold source-service limits. Host is an operator allowance, not physical fit.
 /// Default preserves the historical 24GiB envelope and 64GiB admission ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HipSourceBudget {
     total: usize,
     admission: u64,
+    host: u64,
 }
 impl Default for HipSourceBudget {
     fn default() -> Self {
         Self {
             total: 24 * GIB,
             admission: DEVICE_CAP,
+            host: SOURCE_HOST_BYTES,
         }
     }
 }
@@ -31,6 +33,7 @@ impl HipSourceBudget {
         Ok(Self {
             total,
             admission: total_device_bytes,
+            host: SOURCE_HOST_BYTES,
         })
     }
     /// Fit an explicit envelope or adopt the observed post-headroom capacity.
@@ -62,6 +65,21 @@ impl HipSourceBudget {
         Ok(budget)
     }
 
+    /// Explicit finite process HOST allowance for native resident source text.
+    /// The source loader verifies the observed host ceiling, and the original
+    /// arbiter still checks real allocations and prevents conflicting caps.
+    pub fn with_host_bytes(mut self, host_bytes: u64) -> Result<Self> {
+        if !(SOURCE_HOST_BYTES..=isize::MAX as u64).contains(&host_bytes) {
+            return Err(Error::Limit(
+                "HIP source host allowance outside finite supported bounds".into(),
+            ));
+        }
+        self.host = host_bytes;
+        Ok(self)
+    }
+    pub fn host_bytes(self) -> u64 {
+        self.host
+    }
     pub fn total_device_bytes(self) -> usize {
         self.total
     }
@@ -102,6 +120,16 @@ mod tests {
             (24 * GIB, 20 * GIB)
         );
         assert_eq!(legacy.physical_admission_bytes(), 64 * GIB as u64);
+        assert_eq!(legacy.host_bytes(), 16 * GIB as u64);
+        let larger = legacy.with_host_bytes(20 * GIB as u64).unwrap();
+        assert_eq!(larger.host_bytes(), 20 * GIB as u64);
+        assert_eq!(larger.total_device_bytes(), legacy.total_device_bytes());
+        assert_eq!(
+            larger.physical_admission_bytes(),
+            legacy.physical_admission_bytes()
+        );
+        assert!(legacy.with_host_bytes(16 * GIB as u64 - 1).is_err());
+        assert!(legacy.with_host_bytes(u64::MAX).is_err());
         for gib in [24, 64, 75] {
             let budget = HipSourceBudget::new((gib * GIB) as u64).unwrap();
             assert_eq!(budget.context_device_bytes(), 4 * GIB);

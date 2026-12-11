@@ -11,6 +11,31 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 11 Dec — explicit native HIP host allowance
+
+Original-source native ROCm serving accepts explicit --host-mib
+and typed serve.host_mib, carried by HipSourceBudget::with_host_bytes.
+Default16GiB, explicit min16GiB, finite configured cap; CLI validates
+native HIP route before transfer. Actual source loader validates a
+larger cap against observed OS/cgroup ceiling and original process
+HOST arbiter; existing cold physical fit/lease checks remain.
+No global default increase, no live cap resize or alternate domain.
+Captured CUDA and non-native source overrides remain refused.
+Actual X2 0.8B C1 61440:1024 with --host-mib20480, context65536,
+24GiB device, R128 contiguous: host19062010652B/model7164447412B.
+61433 actual input,1024/1024 output, both length terminal; native/vLLM
+TTFT63.471362/33.147306s, raw4.1919/4.7811tok/s, post-first
+176.738880/176.956527ms, latency244.275236/214.173833s.
+Both measured, no normalization, native1136266 dispatches/no refusals.
+One pair, no repeatability; native generation near parity, input-side
+cost remains1.915x vLLM. Both owned server receipts clean.
+Physical tested exact original explicit-host.patch and accepted
+host-envelope runtime; rustfmt-only changes on L5. All13 assembled
+workspace phases pass. Combined585/609 completions,59 paired cells/292 pairs,
+39 clean server lifetimes. Next actual80K/16K capacity qualification
+is a separate candidate; old 64K/1024/512 limits remain selected
+until actual validation. See tmp/zg-host-config-20261211.
+
 ## 11 Dec — caller-owned HIP host envelope
 
 Accepted64K checkpoint325ebe0b on L5/X2, full13 phases pass.

@@ -79,6 +79,26 @@ impl SourceBackend {
         profile.validate_base()?;
         Ok(())
     }
+    fn host_bytes(self) -> Result<u64, ServiceError> {
+        const DEFAULT: u64 = 16 * 1024 * 1024 * 1024;
+        match self {
+            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+            Self::Hip(budget, numerical) => {
+                if budget.host_bytes() != DEFAULT
+                    && numerical != NumericalContract::HipRocBlasBf16MixedV2
+                {
+                    return Err(ServiceError::new(
+                        400,
+                        "invalid_source_budget",
+                        "explicit source host allowance requires native HIP V2",
+                    ));
+                }
+                Ok(budget.host_bytes())
+            }
+            #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
+            Self::Cuda { .. } => Ok(DEFAULT),
+        }
+    }
     fn contract(self) -> NumericalContract {
         match self {
             #[cfg(all(feature = "model-qwen35", feature = "hip"))]
@@ -494,11 +514,40 @@ pub(crate) fn load_router(
     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
     backend.validate(profile)?;
     validate_aliases(&aliases)?;
+    let host_bytes = backend.host_bytes()?;
     let spec = select_snapshot(&snapshot).map_err(ServiceError::inference)?;
     let arbiter = ResourceArbiter::process_shared();
+    // Explicit larger logical caps may exceed current free bytes, but not
+    // the actual OS/cgroup ceiling. Every actual allocation remains subject
+    // to the same original cold backing checks and process-shared leases.
+    if host_bytes != 16 * 1024 * 1024 * 1024 {
+        let observation = arbiter
+            .observe_host_backing()
+            .map_err(ServiceError::inference)?;
+        let ceiling = observation.ceiling.ok_or_else(|| {
+            ServiceError::new(
+                400,
+                "invalid_source_budget",
+                "explicit native host allowance requires a known host ceiling",
+            )
+        })?;
+        let ceiling = arbiter
+            .host_backing()
+            .map_err(ServiceError::inference)?
+            .limit()
+            .map_or(ceiling, |limit| limit.min(ceiling));
+        if host_bytes > ceiling {
+            return Err(ServiceError::inference(crate::Error::resource(
+                "host memory",
+                "explicit native source host allowance",
+                host_bytes,
+                ceiling,
+            )));
+        }
+    }
     let resource = PhysicalDeviceKey::new("host", "system-ram").map_err(ServiceError::inference)?;
     arbiter
-        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
+        .register_matching(resource.clone(), host_bytes)
         .map_err(ServiceError::inference)?;
     let admission = TransferAdmission {
         arbiter,

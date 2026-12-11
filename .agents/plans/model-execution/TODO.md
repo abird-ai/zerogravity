@@ -2256,8 +2256,19 @@ weights, trust or device-configuration changes implied.
   physical217.76s pass, clean owner retirement. Source/gpu phases
   passed, then all13 assembled phases pass on candidate40e730d8...;
   accepted host policy on context commit325ebe0b. No
-  external host configuration or default increase. Other model
-  fits, 16K output/wire/replay and independent rotary oracle open.
+  external host configuration or default increase. Subsequent
+  explicit native host setting implemented: canonical --host-mib/
+  serve.host_mib and HipSourceBudget::with_host_bytes, default16GiB,
+  original native route/finite cap/observed ceiling/process arbiter
+  checks; no unsupported backend or conflicting-domain override.
+  Actual0.8B C1 61440:1024 --host-mib20480/24GiB/context65536
+  R128 contiguous, input61433, both1024 outputs, TTFT63.471/33.147s,
+  rate4.1919/4.7811, post-first176.739/176.957ms, native1136266
+  dispatches, no refusals. Both measured, clean retirement.
+  Host19062010652B/model7164447412B. Actual pair confirms
+  prefill gap despite generation near parity. Explicit host
+  all13 assembled workspace phases pass. Other model/cohort fits,16K output/
+  wire/replay and independent high-position rotary oracle open.
 
   Current source/context64K for HIP V2, serving text output1024, detailed
   observations512. The context limit remains a real implementation

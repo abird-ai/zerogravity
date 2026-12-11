@@ -274,6 +274,14 @@ minimum gain, and no compulsory all-profile run for every helper.
   ordered calls and meaningful state/operation witnesses when needed.
   vLLM compares serving economics, not universal bitwise arithmetic.
 
+Native original ROCm source accepts an explicit host allowance with
+`--host-mib 20480` (typed `serve.host_mib`) for larger admitted
+plans. Default16GiB; explicit larger caps are checked against the
+observed host ceiling and original process arbiter. This is a
+reservation ceiling, not physical usage or guaranteed fit. The
+0.8B C1 61440:1024 contiguous pair completed with this20GiB cap.
+Other original-source arithmetic/backend overrides remain refused.
+
 The current native HIP V2 Qwen source/serving ceiling is65,536
 context /1024 ordinary text output; detailed per-token observations
 remain512. Other numerical/source routes retain their32K limits.

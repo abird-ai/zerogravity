@@ -137,6 +137,7 @@ pub(super) fn run(
                 profile,
                 cohort_width: None,
                 device_mib: None,
+                host_mib: None,
             },
         )?;
         let models = crate::command_host::wait_operation(client.load_routes(load), &cancellation)?;

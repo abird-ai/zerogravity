@@ -18,6 +18,7 @@ pub struct SourceLoadOptions {
     pub profile: QwenServingProfile,
     pub cohort_width: Option<usize>,
     pub device_mib: Option<usize>,
+    pub host_mib: Option<usize>,
 }
 
 pub fn load_request(
@@ -34,7 +35,9 @@ pub fn load_request(
         profile,
         cohort_width,
         device_mib,
+        host_mib,
     } = options;
+    validate_host_override(request, backend, host_mib)?;
     match backend {
         SelectedBackend::Cuda => {
             if device_mib.is_some() {
@@ -55,10 +58,58 @@ pub fn load_request(
             profile
                 .with_cohort(cohort_width)
                 .map_err(|e| e.into_core())?,
-            hip_budget(request, inventory, device_mib)?,
+            hip_budget_with_host(request, inventory, device_mib, host_mib)?,
             request.numerical.as_deref() == Some("native"),
         ),
     }
+}
+
+/// Validate the override before any source transfer or model preparation.
+pub(crate) fn validate_host_override(
+    request: &Request,
+    backend: SelectedBackend,
+    host_mib: Option<usize>,
+) -> Result<()> {
+    if let Some(mib) = host_mib {
+        if backend != SelectedBackend::Hip || request.numerical.as_deref() != Some("native") {
+            return Err(Error::Unsupported(
+                "original-source host-mib requires native ROCm".into(),
+            ));
+        }
+        if !(16384..=1048576).contains(&mib) {
+            return Err(Error::Limit(
+                "native ROCm source host-mib must be 16384..=1048576".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "hip")]
+fn hip_budget_with_host(
+    request: &Request,
+    inventory: &devices::Inventory,
+    device_mib: Option<usize>,
+    host_mib: Option<usize>,
+) -> Result<crate::models::HipSourceBudget> {
+    let budget = hip_budget(request, inventory, device_mib)?;
+    match host_mib {
+        Some(mib) => budget.with_host_bytes(
+            (mib as u64)
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| Error::Limit("host-mib overflow".into()))?,
+        ),
+        None => Ok(budget),
+    }
+}
+#[cfg(not(feature = "hip"))]
+fn hip_budget_with_host(
+    request: &Request,
+    inventory: &devices::Inventory,
+    device_mib: Option<usize>,
+    _: Option<usize>,
+) -> Result<()> {
+    hip_budget(request, inventory, device_mib)
 }
 
 pub fn select_backend(

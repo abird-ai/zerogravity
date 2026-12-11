@@ -475,11 +475,6 @@ fn prepare_routes(
     if let Some(digest) = original {
         #[cfg(all(target_os = "linux", any(feature = "cuda", feature = "hip")))]
         {
-            if settings.host_mib.is_some() {
-                return Err(invalid(
-                    "original GPU serving uses its source-owned host envelope; --host-mib is a legacy/CPU setting",
-                ));
-            }
             if settings.workers.unwrap_or(1) != 1 {
                 return Err(invalid("original GPU serving requires one worker"));
             }
@@ -494,6 +489,8 @@ fn prepare_routes(
             let target = crate::models::qwen_target_for_snapshot(&digest).expect("approved digest");
             let selected =
                 qwen_source::require_source_backend(&request, &inventory, target).map_err(core)?;
+            qwen_source::validate_host_override(&request, selected, settings.host_mib)
+                .map_err(core)?;
             // Record the selected route before device budget/weight admission.
             // The loaded registration remains authoritative for physical placement.
             observe_route(match selected {
@@ -567,6 +564,7 @@ fn prepare_routes(
                     profile,
                     cohort_width: settings.cohort_width,
                     device_mib: settings.device_mib,
+                    host_mib: settings.host_mib,
                 },
             )
             .map_err(core)?;

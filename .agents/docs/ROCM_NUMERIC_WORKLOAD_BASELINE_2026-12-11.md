@@ -492,3 +492,29 @@ This is same native arithmetic across storage policies, not an
 independent Torch oracle. No new serving speed result. Source/gpu
 checks pass; all13 assembled workspace phases passed for host policy.
 Both new server receipts for the accepted61440:1024 pair clean.
+
+### 0.8B Extended with explicit native host allowance
+
+Caller-owned HIP host policy accepted8cc88102, all13 phases pass.
+Canonical --host-mib20480 and typed serve.host_mib carried through
+HipSourceBudget; original16GiB default, native-only override,
+observed OS/cgroup ceiling and original arbiter/backing/lease checks.
+Actual original0.8B C1 61440:1024 at context65536,24GiB device,
+20GiB host, R128 contiguous. No source math/selection change.
+Same exact61433 input and1024/1024 output, both finish length.
+
+|Metric|ZG|vLLM|
+|---|---:|---:|
+|TTFT s|63.471362|33.147306|
+|Request latency s|244.275236|214.173833|
+|Offered window s|244.282755|214.176200|
+|Actual tok/s|4.1919|4.7811|
+|Post-first ms/token|176.738880|176.956527|
+
+Both measured; no normalization. Native TTFT+91.48%, throughput
+0.87676x, post-first near parity. One actual pair, not repeatability
+or physical ITL. Host upper19062010652B, model7164447412B,
+native1136266 dispatches, zero refusals. Both owned server receipts
+clean. Combined585/609 attempts,59 paired cells/292 pairs,
+39 clean retirements. Exact host config patch and raw samples
+tmp/zg-host-config-20261211. All13 assembled phases pass.
