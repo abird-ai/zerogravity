@@ -287,6 +287,11 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   repeat successful physical arms. No phase acceptance until closure.
   L5 logs `tmp/zg-retention-20261212/assembled-gate.log` and
   `tmp/zg-retention-final-20261212/{source-gate,feature-recheck}.log`.
+  Recovery on signed ec854755: all five pending phases pass under the
+  original private-network harness; all13 assembled phases now covered.
+  Log L5 `tmp/zg-retention-pressure-20261212/gate-recovery.log`.
+  Reuse previous physical/unchanged phase evidence. The first LRU/capacity
+  slice is accepted in the measured scope; milestone2 remains open.
 - Remaining in milestones 1–2: pressure-triggered victim selection using
   actual unique/reclaimable backing and safe completion (aggregate pool
   accounting is not per-entry reclaim proof), public policy/capacity and
