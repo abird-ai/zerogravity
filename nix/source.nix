@@ -1,44 +1,67 @@
-# Keep complete declared package source/test trees and reviewed vendor inputs.
-# Native kernels, embedded data and fixtures need not have Rust extensions.
 {
   lib,
-  craneLib,
   sourceRoot,
 }: let
-  cargo = builtins.fromTOML (builtins.readFile (sourceRoot + "/Cargo.toml"));
-  members = cargo.workspace.members or [];
-  packageRoots = [""] ++ members ++ (cargo.workspace.exclude or []);
-  sourceRoots = lib.concatMap (root: map (dir: "${root}/${dir}") ["src" "examples" "tests" "benches"]) members;
-  excluded = builtins.concatLists (map (root:
-    map (name:
-      if root == ""
-      then name
-      else "${root}/${name}") ["target" ".git" ".direnv"])
-  packageRoots);
+  inherit (lib.fileset) difference maybeMissing toSource unions;
+
+  fromRoot = relative: sourceRoot + "/${relative}";
+  optionalFiles = root: map (relative: maybeMissing (root + "/${relative}"));
+  cargo = builtins.fromTOML (builtins.readFile (fromRoot "Cargo.toml"));
+  members = cargo.workspace.members;
+  patches = map (patch: patch.path) (builtins.filter (patch: patch ? path) (builtins.attrValues (cargo.patch.crates-io or {})));
+  cargoConfig = [".cargo/config" ".cargo/config.toml"];
+  notices = ["README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE" "LICENSE-ARM-MATH" "NOTICE"];
+
+  # Whole source/test trees include native kernels and non-Rust fixtures.
+  workspaceFiles =
+    lib.concatMap (
+      member:
+        [(fromRoot "${member}/Cargo.toml")]
+        ++ optionalFiles (fromRoot member) (["src" "examples" "tests" "benches" "build.rs"] ++ cargoConfig ++ notices)
+    )
+    members;
+  localDirs =
+    lib.concatMap (root: optionalFiles root ["target" ".git" ".direnv"])
+    ([sourceRoot] ++ map fromRoot (members ++ patches ++ (cargo.workspace.exclude or [])));
+
+  files = unions (workspaceFiles
+    ++ optionalFiles sourceRoot (cargoConfig ++ ["LICENSE-MIT" "LICENSE-APACHE"])
+    ++ map fromRoot patches
+    ++ map fromRoot [
+      "Cargo.toml"
+      "Cargo.lock"
+      "rust-toolchain.toml"
+      "README.md"
+      "LICENSE"
+
+      # Reviewed vendor trees, including top-level provenance and licenses.
+      "crates/zerogravity-gpu/vendor"
+      "crates/zerogravity-serving/vendor"
+
+      # Checked-in frontend assets (not the frontend toolchain or its cache).
+      "crates/zerogravity-cli/web/dist"
+      "crates/zerogravity-cli/web/README.md"
+
+      # Shared and embedded inputs outside Cargo package source trees.
+      "tests/support"
+      "examples/pipelines"
+      "examples/serving"
+      "tools/gemma4-e2b-ordinary-reference/README.md"
+      "tools/gemma4-e2b-ordinary-reference/request.json"
+      "tools/gemma4-e2b-ordinary-reference/source-pin.json"
+      "tools/gemma4-e2b-reference/README.md"
+      "tools/gemma4-e2b-reference/derived-model.safetensors.index.json"
+      "tools/gemma4-e2b-reference/request.json"
+      "tools/gemma4-e2b-reference/source-pin.json"
+      "tools/gemma4-tokenizer-reference/cases.json"
+      "tools/gemma4-tokenizer-reference/source-pin.json"
+    ]);
 in
+  # Rename without materializing: dependencies.nix filters against origSrc.
   lib.cleanSourceWith {
-    src = sourceRoot;
     name = "zerogravity-workspace-source";
-    filter = path: type: let
-      relative = lib.removePrefix "${toString sourceRoot}/" (toString path);
-      parts = lib.splitString "/" relative;
-      top = builtins.head parts;
-      base = baseNameOf path;
-      sourceTree = builtins.elem top ["crates" "tools" "src" "examples" "tests" ".cargo"];
-      webTree = lib.hasPrefix "crates/zerogravity-cli/web/dist/" relative || relative == "crates/zerogravity-cli/web/dist";
-      webNodeModules = lib.hasPrefix "crates/zerogravity-cli/web/node_modules/" relative || relative == "crates/zerogravity-cli/web/node_modules";
-      vendorTree = lib.hasPrefix "crates/zerogravity-gpu/vendor/" relative || lib.hasPrefix "crates/zerogravity-serving/vendor/" relative;
-      buildOutput = builtins.any (root: relative == root || lib.hasPrefix "${root}/" relative) excluded;
-      packageNotice = builtins.elem base ["README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE" "LICENSE-ARM-MATH" "NOTICE"];
-      packageSource = builtins.any (root: relative == root || lib.hasPrefix "${root}/" relative) sourceRoots;
-      # Cargo examples and tests also embed data outside their package trees.
-      embeddedInput =
-        builtins.match "tools/gemma4-[^/]+-reference/[^/]+[.]json" relative
-        != null
-        || builtins.match "examples/(pipelines|serving)/[^/]+[.]yaml" relative != null;
-      rootInput = builtins.elem relative ["Cargo.toml" "Cargo.lock" "rust-toolchain.toml" "README.md" "LICENSE" "LICENSE-MIT" "LICENSE-APACHE"];
-    in
-      !buildOutput
-      && !webNodeModules
-      && (rootInput || (sourceTree && (craneLib.filterCargoSources path type || vendorTree || webTree || packageNotice || packageSource || embeddedInput)));
+    src = toSource {
+      root = sourceRoot;
+      fileset = difference files (unions localDirs);
+    };
   }

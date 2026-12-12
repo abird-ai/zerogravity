@@ -163,10 +163,12 @@ nix flake check
 
 Nix can fetch declared inputs and toolchains that are not already present.
 These commands are not an instruction to acquire unapproved models or SDKs.
-The [source filter](../nix/source.nix) and Git flake inputs determine the included
-files; local untracked changes are not automatically part of a Git flake source.
-Local Cargo success does not establish a Nix, cross-target or installed-service
-pass.
+Git selects the flake snapshot. The [Cargo fileset](../nix/source.nix) then
+selects workspace inputs from `Cargo.toml` plus reviewed vendor trees, embedded
+assets and fixtures. Add inputs outside those trees explicitly. Crane still
+owns vendoring and dependency artifacts; the dependency build keeps real path
+patches and platform sources. Local Cargo success does not establish a Nix,
+cross-target or installed-service pass.
 
 ### Native runtime validation
 

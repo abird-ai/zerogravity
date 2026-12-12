@@ -8,7 +8,7 @@
   craneLib = mkCraneLib pkgs null;
   src = import ./source.nix {
     inherit (pkgs) lib;
-    inherit craneLib sourceRoot;
+    inherit sourceRoot;
   };
   workspace = import ./workspace.nix {inherit (pkgs) lib;};
   commonArgs =

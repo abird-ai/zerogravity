@@ -121,8 +121,9 @@ in {
       native-runtime =
         gpuPkgs.runCommand "zerogravity-native-runtime-check" {
           nativeBuildInputs = [gpuPkgs.python3];
+          runtimeCheck = builtins.path {path = sourceRoot + "/scripts/check-native-runtime.py";};
         } ''
-          python3 ${sourceRoot}/scripts/check-native-runtime.py \
+          python3 "$runtimeCheck" \
             ${full.package} ${gpuRuntime.runtimeManifest} --version ${version}
           touch "$out"
         '';

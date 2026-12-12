@@ -5,12 +5,63 @@
 }: let
   inherit (native) pkgs;
   inherit (pkgs) lib;
+  inherit (lib.fileset) fileFilter maybeMissing toSource unions;
+
+  fromRoot = relative: sourceRoot + "/${relative}";
+  checkSource = files:
+    toSource {
+      root = sourceRoot;
+      fileset = unions files;
+    };
+
+  installerFiles = map fromRoot ["install.sh" "scripts/test-install.sh"];
+  installerSrc = checkSource installerFiles;
+  shellcheckSrc =
+    checkSource (installerFiles
+      ++ map fromRoot ["scripts/build-release-artifacts.sh" "scripts/build-linux-release.sh" "scripts/check.sh"]);
+  workflow = builtins.path {
+    path = fromRoot ".github/workflows/build-binaries.yml";
+    name = "zerogravity-build-binaries.yml";
+  };
+  nixfmtSrc = checkSource [
+    (fromRoot "flake.nix")
+    (fileFilter (file: file.hasExt "nix") (fromRoot "nix"))
+  ];
+
+  # Independent reference: package inventories, full vendor trees and the
+  # extra files the check compares. Do not derive this from native.src.
+  modelMembers = [
+    "crates/zerogravity-artifacts"
+    "crates/zerogravity-model-qwen35"
+    "crates/zerogravity-model-gemma4"
+    "crates/zerogravity-model-bert"
+  ];
+  integrityReference = let
+    manifest = builtins.fromTOML (builtins.readFile (fromRoot "Cargo.toml"));
+    workspaceFiles =
+      lib.concatMap (
+        member:
+          [(fromRoot "${member}/Cargo.toml")]
+          ++ map (directory: maybeMissing (fromRoot "${member}/${directory}")) ["src" "examples" "tests" "benches"]
+      )
+      manifest.workspace.members;
+    # Model source directories are already covered by workspaceFiles.
+    modelBuildScripts = map (member: maybeMissing (fromRoot "${member}/build.rs")) modelMembers;
+  in
+    checkSource (workspaceFiles
+      ++ modelBuildScripts
+      ++ map fromRoot [
+        "README.md"
+        "crates/zerogravity-gpu/LICENSE-ARM-MATH"
+        "crates/zerogravity-gpu/vendor"
+        "crates/zerogravity-serving/vendor"
+      ]);
 
   shellcheck =
     pkgs.runCommand "zerogravity-shellcheck" {
       nativeBuildInputs = [pkgs.shellcheck];
     } ''
-      shellcheck ${sourceRoot}/install.sh ${sourceRoot}/scripts/build-release-artifacts.sh ${sourceRoot}/scripts/build-linux-release.sh ${sourceRoot}/scripts/check.sh ${sourceRoot}/scripts/test-install.sh
+      shellcheck ${shellcheckSrc}/install.sh ${shellcheckSrc}/scripts/build-release-artifacts.sh ${shellcheckSrc}/scripts/build-linux-release.sh ${shellcheckSrc}/scripts/check.sh ${shellcheckSrc}/scripts/test-install.sh
       touch "$out"
     '';
 
@@ -18,7 +69,7 @@
     pkgs.runCommand "zerogravity-install-fixture" {
       nativeBuildInputs = [pkgs.bash pkgs.coreutils pkgs.curl];
     } ''
-      bash ${sourceRoot}/scripts/test-install.sh ${native.package}/bin/zerogravity
+      bash ${installerSrc}/scripts/test-install.sh ${native.package}/bin/zerogravity
       touch "$out"
     '';
 
@@ -29,7 +80,7 @@
     pkgs.runCommand "zerogravity-workspace-source-integrity" {
       nativeBuildInputs = [pkgs.python3];
     } ''
-      python3 - "${sourceRoot}" "${native.src}" "${native.cargoArtifacts.src}" "$out" <<'PY'
+      python3 - "${integrityReference}" "${native.src}" "${native.cargoArtifacts.src}" "$out" <<'PY'
       import hashlib, json, pathlib, sys, tomllib
       original, filtered, dependency_source, output = map(pathlib.Path, sys.argv[1:])
       vendor = pathlib.Path("crates/zerogravity-gpu/vendor")
@@ -92,7 +143,7 @@
       assert sorted(str(p.relative_to(filtered)) for p in filtered.rglob("Cargo.lock")) == ["Cargo.lock"]
       assert (filtered / "README.md").read_bytes() == (original / "README.md").read_bytes()
       model_sources = []
-      for member in ["crates/zerogravity-artifacts", "crates/zerogravity-model-qwen35", "crates/zerogravity-model-gemma4", "crates/zerogravity-model-bert"]:
+      for member in ${builtins.toJSON modelMembers}:
           for path in sorted((original / member).rglob("*.rs")):
               relative = path.relative_to(original)
               assert (filtered / relative).read_bytes() == path.read_bytes(), relative
@@ -121,7 +172,7 @@
     pkgs.runCommand "zerogravity-actionlint" {
       nativeBuildInputs = [pkgs.actionlint];
     } ''
-      actionlint -no-color ${sourceRoot}/.github/workflows/build-binaries.yml
+      actionlint -no-color ${workflow}
       touch "$out"
     '';
 
@@ -129,7 +180,7 @@
     pkgs.runCommand "zerogravity-nixfmt" {
       nativeBuildInputs = [pkgs.alejandra];
     } ''
-      alejandra --check ${sourceRoot}/flake.nix ${sourceRoot}/nix/*.nix ${sourceRoot}/nix/tests/*.nix
+      alejandra --check ${nixfmtSrc}/flake.nix ${nixfmtSrc}/nix/*.nix ${nixfmtSrc}/nix/tests/*.nix
       touch "$out"
     '';
 in

@@ -16,7 +16,7 @@
     craneLib = mkCraneLib pkgs target;
     src = import ./source.nix {
       lib = nixpkgs.lib;
-      inherit craneLib sourceRoot;
+      inherit sourceRoot;
     };
     workspace = import ./workspace.nix {lib = nixpkgs.lib;};
     commonArgs =
