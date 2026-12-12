@@ -683,6 +683,7 @@ pub(crate) fn load_router(
             bytes as u64,
         ) {
             Ok(storage) => Some(CachedPrefixes {
+                placement: Default::default(),
                 cache: TextPrefixCache::with_idle_timeout(
                     max_entries,
                     max_weight,

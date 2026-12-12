@@ -49,7 +49,7 @@ mod checkpoint;
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 mod host_image;
 #[cfg(all(feature = "hip-source", feature = "hip"))]
-pub use host_image::ResidentTextHostImage;
+pub use host_image::{ResidentTextHostImage, ResidentTextHostImageReady};
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 mod retention;
 pub use zerogravity_core::provider::ResidentTextAdmission;

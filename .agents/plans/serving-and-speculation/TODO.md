@@ -906,13 +906,17 @@ Keep all historical results and the ordered checklist intact.
   replacement owner refusal and submitted228-write quarantine pass.
   16K restore51–53ms, retained212.518MiB + transient426.695MiB
   whole-native-image host envelope. No automatic placement yet.
-- [~] Next [H2 bounded RAM placement](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
-  one original semantic cache entry/scope, explicit opt-in byte quota,
-  one bounded in-flight transfer, physical eligibility and safe fallback.
-  Qualify actual pool capacity/refusal, scope/entry generation,
-  cancellation and economics, then H3 local SSD and measured advanced
-  policies. No new persistent storage grant, index, numerical default
-  or kernel work.
+- [~] [H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
+  opt-in RAM MiB + soft resident target, original total logical
+  entries, one cold transfer at idle admission, resident-only live
+  rows. Exact entry replacement/revalidation, original physical
+  eligibility and private Ready before commit. 8K both models22/22
+  exact vs prior fresh/resident, same work, half occupied pool pages;
+  no claim of actual VRAM/UMA DRAM reduction. Next finish H2 physical
+  revocation/expiry/replacement/cancellation and restore capacity
+  guards, scheduling/economics/trim qualification, then H3 local
+  SSD and measured advanced policies. No numerical/default/kernel
+  change.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

@@ -36,10 +36,12 @@ bounded resident scan remains appropriate.
 implemented and physically qualified in measured small-model HIP
 Reference64 scope (12/12 full-state/logit roundtrips, actual host
 refusals, owner replacement and submitted-write quarantine).
-Next [local prefix tiers H2→H3](LOCAL_PREFIX_TIERS.md): bounded
-opt-in RAM placement with original semantic scope, physical capacity
-and staged transfer ownership. Whole-image staging admitted
-separately, no claim of net memory savings from pool-idle slots.
+[H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
+opt-in quota/soft resident target, idle-only transfers, one semantic
+owner; 8K both models22/22 exact, same work, 50% fewer occupied pool
+pages. Actual placement economics, scope/fault/capacity and physical
+trim/fairness remain [H2 follow-up](LOCAL_PREFIX_TIERS.md) before H3.
+Whole-image staging admitted separately; no net memory claim.
 
 ### Elastic context and residency — 28 Nov
 

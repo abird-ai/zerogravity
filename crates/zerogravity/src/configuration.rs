@@ -489,6 +489,18 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
         yaml(serve.prefix_cache_idle_secs.unwrap_or(0)),
         None,
     )?;
+    add(
+        "serve.prefix_cache_host_mib",
+        yaml(serve.prefix_cache_host_mib.unwrap_or(0)),
+        None,
+    )?;
+    add(
+        "serve.prefix_cache_resident_entries",
+        serve
+            .prefix_cache_resident_entries
+            .map_or_else(|| yaml("auto"), yaml),
+        None,
+    )?;
     Ok(rows)
 }
 

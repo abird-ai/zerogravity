@@ -118,6 +118,7 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
             policy: Some(zerogravity::models::PrefixCachePolicy::Fifo),
             max_entries: Some(4),
             idle_secs: 60,
+            ..Default::default()
         }
     );
     let automatic = b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache_policy: auto, prefix_cache_entries: auto, prefix_cache_idle_secs: 0}\n";

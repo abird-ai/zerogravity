@@ -229,6 +229,30 @@ RAM automatically on X2 merely because the logical device cap is
 full. Default changes require real benefit and appropriate hardware
 qualification.
 
+### H2a — idle admission placement, 12 Dec
+
+[Measured idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md).
+Keep default resident-only; opt-in retained RAM MiB and soft resident
+entry target within existing total logical bound. One transfer per
+idle admission on original single source worker; live rows only
+resident lookup/replay. Select independent physically eligible cold
+root on an idle miss with spare logical entry/weight; revalidate
+exact current entry, quota and eligibility after native export.
+Host hit uses private Ready then exact current scope/entry check
+and original commit under cache lock. No transfer under cache lock
+or unconditional live-worker block. Initial 8K both models22/22
+exact vs earlier fresh/resident, same executed work; three demotions
+and three restores each, observed occupied pages2304 vs4608.
+This is not actual driver-memory reduction or full H2 acceptance.
+
+Remaining H2: physically qualify scope revocation/expiry/replacement
+during transfer, cancellation and host restore device-pool exhaustion,
+physical idle-pool trim/host-device overlap economics, and mixed
+concurrent serving fairness. Extend beyond idle-only placement only
+with real measured benefit and safe original bounded operation owner.
+Keep resident fast path, no separate transfer scheduler unless needed.
+Then H3 local SSD and measured per-tier policies.
+
 ## H3 — local SSD, then measured advanced policies
 
 After native host image + placement owner proven, add opt-in bounded

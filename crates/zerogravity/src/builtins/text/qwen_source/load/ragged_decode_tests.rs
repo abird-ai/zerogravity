@@ -1153,6 +1153,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
             let adapter = Arc::new(Model {
                 resident: Mutex::new(Some(model.clone())),
                 prefix_cache: Mutex::new(Some(CachedPrefixes {
+                    placement: Default::default(),
                     cache: TextPrefixCache::new(2, 2 * 512).unwrap(),
                     _storage: storage,
                 })),
@@ -1198,7 +1199,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                 .insert(
                     active_key,
                     Arc::from(&ids[..127]),
-                    Arc::new(active.snapshot().unwrap()),
+                    Arc::new(TextPrefixPayload::Resident(active.snapshot().unwrap())),
                     127,
                 )
                 .unwrap();
@@ -1215,7 +1216,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                 .insert(
                     shared_key,
                     Arc::from(history),
-                    Arc::new(producer.snapshot().unwrap()),
+                    Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
                     127,
                 )
                 .unwrap();
@@ -1223,7 +1224,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                 .insert(
                     second_key,
                     Arc::from(history),
-                    Arc::new(producer.snapshot().unwrap()),
+                    Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
                     127,
                 )
                 .unwrap();
@@ -1236,7 +1237,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                     .insert(
                         active_key,
                         Arc::from(&ids[base..base + 127]),
-                        Arc::new(producer.snapshot().unwrap()),
+                        Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
                         127,
                     )
                     .unwrap();
@@ -1266,16 +1267,12 @@ fn native_hip_shared_prefix_fork_matches_replay() {
             // This original snapshot reader prevents retiring the shared set,
             // even if the other cache entry were removed.
             assert_eq!(
-                model
-                    .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
-                    .unwrap(),
+                super::super::execute::resident_prefix_victims(&cache, &model, &spans).unwrap(),
                 vec![3]
             );
             drop(hit);
             assert_eq!(
-                model
-                    .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
-                    .unwrap(),
+                super::super::execute::resident_prefix_victims(&cache, &model, &spans).unwrap(),
                 vec![1, 2]
             );
             assert!(
@@ -1334,7 +1331,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                     .insert(
                         active_key,
                         Arc::from(&ids[..127]),
-                        Arc::new(active.snapshot().unwrap()),
+                        Arc::new(TextPrefixPayload::Resident(active.snapshot().unwrap())),
                         127,
                     )
                     .unwrap();
@@ -1356,7 +1353,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                         .insert(
                             active_key,
                             Arc::from(&history[..end]),
-                            Arc::new(producer.snapshot().unwrap()),
+                            Arc::new(TextPrefixPayload::Resident(producer.snapshot().unwrap())),
                             end,
                         )
                         .unwrap();
@@ -1404,9 +1401,7 @@ fn native_hip_shared_prefix_fork_matches_replay() {
                 assert_eq!(cache.len(), 3);
                 drop((first, second));
                 assert_eq!(
-                    model
-                        .prefix_pressure_victims(&cache.payloads().collect::<Vec<_>>(), &spans)
-                        .unwrap(),
+                    super::super::execute::resident_prefix_victims(&cache, &model, &spans).unwrap(),
                     vec![1, 2]
                 );
                 assert!(
@@ -1475,6 +1470,7 @@ fn native_hip_bounded_expiring_retention() {
             max_entries: Some(4),
             policy: Some(crate::models::PrefixCachePolicy::Fifo),
             idle_secs: 5,
+            ..Default::default()
         },
         Default::default(),
     );

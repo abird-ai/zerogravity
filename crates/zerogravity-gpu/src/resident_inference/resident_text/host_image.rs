@@ -100,10 +100,7 @@ fn cancelled(flag: Option<&AtomicBool>) -> Result<()> {
 }
 
 impl ResidentTextSnapshot {
-    /// Transfer committed native planes to admitted host backing. Only the
-    /// trusted serving owner can establish whether this state is a reusable
-    /// canonical prompt root; aligned decode roots are not canonical by fiat.
-    pub async fn export_host_image(&self) -> Result<ResidentTextHostImage> {
+    fn host_image_extent(&self) -> Result<(ResidentTextStateIdentity, usize, usize, usize)> {
         let model = &self.0.scope.model;
         let identity = self.state_identity()?;
         let frontier = usize::try_from(self.binding().frontier())
@@ -125,6 +122,22 @@ impl ResidentTextSnapshot {
                     })?;
                     Ok::<_, Error>((count, bytes))
                 })?;
+        Ok((identity, frontier, count, payload))
+    }
+
+    /// Exact retained host admission price; no transfer or reservation.
+    pub fn host_image_reserved_bytes(&self) -> Result<usize> {
+        let (_, _, count, payload) = self.host_image_extent()?;
+        payload
+            .checked_add(metadata_bytes(count)?)
+            .ok_or_else(|| Error::Limit("native host image retained extent".into()))
+    }
+
+    /// Transfer committed native planes to admitted host backing. Only the
+    /// trusted serving owner can establish canonical prefix provenance.
+    pub async fn export_host_image(&self) -> Result<ResidentTextHostImage> {
+        let model = &self.0.scope.model;
+        let (identity, frontier, count, payload) = self.host_image_extent()?;
         let retained = payload
             .checked_add(metadata_bytes(count)?)
             .ok_or_else(|| Error::Limit("native host image retained extent".into()))?;
@@ -180,6 +193,16 @@ impl ResidentTextSnapshot {
     }
 }
 
+/// Physically completed private host-image replacement. Dropping it
+/// discards the candidate; it carries the original attempt and Ready only.
+#[must_use = "dropping a ready host image discards the private root"]
+pub struct ResidentTextHostImageReady {
+    candidate: Vec<Domain>,
+    attempt: RootAttempt,
+    ready: ResidentReady,
+    scope: Arc<ReaderScope>,
+}
+
 impl ResidentTextSession {
     /// Rehydrate into a pristine destination of the original prepared owner.
     /// No history/scope authorization is inferred from a physical image.
@@ -188,6 +211,18 @@ impl ResidentTextSession {
         image: &ResidentTextHostImage,
         cancel: Option<&AtomicBool>,
     ) -> Result<()> {
+        let ready = self.prepare_host_image(image, cancel).await?;
+        self.commit_host_image(ready, cancel)
+    }
+
+    /// Prepare physically complete state without publishing. The caller can
+    /// now revalidate the original semantic entry and authorization under its
+    /// own lock before the synchronous commit.
+    pub async fn prepare_host_image(
+        &self,
+        image: &ResidentTextHostImage,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<ResidentTextHostImageReady> {
         let model = self.model.clone();
         let image = &image.0;
         let identity = model.state_identity()?;
@@ -303,7 +338,7 @@ impl ResidentTextSession {
         cancelled(cancel)?;
         slot.begin_submission()?;
         let mut init = service.begin_initialization(base.root())?;
-        init.retain_completion_owner(staging)?;
+        init.retain_completion_owner(staging.clone())?;
         init.retain_completion_owner(image.clone())?;
         #[cfg(feature = "hardware-abort-probe")]
         let launched = uploads.len();
@@ -330,7 +365,32 @@ impl ResidentTextSession {
                 *domain = Domain::from_paged_kv(append.into_candidate(domain.paged_kv()?)?)?;
             }
         }
-        self.inner
-            .publish_initialized_replacement(candidate, attempt, ready)
+        Ok(ResidentTextHostImageReady {
+            candidate,
+            attempt,
+            ready,
+            scope: staging,
+        })
+    }
+
+    /// Publish only the original ready replacement into its exact destination.
+    pub fn commit_host_image(
+        &mut self,
+        pending: ResidentTextHostImageReady,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<()> {
+        cancelled(cancel)?;
+        if !Arc::ptr_eq(&self.model, &pending.scope.model)
+            || self.binding() != pending.attempt.base()
+        {
+            return Err(Error::State(
+                "native host image ready destination differs".into(),
+            ));
+        }
+        self.inner.publish_initialized_replacement(
+            pending.candidate,
+            pending.attempt,
+            pending.ready,
+        )
     }
 }

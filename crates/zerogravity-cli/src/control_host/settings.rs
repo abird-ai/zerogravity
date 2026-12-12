@@ -131,6 +131,12 @@ fn help(key: &str) -> &'static str {
         "serve.prefix_cache_entries" => {
             "Auto or 0..=8 checkpoint upper bound; 0 disables retention. Actual admission can be smaller."
         }
+        "serve.prefix_cache_host_mib" => {
+            "Opt-in retained RAM quota in MiB, zero off; native ROCm Reference64 only."
+        }
+        "serve.prefix_cache_resident_entries" => {
+            "Soft GPU-resident target inside the total cache entry limit; auto uses half when RAM is enabled."
+        }
         "serve.prefix_cache_idle_secs" => {
             "Lazy idle expiry on cache access or pressure; 0 disables expiry."
         }

@@ -188,6 +188,18 @@ pub trait Executor: Sized + Send + Sync + 'static {
     ) -> Result<usize> {
         Ok(0)
     }
+    /// Cold admission on the worker with no existing active or finite work.
+    /// Optional bounded placement operations may run here, never during
+    /// first-prefill refresh or live decode. Default is the resident path.
+    fn restore_idle_prefix(
+        model: &Self::Model,
+        state: &mut Self::State,
+        prompt: &[u32],
+        sharing: Option<PrefixSharingScope>,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<usize> {
+        Self::restore_prefix(model, state, prompt, sharing)
+    }
     /// Opt in to refreshing pristine rows before their first prefill. The adapter still validates every actual restore. A true
     /// result requires an admitted cache and immutable complete-domain fork.
     fn fresh_prefix_reuse(_model: &Self::Model, _state: &Self::State) -> bool {

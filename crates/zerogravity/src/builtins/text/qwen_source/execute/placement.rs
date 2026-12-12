@@ -1,0 +1,231 @@
+//! Opt-in cold placement at the existing single source worker's idle
+//! admission boundary. No transfer in live decode/refresh, no extra
+//! scheduler, registry, or semantic publication.
+use super::*;
+use zerogravity_engine::state_cache::PrefixSharingScope;
+
+fn capacity_refusal(error: &crate::Error) -> bool {
+    matches!(error, crate::Error::Resource(_))
+        || matches!(error, crate::Error::Limit(reason) if reason == "resident pool exhausted")
+}
+
+fn check_cancel(cancel: &AtomicBool) -> Result<(), ServiceError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled());
+    }
+    Ok(())
+}
+
+fn retained_host_bytes(cache: &TextPrefixCache) -> usize {
+    cache.payloads().map(|p| p.host_bytes()).sum()
+}
+
+/// One independent cold root, only with room for the incoming ordinary
+/// checkpoint. Do not spend a transfer on an immediate logical eviction.
+/// The idle worker owns the entire operation; cache locks only select and
+/// revalidate. Invalidation can still race and must never resurrect a root.
+fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
+    check_cancel(cancel)?;
+    let resident = model.resident()?;
+    let retention = model.prefix_retention;
+    let victim = {
+        let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+        let Some(cache) = guard.as_mut() else {
+            return Ok(());
+        };
+        cache.cache.expire_idle();
+        let count = cache
+            .cache
+            .payloads()
+            .filter(|p| p.resident().is_some())
+            .count();
+        if count <= retention.resident_target(cache.cache.snapshot().max_entries)
+            || !cache.cache.fits_without_eviction(1, model.max_context())
+        {
+            return Ok(());
+        }
+        let remaining = retention
+            .host_bytes()
+            .saturating_sub(retained_host_bytes(&cache.cache));
+        if remaining == 0 {
+            return Ok(());
+        }
+        let candidates = cache
+            .cache
+            .payloads()
+            .map(|p| {
+                let snapshot = p.resident()?;
+                if Arc::strong_count(p) != 1 {
+                    return None;
+                }
+                snapshot
+                    .host_image_reserved_bytes()
+                    .ok()
+                    .filter(|&bytes| bytes <= remaining)
+                    .map(|_| snapshot)
+            })
+            .collect::<Vec<_>>();
+        let Some(index) = resident
+            .prefix_demotion_candidate(&candidates)
+            .map_err(ServiceError::inference)?
+        else {
+            return Ok(());
+        };
+        cache
+            .cache
+            .payloads()
+            .nth(index)
+            .expect("original selected cache entry")
+            .clone()
+    };
+    let snapshot = victim.resident().expect("resident placement selection");
+    let image = match block_on(snapshot.export_host_image()) {
+        Ok(image) => image,
+        Err(error) if capacity_refusal(&error) => return Ok(()),
+        Err(error) => return Err(ServiceError::inference(error)),
+    };
+    check_cancel(cancel)?;
+    let before = resident
+        .paged_pool_snapshot()
+        .map_err(ServiceError::inference)?;
+    let moved = {
+        let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+        let Some(cache) = guard.as_mut() else {
+            return Ok(());
+        };
+        cache.cache.expire_idle();
+        // Exclude a new escaping reader and recheck physical eligibility.
+        // The temporary selection owns the second Arc; no physical credit
+        // follows from that count without the original pool proof.
+        if Arc::strong_count(&victim) != 2
+            || retained_host_bytes(&cache.cache)
+                .checked_add(image.reserved_host_bytes())
+                .is_none_or(|n| n > retention.host_bytes())
+            || !cache.cache.fits_without_eviction(1, model.max_context())
+            || resident
+                .prefix_demotion_candidate(&[Some(snapshot)])
+                .map_err(ServiceError::inference)?
+                .is_none()
+        {
+            return Ok(());
+        }
+        let moved = cache
+            .cache
+            .replace_payload(&victim, Arc::new(TextPrefixPayload::Host(image)));
+        if moved {
+            cache.placement.demotions = cache.placement.demotions.saturating_add(1);
+        }
+        moved
+    };
+    // Release the actual source owner outside the semantic cache lock.
+    // No capacity reservation or promise is inferred by placement.
+    drop(victim);
+    if moved
+        && let (Some(before), Some(after)) = (
+            before,
+            resident
+                .paged_pool_snapshot()
+                .map_err(ServiceError::inference)?,
+        )
+    {
+        let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+        if let Some(cache) = guard.as_mut() {
+            // Observation only: unrelated concurrent invalidation could also
+            // retire backing. Never use these totals as a capacity permit.
+            cache.placement.observed_idle_pages = cache
+                .placement
+                .observed_idle_pages
+                .saturating_add(after.idle_pages.saturating_sub(before.idle_pages) as u64);
+            cache.placement.observed_idle_vector_sets =
+                cache.placement.observed_idle_vector_sets.saturating_add(
+                    after
+                        .vector_idle_sets
+                        .saturating_sub(before.vector_idle_sets) as u64,
+                );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn restore_idle(
+    model: &Arc<Model>,
+    state: &mut State,
+    prompt: &[u32],
+    sharing: Option<PrefixSharingScope>,
+    cancel: &AtomicBool,
+) -> Result<usize, ServiceError> {
+    check_cancel(cancel)?;
+    let Some(sharing) = sharing else {
+        return SourceText::restore_prefix(model, state, prompt, None);
+    };
+    let Some((_, prior)) = prompt.split_last() else {
+        return Ok(0);
+    };
+    let identity = state
+        .session
+        .state_identity()
+        .map_err(ServiceError::inference)?;
+    if !state.session.supports_cached_continuations() || !reference64_prefix_geometry(&identity) {
+        return SourceText::restore_prefix(model, state, prompt, Some(sharing));
+    }
+    let compatibility = PrefixCompatibility::new(identity, sharing);
+    let hit = {
+        let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+        guard
+            .as_mut()
+            .and_then(|cache| cache.cache.lookup(&compatibility, prior))
+    };
+    if let Some(hit) = hit {
+        if let TextPrefixPayload::Host(image) = hit.payload.as_ref() {
+            if image.frontier() != hit.frontier || image.state_identity() != identity {
+                return Err(ServiceError::new(
+                    500,
+                    "prefix_cache",
+                    "native host image differs from original key/frontier",
+                ));
+            }
+            // Prepared private Ready, no destination publication yet.
+            let pending = match block_on(state.session.prepare_host_image(image, Some(cancel))) {
+                Ok(pending) => Some(pending),
+                Err(error) if capacity_refusal(&error) => None,
+                Err(error) => {
+                    check_cancel(cancel)?;
+                    return Err(ServiceError::inference(error));
+                }
+            };
+            check_cancel(cancel)?;
+            if let Some(pending) = pending {
+                let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+                if let Some(cache) = guard.as_mut()
+                    && cache.cache.contains_hit(&compatibility, prior, &hit)
+                {
+                    // Exact entry and authorization still retained. No await
+                    // while the cache is locked, and no stale-root publication.
+                    if let Err(error) = state.session.commit_host_image(pending, Some(cancel)) {
+                        check_cancel(cancel)?;
+                        return Err(ServiceError::inference(error));
+                    }
+                    state.feedback = None;
+                    state.prefix_publication = Some(cache.cache.publication());
+                    state.historical_checkpoint = historical_checkpoint(
+                        &cache.cache,
+                        &compatibility,
+                        prior,
+                        hit.frontier,
+                        model.max_context(),
+                    );
+                    cache.cache.record_reuse(&compatibility, prior, &hit);
+                    cache.placement.restores = cache.placement.restores.saturating_add(1);
+                    return Ok(hit.frontier);
+                }
+                // Expired, replaced or scope-invalidated while transferring:
+                // dropping the private Ready leaves the destination pristine.
+            }
+        }
+        // Hot resident hits need no tier work; refusal/staleness falls back
+        // to the best remaining resident checkpoint or normal prefill.
+    } else {
+        demote_cold(model, cancel)?;
+    }
+    SourceText::restore_prefix(model, state, prompt, Some(sharing))
+}

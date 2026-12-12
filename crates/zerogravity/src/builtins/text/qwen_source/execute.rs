@@ -32,6 +32,8 @@ use zerogravity_engine::{
         worker::{Active, SchedulerSnapshot},
     },
 };
+#[cfg(all(feature = "model-qwen35", feature = "hip"))]
+mod placement;
 pub(super) struct SourceText;
 #[cfg(any(
     all(feature = "model-qwen35", feature = "cuda"),
@@ -224,8 +226,32 @@ fn retain_prefix(
     };
     cache
         .cache
-        .insert(compatibility, units, Arc::new(snapshot), frontier)
+        .insert(
+            compatibility,
+            units,
+            Arc::new(TextPrefixPayload::Resident(snapshot)),
+            frontier,
+        )
         .map_err(ServiceError::inference)
+}
+
+#[cfg(all(feature = "model-qwen35", feature = "hip"))]
+pub(super) fn resident_prefix_victims(
+    cache: &TextPrefixCache,
+    resident: &ResidentTextModel,
+    spans: &[(usize, usize)],
+) -> crate::Result<Vec<usize>> {
+    let snapshots = cache
+        .payloads()
+        .map(|payload| {
+            if Arc::strong_count(payload) == 1 {
+                payload.resident()
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    resident.prefix_pressure_victims(&snapshots, spans)
 }
 
 #[cfg(all(feature = "model-qwen35", feature = "hip"))]
@@ -244,10 +270,7 @@ pub(super) fn reclaim_prefix_slots(
     if cache.is_empty() {
         return Ok(false);
     }
-    let victims = {
-        let snapshots = cache.payloads().collect::<Vec<_>>();
-        resident.prefix_pressure_victims(&snapshots, spans)?
-    };
+    let victims = resident_prefix_victims(cache, resident, spans)?;
     if victims.is_empty() {
         return Ok(false);
     }
@@ -388,7 +411,9 @@ impl Executor for SourceText {
                     .map_err(ServiceError::inference)?,
                 sharing,
             );
-            let hit = cache.cache.lookup(&compatibility, prior);
+            let hit = cache.cache.lookup_where(&compatibility, prior, |payload| {
+                payload.resident().is_some()
+            });
             state.historical_checkpoint = if state.session.supports_cached_continuations() {
                 historical_checkpoint(
                     &cache.cache,
@@ -403,11 +428,9 @@ impl Executor for SourceText {
             (compatibility, hit)
         };
         if let Some(hit) = hit {
-            if hit.payload.binding().frontier() != hit.frontier as u64
-                || hit
-                    .payload
-                    .state_identity()
-                    .map_err(ServiceError::inference)?
+            let snapshot = hit.payload.resident().expect("resident lookup filter");
+            if snapshot.binding().frontier() != hit.frontier as u64
+                || snapshot.state_identity().map_err(ServiceError::inference)?
                     != *compatibility.state()
             {
                 return Err(ServiceError::new(
@@ -418,7 +441,7 @@ impl Executor for SourceText {
             }
             state
                 .session
-                .fork_shared_prefix(&hit.payload)
+                .fork_shared_prefix(snapshot)
                 .map_err(ServiceError::inference)?;
             state.feedback = None;
             if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
@@ -427,6 +450,21 @@ impl Executor for SourceText {
             return Ok(hit.frontier);
         }
         Ok(0)
+    }
+    fn restore_idle_prefix(
+        model: &Self::Model,
+        state: &mut State,
+        prompt: &[u32],
+        sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+        cancel: &AtomicBool,
+    ) -> Result<usize, ServiceError> {
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        if model.prefix_retention.host_mib != 0 {
+            return placement::restore_idle(model, state, prompt, sharing, cancel);
+        }
+        #[cfg(not(all(feature = "model-qwen35", feature = "hip")))]
+        let _ = cancel;
+        Self::restore_prefix(model, state, prompt, sharing)
     }
     fn fresh_prefix_reuse(_: &Self::Model, state: &State) -> bool {
         state.prefix_publication.is_some() && state.session.supports_cached_continuations()
@@ -1066,6 +1104,17 @@ impl Executor for SourceText {
                         cache.cache.snapshot(),
                         cache.cache.policy(),
                         cache.cache.idle_timeout(),
+                        (model.prefix_retention.host_mib != 0).then(|| serde_json::json!({
+                            "resident_entries": cache.cache.payloads().filter(|p| p.resident().is_some()).count(),
+                            "resident_target": model.prefix_retention.resident_target(cache.cache.snapshot().max_entries),
+                            "host_entries": cache.cache.payloads().filter(|p| p.host_bytes() != 0).count(),
+                            "host_bytes": cache.cache.payloads().map(|p| p.host_bytes()).sum::<usize>(),
+                            "host_limit_bytes": model.prefix_retention.host_bytes(),
+                            "demotions": cache.placement.demotions,
+                            "restores": cache.placement.restores,
+                            "observed_idle_pages": cache.placement.observed_idle_pages,
+                            "observed_idle_vector_sets": cache.placement.observed_idle_vector_sets,
+                        })),
                     )
                 });
             // Snapshot the actual prepared owner, not the earlier smart
@@ -1113,15 +1162,19 @@ impl Executor for SourceText {
             {
                 model_report["prefix_retention"] = serde_json::json!(model.prefix_retention);
                 model_report["prefix_cache"] = prefix_cache
-                    .map(|(cache, policy, idle_timeout)| {
-                        serde_json::json!({
+                    .map(|(cache, policy, idle_timeout, placement)| {
+                        let mut report = serde_json::json!({
                             "policy": policy.as_str(),
                             "idle_secs": idle_timeout.map_or(0, |ttl| ttl.as_secs()),
                             "entries": cache.entries,
                             "weight": cache.weight,
                             "max_entries": cache.max_entries,
                             "max_weight": cache.max_weight,
-                        })
+                        });
+                        if let Some(placement) = placement {
+                            report["placement"] = placement;
+                        }
+                        report
                     })
                     .unwrap_or(serde_json::Value::Null);
                 model_report["paged_pool"] = paged_pool
@@ -1183,7 +1236,7 @@ pub(super) fn qualify_late_restore(
             .insert(
                 PrefixCompatibility::new(identity, sharing),
                 Arc::from(&prompt[..frontier]),
-                Arc::new(cached.clone()),
+                Arc::new(TextPrefixPayload::Resident(cached.clone())),
                 frontier,
             )
             .unwrap();

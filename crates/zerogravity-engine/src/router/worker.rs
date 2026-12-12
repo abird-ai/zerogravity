@@ -72,11 +72,21 @@ pub struct Active<A: Executor> {
 }
 impl<A: Executor> Active<A> {
     pub fn new(
+        job: Scheduled,
+        model: A::Model,
+        config: WorkerConfig,
+        host: &HostPool,
+        stats: Arc<WorkStats>,
+    ) -> Result<Self, ServiceError> {
+        Self::new_at_admission(job, model, config, host, stats, false)
+    }
+    fn new_at_admission(
         mut job: Scheduled,
         model: A::Model,
         config: WorkerConfig,
         host: &HostPool,
         stats: Arc<WorkStats>,
+        idle: bool,
     ) -> Result<Self, ServiceError> {
         // Declared before all other local owners: also last on open/restore
         // refusal, not merely on successful Active construction.
@@ -128,7 +138,11 @@ impl<A: Executor> Active<A> {
             ));
         }
         let (mut state, source_lease) = A::open(&model, &request.model, &cancelled, host)?;
-        let cursor = A::restore_prefix(&model, &mut state, &prompt, prefix_sharing)?;
+        let cursor = if idle {
+            A::restore_idle_prefix(&model, &mut state, &prompt, prefix_sharing, &cancelled)?
+        } else {
+            A::restore_prefix(&model, &mut state, &prompt, prefix_sharing)?
+        };
         Self::validate_restored(&state, prompt.len(), cursor)?;
         let cold_prefix = prefixes::ColdPrefix::initial::<A>(
             &model,
@@ -630,9 +644,18 @@ fn run<A: Executor>(
                         )
                     })
                     .and_then(|reader| models.model_for_job(alias, reader));
-                match model
-                    .and_then(|model| Active::<A>::new(job, model, config, &host, stats.clone()))
-                {
+                match model.and_then(|model| {
+                    Active::<A>::new_at_admission(
+                        job,
+                        model,
+                        config,
+                        &host,
+                        stats.clone(),
+                        active.is_empty()
+                            && finite.is_empty()
+                            && stats.active.load(Ordering::Acquire) == 0,
+                    )
+                }) {
                     Ok(row) => {
                         // Restored-prefix work keeps its existing latency
                         // semantics. Only collect fresh prefill ingress.

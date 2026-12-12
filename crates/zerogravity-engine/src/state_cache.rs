@@ -202,6 +202,10 @@ pub struct PrefixRetention {
     pub policy: Option<PrefixCachePolicy>,
     pub max_entries: Option<usize>,
     pub idle_secs: u64,
+    /// Explicit retained RAM quota; zero preserves resident-only behavior.
+    pub host_mib: usize,
+    /// Soft resident placement target, bounded by the total entry limit.
+    pub resident_entries: Option<usize>,
 }
 impl PrefixRetention {
     pub const MAX_EXPLICIT_ENTRIES: usize = 8;
@@ -215,12 +219,42 @@ impl PrefixRetention {
                 "prefix cache entries must be auto or 0..=8".into(),
             ));
         }
+        if self.host_mib.checked_mul(1024 * 1024).is_none()
+            || self.host_mib > 1_048_576
+            || (self.host_mib != 0 && self.max_entries == Some(0))
+            || self.resident_entries.is_some_and(|n| {
+                self.host_mib == 0
+                    || n == 0
+                    || n > self.max_entries.unwrap_or(Self::MAX_EXPLICIT_ENTRIES)
+            })
+        {
+            return Err(Error::InvalidInput(
+                "invalid prefix RAM quota or resident entry target".into(),
+            ));
+        }
         Ok(())
     }
 
     pub fn requires_cache(self) -> bool {
         self.max_entries != Some(0)
-            && (self.policy.is_some() || self.max_entries.is_some() || self.idle_secs != 0)
+            && (self.policy.is_some()
+                || self.max_entries.is_some()
+                || self.idle_secs != 0
+                || self.host_mib != 0)
+    }
+
+    pub fn host_bytes(self) -> usize {
+        // Validated at cold admission.
+        self.host_mib.saturating_mul(1024 * 1024)
+    }
+
+    pub fn resident_target(self, admitted: usize) -> usize {
+        if self.host_mib == 0 {
+            return admitted;
+        }
+        self.resident_entries
+            .unwrap_or((admitted / 2).max(1))
+            .min(admitted)
     }
 
     pub fn entry_bound(self, admitted: usize) -> usize {
@@ -449,10 +483,22 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         compatibility: &PrefixCompatibility<K>,
         request: &[U],
     ) -> Option<PrefixHit<T>> {
+        self.lookup_where(compatibility, request, |_| true)
+    }
+
+    /// The owner may exclude unavailable placements without changing the
+    /// exact semantic match or granting physical restore authority.
+    pub fn lookup_where(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        eligible: impl Fn(&T) -> bool,
+    ) -> Option<PrefixHit<T>> {
         self.expire_idle();
         let mut best = None::<&PrefixEntry<U, T, K>>;
         for entry in self.entries.iter().rev() {
-            if &entry.compatibility != compatibility
+            if !eligible(&entry.payload)
+                || &entry.compatibility != compatibility
                 || entry.units.len() > request.len()
                 || !request.starts_with(&entry.units)
             {
@@ -518,6 +564,43 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
                 self.entries.push_back(entry);
             }
         }
+    }
+
+    /// Revalidate an already selected exact hit after a cold transfer.
+    /// Expiry, scope invalidation and replacement all make the old hit stale.
+    pub fn contains_hit(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        hit: &PrefixHit<T>,
+    ) -> bool {
+        self.expire_idle();
+        self.entries.iter().any(|entry| {
+            &entry.compatibility == compatibility
+                && entry.units.len() == hit.frontier
+                && request.starts_with(&entry.units)
+                && Arc::ptr_eq(&entry.payload, &hit.payload)
+        })
+    }
+
+    /// Change only the placement of a single, still-retained immutable
+    /// payload. The owner validates equivalence before calling. Never
+    /// resurrect an expired/revoked/replaced entry, change its policy
+    /// order/weight, or pretend this is a new semantic publication.
+    pub fn replace_payload(&mut self, expected: &Arc<T>, replacement: Arc<T>) -> bool {
+        self.expire_idle();
+        let mut matches = self
+            .entries
+            .iter_mut()
+            .filter(|entry| Arc::ptr_eq(&entry.payload, expected));
+        let Some(entry) = matches.next() else {
+            return false;
+        };
+        if matches.next().is_some() {
+            return false;
+        }
+        entry.payload = replacement;
+        true
     }
 
     /// Borrow payloads in coldest-first policy order. Selection cannot create
@@ -611,6 +694,52 @@ mod tests {
             *cache.lookup(&foreign, &[1, 2, 3, 4]).unwrap().payload,
             "foreign"
         );
+    }
+
+    #[test]
+    fn placement_replacement_preserves_semantics_and_cannot_revive_stale_entry() {
+        let source = SourceIdentity::for_new_allocation().unwrap();
+        let scope = PrefixSharingScope::new(20).unwrap();
+        let key = PrefixCompatibility::new(source, scope);
+        let other = compatibility(source, 21);
+        let mut cache = PrefixCache::new(4, 16).unwrap();
+        cache
+            .insert(key, Arc::from([1, 2]), Arc::new("resident"), 2)
+            .unwrap();
+        cache
+            .insert(key, Arc::from([1, 2, 3, 4]), Arc::new("long-resident"), 4)
+            .unwrap();
+        cache
+            .insert(other, Arc::from([1, 2, 3, 4]), Arc::new("foreign"), 4)
+            .unwrap();
+        let request = [1, 2, 3, 4, 9];
+        let original = cache.lookup(&key, &request).unwrap();
+        let before = cache.snapshot();
+        let publication = cache.publication();
+        assert!(cache.replace_payload(&original.payload, Arc::new("host")));
+        assert_eq!(cache.snapshot(), before);
+        assert_eq!(cache.publication(), publication);
+        assert_eq!(
+            cache.payloads().map(|p| **p).collect::<Vec<_>>(),
+            ["resident", "host", "foreign"]
+        );
+        assert!(!cache.contains_hit(&key, &request, &original));
+        assert!(!cache.replace_payload(&original.payload, Arc::new("stale")));
+        let host = cache.lookup(&key, &request).unwrap();
+        assert_eq!(*host.payload, "host");
+        assert_eq!(
+            cache
+                .lookup_where(&key, &request, |p| *p != "host")
+                .unwrap()
+                .frontier,
+            2
+        );
+        assert!(!cache.contains_hit(&other, &request, &host));
+        cache.invalidate_scope(scope);
+        assert!(!cache.contains_hit(&key, &request, &host));
+        assert!(!cache.replace_payload(&host.payload, Arc::new("revived")));
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.publication(), publication);
     }
 
     #[test]

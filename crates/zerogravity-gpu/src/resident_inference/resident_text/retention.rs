@@ -124,12 +124,13 @@ impl ResidentTextModel {
             .is_some_and(|fit| fit.fits(Slots::default())))
     }
 
-    /// Inspect only bounded cache-owned snapshots, in the caller's eviction
+    /// Inspect only bounded cache-owned snapshots (None for pinned/host
+    /// placements), in the caller's eviction
     /// order. No normal-token-path inspection or persistent reference ledger.
     /// Return the coldest sufficient group; if none can help, keep the cache.
     pub fn prefix_pressure_victims(
         &self,
-        snapshots: &[&Arc<ResidentTextSnapshot>],
+        snapshots: &[Option<&ResidentTextSnapshot>],
         spans: &[(usize, usize)],
     ) -> Result<Vec<usize>> {
         let Some(fit) = self.prefix_pool_fit(spans)? else {
@@ -138,26 +139,57 @@ impl ResidentTextModel {
         if fit.fits(Slots::default()) || snapshots.is_empty() {
             return Ok(Vec::new());
         }
+        let gains = self.prefix_retirement_gains(snapshots)?;
+        let limit = 1usize << snapshots.len();
+        let selected = (1..limit).find(|&mask| fit.fits(gains[mask])).unwrap_or(0);
+        Ok((0..snapshots.len())
+            .filter(|&index| selected & (1 << index) != 0)
+            .collect())
+    }
+
+    /// Choose one cold cache-only root predicted to release actual original
+    /// pool backing. None denotes an unavailable, pinned or host placement.
+    /// Actual retirement must still be observed after the owner's release.
+    pub fn prefix_demotion_candidate(
+        &self,
+        snapshots: &[Option<&ResidentTextSnapshot>],
+    ) -> Result<Option<usize>> {
+        let gains = self.prefix_retirement_gains(snapshots)?;
+        Ok((0..snapshots.len()).find(|&i| {
+            let gain = gains[1 << i];
+            gain.vectors != 0 || gain.pages != 0
+        }))
+    }
+
+    fn prefix_retirement_gains(
+        &self,
+        snapshots: &[Option<&ResidentTextSnapshot>],
+    ) -> Result<[Slots; 1 << MAX_CHECKPOINTS]> {
         if snapshots.len() > MAX_CHECKPOINTS {
             return Err(Error::Limit(
                 "direct prefix pressure checkpoint population".into(),
             ));
         }
-        let pools = self.direct_prefix_pool()?.expect("direct prefix fit");
-        let count = snapshots.iter().try_fold(0usize, |total, snapshot| {
-            if !std::ptr::eq(self, snapshot.0.scope.model.as_ref()) {
-                return Err(Error::State("prefix pressure foreign snapshot".into()));
-            }
-            snapshot
-                .0
-                .inner
-                .domains
-                .iter()
-                .try_fold(total, |n, domain| {
-                    n.checked_add(domain.leases.len())
-                        .ok_or_else(|| Error::Limit("prefix pressure metadata count".into()))
-                })
-        })?;
+        let Some(pools) = self.direct_prefix_pool()? else {
+            return Ok([Slots::default(); 1 << MAX_CHECKPOINTS]);
+        };
+        let count = snapshots
+            .iter()
+            .flatten()
+            .try_fold(0usize, |total, snapshot| {
+                if !std::ptr::eq(self, snapshot.0.scope.model.as_ref()) {
+                    return Err(Error::State("prefix pressure foreign snapshot".into()));
+                }
+                snapshot
+                    .0
+                    .inner
+                    .domains
+                    .iter()
+                    .try_fold(total, |n, domain| {
+                        n.checked_add(domain.leases.len())
+                            .ok_or_else(|| Error::Limit("prefix pressure metadata count".into()))
+                    })
+            })?;
         // Two bounded temporary maps, with conservative node/allocator overhead.
         // Never allocate this on lookup, publication or ordinary decoding.
         let bytes = count
@@ -171,7 +203,7 @@ impl ResidentTextModel {
             .reserve_backend_workspace(bytes)
         {
             Ok(workspace) => workspace,
-            Err(Error::Resource(_)) => return Ok(Vec::new()),
+            Err(Error::Resource(_)) => return Ok([Slots::default(); 1 << MAX_CHECKPOINTS]),
             Err(error) => return Err(error),
         };
         fn record<'a>(
@@ -194,7 +226,10 @@ impl ResidentTextModel {
             // An escaping lookup/snapshot pins its complete owner. Exclude it
             // from the candidate set; other snapshots sharing its backing
             // will also fail the lease coverage hint below.
-            if Arc::strong_count(snapshot) != 1 || Arc::strong_count(&snapshot.0) != 1 {
+            let Some(snapshot) = snapshot else {
+                continue;
+            };
+            if Arc::strong_count(&snapshot.0) != 1 {
                 continue;
             }
             for domain in &snapshot.0.inner.domains {
@@ -264,9 +299,6 @@ impl ResidentTextModel {
                 }
             }
         }
-        let selected = (1..limit).find(|&mask| fit.fits(gains[mask])).unwrap_or(0);
-        Ok((0..snapshots.len())
-            .filter(|&index| selected & (1 << index) != 0)
-            .collect())
+        Ok(gains)
     }
 }

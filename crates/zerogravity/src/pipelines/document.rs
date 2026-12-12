@@ -287,6 +287,11 @@ pub struct ServeDoc {
     pub prefix_cache_entries: Option<usize>,
     /// Lazy idle expiry; zero (default) disables expiry.
     pub prefix_cache_idle_secs: Option<u64>,
+    /// Opt-in RAM retention quota in MiB (zero off).
+    pub prefix_cache_host_mib: Option<usize>,
+    /// Soft resident target within the total retained entry bound.
+    #[serde(default, deserialize_with = "auto_usize")]
+    pub prefix_cache_resident_entries: Option<usize>,
     /// Explicit cold source projection arithmetic, independent of retention.
     pub projection_arithmetic: Option<crate::models::ProjectionArithmetic>,
 }
@@ -296,6 +301,8 @@ impl ServeDoc {
             policy: self.prefix_cache_policy,
             max_entries: self.prefix_cache_entries,
             idle_secs: self.prefix_cache_idle_secs.unwrap_or(0),
+            host_mib: self.prefix_cache_host_mib.unwrap_or(0),
+            resident_entries: self.prefix_cache_resident_entries,
         }
     }
 }

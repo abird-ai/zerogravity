@@ -346,4 +346,6 @@ pub use hip::native::HipSourceBudget;
 #[cfg(all(feature = "cuda-cublas", target_os = "linux"))]
 pub use resident_inference::{CudaForwardSourceInventory, CudaForwardWeightStorage};
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-pub use resident_inference::{HipTextAdmission, ResidentTextHostImage, ResidentTextInventory};
+pub use resident_inference::{
+    HipTextAdmission, ResidentTextHostImage, ResidentTextHostImageReady, ResidentTextInventory,
+};

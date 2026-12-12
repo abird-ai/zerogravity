@@ -96,7 +96,7 @@ enum Load {
         target_os = "linux",
         any(feature = "cuda", feature = "hip")
     ))]
-    Native(crate::models::ModelLoadRequest),
+    Native(Box<crate::models::ModelLoadRequest>),
 }
 impl Plan {
     pub(crate) fn aliases(&self) -> Vec<String> {
@@ -127,7 +127,7 @@ impl Plan {
                 target_os = "linux",
                 any(feature = "cuda", feature = "hip")
             ))]
-            Load::Native(request) => control.load(request),
+            Load::Native(request) => control.load(*request),
         }
     }
 }
@@ -581,7 +581,7 @@ fn prepare_routes(
             .map_err(core)?;
             return Ok(Some(Plan {
                 limits: limits(active, pending),
-                load: Load::Native(load),
+                load: Load::Native(Box::new(load)),
             }));
         }
         #[cfg(not(all(target_os = "linux", any(feature = "cuda", feature = "hip"))))]

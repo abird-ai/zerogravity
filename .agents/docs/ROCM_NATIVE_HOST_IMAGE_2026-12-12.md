@@ -183,3 +183,9 @@ physical witnesses remain valid. All owned jobs terminated and
 acknowledged, X2 clean731d1b31 with original idle allocation restored.
 No push. H1 physical primitive selected, assembled final repeat
 pending; do not expand numerical scope or enable RAM placement yet.
+
+Recovered on exact signed ed7ddaba before H2 authoring:
+native-UI, acquisition, portable-release, tooling all pass
+(recovery-gate.log, exit0). All13 combined-source workspace phases
+now complete across the original and recovered runs. X2 fast-forward
+to ed7ddaba via verified L5 bundle, no upstream change.

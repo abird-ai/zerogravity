@@ -62,6 +62,15 @@ impl QwenServingProfile {
         self.prefix_retention
             .validate()
             .map_err(ServiceError::inference)?;
+        if self.prefix_retention.host_mib != 0
+            && self.projection_arithmetic != crate::models::ProjectionArithmetic::Reference64
+        {
+            return Err(ServiceError::new(
+                400,
+                "prefix_ram_unsupported",
+                "prefix RAM placement requires explicit reference64",
+            ));
+        }
         if !(1..=zerogravity_engine::router::MAX_ACTIVE_PER_WORKER).contains(&self.active)
             || !(FORWARD_SOURCE_MIN_CONTEXT..=FORWARD_SOURCE_MAX_CONTEXT).contains(&self.context)
             || self.output == 0
@@ -133,10 +142,38 @@ struct Source {
     // Source/canonical metadata and plan allocation, not device/root storage.
     _control: GlobalResourceLease,
 }
-type TextPrefixCache =
-    PrefixCache<u32, crate::gpu::ResidentTextSnapshot, crate::gpu::ResidentTextStateIdentity>;
+enum TextPrefixPayload {
+    Resident(crate::gpu::ResidentTextSnapshot),
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    Host(crate::gpu::ResidentTextHostImage),
+}
+impl TextPrefixPayload {
+    fn resident(&self) -> Option<&crate::gpu::ResidentTextSnapshot> {
+        match self {
+            Self::Resident(snapshot) => Some(snapshot),
+            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+            Self::Host(_) => None,
+        }
+    }
+    fn host_bytes(&self) -> usize {
+        match self {
+            Self::Resident(_) => 0,
+            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+            Self::Host(image) => image.reserved_host_bytes(),
+        }
+    }
+}
+type TextPrefixCache = PrefixCache<u32, TextPrefixPayload, crate::gpu::ResidentTextStateIdentity>;
+#[derive(Default)]
+struct PrefixPlacementStats {
+    demotions: u64,
+    restores: u64,
+    observed_idle_pages: u64,
+    observed_idle_vector_sets: u64,
+}
 struct CachedPrefixes {
     cache: TextPrefixCache,
+    placement: PrefixPlacementStats,
     _storage: GlobalResourceLease,
 }
 struct Model {

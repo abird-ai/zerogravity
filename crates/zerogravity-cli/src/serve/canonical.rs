@@ -41,6 +41,7 @@ struct Parsed {
     device_mib: Option<Option<usize>>,
     prefix_policy: Option<Option<zerogravity::models::PrefixCachePolicy>>,
     prefix_entries: Option<Option<usize>>,
+    prefix_resident_entries: Option<Option<usize>>,
     file: Option<String>,
     profile: Option<String>,
     pull: bool,
@@ -193,6 +194,18 @@ impl Invocation {
                     });
                     p.canonical = true;
                 }
+                "--prefix-cache-host-mib" => {
+                    p.settings.prefix_cache_host_mib = Some(parse_usize(value, flag)?);
+                    p.canonical = true;
+                }
+                "--prefix-cache-resident-entries" => {
+                    p.prefix_resident_entries = Some(if value == "auto" {
+                        None
+                    } else {
+                        Some(parse_usize(value, flag)?)
+                    });
+                    p.canonical = true;
+                }
                 "--prefix-cache-idle-secs" => {
                     p.settings.prefix_cache_idle_secs = Some(
                         value
@@ -334,10 +347,14 @@ impl Invocation {
             enable_error_details,
             prefix_cache,
             prefix_cache_idle_secs,
+            prefix_cache_host_mib,
             projection_arithmetic
         );
         settings.prefix_cache_policy = p.prefix_policy.unwrap_or(settings.prefix_cache_policy);
         settings.prefix_cache_entries = p.prefix_entries.unwrap_or(settings.prefix_cache_entries);
+        settings.prefix_cache_resident_entries = p
+            .prefix_resident_entries
+            .unwrap_or(settings.prefix_cache_resident_entries);
         settings.cohort_width = p.cohort.unwrap_or(settings.cohort_width);
         settings.device_mib = p.device_mib.unwrap_or(settings.device_mib);
         zerogravity::configuration::validate_serving_capacity(&settings).map_err(core)?;
@@ -473,6 +490,7 @@ serve:
                     policy: Some(zerogravity::models::PrefixCachePolicy::Fifo),
                     max_entries: Some(4),
                     idle_secs: 60,
+                    ..Default::default()
                 }
             );
             assert_eq!(
@@ -500,6 +518,7 @@ serve:
                     policy: None,
                     max_entries: Some(0),
                     idle_secs: 0,
+                    ..Default::default()
                 }
             );
             assert_eq!(
@@ -509,6 +528,24 @@ serve:
             assert!(parse(&["by-name:tiny", "--projection-arithmetic", "unknown"]).is_err());
             assert!(parse(&["by-name:tiny", "--prefix-cache-entries", "9"]).is_err());
             assert!(parse(&["by-name:tiny", "--prefix-cache-policy", "unknown"]).is_err());
+            let Invocation::Canonical(ram) = parse(&[
+                "--config",
+                path,
+                "--prefix-cache-host-mib",
+                "512",
+                "--prefix-cache-resident-entries",
+                "2",
+            ])
+            .unwrap() else {
+                panic!("RAM controls");
+            };
+            assert_eq!(
+                ram.settings.prefix_retention().host_bytes(),
+                512 * 1024 * 1024
+            );
+            assert_eq!(ram.settings.prefix_retention().resident_target(4), 2);
+            assert!(parse(&["--config", path, "--prefix-cache-resident-entries", "2"]).is_err());
+
             let Invocation::Canonical(native) = parse(&[
                 "--config",
                 path,
