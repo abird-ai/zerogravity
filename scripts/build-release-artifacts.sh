@@ -13,7 +13,7 @@ cd "$repo_dir"
 
 nix_args=(--extra-experimental-features "nix-command flakes")
 echo "Building portable and desktop cross-release outputs via crane..."
-release_path="$(nix "${nix_args[@]}" build .#release-all --no-link --print-out-paths)"
+release_path="$(nix "${nix_args[@]}" build --no-write-lock-file .#release-all --no-link --print-out-paths)"
 
 mkdir -p "$output_dir"
 cp "$release_path"/zerogravity-* "$output_dir/"

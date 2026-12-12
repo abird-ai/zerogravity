@@ -25,7 +25,7 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v31
       - name: Check workspace, Nix packages and module
-        run: nix --extra-experimental-features "nix-command flakes" flake check --show-trace
+        run: nix --extra-experimental-features "nix-command flakes" flake check --no-write-lock-file --show-trace
 
   build:
     name: Cross-compile ${{ matrix.target }}
@@ -50,7 +50,7 @@ jobs:
       - name: Install Nix
         uses: cachix/install-nix-action@v31
       - name: Build checksummed distribution
-        run: nix --extra-experimental-features "nix-command flakes" build .#dist-${{ matrix.target }} --out-link result-release
+        run: nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file .#dist-${{ matrix.target }} --out-link result-release
       - name: Materialize release artifact
         run: |
           mkdir -p artifacts
@@ -62,7 +62,7 @@ jobs:
       - name: Include shared release metadata
         if: matrix.target == 'linux-x86_64'
         run: |
-          nix --extra-experimental-features "nix-command flakes" build .#release-metadata --out-link result-metadata
+          nix --extra-experimental-features "nix-command flakes" build --no-write-lock-file .#release-metadata --out-link result-metadata
           cp -L result-metadata/* artifacts/
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
