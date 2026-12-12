@@ -606,6 +606,32 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         true
     }
 
+    /// Retire only the exact still-retained invalid physical payload.
+    /// A concurrent replacement or expiry cannot be removed by an old hit.
+    pub fn invalidate_hit(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        hit: &PrefixHit<T>,
+    ) -> bool {
+        if !self.contains_hit(compatibility, request, hit) {
+            return false;
+        }
+        let index = self
+            .entries
+            .iter()
+            .position(|entry| {
+                &entry.compatibility == compatibility
+                    && entry.units.len() == hit.frontier
+                    && request.starts_with(&entry.units)
+                    && Arc::ptr_eq(&entry.payload, &hit.payload)
+            })
+            .expect("validated exact retained hit");
+        let entry = self.entries.remove(index).expect("validated index");
+        self.weight -= entry.weight;
+        true
+    }
+
     /// Borrow payloads in coldest-first policy order. Selection cannot create
     /// a reader or change recency. The owner may inspect physical capacity.
     pub fn payloads(&self) -> impl ExactSizeIterator<Item = &Arc<T>> {
@@ -727,9 +753,17 @@ mod tests {
             ["resident", "host", "foreign"]
         );
         assert!(!cache.contains_hit(&key, &request, &original));
+        assert!(!cache.invalidate_hit(&key, &request, &original));
         assert!(!cache.replace_payload(&original.payload, Arc::new("stale")));
         let host = cache.lookup(&key, &request).unwrap();
         assert_eq!(*host.payload, "host");
+        let mut invalid = PrefixCache::new(2, 16).unwrap();
+        invalid
+            .insert(key, Arc::from([1, 2, 3, 4]), host.payload.clone(), 4)
+            .unwrap();
+        assert!(invalid.invalidate_hit(&key, &request, &host));
+        assert_eq!(invalid.len(), 0);
+        assert!(!invalid.invalidate_hit(&key, &request, &host));
         assert_eq!(
             cache
                 .lookup_where(&key, &request, |p| *p != "host")

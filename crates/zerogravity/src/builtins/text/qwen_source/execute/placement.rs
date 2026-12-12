@@ -3,6 +3,7 @@
 //! scheduler, registry, or semantic publication.
 use super::*;
 use zerogravity_engine::state_cache::PrefixSharingScope;
+mod ssd;
 
 fn capacity_refusal(error: &crate::Error) -> bool {
     matches!(error, crate::Error::Resource(_))
@@ -47,7 +48,7 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         let remaining = retention
             .host_bytes()
             .saturating_sub(retained_host_bytes(&cache.cache));
-        if remaining == 0 {
+        if remaining == 0 && cache.ssd_store.is_none() {
             return Ok(());
         }
         let candidates = cache
@@ -69,6 +70,13 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
             .prefix_demotion_candidate(&candidates)
             .map_err(ServiceError::inference)?
         else {
+            // Only consider disk if RAM quota prevented a useful original
+            // resident demotion. Drop the cache lock before any SSD IO.
+            let spill = ssd::select_spill(cache, &resident, remaining)?;
+            drop(guard);
+            if let Some(spill) = spill {
+                ssd::spill(model, spill, cancel)?;
+            }
             return Ok(());
         };
         cache
@@ -224,6 +232,17 @@ pub(super) fn restore_idle(
             {
                 return Ok(hit.frontier);
             }
+        } else if let TextPrefixPayload::Ssd(image) = hit.payload.as_ref() {
+            if image.frontier() != hit.frontier || image.state_identity() != identity {
+                return Err(ServiceError::new(
+                    500,
+                    "prefix_cache",
+                    "native SSD image differs from original key/frontier",
+                ));
+            }
+            if ssd::restore(model, state, &compatibility, prior, &hit, image, cancel)? {
+                return Ok(hit.frontier);
+            }
         }
         // Hot resident hits need no tier work; refusal/staleness falls back
         // to the best remaining resident checkpoint or normal prefill.
@@ -265,7 +284,10 @@ pub(super) fn restore_selected(
         let Some(cache) = guard.as_mut() else {
             return Ok(None);
         };
-        let Some(hit) = cache.cache.lookup(&compatibility, prior) else {
+        let Some(hit) = cache
+            .cache
+            .lookup_where(&compatibility, prior, |p| p.disk_bytes() == 0)
+        else {
             return Ok(None);
         };
         let TextPrefixPayload::Host(image) = hit.payload.as_ref() else {
@@ -338,7 +360,11 @@ fn publish_host_restore(
         model.max_context(),
     );
     cache.cache.record_reuse(compatibility, prior, hit);
-    cache.placement.restores = cache.placement.restores.saturating_add(1);
+    if hit.payload.disk_bytes() != 0 {
+        cache.placement.ssd_restores = cache.placement.ssd_restores.saturating_add(1);
+    } else {
+        cache.placement.restores = cache.placement.restores.saturating_add(1);
+    }
     Ok(true)
 }
 

@@ -1153,6 +1153,8 @@ fn native_hip_shared_prefix_fork_matches_replay() {
             let adapter = Arc::new(Model {
                 resident: Mutex::new(Some(model.clone())),
                 prefix_cache: Mutex::new(Some(CachedPrefixes {
+                    #[cfg(feature = "hip")]
+                    ssd_store: None,
                     placement: Default::default(),
                     cache: TextPrefixCache::new(2, 2 * 512).unwrap(),
                     _storage: storage,
@@ -1531,6 +1533,7 @@ fn qualify_native_hip_retention(
             NumericalContract::HipRocBlasBf16MixedV2,
         ),
         &crate::operational::Log::default(),
+        None,
     )
     .unwrap();
     let corpus: serde_json::Value = serde_json::from_slice(
@@ -2014,6 +2017,12 @@ fn native_hip_reference64_host_image_submitted_abort() {
 }
 
 #[test]
+#[ignore = "approved original HIP Reference64; actual SSD semantic placement guards"]
+fn native_hip_reference64_ssd_placement_guards() {
+    qualify_reference64(Reference64Check::SsdPlacement);
+}
+
+#[test]
 #[ignore = "approved original HIP Reference64; exact native RAM placement guards"]
 fn native_hip_reference64_ram_placement_guards() {
     qualify_reference64(Reference64Check::RamPlacement);
@@ -2035,6 +2044,7 @@ enum Reference64Check {
     SsdImage,
     SsdImageOwner,
     RamPlacement,
+    SsdPlacement,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     RamPoolTrim,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
@@ -2273,8 +2283,18 @@ fn qualify_reference64(check: Reference64Check) {
                 qualify_ram_pool_trim(&model, plan, &ids).await;
                 return;
             }
-            if check == Reference64Check::RamPlacement {
-                qualify_ram_placement(&model, &parts, &host, &ids).await;
+            if matches!(
+                check,
+                Reference64Check::RamPlacement | Reference64Check::SsdPlacement
+            ) {
+                qualify_ram_placement(
+                    &model,
+                    &parts,
+                    &host,
+                    &ids,
+                    check == Reference64Check::SsdPlacement,
+                )
+                .await;
                 return;
             }
             if check == Reference64Check::Branch {
@@ -2684,6 +2704,7 @@ async fn qualify_ram_placement(
     parts: &SourceParts,
     host: &ServingHost,
     tokens: &[u32],
+    ssd: bool,
 ) {
     let plan = &parts.source.plan;
     let target = 2048;
@@ -2699,6 +2720,8 @@ async fn qualify_ram_placement(
     let adapter = Arc::new(Model {
         resident: Mutex::new(Some(resident.clone())),
         prefix_cache: Mutex::new(Some(CachedPrefixes {
+            #[cfg(feature = "hip")]
+            ssd_store: ssd.then(qualification_ssd_store),
             placement: Default::default(),
             cache: TextPrefixCache::new(8, 8 * plan.context_capacity_tokens()).unwrap(),
             _storage: storage,
@@ -2722,10 +2745,13 @@ async fn qualify_ram_placement(
     let image = snapshot.export_host_image().await.unwrap();
     let expected = reference64_finish(&mut source, plan, ids).await;
     drop(source);
-    let restored = super::super::execute::placement::qualification::run(
-        &adapter, snapshot, image, ids, target,
-    )
-    .await;
+    let restored = if ssd {
+        drop(snapshot);
+        super::super::execute::placement::qualification::run_ssd(&adapter, image, ids, target).await
+    } else {
+        super::super::execute::placement::qualification::run(&adapter, snapshot, image, ids, target)
+            .await
+    };
     assert_eq!(domains(&restored, target, plan).await, original);
     let mut restored = restored;
     assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);

@@ -578,6 +578,8 @@ fn prepare_routes(
                     host_mib: settings.host_mib,
                 },
             )
+            .map_err(core)?
+            .with_prefix_ssd(settings.prefix_ssd().map_err(core)?)
             .map_err(core)?;
             return Ok(Some(Plan {
                 limits: limits(active, pending),

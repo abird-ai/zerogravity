@@ -121,6 +121,7 @@ pub fn validate_serve(request: &Request, settings: &ServeDoc) -> Result<()> {
 /// Cold policy shared by document editing and ordinary resident preparation.
 pub fn validate_serving_capacity(settings: &ServeDoc) -> Result<()> {
     settings.prefix_retention().validate()?;
+    settings.prefix_ssd()?;
     crate::run_policy::serving_response_bytes(settings.response_mib)?;
     crate::run_policy::validate_response_timeout(std::time::Duration::from_secs(
         settings
@@ -497,6 +498,21 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
     add(
         "serve.prefix_cache_live_promotion",
         yaml(serve.prefix_cache_live_promotion.unwrap_or(false)),
+        None,
+    )?;
+    add(
+        "serve.prefix_cache_ssd_directory",
+        yaml(&serve.prefix_cache_ssd_directory),
+        None,
+    )?;
+    add(
+        "serve.prefix_cache_ssd_mib",
+        yaml(serve.prefix_cache_ssd_mib.unwrap_or(0)),
+        None,
+    )?;
+    add(
+        "serve.prefix_cache_ssd_min_free_mib",
+        yaml(serve.prefix_cache_ssd_min_free_mib.unwrap_or(0)),
         None,
     )?;
     add(

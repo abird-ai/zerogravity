@@ -528,6 +528,7 @@ pub(crate) fn load_router(
     profile: QwenServingProfile,
     backend: SourceBackend,
     _operational: &crate::operational::Log,
+    prefix_ssd: Option<crate::models::PrefixSsdConfig>,
 ) -> Result<Router, ServiceError> {
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
@@ -539,6 +540,24 @@ pub(crate) fn load_router(
         backend.contract() == NumericalContract::HipRocBlasBf16MixedV2,
         spec.target,
     )?;
+    // One store for this original source and all of its aliases. The
+    // original control drains/retires the route before another is installed.
+    #[cfg(feature = "hip")]
+    let ssd_store = prefix_ssd
+        .map(|config| {
+            config.validate(profile.prefix_retention, profile.projection_arithmetic)?;
+            config.open()
+        })
+        .transpose()
+        .map_err(ServiceError::inference)?;
+    #[cfg(not(feature = "hip"))]
+    if prefix_ssd.is_some() {
+        return Err(ServiceError::new(
+            400,
+            "prefix_ssd_unsupported",
+            "prefix SSD requires native ROCm",
+        ));
+    }
     let arbiter = ResourceArbiter::process_shared();
     // Explicit larger logical caps may exceed current free bytes, but not
     // the actual OS/cgroup ceiling. Every actual allocation remains subject
@@ -683,6 +702,8 @@ pub(crate) fn load_router(
             bytes as u64,
         ) {
             Ok(storage) => Some(CachedPrefixes {
+                #[cfg(feature = "hip")]
+                ssd_store,
                 placement: Default::default(),
                 cache: TextPrefixCache::with_idle_timeout(
                     max_entries,
@@ -2993,6 +3014,7 @@ mod cuda_paged_tests {
                 ),
             },
             &crate::operational::Log::default(),
+            None,
         )
         .unwrap();
         let prompt = " a".repeat(65);
@@ -3126,6 +3148,7 @@ mod cuda_paged_tests {
                 ),
             },
             &crate::operational::Log::default(),
+            None,
         )
         .unwrap();
         let tokenizer = router.model("source").unwrap().prepared().tokenizer();

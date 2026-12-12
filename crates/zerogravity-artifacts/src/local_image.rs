@@ -5,7 +5,7 @@ use crate::artifact::positioned_reader;
 pub use crate::checked_payload::IO_WORKSPACE_BYTES;
 use crate::checked_payload::{BUFFER_BYTES, read_payload, write_payload};
 use crate::{Error, Result};
-use rustix::fs::{self, Advice, FallocateFlags, Mode, OFlags};
+use rustix::fs::{self, Advice, FallocateFlags, FlockOperation, Mode, OFlags};
 use std::{
     fs::File,
     io::{self, BufReader, BufWriter, Read, Write},
@@ -78,6 +78,7 @@ impl LocalImageStore {
             )
             .map_err(io::Error::from)?,
         );
+        fs::flock(&directory, FlockOperation::NonBlockingLockExclusive).map_err(io::Error::from)?;
         let block_bytes = fs::fstatvfs(&directory).map_err(io::Error::from)?.f_frsize;
         if block_bytes == 0 {
             return Err(Error::State(
@@ -297,12 +298,7 @@ mod tests {
                 .is_err()
         );
         assert_eq!(store.reserved_bytes(), charge);
-        let tight = LocalImageStore::open(&path, 1024 * 1024, u64::MAX).unwrap();
-        assert!(matches!(
-            tight.write(4, |_| panic!("free floor must precede IO")),
-            Err(Error::Resource(_))
-        ));
-        assert_eq!(tight.reserved_bytes(), 0);
+        assert!(LocalImageStore::open(&path, 1024 * 1024, 1).is_err());
         assert!(image.read(|_, _| Ok(())).is_err());
         image.file.write_at(b"x", 0).unwrap();
         assert!(matches!(read(), Err(Error::Malformed(_))));
@@ -314,6 +310,13 @@ mod tests {
         assert_eq!(store.reserved_bytes(), charge);
         drop(peer);
         assert_eq!(store.reserved_bytes(), 0);
+        drop(store);
+        let tight = LocalImageStore::open(&path, 1024 * 1024, u64::MAX).unwrap();
+        assert!(matches!(
+            tight.write(4, |_| panic!("free floor must precede IO")),
+            Err(Error::Resource(_))
+        ));
+        assert_eq!(tight.reserved_bytes(), 0);
         assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
     }
 }

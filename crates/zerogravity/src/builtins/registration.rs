@@ -85,6 +85,7 @@ pub(crate) fn load_text(
             snapshot,
             profile,
             budget,
+            prefix_ssd,
         } => load_qwen_source(
             aliases,
             cache,
@@ -96,6 +97,7 @@ pub(crate) fn load_text(
             ),
             limits,
             _operational,
+            prefix_ssd,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         ModelLoadRequest::QwenHipWithBudget {
@@ -115,6 +117,7 @@ pub(crate) fn load_text(
             ),
             limits,
             _operational,
+            None,
         ),
         #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
         ModelLoadRequest::QwenHip {
@@ -133,6 +136,7 @@ pub(crate) fn load_text(
             ),
             limits,
             _operational,
+            None,
         ),
         #[cfg(feature = "serve")]
         ModelLoadRequest::ServingText { declared, profile } => {
@@ -213,6 +217,7 @@ fn load_qwen_cuda(
         },
         limits,
         _operational,
+        None,
     )
 }
 
@@ -223,6 +228,7 @@ fn load_qwen_cuda(
     any(feature = "cuda", feature = "hip"),
     target_os = "linux"
 ))]
+#[allow(clippy::too_many_arguments)]
 fn load_qwen_source(
     aliases: Vec<String>,
     cache: crate::cache::CacheOptions,
@@ -231,6 +237,7 @@ fn load_qwen_source(
     backend: super::text::qwen_source::SourceBackend,
     limits: SchedulerLimits,
     _operational: &crate::operational::Log,
+    prefix_ssd: Option<crate::models::PrefixSsdConfig>,
 ) -> Result<Router, ServiceError> {
     profile.validate_base()?;
     #[cfg(feature = "hip")]
@@ -238,7 +245,15 @@ fn load_qwen_source(
         profile.validate_cohort_width(profile.cohort_width)?;
     }
     validate_limits(1, profile.active, profile.max_pending, limits)?;
-    super::text::qwen_source::load_router(aliases, cache, snapshot, profile, backend, _operational)
+    super::text::qwen_source::load_router(
+        aliases,
+        cache,
+        snapshot,
+        profile,
+        backend,
+        _operational,
+        prefix_ssd,
+    )
 }
 
 fn validate_limits(

@@ -935,18 +935,21 @@ Keep all historical results and the ordered checklist intact.
   exact, multi13/13 exact, first no-idle refusal then warm restore.
   Long15/15 exact, steps16736→416; all13 workspace phases recovered.
   No default, fresh-allocation or concurrent DMA claim.
-- [~] [H3a explicit anonymous local SSD image](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
+- [x] [H3a explicit anonymous local SSD image](../../docs/ROCM_LOCAL_SSD_IMAGE_2026-12-13.md):
   original checked payload IO, one explicit local quota owner,
   anonymous preallocated synced extent and independently pinned digest,
   typed metadata only in admitted RAM. Both small models10/10 exact
   native roundtrip + final4/4, original replacement/host refusal,
   two16K extents under512MiB and third refused. No serving SSD yet.
-  Final assembled gate in report.
-- [ ] H3b idle-only SSD placement in original semantic cache:
-  explicit shared store, quota, minimum free floor, exact scope/
-  entry/expiry/cancel revalidation and actual Ready, no live disk IO,
-  qualify repeated/edited/churn/pressure/retirement. Then measured
-  advanced policies; defer broader transfer cohorts until justified.
+  All13 workspace phases recovered on91ffed5f.
+- [~] [H3b idle-only SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
+  explicit shared directory owner/quota/free floor, exact same
+  semantic cache/Ready, no live disk read/write. Both models actual
+  sync/Ready revoke/replace/expire/cancel/host-refusal guards,
+  8K24/24 exact and tight12/12, five GPU/one RAM/two SSD at8
+  entries. Long12/12 exact; final-source suffix edit exact; gate evidence in report. Next measured
+  practical three-tier LRU/FIFO/TTL and physical capacity policies;
+  defer broader transfer cohorts until justified.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

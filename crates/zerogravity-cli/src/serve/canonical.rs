@@ -198,6 +198,18 @@ impl Invocation {
                     p.settings.prefix_cache_host_mib = Some(parse_usize(value, flag)?);
                     p.canonical = true;
                 }
+                "--prefix-cache-ssd-directory" => {
+                    p.settings.prefix_cache_ssd_directory = Some(std::path::PathBuf::from(value));
+                    p.canonical = true;
+                }
+                "--prefix-cache-ssd-mib" => {
+                    p.settings.prefix_cache_ssd_mib = Some(parse_usize(value, flag)?);
+                    p.canonical = true;
+                }
+                "--prefix-cache-ssd-min-free-mib" => {
+                    p.settings.prefix_cache_ssd_min_free_mib = Some(parse_usize(value, flag)?);
+                    p.canonical = true;
+                }
                 "--prefix-cache-live-promotion" => {
                     p.settings.prefix_cache_live_promotion = Some(match value {
                         "true" => true,
@@ -361,6 +373,9 @@ impl Invocation {
             prefix_cache_idle_secs,
             prefix_cache_host_mib,
             prefix_cache_live_promotion,
+            prefix_cache_ssd_directory,
+            prefix_cache_ssd_mib,
+            prefix_cache_ssd_min_free_mib,
             projection_arithmetic
         );
         settings.prefix_cache_policy = p.prefix_policy.unwrap_or(settings.prefix_cache_policy);
@@ -560,6 +575,32 @@ serve:
             );
             assert_eq!(ram.settings.prefix_retention().resident_target(4), 2);
             assert!(ram.settings.prefix_retention().live_promotion);
+            let Invocation::Canonical(disk) = parse(&[
+                "--config",
+                path,
+                "--prefix-cache-host-mib",
+                "128",
+                "--projection-arithmetic",
+                "reference64",
+                "--prefix-cache-ssd-directory",
+                "/explicit/private/prefix",
+                "--prefix-cache-ssd-mib",
+                "512",
+                "--prefix-cache-ssd-min-free-mib",
+                "1024",
+            ])
+            .unwrap() else {
+                panic!("SSD controls");
+            };
+            let config = disk.settings.prefix_ssd().unwrap().unwrap();
+            assert_eq!(config.max_mib, 512);
+            assert_eq!(config.min_free_mib, 1024);
+            assert_eq!(
+                config.directory,
+                std::path::Path::new("/explicit/private/prefix")
+            );
+            assert!(parse(&["--config", path, "--prefix-cache-ssd-mib", "512"]).is_err());
+
             assert!(parse(&["--config", path, "--prefix-cache-live-promotion", "true"]).is_err());
             assert!(parse(&["--config", path, "--prefix-cache-resident-entries", "2"]).is_err());
 

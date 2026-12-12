@@ -287,3 +287,11 @@ qualification above. Recover native-protocol, native-UI,
 acquisition, portable-release and tooling on signed checkpoint
 before H3b changes. No incomplete phase counted. All owned L5
 and X2 jobs terminal/acknowledged. No push or SSD serving enable.
+
+Recovered exact signed91ffed5f outstanding native-protocol,
+native-UI, acquisition, portable-release and tooling, all pass
+(tmp/zg-ssd-image-20261213/recovery-gate.log, exit0). All13 H3a
+workspace phases complete. H3b [idle SSD placement](ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md)
+adds a cooperative exclusive directory-inode lock, superseding
+the earlier independent store-open allowance; one configured
+directory cannot have overlapping cooperating store owners.

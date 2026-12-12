@@ -134,6 +134,15 @@ fn help(key: &str) -> &'static str {
         "serve.prefix_cache_host_mib" => {
             "Opt-in retained RAM quota in MiB, zero off; native ROCm Reference64 only."
         }
+        "serve.prefix_cache_ssd_directory" => {
+            "Explicit authorized absolute directory for anonymous local prefix extents."
+        }
+        "serve.prefix_cache_ssd_mib" => {
+            "Shared retained local SSD extent quota in MiB; zero disables."
+        }
+        "serve.prefix_cache_ssd_min_free_mib" => {
+            "Minimum free filesystem MiB required for a new extent."
+        }
         "serve.prefix_cache_live_promotion" => {
             "Opt-in bounded RAM promotion as selected fair prefill work, only with already-idle backing."
         }

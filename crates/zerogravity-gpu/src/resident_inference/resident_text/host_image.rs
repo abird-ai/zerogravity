@@ -38,6 +38,10 @@ impl ResidentTextHostImage {
     pub fn frontier(&self) -> usize {
         self.0.frontier
     }
+    /// No other native image handle retains this complete host payload.
+    pub fn is_unique(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     pub fn payload_bytes(&self) -> usize {
         self.0.payload_bytes
     }

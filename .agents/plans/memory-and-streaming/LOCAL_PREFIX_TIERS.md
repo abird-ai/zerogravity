@@ -358,8 +358,12 @@ Advised verified read~154ms plus GPU~19ms, independent prefill
 cache and filesystem metadata/COW distinct accounting. No
 net UMA memory claim. No SSD serving integration yet.
 
-### H3b — next bounded idle SSD placement
+### H3b — bounded idle SSD placement, 13 Dec
 
+[Physical and serving evidence](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md).
+H3a all13 workspace phases recovered. One explicit shared store
+for original source aliases, exclusive cooperative directory
+inode lock, no duplicate store opens or lock file.
 Use one explicit shared LocalImageStore per configured storage
 capacity (not separate quota instances for requests/models).
 Operator-authorized directory, byte quota and minimum free floor;
@@ -377,10 +381,19 @@ capacity/stale/corruption fallback, invalidate only matching
 confirmed corrupt payload. File owner drops on existing eviction/
 expiry/scope/shutdown, no path sweep. Unknown submitted GPU work
 remains fenced. Selected live promotion stays RAM-only.
-Qualify actual file quota and host pressure, scope/replacement/
-expiry/cancel after transfer, repeated/edited histories/churn,
-graceful and fault retirement, exact outputs/work and timings.
-Broaden only if measured. H3a final workspace status in report.
+Both models actual post-sync/Ready revoke/replace/expire/cancel
+guards, host pressure refusal and selected SSD skip, exact retry
+42 domains/248320 logits. Both8K paired24/24 exact, tight SSD
+12/12 exact. At full8 entries7 resident/1 RAM→5 resident/1 RAM/
+2 SSD, occupied pages5376→3840, idle SSD TTFT154/166ms.
+Live disk-only arrival replays and retires replaced disk file.
+No extra transfer on live path or strict drop/ITL bound.
+2B Long12/12 exact, occupied pages10728→7656, idle SSD333ms;
+Final-source suffix edit8192 reused/145 steps vs8337 fresh,
+exact output. Final gate evidence in report.
+Broader coverage/physical allocation/transfer cohorts only as
+measured follow-up. Next practical three-tier policy comparisons
+after remaining qualification; no persistent or external store.
 
 Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
 Only then test size/reclaimable-byte and recompute-value policies,

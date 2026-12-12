@@ -294,10 +294,43 @@ pub struct ServeDoc {
     pub prefix_cache_resident_entries: Option<usize>,
     /// Opt-in selected fair-prefill RAM promotion, idle backing only.
     pub prefix_cache_live_promotion: Option<bool>,
+    /// Explicit local SSD placement. Zero quota disables disk retention.
+    pub prefix_cache_ssd_directory: Option<std::path::PathBuf>,
+    pub prefix_cache_ssd_mib: Option<usize>,
+    pub prefix_cache_ssd_min_free_mib: Option<usize>,
     /// Explicit cold source projection arithmetic, independent of retention.
     pub projection_arithmetic: Option<crate::models::ProjectionArithmetic>,
 }
 impl ServeDoc {
+    pub fn prefix_ssd(&self) -> crate::Result<Option<crate::models::PrefixSsdConfig>> {
+        let Some(max_mib) = self.prefix_cache_ssd_mib else {
+            if self.prefix_cache_ssd_directory.is_some()
+                || self.prefix_cache_ssd_min_free_mib.is_some()
+            {
+                return Err(crate::Error::InvalidInput(
+                    "prefix SSD requires an explicit quota".into(),
+                ));
+            }
+            return Ok(None);
+        };
+        if max_mib == 0 {
+            return Ok(None);
+        }
+        let config = crate::models::PrefixSsdConfig {
+            directory: self.prefix_cache_ssd_directory.clone().ok_or_else(|| {
+                crate::Error::InvalidInput("prefix SSD requires an authorized directory".into())
+            })?,
+            max_mib,
+            min_free_mib: self.prefix_cache_ssd_min_free_mib.ok_or_else(|| {
+                crate::Error::InvalidInput("prefix SSD requires a minimum free-space floor".into())
+            })?,
+        };
+        config.validate(
+            self.prefix_retention(),
+            self.projection_arithmetic.unwrap_or_default(),
+        )?;
+        Ok(Some(config))
+    }
     pub fn prefix_retention(&self) -> crate::models::PrefixRetention {
         crate::models::PrefixRetention {
             policy: self.prefix_cache_policy,

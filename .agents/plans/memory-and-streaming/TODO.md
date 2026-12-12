@@ -59,8 +59,12 @@ anonymous owned descriptor, bounded quota/free floor/preallocation/
 sync, checked digest and typed extent, same original owner; both
 models10/10 native roundtrips + final4/4 and physical512MiB quota.
 Retained16K metadata0.83MiB, disk211.7MiB, read~154ms + GPU~19ms.
-Next [H3b idle SSD placement](LOCAL_PREFIX_TIERS.md) after final
-H3a gate, one semantic owner, no live disk IO or restart persistence.
+H3a all13 workspace phases recovered.
+[H3b idle SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
+explicit shared directory lock/quota/free floor, one semantic owner,
+actual post-sync/Ready guard/host pressure and both8K24/24 exact,
+tight12/12. No live disk read/write or restart persistence.
+Next practical three-tier policy measurements after final H3b gate.
 
 ### Elastic context and residency — 28 Nov
 

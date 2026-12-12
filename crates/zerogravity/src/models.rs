@@ -212,6 +212,42 @@ pub enum TextLoadPolicy {
     },
 }
 
+/// Explicit process-local prefix storage authorization. Directory must be
+/// operator-selected; it is never derived from the model artifact cache.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrefixSsdConfig {
+    pub directory: std::path::PathBuf,
+    pub max_mib: usize,
+    pub min_free_mib: usize,
+}
+impl PrefixSsdConfig {
+    pub fn validate(
+        &self,
+        retention: PrefixRetention,
+        arithmetic: ProjectionArithmetic,
+    ) -> crate::Result<()> {
+        if !self.directory.is_absolute()
+            || !(1..=1_048_576).contains(&self.max_mib)
+            || !(1..=1_048_576).contains(&self.min_free_mib)
+            || retention.host_mib == 0
+            || arithmetic != ProjectionArithmetic::Reference64
+        {
+            return Err(crate::Error::InvalidInput("prefix SSD requires an absolute authorized directory, positive SSD quota/free floor, and Reference64 RAM retention".into()));
+        }
+        Ok(())
+    }
+    #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+    pub(crate) fn open(
+        &self,
+    ) -> crate::Result<zerogravity_artifacts::local_image::LocalImageStore> {
+        zerogravity_artifacts::local_image::LocalImageStore::open(
+            &self.directory,
+            self.max_mib as u64 * 1024 * 1024,
+            self.min_free_mib as u64 * 1024 * 1024,
+        )
+    }
+}
+
 /// One atomic route set. Host text additions preserve the existing scheduler
 /// and owners; other executors require explicit drain/reprepare.
 pub enum ModelLoadRequest {
@@ -278,6 +314,7 @@ pub enum ModelLoadRequest {
         snapshot: String,
         profile: QwenServingProfile,
         budget: HipSourceBudget,
+        prefix_ssd: Option<PrefixSsdConfig>,
     },
     /// Existing serving source profiles, including explicitly finite diagnostics.
     #[cfg(feature = "serve")]
@@ -301,6 +338,28 @@ pub enum ModelLoadRequest {
 }
 
 impl ModelLoadRequest {
+    /// Attach explicit local storage authorization to a native source load.
+    pub fn with_prefix_ssd(mut self, config: Option<PrefixSsdConfig>) -> crate::Result<Self> {
+        let Some(config) = config else {
+            return Ok(self);
+        };
+        #[cfg(all(feature = "model-qwen35", feature = "hip", target_os = "linux"))]
+        if let Self::QwenHipNative {
+            profile,
+            prefix_ssd,
+            ..
+        } = &mut self
+        {
+            config.validate(profile.prefix_retention, profile.projection_arithmetic)?;
+            *prefix_ssd = Some(config);
+            return Ok(self);
+        }
+        let _ = (&mut self, config);
+        Err(crate::Error::Unsupported(
+            "prefix SSD requires the original native ROCm Reference64 route".into(),
+        ))
+    }
+
     pub(crate) fn aliases(&self) -> Vec<String> {
         match self {
             #[cfg(all(feature = "cpu", feature = "model-qwen35", feature = "text"))]
@@ -411,6 +470,7 @@ impl ModelLoadRequest {
             snapshot,
             profile,
             budget,
+            prefix_ssd: None,
         }
     }
 

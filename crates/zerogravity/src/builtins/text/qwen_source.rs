@@ -146,13 +146,15 @@ enum TextPrefixPayload {
     Resident(crate::gpu::ResidentTextSnapshot),
     #[cfg(all(feature = "model-qwen35", feature = "hip"))]
     Host(crate::gpu::ResidentTextHostImage),
+    #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+    Ssd(crate::gpu::ResidentTextSsdImage),
 }
 impl TextPrefixPayload {
     fn resident(&self) -> Option<&crate::gpu::ResidentTextSnapshot> {
         match self {
             Self::Resident(snapshot) => Some(snapshot),
             #[cfg(all(feature = "model-qwen35", feature = "hip"))]
-            Self::Host(_) => None,
+            Self::Host(_) | Self::Ssd(_) => None,
         }
     }
     fn host_bytes(&self) -> usize {
@@ -160,6 +162,15 @@ impl TextPrefixPayload {
             Self::Resident(_) => 0,
             #[cfg(all(feature = "model-qwen35", feature = "hip"))]
             Self::Host(image) => image.reserved_host_bytes(),
+            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+            Self::Ssd(image) => image.reserved_host_bytes(),
+        }
+    }
+    fn disk_bytes(&self) -> u64 {
+        match self {
+            #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+            Self::Ssd(image) => image.reserved_disk_bytes(),
+            _ => 0,
         }
     }
 }
@@ -172,8 +183,16 @@ struct PrefixPlacementStats {
     selected_restores: u64,
     observed_idle_pages: u64,
     observed_idle_vector_sets: u64,
+    #[cfg(feature = "hip")]
+    ssd_spills: u64,
+    #[cfg(feature = "hip")]
+    ssd_restores: u64,
+    #[cfg(feature = "hip")]
+    ssd_failures: u64,
 }
 struct CachedPrefixes {
+    #[cfg(feature = "hip")]
+    ssd_store: Option<zerogravity_artifacts::local_image::LocalImageStore>,
     cache: TextPrefixCache,
     placement: PrefixPlacementStats,
     _storage: GlobalResourceLease,
@@ -383,6 +402,7 @@ mod tests {
                     ),
                 },
                 &crate::operational::Log::default(),
+                None,
             )
         };
         for (profile, page_tokens, max_append_tokens) in [

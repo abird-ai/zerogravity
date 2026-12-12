@@ -1118,10 +1118,12 @@ impl Executor for SourceText {
                         cache.cache.snapshot(),
                         cache.cache.policy(),
                         cache.cache.idle_timeout(),
-                        (model.prefix_retention.host_mib != 0).then(|| serde_json::json!({
+                        (model.prefix_retention.host_mib != 0).then(|| {
+                            #[allow(unused_mut)]
+                            let mut report=serde_json::json!({
                             "resident_entries": cache.cache.payloads().filter(|p| p.resident().is_some()).count(),
                             "resident_target": model.prefix_retention.resident_target(cache.cache.snapshot().max_entries),
-                            "host_entries": cache.cache.payloads().filter(|p| p.host_bytes() != 0).count(),
+                            "host_entries": cache.cache.payloads().filter(|p| p.host_bytes() != 0 && p.disk_bytes()==0).count(),
                             "host_bytes": cache.cache.payloads().map(|p| p.host_bytes()).sum::<usize>(),
                             "host_limit_bytes": model.prefix_retention.host_bytes(),
                             "demotions": cache.placement.demotions,
@@ -1130,7 +1132,22 @@ impl Executor for SourceText {
                             "selected_restores": cache.placement.selected_restores,
                             "observed_idle_pages": cache.placement.observed_idle_pages,
                             "observed_idle_vector_sets": cache.placement.observed_idle_vector_sets,
-                        })),
+                            });
+                            #[cfg(feature="hip")]
+                            if let Some(store)=&cache.ssd_store {
+                                report["ssd"]=serde_json::json!({
+                                    "entries":cache.cache.payloads().filter(|p|p.disk_bytes()!=0).count(),
+                                    "bytes":cache.cache.payloads().map(|p|p.disk_bytes()).sum::<u64>(),
+                                    "metadata_host_bytes":cache.cache.payloads().filter(|p|p.disk_bytes()!=0).map(|p|p.host_bytes()).sum::<usize>(),
+                                    "reserved_bytes":store.reserved_bytes(),
+                                    "limit_bytes":store.max_bytes(),
+                                    "spills":cache.placement.ssd_spills,
+                                    "restores":cache.placement.ssd_restores,
+                                    "failures":cache.placement.ssd_failures,
+                                });
+                            }
+                            report
+                        }),
                     )
                 });
             // Snapshot the actual prepared owner, not the earlier smart

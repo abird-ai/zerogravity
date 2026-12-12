@@ -345,3 +345,213 @@ pub(in crate::builtins::text::qwen_source) async fn run(
     );
     receiving.session
 }
+
+/// Exercise actual sync/Ready boundaries with the same semantic entry and
+/// original placement owner as idle serving. No fake file or GPU readiness.
+pub(in crate::builtins::text::qwen_source) async fn run_ssd(
+    model: &Arc<Model>,
+    image: ResidentTextHostImage,
+    ids: &[u32],
+    target: usize,
+) -> ResidentTextSession {
+    let resident = model.resident().unwrap();
+    let store = with_cache(model, |c| c.ssd_store.clone().unwrap());
+    let arbiter = crate::resource_arbiter::ResourceArbiter::process_shared();
+    let resource = crate::resource_arbiter::PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let host = || arbiter.snapshot(&resource).unwrap().reserved;
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let foreign = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(image.state_identity(), scope);
+    let other = PrefixCompatibility::new(image.state_identity(), foreign);
+    let cancel = AtomicBool::new(false);
+    let tokens = &ids[..target];
+    let payload = Arc::new(TextPrefixPayload::Host(image));
+    let host_before = host();
+    // Real completed sync, then revoke or replace before publication.
+    for mode in ["revoke", "replace", "expire", "cancel"] {
+        with_cache(model, |c| {
+            c.cache = TextPrefixCache::with_idle_timeout(
+                8,
+                8 * model.max_context(),
+                Default::default(),
+                (mode == "expire").then_some(Duration::from_secs(1)),
+            )
+            .unwrap()
+        });
+        insert(model, key, tokens, payload.clone());
+        let TextPrefixPayload::Host(image) = payload.as_ref() else {
+            unreachable!()
+        };
+        let disk = image.store_on_ssd(&store, None).unwrap();
+        assert!(store.reserved_bytes() > 0);
+        match mode {
+            "revoke" => invalidate(model, scope),
+            "replace" => insert(
+                model,
+                key,
+                tokens,
+                Arc::new(TextPrefixPayload::Host(image.clone())),
+            ),
+            "expire" => std::thread::sleep(Duration::from_millis(1100)),
+            "cancel" => cancel.store(true, Ordering::Release),
+            _ => unreachable!(),
+        }
+        let result = super::ssd::publish_spill(model, payload.clone(), disk, &cancel);
+        if mode == "cancel" {
+            assert_eq!(result.unwrap_err().code, "cancelled");
+        } else {
+            result.unwrap();
+        }
+        cancel.store(false, Ordering::Release);
+        assert_eq!(store.reserved_bytes(), 0);
+        assert_eq!(host(), host_before);
+        with_cache(model, |c| {
+            assert_eq!(c.placement.ssd_spills, 0);
+            let retained = c.cache.lookup(&key, tokens);
+            match mode {
+                "revoke" | "expire" => assert!(retained.is_none()),
+                "replace" => assert!(!Arc::ptr_eq(&retained.unwrap().payload, &payload)),
+                "cancel" => assert!(Arc::ptr_eq(&retained.unwrap().payload, &payload)),
+                _ => unreachable!(),
+            }
+            c.cache.clear();
+        });
+    }
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::new(8, 8 * model.max_context()).unwrap()
+    });
+    insert(model, key, tokens, payload.clone());
+    let TextPrefixPayload::Host(image) = payload.as_ref() else {
+        unreachable!()
+    };
+    let bytes = image.payload_bytes() as u64;
+    let disk = image.store_on_ssd(&store, None).unwrap();
+    let charge = disk.reserved_disk_bytes();
+    super::ssd::publish_spill(model, payload, disk, &cancel).unwrap();
+    assert_eq!(host_before - host(), bytes);
+    assert_eq!(store.reserved_bytes(), charge);
+    let disk = with_cache(model, |c| {
+        assert_eq!(c.placement.ssd_spills, 1);
+        let hit = c.cache.lookup(&key, tokens).unwrap();
+        let TextPrefixPayload::Ssd(disk) = hit.payload.as_ref() else {
+            panic!("actual spill missing")
+        };
+        disk.clone()
+    });
+    let mut receiving = state(resident.session().await.unwrap());
+    let base = receiving.session.binding();
+    let before = occupied(&resident);
+    // Same physically completed private Ready as serving, then exact
+    // entry/authorization change. Original file stays pinned by readers.
+    for mode in ["revoke", "replace", "expire", "cancel"] {
+        with_cache(model, |c| {
+            c.cache = TextPrefixCache::with_idle_timeout(
+                8,
+                8 * model.max_context(),
+                Default::default(),
+                (mode == "expire").then_some(Duration::from_secs(1)),
+            )
+            .unwrap()
+        });
+        let current = Arc::new(TextPrefixPayload::Ssd(disk.clone()));
+        let peer = Arc::new(TextPrefixPayload::Ssd(disk.clone()));
+        insert(model, key, tokens, current.clone());
+        insert(model, other, tokens, peer.clone());
+        let hit = with_cache(model, |c| c.cache.lookup(&key, tokens).unwrap());
+        let reserved = host();
+        let loaded = disk.load_host_image(&resident, None).unwrap();
+        let ready = receiving
+            .session
+            .prepare_host_image(&loaded, None)
+            .await
+            .unwrap();
+        assert_eq!(receiving.session.binding(), base);
+        match mode {
+            "revoke" => invalidate(model, scope),
+            "replace" => insert(
+                model,
+                key,
+                tokens,
+                Arc::new(TextPrefixPayload::Ssd(disk.clone())),
+            ),
+            "expire" => std::thread::sleep(Duration::from_millis(1100)),
+            "cancel" => cancel.store(true, Ordering::Release),
+            _ => unreachable!(),
+        }
+        let result =
+            publish_host_restore(model, &mut receiving, &key, tokens, &hit, ready, &cancel);
+        if mode == "cancel" {
+            assert_eq!(result.unwrap_err().code, "cancelled");
+        } else {
+            assert!(!result.unwrap());
+        }
+        cancel.store(false, Ordering::Release);
+        drop(loaded);
+        assert_eq!(host(), reserved);
+        assert_eq!(occupied(&resident), before);
+        assert_eq!(receiving.session.binding(), base);
+        assert_eq!(store.reserved_bytes(), charge);
+        with_cache(model, |c| {
+            assert_eq!(c.placement.ssd_restores, 0);
+            if mode != "expire" {
+                assert!(Arc::ptr_eq(
+                    &c.cache.lookup(&other, tokens).unwrap().payload,
+                    &peer
+                ));
+            }
+        });
+    }
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::new(8, 8 * model.max_context()).unwrap()
+    });
+    insert(
+        model,
+        key,
+        tokens,
+        Arc::new(TextPrefixPayload::Ssd(disk.clone())),
+    );
+    let reserved = host();
+    assert_eq!(
+        SourceText::restore_selected_prefix(model, &mut receiving, ids, Some(scope), &cancel)
+            .unwrap(),
+        None
+    );
+    assert_eq!(receiving.session.binding(), base);
+    assert_eq!(host(), reserved);
+    let hold = arbiter
+        .admit(
+            &resource,
+            crate::resource_arbiter::ResourceOwner::new("reference64", "ssd-placement-pressure")
+                .unwrap(),
+            &[crate::resource_arbiter::AllocationRequest {
+                kind: crate::resource_arbiter::AllocationClass::Scratch,
+                bytes: arbiter.snapshot(&resource).unwrap().remaining,
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        0
+    );
+    assert_eq!(receiving.session.binding(), base);
+    drop(hold);
+    assert_eq!(host(), reserved);
+    assert_eq!(store.reserved_bytes(), charge);
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        target
+    );
+    with_cache(model, |c| {
+        assert_eq!(c.placement.ssd_restores, 1);
+        assert_eq!(c.placement.ssd_failures, 1);
+        assert_eq!(c.placement.selected_restores, 0);
+        c.cache.clear();
+    });
+    assert_eq!(store.reserved_bytes(), charge);
+    drop(disk);
+    assert_eq!(store.reserved_bytes(), 0);
+    eprintln!(
+        "HIP_SSD_PLACEMENT_GUARDS_PASS spill_revoke=true spill_replace=true spill_expire=true spill_cancel=true restore_revoke=true restore_replace=true restore_expire=true restore_cancel=true host_refusal=true selected_skip=true exact_retry=true"
+    );
+    receiving.session
+}
