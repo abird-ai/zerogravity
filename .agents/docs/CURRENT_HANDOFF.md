@@ -14,6 +14,22 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — practical retention workload qualification
+
+[Measured baseline](ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md) and
+[owning serving checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--realistic-practical-retention-baseline-fifth-slice).
+Unchanged runtime `a5874f1a`; exact X2 release CLI; 244 requests,
+16 retired arms; enabled exact160/160. Both original small
+models qualified against disabled/FIFO/LRU at2K/8K, real C8 warm
+waves and churn. Long16384:256: 4/4 planned disabled/LRU arms completed; 0.8B repeat TTFT7745.9->55.6ms, output rate20.68->64.44tok/s, cached32704/32730; 2B repeat TTFT12333.1->79.0ms, output rate8.18->33.29tok/s, cached32704/32730.
+11/13 phases covered on unchanged runtime (source prior; gpu, cpu, sdk, cache, references, cpu-product, serving, native-protocol, native-ui, acquisition recovered). Remaining: portable-release, tooling.
+Physical measured practical qualification passes its completed scope; remaining workspace coverage stays open.
+Next measure first-prefill recheck and bounded in-flight cold-prefix
+producer reuse through existing rows, snapshots, state/physical owners
+and fair scheduler; no premature radix rewrite or tier work. Original
+parked kernel baseline and independent provider/context qualification
+remain open. No new inference source, push, or provider authorization.
+
 # 12 Dec — authenticated listener retirement and reload
 
 Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--authenticated-listener-producer-retirement-fourth-slice)

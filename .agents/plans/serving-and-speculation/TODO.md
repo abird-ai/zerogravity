@@ -493,6 +493,52 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   lifecycle. Close remaining gate/qualification before improved reuse;
   leave tiering and kernel optimization parked.
 
+#### 12 Dec — realistic practical retention baseline (fifth slice)
+
+- [Full measured report](../../docs/ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md) records
+  exact runtime `a5874f1a`, original source/tokenizer verification,
+  actual request/counter/lifetime evidence and every result/receipt digest.
+  X2 native HIP0.8B/2B,18432/R64/C8/active8/page128,24GiB device/16GiB
+  host, natural EOS; same-runtime disabled/FIFO8/LRU8, fresh authenticated
+  listener per arm, distinct warmup, single pass. Disabled18 roots vs
+  both enabled24 roots. No new inference source or kernel change.
+- Medium2048:128 and8192:128 complete12/12 arms,228/228 requests,
+  152/152 enabled responses exact versus disabled. Four alternating
+  histories, touch oldest/new fifth/revisit, and 2K cold/warm identical
+  C8 waves. Repeat median TTFT disabled->LRU:0.8B598.6->28.1ms
+  and2960.4->43.3ms; 2B1186.9->48.2ms and5310.0->57.1ms.
+  Repeat output rate62.8->89.8/27.6->75.4 and31.9->45.7/14.2->41.5.
+  8K cache32704/32841; LRU retains oldest after churn, FIFO misses.
+  LRU occupied post-group maximum at8K~553.5/552MiB; allocated691.9/
+  690.4MiB includes idle backing. Both enabled bounds5656.5MiB, not
+  actual allocation. Cold TTFT in LRU arms within+0.3..2.3% of disabled
+  median in this single pass (not broad old-runtime non-regression).
+  Medium post-first per-request generation cost essentially unchanged;
+  2B Long repeat26.04->29.63ms/token, requiring follow-up despite4.07x
+  higher total output rate. No general decode non-regression claim.
+- C8 common cold prefix remains duplicated:17,408 actual steps for
+  both models; warm1,024, cached16,384/16,392, exact1024 output IDs.
+  Warm output rate220.0->477.0 and142.4->283.5tok/s. Measured logical
+  avoided work, not an implied kernel speedup.
+- Long16384:256: 4/4 planned disabled/LRU arms completed; 0.8B repeat TTFT7745.9->55.6ms, output rate20.68->64.44tok/s, cached32704/32730; 2B repeat TTFT12333.1->79.0ms, output rate8.18->33.29tok/s, cached32704/32730.
+- Completed all recorded arms: 244 requests/16 lifetimes,
+  enabled exact160/160. All recorded arms return original
+  VRAM272363520B, KFD0/busy0, accepted graceful lifecycle receipts.
+  Raw evidence X2 `tmp/zg-practical-retention-20261212`; original
+  run-local scripts L5-authored, verified copy on X2.
+- Recovered on unchanged `a5874f1a`: 11/13 phases covered on unchanged runtime (source prior; gpu, cpu, sdk, cache, references, cpu-product, serving, native-protocol, native-ui, acquisition recovered). Remaining: portable-release, tooling.
+  CUDA-only compile and minimal CLI tests pass; prior strict default
+  CLI Clippy and source pass. Do not redo passed physical arms.
+  Scope of acceptance is the measured native HIP small-model route.
+  Independent physical CUDA,27B,Extended, GPU Realtime, broader cold
+  regression and cross-provider parity remain open, not prerequisites
+  for the first usable cache. Kernel and advanced tiers stay parked.
+- Next measured stage3 target: first-prefill recheck of eligible fresh
+  rows and bounded concurrent cold-prefix producer reuse through
+  existing scheduler/state owners; see [design](PREFIX_REUSE_AND_RETENTION.md#measured-follow-up-after-practical-resident-qualification-12-dec).
+  No radix replacement, second queue, new memory owner or speculative
+  eviction policy merely to reduce this measured duplication.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

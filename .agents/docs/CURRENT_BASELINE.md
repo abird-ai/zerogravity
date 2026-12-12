@@ -11,6 +11,22 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — practical retention workload qualification
+
+[Full same-runtime HTTP comparison](ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md). Native HIP
+0.8B/2B on `a5874f1a`, original18432/R64/C8/active8,24GiB
+device/16GiB host. Disabled/FIFO8/LRU8, natural EOS, exact delivered
+token IDs/text/usage/finish. Medium12 arms/228 requests,152/152
+enabled exact. LRU repeat TTFT0.8B599->28ms and2960->43ms,
+2B1187->48ms and5310->57ms at2K/8K. At2K C8 warm wave
+220->477 and142->283tok/s; model steps17408->1024, identical
+1024 outputs. Oldest LRU repeat survives fifth-history churn, FIFO
+misses. Long16384:256: 4/4 planned disabled/LRU arms completed; 0.8B repeat TTFT7745.9->55.6ms, output rate20.68->64.44tok/s, cached32704/32730; 2B repeat TTFT12333.1->79.0ms, output rate8.18->33.29tok/s, cached32704/32730.
+Total recorded 16 lifetimes/244 requests, enabled exact160/160;
+original idle VRAM272363520B restored. 11/13 phases covered on unchanged runtime (source prior; gpu, cpu, sdk, cache, references, cpu-product, serving, native-protocol, native-ui, acquisition recovered). Remaining: portable-release, tooling.
+No runtime change. Single pass; no broad old-runtime or new
+cross-provider comparison. Next bounded cold-prefix producer reuse.
+
 ## 12 Dec — authenticated listener producer retirement and reload
 
 Original native HIP 0.8B/2B,18432/R64/C8/active8,24GiB device,

@@ -113,8 +113,8 @@ equivalent active/concurrency/context bounds and optimized provider settings.
 Context must accommodate the longest actual input plus its output cap
 (e.g. 18,432 for 16384:256). Verify actual admission; a policy refusal
 is not a speed result. For the primary uncached profile disable prefix reuse
-where supported (vLLM `--no-enable-prefix-caching`; native Qwen HIP does not
-enable the CUDA paged prefix cache). Use distinct warmup/measurement prompts
+where supported (vLLM `--no-enable-prefix-caching`; ZeroGravity
+`--no-prefix-cache --prefix-cache-entries 0` on native HIP). Use distinct warmup/measurement prompts
 and the same greedy temperature 0/top_p 1/n 1 for both. Natural EOS is allowed.
 
 ```sh

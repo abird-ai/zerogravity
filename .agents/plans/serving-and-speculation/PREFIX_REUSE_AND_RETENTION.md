@@ -167,6 +167,66 @@ real reuse beyond the initial sequential path with exact independent
 continuations. Establish the improved prefix architecture before adding
 advanced retention algorithms.
 
+### Measured follow-up after practical resident qualification (12 Dec)
+
+The ordinary HTTP comparison at `a5874f1a` gives a clear first
+stage-3 target: eight simultaneous requests for the same new2060-ish
+token history still compute all eight independently. Both original
+small models, at active8/cohort8, R64/page128, complete an actual
+17,408 model-token steps in the cold2048:128 wave, versus1,024 in the
+warm wave (16,384 cached input steps avoided; identical actual1024
+output tokens). Do not equate this logical work reduction with wall
+time: cohort arithmetic and decode still cost real time.
+
+Prefer improvement of useful reuse over replacing a small adequate
+index on principle. The selected cache has at most eight retained
+complete checkpoints in the measured native HIP route, and its warm
+behavior is already useful. Before introducing radix storage or a
+second producer table, measure missed common frontiers and the scan/
+restore overhead separately. Proposed initial order:
+
+1. At the existing first-prefill boundary, consider rechecking only
+   fresh zero-frontier rows whose admission may have preceded a
+   compatible committed checkpoint. Keep the normal cold fast path
+   and avoid a scan every token. Compare actual saved prefill with
+   cache lookup/restore and fairness cost.
+2. Qualify bounded common-cold-prefix scheduling with the original
+   active rows and source owner. Exact authorized token prefix,
+   compatible source/state/layout/numerical contract and legal
+   complete-domain aligned frontier are prerequisites. A bounded
+   leader/follower decision at the existing scheduler boundary may
+   defer redundant fresh prefill; no new queue, background task,
+   duplicate allocator, or second state authority. The leader
+   computes a complete state-only checkpoint using the existing
+   SessionAuthority and ResidentSnapshot; followers independently
+   restore via the original fresh-destination fork. Leave each
+   final prompt token/readout and all subsequent generation private.
+   A cancelled/refused/failed producer or missed/evicted checkpoint
+   must release its dependent deferral; followers elect a remaining
+   eligible producer or execute their own exact prefill, never
+   share cancellation or inherit a failed root. Do not defer forever,
+   reserve extra unpriced state, wait under a model/registry/cache
+   lock, or publish a partial/fenced root. Existing listener
+   generation/producer retirement, physical completion, active and
+   decode fairness remain governing. Nonsharing, disabled, diverged
+   and insufficient-overlap requests keep the existing path.
+3. Measure branch/edited history checkpoint cadence, generated
+   continuation and actual long-context common prefix value. Only
+   add compressed radix/hash/block index or more retained checkpoints
+   if actual missed reuse, metadata cost, or scan time justifies it.
+   The first candidate must not require advanced eviction/tier work.
+
+These are design candidates, not implementation or a numerical
+equivalence promise. Single-lane prefill versus native cohorts can
+change numerical reduction; compare actual token IDs/text/usage and
+complete-domain state on compatible execution shapes, record any
+schedule-sensitive changes. Measure same frozen cold/warm C8
+population, mixed unrelated work, staggered arrivals, cancellation
+of leader/follower, scope rotation and cold/disabled regressions;
+prioritize Medium/Long contexts. The existing practical cache and
+parked kernel baseline stay available for comparison. No new GPU
+backend or model authorization implied.
+
 ## 4. Better eviction and retention — per-tier policy and economics
 
 Extend the simple resident policy incrementally. Policy ranks eligible
