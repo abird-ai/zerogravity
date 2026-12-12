@@ -28,6 +28,8 @@ struct Control {
     actions: Mutex<VecDeque<Action>>,
     state_only: Mutex<Vec<bool>>,
     compatibility: Mutex<Option<Compatibility>>,
+    prefix_reuse: AtomicBool,
+    published_prefix: AtomicUsize,
     log: Log,
 }
 struct Model {
@@ -75,6 +77,7 @@ impl PreparedModel for Model {
 }
 struct State {
     id: usize,
+    frontier: usize,
     control: Arc<Control>,
     _affine: Rc<()>,
 }
@@ -123,6 +126,7 @@ impl Executor for StatusOnly {
         Ok((
             State {
                 id: model.control.next.fetch_add(1, Ordering::Relaxed),
+                frontier: 0,
                 control: model.control.clone(),
                 _affine: Rc::new(()),
             },
@@ -135,8 +139,25 @@ impl Executor for StatusOnly {
     fn group(model: &Self::Model) -> usize {
         model.control.group
     }
-    fn frontier(_: &State) -> usize {
-        0
+    fn frontier(state: &State) -> usize {
+        state.frontier
+    }
+    fn fresh_prefix_reuse(model: &Self::Model, _: &State) -> bool {
+        model.control.prefix_reuse.load(Ordering::Acquire)
+    }
+    fn restore_prefix(
+        model: &Self::Model,
+        state: &mut State,
+        _: &[u32],
+        sharing: Option<PrefixSharingScope>,
+    ) -> Result<usize, ServiceError> {
+        if sharing.is_some() && Self::fresh_prefix_reuse(model, state) {
+            assert_eq!(state.frontier, 0);
+            state.frontier = model.control.published_prefix.load(Ordering::Acquire);
+            Ok(state.frontier)
+        } else {
+            Ok(0)
+        }
     }
     fn selected(_: &mut State) -> Result<u32, ServiceError> {
         Err(refusal())
@@ -291,6 +312,8 @@ impl Rig {
                 actions: Mutex::new(actions.into()),
                 state_only: Mutex::new(Vec::new()),
                 compatibility: Mutex::new(None),
+                prefix_reuse: AtomicBool::new(false),
+                published_prefix: AtomicUsize::new(0),
                 log: log.clone(),
             }),
         });
@@ -851,5 +874,41 @@ fn invalid_wave_controls_refuse_before_worker_or_session_creation() {
     }
     assert!(operations(&log).is_empty());
     drop(model);
+    rig.close();
+}
+
+#[test]
+fn pristine_prefix_refresh_preserves_existing_frontier_and_fairness() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut rows = rig.rows(1, 3, vec![], policy, &Arc::default());
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let control = rows[0].model.control.clone();
+    control.prefix_reuse.store(true, Ordering::Release);
+    rows[0].prefix_sharing = Some(scope);
+    rows[1].prefix_sharing = Some(scope);
+    rows[1].cursor = 1;
+    rows[1].state.frontier = 1;
+    rows[0].prefill_wait_rounds = 2;
+    rows[0].refresh_prefix().unwrap();
+    assert_eq!(rows[0].cursor, 0);
+    control.published_prefix.store(1, Ordering::Release);
+    for row in &mut rows {
+        row.refresh_prefix().unwrap();
+    }
+    assert_eq!(rows[0].cursor, 1);
+    assert_eq!(rows[0].ready().frontier, 1);
+    assert_eq!(rows[0].prefill_count(), 1);
+    assert_eq!(rows[0].prefill_wait_rounds, 2);
+    assert_eq!(rows[1].cursor, 1);
+    assert_eq!(rows[2].cursor, 0);
+    // A subsequent published candidate must not replace a nonpristine root.
+    control.published_prefix.store(2, Ordering::Release);
+    rows[0].refresh_prefix().unwrap();
+    assert_eq!(rows[0].cursor, 1);
+    rows[2].prefix_sharing = Some(scope);
+    rows[2].cancelled.store(true, Ordering::Release);
+    assert_eq!(rows[2].refresh_prefix().unwrap_err().code, "cancelled");
+    drop(rows);
     rig.close();
 }

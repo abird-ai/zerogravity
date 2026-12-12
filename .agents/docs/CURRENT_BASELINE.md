@@ -11,6 +11,24 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — first-prefill refresh and cold-producer numerical screen
+
+[Owning serving checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
+Prior unchanged runtime a5874f1a all13 workspace phases covered.
+Rejected singleton producer experiment: both original models at C8
+2049:128 reduce steps17408->3072; TTFT0.8B2388->707ms,2B3674->1366ms;
+rate224.8->375.5 and142.0->215.6tok/s. But32/32 concurrent cold/warm
+outputs differ;22/22 serial outputs exact. Not a selected speedup.
+Narrow publication-version first-prefill refresh selected instead.
+140 engine tests, source and strict engine/CLI Clippy pass; original
+physical late restore and COW/pressure on both models exact. Ordinary
+HTTP54/54 exact versus prior LRU, cold/warm counters17408/1024.
+X2 retires272363520B/KFD0/busy0. Full narrow workspace gate pending.
+Next attribute singleton/cohort complete-domain divergence at matched
+frontiers and qualify shape-preserving common work reuse; no forced
+deferral, radix rewrite, new state owner or tier work. Evidence
+`tmp/zg-prefill-recheck-20261212` on L5/X2.
+
 ## 12 Dec — practical retention workload qualification
 
 [Full same-runtime HTTP comparison](ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md). Native HIP

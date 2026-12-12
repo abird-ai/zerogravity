@@ -69,6 +69,9 @@ pub(super) struct State {
     session: ResidentTextSession,
     // Computed from this original committed readback; never presentation IDs.
     feedback: Option<Feedback>,
+    // Last semantic lookup against this model's original cache. No new
+    // payload can match a previous miss until an insertion publishes.
+    prefix_publication: Option<u64>,
 }
 fn cancelled() -> ServiceError {
     ServiceError::new(499, "cancelled", "request cancelled")
@@ -244,6 +247,7 @@ impl Executor for SourceText {
             State {
                 session,
                 feedback: None,
+                prefix_publication: None,
             },
             model.clone(),
         ))
@@ -291,18 +295,24 @@ impl Executor for SourceText {
         let Some((_, prior)) = prompt.split_last() else {
             return Ok(0);
         };
-        let compatibility = PrefixCompatibility::new(
-            state
-                .session
-                .state_identity()
-                .map_err(ServiceError::inference)?,
-            sharing,
-        );
-        let hit = {
+        let (compatibility, hit) = {
             let mut cache = model.prefix_cache.lock().map_err(|_| poison())?;
-            cache
-                .as_mut()
-                .and_then(|cache| cache.cache.lookup(&compatibility, prior))
+            let Some(cache) = cache.as_mut() else {
+                return Ok(0);
+            };
+            let publication = cache.cache.publication();
+            if state.prefix_publication == Some(publication) {
+                return Ok(0);
+            }
+            state.prefix_publication = Some(publication);
+            let compatibility = PrefixCompatibility::new(
+                state
+                    .session
+                    .state_identity()
+                    .map_err(ServiceError::inference)?,
+                sharing,
+            );
+            (compatibility, cache.cache.lookup(&compatibility, prior))
         };
         if let Some(hit) = hit {
             if hit.payload.binding().frontier() != hit.frontier as u64
@@ -329,6 +339,9 @@ impl Executor for SourceText {
             return Ok(hit.frontier);
         }
         Ok(0)
+    }
+    fn fresh_prefix_reuse(_: &Self::Model, state: &State) -> bool {
+        state.prefix_publication.is_some() && state.session.supports_cached_continuations()
     }
     fn cache_prefix(
         model: &Self::Model,
@@ -1008,6 +1021,62 @@ impl Executor for SourceText {
         Ok(report)
     }
 }
+#[cfg(all(test, feature = "model-qwen35", feature = "hip"))]
+pub(super) fn qualify_late_restore(
+    model: &Arc<Model>,
+    fresh: ResidentTextSession,
+    cached: &crate::gpu::ResidentTextSnapshot,
+    prompt: &[u32],
+) -> ResidentTextSession {
+    use zerogravity_engine::state_cache::PrefixSharingScope;
+    let mut state = State {
+        session: fresh,
+        feedback: None,
+        prefix_publication: None,
+    };
+    let scope = PrefixSharingScope::fresh().unwrap();
+    assert_eq!(
+        SourceText::restore_prefix(model, &mut state, prompt, Some(scope)).unwrap(),
+        0
+    );
+    assert!(SourceText::fresh_prefix_reuse(model, &state));
+    assert_eq!(
+        SourceText::restore_prefix(model, &mut state, prompt, Some(scope)).unwrap(),
+        0
+    );
+    let frontier = cached.binding().frontier() as usize;
+    let identity = cached.state_identity().unwrap();
+    for sharing in [PrefixSharingScope::fresh().unwrap(), scope] {
+        model
+            .prefix_cache
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .cache
+            .insert(
+                PrefixCompatibility::new(identity, sharing),
+                Arc::from(&prompt[..frontier]),
+                Arc::new(cached.clone()),
+                frontier,
+            )
+            .unwrap();
+        let restored = SourceText::restore_prefix(model, &mut state, prompt, Some(scope)).unwrap();
+        assert_eq!(restored, if sharing == scope { frontier } else { 0 });
+    }
+    assert_eq!(SourceText::frontier(&state), frontier);
+    assert!(!SourceText::has_feedback(&state));
+    model
+        .prefix_cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .cache
+        .clear();
+    state.session
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

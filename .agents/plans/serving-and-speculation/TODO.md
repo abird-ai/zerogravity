@@ -100,19 +100,19 @@ policy first, then progressively improve prefix reuse and eviction.
 [physical ownership and tiers](../memory-and-streaming/ELASTIC_CONTEXT_AND_RESIDENCY.md).
 These are ordered end-to-end milestones, not separate gates for helpers.
 
-- [~] **1 — Practical prefix reuse:** existing exact complete-domain
+- [x] **1 — Practical prefix reuse (measured native HIP 0.8B/2B scope):** existing exact complete-domain
   cache/fork/COW plus qualified HIP resident paging; ordinary authorized
   multi-turn and repeated-request reuse including eligible generated
   history. Preserve scoped CUDA capability. Start with existing bounded
   FIFO; validate actual skipped prefill, exact history/continuation,
   cache miss/recompute and retirement. Useful backend/model cells first.
-- [~] **2 — Practical eviction:** simple physically byte-bounded,
+- [x] **2 — Practical eviction (measured native HIP 0.8B/2B scope):** simple physically byte-bounded,
   reference-aware LRU default, FIFO selectable, bounded metadata,
   sensible automatic capacity and optional idle expiry. Make several
   alternating sessions work well under pressure. Account for actual
   unique/reclaimable backing, pins and completion; don't duplicate
   ownership or require radix/tier work.
-- [ ] **3 — Better prefix reuse:** measured compressed radix/index
+- [~] **3 — Better prefix reuse:** measured compressed radix/index
   economics, sparse complete checkpoints and generated history,
   branching/rollback, authorized in-flight prefix producers and
   cache-aware fair scheduling. Benchmark real agent/chat reuse against
@@ -538,6 +538,67 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   existing scheduler/state owners; see [design](PREFIX_REUSE_AND_RETENTION.md#measured-follow-up-after-practical-resident-qualification-12-dec).
   No radix replacement, second queue, new memory owner or speculative
   eviction policy merely to reduce this measured duplication.
+
+- Recovery on unchanged runtime `a5874f1a` (docs checkpoint
+  `04053eee`): portable-release and tooling both passed on L5;
+  all13 workspace phases covered. No repeat of the accepted 244-request
+  physical baseline. Evidence `tmp/zg-prefill-recheck-20261212/prior-gate.log`.
+  Stages1/2 accepted in measured native HIP small-model scope only.
+
+#### 12 Dec — first-prefill refresh and rejected cold-producer coalescing
+
+- Candidate identical scoped cold-wave leader/follower deferral reused
+  existing rows and real snapshots. X2 original 0.8B/2B BF16, C8,
+  2049:128: model steps17408->3072 (cached14336, actual output1024);
+  0.8B cold TTFT2388->707ms,224.8->375.5tok/s; 2B3674->1366ms,
+  142.0->215.6tok/s. However,22 serial requests exact and all32
+  cold/warm concurrent responses differ from the original C8 outputs.
+  Each new wave is internally consistent, including leader/followers.
+  First 0.8B differing emitted token index23. Cross-shape numerical
+  equivalence is not established; exact root/kernel attribution is
+  pending. Reject coalescing; remove its deferral and producer metadata.
+  Do not count this performance as an accepted speedup.
+  Both arms retired to VRAM272363520B. Rejected overlay SHA256
+  `ad2740e4ff06f80e4cde54880d2c3017f45a8e85da5a8de91479062ded162ffd`,
+  CLI `24e3321a805096fe75d5442913ce62c4b7d9d514e2f967a3fd777c46b6144d42`.
+  Preserve `tmp/zg-prefill-recheck-20261212/candidate.patch` and X2
+  `results/2048-128-{08,2b}-lru/results.json`, `medium2k.log`.
+  Rejected engine141 tests and source/GPU gate passed; abandoned
+  its incomplete CPU/workspace gate after numerical rejection.
+- Narrow first-prefill refresh: fresh scoped zero-frontier rows only,
+  default-off executor opt-in (native direct HIP cached continuations),
+  recheck before wave geometry/sequential first step, no forced wait
+  or changed fairness. Publication version increments on successful
+  cache insertion; unchanged misses bypass semantic scans. Exact
+  compatibility, existing snapshot fork, frontier/feedback validation,
+  cancellation and cached-token usage stay authoritative. No extra
+  queue, index, allocator or producer table. Original cache key and
+  ownership unchanged. Narrow patch SHA256
+  `2ab39953dc6324ad0ad1750b94573749a801d8496f162f49c51b54a2547a8ac0`,
+  final CLI `c37345d9abacd0a346d61818a3020893ce0f7152eb0f262490aad9236f1c54da`.
+  X2 release engine140/140; both actual models' late publication
+  witnesses: initial and unchanged misses, unrelated scope miss,
+  later127-token exact full-domain fork; reader survives cache clear.
+  Original prefix127/suffix17 state+logits, tight admission, pinned-reader
+  pressure/retry all pass; both return original idle VRAM. Test-only
+  first compile caught wrong workspace reservation type; corrected
+  to existing host.admit ownership. L5 final source and strict
+  engine/CLI all-targets Clippy pass. Full workspace gate not yet
+  assembled for narrow source. X2 final HTTP regression:54/54 exact
+  (27/model, including cold/warm C8), original IDs/text/input/cached/
+  output/finish preserved; both models17408/1024 actual steps.
+  Cold/warm wave wall0.8B4.524/2.151s,2B7.171/3.624s (single pass,
+  no speedup claim). Both lifetimes clean, VRAM272363520B/KFD0/busy0.
+  Evidence `narrow-results/2048-128-{08,2b}-lru/results.json`,
+  `narrow-http.log`, `08-final-cow.log`, `2b-final-cow.log`;
+  L5 `final-gate.log`. Select narrow refresh only.
+- Next: establish exact full-domain equivalence across actual native
+  cohort versus singleton prefix execution at matching frontiers.
+  Attribute the first divergence using existing physical witnesses,
+  then qualify shape-preserving reuse. Do not hide redundant work with
+  padding, change numerical acceptance, expand retention policy, or
+  rewrite radix indexing to bypass this issue. Kernel optimization
+  otherwise remains parked; independent provider/context work open.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

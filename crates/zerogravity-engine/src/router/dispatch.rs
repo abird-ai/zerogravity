@@ -360,9 +360,12 @@ impl GeneratedText {
         Self::new_owned(tokenizer, events, stream, max_tokens, prompt_tokens)
     }
     pub(super) fn with_cached_prefix(mut self, tokens: usize) -> Self {
-        debug_assert!(tokens <= self.prompt_tokens);
-        self.cached_prompt_tokens = tokens;
+        self.set_cached_prefix(tokens);
         self
+    }
+    pub(super) fn set_cached_prefix(&mut self, tokens: usize) {
+        debug_assert!(tokens <= self.prompt_tokens && self.generated.is_empty() && !self.terminal);
+        self.cached_prompt_tokens = tokens;
     }
     pub fn new_owned(
         tokenizer: Arc<dyn TextTokenizer>,

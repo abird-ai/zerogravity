@@ -227,6 +227,17 @@ prioritize Medium/Long contexts. The existing practical cache and
 parked kernel baseline stay available for comparison. No new GPU
 backend or model authorization implied.
 
+**12 Dec result:** singleton cold producer coalescing reduced completed
+work17408->3072 on both small-model C8 waves but changed the original
+concurrent token sequence (all32 cold/warm responses differ). It is
+rejected, not a selected optimization. Retain only pristine-row
+publication-triggered refresh after its independent exact qualification.
+Before revisiting coalescing, compare complete-domain snapshots across
+native singleton/cohort arithmetic at the same frontier and locate
+the first divergence. Keep the original numerical contract and measure
+actual avoided work, without padding or a second producer registry.
+See the [owning checkpoint](TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
+
 ## 4. Better eviction and retention — per-tier policy and economics
 
 Extend the simple resident policy incrementally. Policy ranks eligible

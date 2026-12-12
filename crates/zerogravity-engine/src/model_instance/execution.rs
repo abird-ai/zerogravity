@@ -176,8 +176,10 @@ pub trait Executor: Sized + Send + Sync + 'static {
     fn has_feedback(state: &Self::State) -> bool;
     fn single(row: &mut Active<Self>) -> Result<SingleCompleted>;
     /// Restore an explicitly authorized complete-domain prefix into a freshly
-    /// opened state. Zero means miss/no sharing. The worker verifies the returned
-    /// cursor against the executor's actual frontier.
+    /// opened state. Zero means miss/no sharing. Opted-in adapters may be
+    /// called again while the destination is still pristine, and should avoid
+    /// repeating a semantic lookup when no new publication exists. The worker
+    /// verifies the returned cursor against the actual frontier/feedback.
     fn restore_prefix(
         _model: &Self::Model,
         _state: &mut Self::State,
@@ -185,6 +187,11 @@ pub trait Executor: Sized + Send + Sync + 'static {
         _sharing: Option<PrefixSharingScope>,
     ) -> Result<usize> {
         Ok(0)
+    }
+    /// Opt in to refreshing pristine rows before their first prefill. The adapter still validates every actual restore. A true
+    /// result requires an admitted cache and immutable complete-domain fork.
+    fn fresh_prefix_reuse(_model: &Self::Model, _state: &Self::State) -> bool {
+        false
     }
     /// Retain an already-published state-only prompt prefix for future authorized
     /// requests. This runs only after the worker has advanced its committed cursor.

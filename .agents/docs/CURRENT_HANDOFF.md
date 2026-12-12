@@ -14,6 +14,22 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — first-prefill refresh and cold-producer numerical screen
+
+Read [owning serving checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
+Stages1/2 accepted in measured native HIP 0.8B/2B scope; prior runtime
+a5874f1a all13 gate phases pass. Stage3 active. Rejected deferral
+candidate reduces cold C8 steps17408->3072 but changes all32 concurrent
+cold/warm outputs. Preserve rejected patch/evidence. Selected narrow
+refresh only: late publication can seed pristine scoped rows before
+first prefill, no forced wait, original snapshot ownership and usage.
+Engine140/140, actual physical late restore/COW/pressure both models,
+HTTP54/54 exact, source and strict engine/CLI Clippy pass. X2 fully
+retired. Full narrow workspace gate pending. Next exact singleton/cohort
+state comparison, first divergence attribution and shape-preserving
+reuse. Preserve parked baseline and independent open provider work.
+No push. Historical archival orientation remains partial.
+
 # 12 Dec — practical retention workload qualification
 
 [Measured baseline](ROCM_PRACTICAL_PREFIX_RETENTION_BASELINE_2026-12-12.md) and

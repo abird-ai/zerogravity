@@ -1139,9 +1139,40 @@ fn native_hip_shared_prefix_fork_matches_replay() {
             let expected_suffix = domains(&fork, 144, &plan).await;
             assert_eq!(expected_suffix, domains(&replay, 144, &plan).await);
             drop((a, b, replay));
-            let mut sibling = model.session().await.unwrap();
-            sibling.fork_shared_prefix(&cached).unwrap();
+            // A fresh adapter row can miss at admission and see a later
+            // immutable publication at its original first-prefill boundary.
+            // Reuse the same real source and independently admitted model.
+            let storage = host
+                .admit(
+                    "shared-prefix",
+                    "late-restore-cache-storage",
+                    AllocationClass::RecurrentState,
+                    TextPrefixCache::storage_bytes(2, 3 * 512).unwrap() as u64,
+                )
+                .unwrap();
+            let adapter = Arc::new(Model {
+                resident: Mutex::new(Some(model.clone())),
+                prefix_cache: Mutex::new(Some(CachedPrefixes {
+                    cache: TextPrefixCache::new(2, 2 * 512).unwrap(),
+                    _storage: storage,
+                })),
+                prefix_retention: Default::default(),
+                source: parts.source.clone(),
+                tokenizer: parts.tokenizer.clone(),
+                max_token_bytes: parts.max_token_bytes,
+                _metadata: parts.metadata.clone(),
+            });
+            let sibling = super::super::execute::qualify_late_restore(
+                &adapter,
+                model.session().await.unwrap(),
+                &cached,
+                &ids[..144],
+            );
             assert_eq!(domains(&sibling, 127, &plan).await, expected);
+            drop(adapter);
+            eprintln!(
+                "HIP_PREFIX_LATE_RESTORE_PASS initial_miss=true unchanged_miss=true foreign_publication_miss=true later_hit=127 all_domains=exact retired_cache_reader=true"
+            );
             drop((sibling, fork, cached));
             let pools = model.paged_pool_snapshot().unwrap().unwrap();
             assert_eq!(pools.allocated_pages, pools.idle_pages);

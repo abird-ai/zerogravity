@@ -245,6 +245,7 @@ pub struct PrefixCache<U, T, K> {
     weight: usize,
     policy: PrefixCachePolicy,
     idle_timeout: Option<Duration>,
+    publication: u64,
 }
 
 impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
@@ -299,7 +300,15 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             weight: 0,
             policy,
             idle_timeout: idle_timeout.filter(|duration| !duration.is_zero()),
+            publication: 0,
         })
+    }
+
+    /// Changes only after inserting a complete candidate. Removing or
+    /// touching entries cannot turn a previous exact miss into a hit.
+    /// A hint for untouched rows, never a state or physical owner identity.
+    pub fn publication(&self) -> u64 {
+        self.publication
     }
 
     pub fn idle_timeout(&self) -> Option<Duration> {
@@ -371,6 +380,10 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             ));
         }
 
+        let publication = self
+            .publication
+            .checked_add(1)
+            .ok_or_else(|| Error::Limit("prefix publication counter exhausted".into()))?;
         self.expire_idle();
         if let Some(index) = self
             .entries
@@ -414,6 +427,7 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             weight,
             last_used: self.idle_timeout.map(|_| Instant::now()),
         });
+        self.publication = publication;
         Ok(())
     }
 
@@ -618,6 +632,27 @@ mod tests {
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.weight(), 0);
+    }
+
+    #[test]
+    fn publication_tracks_insertions_not_recency_or_retirement() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        let mut cache = PrefixCache::with_policy(2, 10, PrefixCachePolicy::Lru).unwrap();
+        assert_eq!(cache.publication(), 0);
+        assert!(cache.lookup(&key, &[1, 2]).is_none());
+        assert!(cache.insert(key, Arc::from([1]), Arc::new(1), 11).is_err());
+        assert_eq!(cache.publication(), 0);
+        cache.insert(key, Arc::from([1]), Arc::new(1), 1).unwrap();
+        let hit = cache.lookup(&key, &[1, 2]).unwrap();
+        cache.record_reuse(&key, &[1, 2], &hit);
+        assert_eq!(cache.publication(), 1);
+        cache.invalidate_scope(PrefixSharingScope::new(20).unwrap());
+        assert_eq!(cache.publication(), 1);
+        cache.insert(key, Arc::from([1]), Arc::new(2), 1).unwrap();
+        cache.insert(key, Arc::from([1]), Arc::new(3), 1).unwrap();
+        cache.clear();
+        assert_eq!(cache.publication(), 3);
+        assert_eq!(*hit.payload, 1);
     }
 
     #[test]

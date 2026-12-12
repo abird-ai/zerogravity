@@ -125,16 +125,7 @@ impl<A: Executor> Active<A> {
         }
         let (mut state, source_lease) = A::open(&model, &request.model, &cancelled, host)?;
         let cursor = A::restore_prefix(&model, &mut state, &prompt, prefix_sharing)?;
-        if cursor > prompt.len()
-            || A::frontier(&state) != cursor
-            || (cursor == prompt.len() && !A::has_feedback(&state))
-        {
-            return Err(ServiceError::new(
-                500,
-                "prefix_restore",
-                "restored prefix differs from executor frontier/feedback",
-            ));
-        }
+        Self::validate_restored(&state, prompt.len(), cursor)?;
         let output = GeneratedText::new(
             tokenizer,
             events.clone(),
@@ -174,6 +165,43 @@ impl<A: Executor> Active<A> {
             _model_reader: model_reader,
             _scope_producer: scope_producer,
         })
+    }
+    fn validate_restored(
+        state: &A::State,
+        prompt_len: usize,
+        cursor: usize,
+    ) -> Result<(), ServiceError> {
+        if cursor > prompt_len
+            || A::frontier(state) != cursor
+            || (cursor == prompt_len && !A::has_feedback(state))
+        {
+            return Err(ServiceError::new(
+                500,
+                "prefix_restore",
+                "restored prefix differs from executor frontier/feedback",
+            ));
+        }
+        Ok(())
+    }
+    fn refresh_prefix(&mut self) -> Result<(), ServiceError> {
+        if self.cursor == 0
+            && self.prefix_sharing.is_some()
+            && A::fresh_prefix_reuse(&self.model, &self.state)
+        {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err(super::dispatch::cancelled_error());
+            }
+            let cursor = A::restore_prefix(
+                &self.model,
+                &mut self.state,
+                &self.prompt,
+                self.prefix_sharing,
+            )?;
+            Self::validate_restored(&self.state, self.prompt.len(), cursor)?;
+            self.cursor = cursor;
+            self.output.set_cached_prefix(cursor);
+        }
+        Ok(())
     }
     pub fn prefill_count(&self) -> usize {
         let remaining = self.prompt.len().saturating_sub(self.cursor);
@@ -434,6 +462,12 @@ pub fn advance_single<A: Executor>(
         };
         row
     };
+    if matches!(row.policy, WorkPolicy::Sequential)
+        && let Err(error) = row.refresh_prefix()
+    {
+        fail(&row, stats, error);
+        return;
+    }
     stats.attempted.fetch_add(1, Ordering::Relaxed);
     match row.step(stats) {
         Ok(Progress::Parked) => active.push_back(row),
@@ -673,6 +707,24 @@ pub fn advance_round<A: Executor>(
     stats: &WorkStats,
     policy: WavePolicy,
 ) {
+    // A committed prefix can arrive after admission but before this row's
+    // first real prefill. Refresh before forming wave frontiers and costs;
+    // never alter fairness or defer work in order to manufacture a hit.
+    if eligible_rows
+        .iter()
+        .any(|row| row.cursor == 0 && row.prefix_sharing.is_some())
+    {
+        eligible_rows.retain_mut(|row| match row.refresh_prefix() {
+            Ok(()) => true,
+            Err(error) => {
+                fail(row, stats, error);
+                false
+            }
+        });
+        if eligible_rows.is_empty() {
+            return;
+        }
+    }
     let ready = eligible_rows.iter().map(Active::ready).collect::<Vec<_>>();
     let ages = eligible_rows
         .iter()
