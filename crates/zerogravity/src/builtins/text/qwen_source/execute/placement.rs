@@ -84,7 +84,28 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         Err(error) if capacity_refusal(&error) => return Ok(()),
         Err(error) => return Err(ServiceError::inference(error)),
     };
+    publish_demotion(model, &resident, victim, image, cancel)
+}
+
+fn publish_demotion(
+    model: &Model,
+    resident: &ResidentTextModel,
+    victim: Arc<TextPrefixPayload>,
+    image: crate::gpu::ResidentTextHostImage,
+    cancel: &AtomicBool,
+) -> Result<(), ServiceError> {
     check_cancel(cancel)?;
+    let retention = model.prefix_retention;
+    let snapshot = victim.resident().expect("resident placement selection");
+    if image.frontier() as u64 != snapshot.binding().frontier()
+        || image.state_identity() != snapshot.state_identity().map_err(ServiceError::inference)?
+    {
+        return Err(ServiceError::new(
+            500,
+            "prefix_cache",
+            "exported host image differs from selected snapshot",
+        ));
+    }
     let before = resident
         .paged_pool_snapshot()
         .map_err(ServiceError::inference)?;
@@ -109,6 +130,8 @@ fn demote_cold(model: &Model, cancel: &AtomicBool) -> Result<(), ServiceError> {
         {
             return Ok(());
         }
+        // The eligibility scan may take time; check again at publication.
+        check_cancel(cancel)?;
         let moved = cache
             .cache
             .replace_payload(&victim, Arc::new(TextPrefixPayload::Host(image)));
@@ -194,32 +217,12 @@ pub(super) fn restore_idle(
                 }
             };
             check_cancel(cancel)?;
-            if let Some(pending) = pending {
-                let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
-                if let Some(cache) = guard.as_mut()
-                    && cache.cache.contains_hit(&compatibility, prior, &hit)
-                {
-                    // Exact entry and authorization still retained. No await
-                    // while the cache is locked, and no stale-root publication.
-                    if let Err(error) = state.session.commit_host_image(pending, Some(cancel)) {
-                        check_cancel(cancel)?;
-                        return Err(ServiceError::inference(error));
-                    }
-                    state.feedback = None;
-                    state.prefix_publication = Some(cache.cache.publication());
-                    state.historical_checkpoint = historical_checkpoint(
-                        &cache.cache,
-                        &compatibility,
-                        prior,
-                        hit.frontier,
-                        model.max_context(),
-                    );
-                    cache.cache.record_reuse(&compatibility, prior, &hit);
-                    cache.placement.restores = cache.placement.restores.saturating_add(1);
-                    return Ok(hit.frontier);
-                }
-                // Expired, replaced or scope-invalidated while transferring:
-                // dropping the private Ready leaves the destination pristine.
+            // Expired, replaced or scope-invalidated while transferring:
+            // dropping the private Ready leaves the destination pristine.
+            if let Some(pending) = pending
+                && publish_host_restore(model, state, &compatibility, prior, &hit, pending, cancel)?
+            {
+                return Ok(hit.frontier);
             }
         }
         // Hot resident hits need no tier work; refusal/staleness falls back
@@ -229,3 +232,43 @@ pub(super) fn restore_idle(
     }
     SourceText::restore_prefix(model, state, prompt, Some(sharing))
 }
+
+fn publish_host_restore(
+    model: &Model,
+    state: &mut State,
+    compatibility: &PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
+    prior: &[u32],
+    hit: &zerogravity_engine::state_cache::PrefixHit<TextPrefixPayload>,
+    pending: crate::gpu::ResidentTextHostImageReady,
+    cancel: &AtomicBool,
+) -> Result<bool, ServiceError> {
+    check_cancel(cancel)?;
+    let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+    let Some(cache) = guard.as_mut() else {
+        return Ok(false);
+    };
+    if !cache.cache.contains_hit(compatibility, prior, hit) {
+        return Ok(false);
+    }
+    // No await under the original cache lock. A cancelled request or stale
+    // semantic entry cannot publish an otherwise physically complete root.
+    if let Err(error) = state.session.commit_host_image(pending, Some(cancel)) {
+        check_cancel(cancel)?;
+        return Err(ServiceError::inference(error));
+    }
+    state.feedback = None;
+    state.prefix_publication = Some(cache.cache.publication());
+    state.historical_checkpoint = historical_checkpoint(
+        &cache.cache,
+        compatibility,
+        prior,
+        hit.frontier,
+        model.max_context(),
+    );
+    cache.cache.record_reuse(compatibility, prior, hit);
+    cache.placement.restores = cache.placement.restores.saturating_add(1);
+    Ok(true)
+}
+
+#[cfg(test)]
+pub(in crate::builtins::text::qwen_source) mod qualification;

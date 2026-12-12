@@ -906,16 +906,25 @@ Keep all historical results and the ordered checklist intact.
   replacement owner refusal and submitted228-write quarantine pass.
   16K restore51–53ms, retained212.518MiB + transient426.695MiB
   whole-native-image host envelope. No automatic placement yet.
-- [~] [H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
+- [x] [H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
   opt-in RAM MiB + soft resident target, original total logical
   entries, one cold transfer at idle admission, resident-only live
   rows. Exact entry replacement/revalidation, original physical
   eligibility and private Ready before commit. 8K both models22/22
   exact vs prior fresh/resident, same work, half occupied pool pages;
-  no claim of actual VRAM/UMA DRAM reduction. Next finish H2 physical
-  revocation/expiry/replacement/cancellation and restore capacity
-  guards, scheduling/economics/trim qualification, then H3 local
-  SSD and measured advanced policies. No numerical/default/kernel
+  no claim of actual VRAM/UMA DRAM reduction. All13 workspace phases
+  recovered on d9267f31.
+- [~] [H2b transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
+  both models actual export/Ready revoke/replace/expire/cancel,
+  full24-vector and41468/41472-page pressure, exact retry42 domains/
+  248320 logits. Cold diagnostic trim exact original backing
+  retirement8K/16K, pinned peer and restored continuation exact;
+  RSS falls but driver VRAM/GTT near unchanged. No automatic trim
+  or net UMA memory claim. Final assembled validation below in report.
+- [ ] H2c measure bounded concurrent host promotion vs cold replay
+  and live decode fairness, extend only if justified; use existing
+  scheduler/physical queue and private Ready. Then H3 local SSD
+  and measured advanced policies. No numerical/default/kernel
   change.
 
 The first two milestones are the practical initial product boundary.

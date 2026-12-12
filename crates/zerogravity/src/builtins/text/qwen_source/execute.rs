@@ -33,7 +33,7 @@ use zerogravity_engine::{
     },
 };
 #[cfg(all(feature = "model-qwen35", feature = "hip"))]
-mod placement;
+pub(super) mod placement;
 pub(super) struct SourceText;
 #[cfg(any(
     all(feature = "model-qwen35", feature = "cuda"),

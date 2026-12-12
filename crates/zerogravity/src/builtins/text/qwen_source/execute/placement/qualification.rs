@@ -1,0 +1,300 @@
+//! Interleave actual completed native operations at the production publication
+//! boundary. No fake Ready, timing race, injected model state or second cache.
+use super::*;
+use crate::gpu::{ResidentTextHostImage, ResidentTextSnapshot};
+use std::time::Duration;
+
+fn with_cache<R>(model: &Model, f: impl FnOnce(&mut CachedPrefixes) -> R) -> R {
+    f(model.prefix_cache.lock().unwrap().as_mut().unwrap())
+}
+
+fn insert(
+    model: &Model,
+    key: PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
+    tokens: &[u32],
+    payload: Arc<TextPrefixPayload>,
+) {
+    with_cache(model, |c| {
+        c.cache
+            .insert(key, Arc::from(tokens), payload, tokens.len())
+            .unwrap()
+    });
+}
+fn state(session: ResidentTextSession) -> State {
+    State {
+        session,
+        feedback: None,
+        prefix_publication: None,
+        historical_checkpoint: None,
+    }
+}
+fn invalidate(model: &Arc<Model>, scope: PrefixSharingScope) {
+    let models = BTreeMap::from([("reference64".to_owned(), model.clone())]);
+    SourceText::invalidate_prefix_scope(&models, scope).unwrap();
+}
+fn occupied(resident: &ResidentTextModel) -> (usize, usize) {
+    let p = resident.paged_pool_snapshot().unwrap().unwrap();
+    (
+        p.allocated_pages - p.idle_pages,
+        p.vector_allocated_sets - p.vector_idle_sets,
+    )
+}
+
+pub(in crate::builtins::text::qwen_source) async fn run(
+    model: &Arc<Model>,
+    snapshot: ResidentTextSnapshot,
+    image: ResidentTextHostImage,
+    ids: &[u32],
+    target: usize,
+) -> ResidentTextSession {
+    let resident = model.resident().unwrap();
+    let arbiter = crate::resource_arbiter::ResourceArbiter::process_shared();
+    let resource = crate::resource_arbiter::PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let host = || arbiter.snapshot(&resource).unwrap().reserved;
+    let scope = PrefixSharingScope::fresh().unwrap();
+    let foreign = PrefixSharingScope::fresh().unwrap();
+    let key = PrefixCompatibility::new(image.state_identity(), scope);
+    let other = PrefixCompatibility::new(image.state_identity(), foreign);
+    let cancel = AtomicBool::new(false);
+    let tokens = &ids[..target];
+    let payload = Arc::new(TextPrefixPayload::Resident(snapshot));
+    let host_before = host();
+    // Completed native export, then revocation before the original demotion
+    // publication. Peer scope is retained; no stale payload may be revived.
+    insert(model, key, tokens, payload.clone());
+    let peer = Arc::new(TextPrefixPayload::Host(image.clone()));
+    insert(model, other, tokens, peer.clone());
+    let exported = payload
+        .resident()
+        .unwrap()
+        .export_host_image()
+        .await
+        .unwrap();
+    invalidate(model, scope);
+    publish_demotion(model, &resident, payload.clone(), exported, &cancel).unwrap();
+    with_cache(model, |c| {
+        assert_eq!(c.cache.len(), 1);
+        assert!(c.cache.lookup(&key, tokens).is_none());
+        assert!(Arc::ptr_eq(
+            &c.cache.lookup(&other, tokens).unwrap().payload,
+            &peer
+        ));
+        assert_eq!(c.placement.demotions, 0);
+    });
+    assert_eq!(host(), host_before);
+    // Cancellation after actual export, but before placement publication.
+    insert(model, key, tokens, payload.clone());
+    let exported = payload
+        .resident()
+        .unwrap()
+        .export_host_image()
+        .await
+        .unwrap();
+    cancel.store(true, Ordering::Release);
+    let err = publish_demotion(model, &resident, payload.clone(), exported, &cancel).unwrap_err();
+    assert_eq!(err.code, "cancelled");
+    cancel.store(false, Ordering::Release);
+    with_cache(model, |c| {
+        assert!(Arc::ptr_eq(
+            &c.cache.lookup(&key, tokens).unwrap().payload,
+            &payload
+        ))
+    });
+    assert_eq!(host(), host_before);
+    // Expiry after completed native export must not revive its original
+    // entry. Reset only the bounded test cache's idle policy.
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::with_idle_timeout(
+            8,
+            8 * model.max_context(),
+            Default::default(),
+            Some(Duration::from_secs(1)),
+        )
+        .unwrap();
+    });
+    insert(model, key, tokens, payload.clone());
+    let exported = payload
+        .resident()
+        .unwrap()
+        .export_host_image()
+        .await
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    publish_demotion(model, &resident, payload.clone(), exported, &cancel).unwrap();
+    with_cache(model, |c| {
+        assert!(c.cache.lookup(&key, tokens).is_none());
+        assert_eq!(c.placement.demotions, 0);
+        c.cache = TextPrefixCache::new(8, 8 * model.max_context()).unwrap();
+    });
+    assert_eq!(host(), host_before);
+    insert(model, key, tokens, payload.clone());
+    insert(model, other, tokens, peer.clone());
+    // A same-key replacement must survive a stale exported root.
+    let exported = payload
+        .resident()
+        .unwrap()
+        .export_host_image()
+        .await
+        .unwrap();
+    let replacement = Arc::new(TextPrefixPayload::Host(image.clone()));
+    insert(model, key, tokens, replacement.clone());
+    publish_demotion(model, &resident, payload, exported, &cancel).unwrap();
+    with_cache(model, |c| {
+        assert!(Arc::ptr_eq(
+            &c.cache.lookup(&key, tokens).unwrap().payload,
+            &replacement
+        ))
+    });
+    // Source GPU root is now gone. The only retained payload is RAM.
+    assert_eq!(occupied(&resident), (0, 0));
+
+    let mut receiving = state(resident.session().await.unwrap());
+    let base = receiving.session.binding();
+    let before = occupied(&resident);
+    let reserved = host();
+    // A physically complete Ready is discarded if the entry disappears or
+    // changes. Use the same finish function as the real idle admission.
+    for mode in ["revoke", "replace", "expire", "cancel"] {
+        let current = Arc::new(TextPrefixPayload::Host(image.clone()));
+        with_cache(model, |c| {
+            c.cache = TextPrefixCache::with_idle_timeout(
+                8,
+                8 * model.max_context(),
+                Default::default(),
+                (mode == "expire").then_some(Duration::from_secs(1)),
+            )
+            .unwrap();
+        });
+        insert(model, key, tokens, current.clone());
+        insert(model, other, tokens, peer.clone());
+        let hit = with_cache(model, |c| c.cache.lookup(&key, tokens).unwrap());
+        let ready = receiving
+            .session
+            .prepare_host_image(&image, Some(&cancel))
+            .await
+            .unwrap();
+        assert_eq!(receiving.session.binding(), base);
+        assert!(occupied(&resident).0 > before.0);
+        assert!(host() > reserved);
+        match mode {
+            "revoke" => invalidate(model, scope),
+            "replace" => insert(
+                model,
+                key,
+                tokens,
+                Arc::new(TextPrefixPayload::Host(image.clone())),
+            ),
+            "expire" => std::thread::sleep(Duration::from_millis(1100)),
+            "cancel" => cancel.store(true, Ordering::Release),
+            _ => unreachable!(),
+        }
+        let result =
+            publish_host_restore(model, &mut receiving, &key, tokens, &hit, ready, &cancel);
+        if mode == "cancel" {
+            assert_eq!(result.unwrap_err().code, "cancelled");
+        } else {
+            assert!(!result.unwrap());
+        }
+        cancel.store(false, Ordering::Release);
+        assert_eq!(receiving.session.binding(), base);
+        assert_eq!(occupied(&resident), before);
+        assert_eq!(host(), reserved);
+        with_cache(model, |c| {
+            assert_eq!(c.placement.restores, 0);
+            let retained = c.cache.lookup(&key, tokens);
+            match mode {
+                "revoke" | "expire" => assert!(retained.is_none()),
+                "replace" => assert!(!Arc::ptr_eq(&retained.unwrap().payload, &current)),
+                "cancel" => assert!(Arc::ptr_eq(&retained.unwrap().payload, &current)),
+                _ => unreachable!(),
+            }
+            if mode != "expire" {
+                assert!(Arc::ptr_eq(
+                    &c.cache.lookup(&other, tokens).unwrap().payload,
+                    &peer
+                ));
+            }
+        });
+    }
+    with_cache(model, |c| {
+        c.cache = TextPrefixCache::new(8, 8 * model.max_context()).unwrap();
+    });
+    insert(
+        model,
+        key,
+        tokens,
+        Arc::new(TextPrefixPayload::Host(image.clone())),
+    );
+    // Actual vector-pool exhaustion, retaining only empty original roots.
+    // No new owner, artificial budget or huge page population required.
+    let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+    let available = pool.max_vector_sets - (pool.vector_allocated_sets - pool.vector_idle_sets);
+    let mut held = Vec::with_capacity(available);
+    for _ in 0..available {
+        let session = resident.session().await.unwrap();
+        held.push(session.snapshot().unwrap());
+    }
+    let full = resident.paged_pool_snapshot().unwrap().unwrap();
+    assert_eq!(full.vector_allocated_sets, full.max_vector_sets);
+    assert_eq!(full.vector_idle_sets, 0);
+    let occupied_full = occupied(&resident);
+    let host_full = host();
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        0
+    );
+    assert_eq!(receiving.session.binding(), base);
+    assert_eq!(occupied(&resident), occupied_full);
+    assert_eq!(host(), host_full);
+    with_cache(model, |c| {
+        assert_eq!(c.placement.restores, 0);
+        assert_eq!(c.cache.len(), 1);
+    });
+    drop(held);
+    assert_eq!(occupied(&resident), before);
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    {
+        // Leave four physical pages available: the full-frontier import
+        // must roll back a partial private append checkout transaction.
+        let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+        let available = pool.max_pages - (pool.allocated_pages - pool.idle_pages);
+        let pressure = resident.diagnostic_hold_paged_pages(available - 4).unwrap();
+        let full = occupied(&resident);
+        let host_full = host();
+        assert_eq!(full.0, pool.max_pages - 4);
+        receiving.prefix_publication = None;
+        assert_eq!(
+            SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel)
+                .unwrap(),
+            0
+        );
+        assert_eq!(receiving.session.binding(), base);
+        assert_eq!(occupied(&resident), full);
+        assert_eq!(host(), host_full);
+        with_cache(model, |c| {
+            assert_eq!(c.placement.restores, 0);
+            assert_eq!(c.cache.len(), 1);
+        });
+        drop(pressure);
+        assert_eq!(occupied(&resident), before);
+        eprintln!(
+            "HIP_RAM_PAGE_PRESSURE_PASS held={} available=4 unchanged=true retained_image=true",
+            available - 4
+        );
+    }
+    // A real capacity miss did not evict the RAM image. Retry in a fresh row
+    // (same admitted session is pristine; reset only the lookup hint).
+    receiving.prefix_publication = None;
+    assert_eq!(
+        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
+        target
+    );
+    with_cache(model, |c| {
+        assert_eq!(c.placement.restores, 1);
+        c.cache.clear();
+    });
+    eprintln!(
+        "HIP_RAM_BOUNDARY_PASS export_revoke=true export_cancel=true export_expire=true export_replace=true restore_revoke=true restore_replace=true restore_expire=true restore_cancel=true vector_pool_refused={available} retry=true"
+    );
+    receiving.session
+}

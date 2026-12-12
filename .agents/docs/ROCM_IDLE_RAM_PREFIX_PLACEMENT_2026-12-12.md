@@ -205,3 +205,11 @@ portable-release and tooling on the signed checkpoint before broader
 H2 changes. Do not count incomplete phases as passed. Physical
 campaigns and generic stale-entry test above completed. All owned
 jobs terminal and acknowledged; no push.
+
+
+Recovered all remaining seven workspace phases on exact d9267f31:
+CPU-product, serving, native-protocol, native-UI and acquisition
+passed recovery-gate.log; portable-release/tooling passed separate
+recovery-portable.log after first deadline. All13 H2a phases
+complete. [H2b actual transfer guards and trim economics](ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md)
+supersede remaining publication/pressure guard language above.

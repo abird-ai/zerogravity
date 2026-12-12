@@ -1135,6 +1135,71 @@ impl ResidentTextModel {
             .ok_or_else(|| Error::State("resident-text state pool is not paged".into()))
     }
 
+    /// Isolated qualification only. The backend cleanup may wait across
+    /// streams and does not guarantee driver-visible memory reclamation.
+    /// Keep this out of live serving and preserve the original cold envelope.
+    #[cfg(all(
+        feature = "hardware-abort-probe",
+        feature = "hip-source",
+        feature = "hip"
+    ))]
+    pub fn diagnostic_trim_idle_paged_backing(
+        self: &Arc<Self>,
+        max_pages: usize,
+        max_vectors: usize,
+    ) -> Result<(usize, usize)> {
+        if !self.supports_cached_continuations() {
+            return Err(Error::Unsupported("native paged trim diagnostic".into()));
+        }
+        let _sessions = (0..self.admission.max_sessions)
+            .map(|_| {
+                self.sessions
+                    .try_acquire_arc()
+                    .ok_or_else(|| Error::State("paged trim requires idle sessions".into()))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let _workspace = self
+            .inner
+            .workspace
+            .try_lock()
+            .ok_or_else(|| Error::State("paged trim requires idle workspace".into()))?;
+        let _allocation = self
+            .inner
+            .allocation
+            .try_lock()
+            .ok_or_else(|| Error::State("paged trim requires idle allocation".into()))?;
+        let service = &self.inner.service;
+        service.ensure_usable()?;
+        if service.model_events()? != 0 {
+            return Err(Error::State(
+                "paged trim requires retired model events".into(),
+            ));
+        }
+        let states = self
+            .inner
+            .state_pool
+            .get()
+            .ok_or_else(|| Error::State("resident trim pool absent".into()))?;
+        let super::state_pool::PooledStateStorage::Hybrid(pools) = &states.storage else {
+            return Err(Error::State("resident trim requires hybrid pool".into()));
+        };
+        let pages = pools
+            .page_pool
+            .backing_pool()
+            .diagnostic_trim_idle(max_pages)?;
+        let vectors = pools.vector_pool.diagnostic_trim_idle(max_vectors)?;
+        let cleaned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            service.client().memory_cleanup()
+        }));
+        if !cleaned.is_ok_and(|result| result.is_ok()) {
+            service.fence_and_retain_owners(&[], vec![self.clone()]);
+            return Err(Error::State(
+                "resident trim allocator cleanup uncertain".into(),
+            ));
+        }
+        Ok((pages, vectors))
+    }
+
     #[cfg(feature = "hardware-abort-probe")]
     pub fn diagnostic_hold_paged_pages(&self, count: usize) -> Result<ResidentTextPagedPressure> {
         let states = self

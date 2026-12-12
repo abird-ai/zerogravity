@@ -245,13 +245,34 @@ exact vs earlier fresh/resident, same executed work; three demotions
 and three restores each, observed occupied pages2304 vs4608.
 This is not actual driver-memory reduction or full H2 acceptance.
 
-Remaining H2: physically qualify scope revocation/expiry/replacement
-during transfer, cancellation and host restore device-pool exhaustion,
-physical idle-pool trim/host-device overlap economics, and mixed
-concurrent serving fairness. Extend beyond idle-only placement only
-with real measured benefit and safe original bounded operation owner.
-Keep resident fast path, no separate transfer scheduler unless needed.
-Then H3 local SSD and measured per-tier policies.
+### H2b — physical publication guards and cold trim, 13 Dec
+
+[Full H2b evidence](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md).
+H2a all13 workspace phases recovered. Actual native export and private
+Ready publication interleavings qualify revoke/replace/expire/cancel
+on both small models, no stale root or hit, unchanged destination
+and original host/pool accounting. Actual24-vector and41472-page
+pool pressure (only4 pages available), transactional refusal and
+exact retry all42 domains/248320 logits. Final demotion rechecks
+image identity/frontier and cancellation at publication.
+
+Explicit isolated diagnostic trim of original returned idle backing:
+8K/16K native115.7/211.7MiB retired from local ledger, pinned peer
+and restored full state/logits exact. Trim7.6–20.3ms, restore27.6–62.3ms.
+Observed RSS falls125.94/222MiB, driver VRAM ~unchanged, GTT unchanged.
+No reliable net UMA DRAM or global admission credit; do not enable
+automatic trim. Keep cold diagnostic gated; no live worker cleanup.
+
+Remaining H2c: assess bounded concurrent promotion versus replay
+and measured decode ITL/goodput. Existing mixed live host-only
+arrival replays8K; potential large prefill saving but whole-image
+copy/initialization and per-model allocation lock may delay decode.
+Measure actual intervals, staging peaks and fairness first. Only if
+justified, park one admitted transfer row with existing scheduler/
+physical queue and private Ready, exact scope/entry recheck,
+cancellation and drain; preserve resident fast path. No separate
+transfer daemon or cache registry by default. Then H3 local SSD
+and measured per-tier policies.
 
 ## H3 — local SSD, then measured advanced policies
 

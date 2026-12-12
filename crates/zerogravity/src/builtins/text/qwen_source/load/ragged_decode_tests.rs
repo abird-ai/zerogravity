@@ -2001,12 +2001,28 @@ fn native_hip_reference64_host_image_submitted_abort() {
     qualify_reference64(Reference64Check::HostImageAbort);
 }
 
+#[test]
+#[ignore = "approved original HIP Reference64; exact native RAM placement guards"]
+fn native_hip_reference64_ram_placement_guards() {
+    qualify_reference64(Reference64Check::RamPlacement);
+}
+
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+#[test]
+#[ignore = "approved original HIP Reference64; explicit cold idle-pool trim measurement"]
+fn native_hip_reference64_ram_pool_trim() {
+    qualify_reference64(Reference64Check::RamPoolTrim);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reference64Check {
     Widths,
     Branch,
     HostImage,
     HostImageOwner,
+    RamPlacement,
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    RamPoolTrim,
     #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
     HostImageAbort,
 }
@@ -2041,7 +2057,7 @@ fn qualify_reference64(check: Reference64Check) {
     let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
     let backend = SourceBackend::Hip(budget, NumericalContract::HipRocBlasBf16MixedV2);
     backend.validate(profile).unwrap();
-    let parts = open_source_for_serving(
+    let mut parts = open_source_for_serving(
         "reference64",
         CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
         select_snapshot(&std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap()).unwrap(),
@@ -2076,6 +2092,7 @@ fn qualify_reference64(check: Reference64Check) {
     let model = block_on(
         parts
             .hip_admission
+            .take()
             .unwrap()
             .prepare(parts.source.clone(), None),
     )
@@ -2092,7 +2109,10 @@ fn qualify_reference64(check: Reference64Check) {
         &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
     )
     .unwrap();
-    let ids = if check == Reference64Check::HostImage {
+    let longest = check == Reference64Check::HostImage;
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    let longest = longest || check == Reference64Check::RamPoolTrim;
+    let ids = if longest {
         corpus["requests"]
             .as_array()
             .unwrap()
@@ -2198,6 +2218,15 @@ fn qualify_reference64(check: Reference64Check) {
             }
             if check == Reference64Check::HostImage {
                 qualify_host_image(&model, plan, &ids).await;
+                return;
+            }
+            #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+            if check == Reference64Check::RamPoolTrim {
+                qualify_ram_pool_trim(&model, plan, &ids).await;
+                return;
+            }
+            if check == Reference64Check::RamPlacement {
+                qualify_ram_placement(&model, &parts, &host, &ids).await;
                 return;
             }
             if check == Reference64Check::Branch {
@@ -2600,4 +2629,168 @@ async fn qualify_host_image_abort(
     eprintln!(
         "HIP_HOST_IMAGE_ABORT_PASS launched={launched} prior_unchanged=true image_and_staging_retained=true fenced=true process_retirement_required=true"
     );
+}
+
+async fn qualify_ram_placement(
+    resident: &Arc<ResidentTextModel>,
+    parts: &SourceParts,
+    host: &ServingHost,
+    tokens: &[u32],
+) {
+    let plan = &parts.source.plan;
+    let target = 2048;
+    let ids = &tokens[..target + 17];
+    let storage = host
+        .admit(
+            "reference64",
+            "ram-placement-guard-cache",
+            AllocationClass::RecurrentState,
+            TextPrefixCache::storage_bytes(8, 10 * plan.context_capacity_tokens()).unwrap() as u64,
+        )
+        .unwrap();
+    let adapter = Arc::new(Model {
+        resident: Mutex::new(Some(resident.clone())),
+        prefix_cache: Mutex::new(Some(CachedPrefixes {
+            placement: Default::default(),
+            cache: TextPrefixCache::new(8, 8 * plan.context_capacity_tokens()).unwrap(),
+            _storage: storage,
+        })),
+        prefix_retention: crate::models::PrefixRetention {
+            max_entries: Some(8),
+            host_mib: 512,
+            resident_entries: Some(2),
+            ..Default::default()
+        },
+        source: parts.source.clone(),
+        tokenizer: parts.tokenizer.clone(),
+        max_token_bytes: parts.max_token_bytes,
+        _metadata: parts.metadata.clone(),
+    });
+    let mut source = resident.session().await.unwrap();
+    reference64_state_only_until(&mut source, plan, ids, target).await;
+    let original = domains(&source, target, plan).await;
+    let snapshot = source.snapshot().unwrap();
+    let image = snapshot.export_host_image().await.unwrap();
+    let expected = reference64_finish(&mut source, plan, ids).await;
+    drop(source);
+    let restored = super::super::execute::placement::qualification::run(
+        &adapter, snapshot, image, ids, target,
+    )
+    .await;
+    assert_eq!(domains(&restored, target, plan).await, original);
+    let mut restored = restored;
+    assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
+    drop((restored, adapter));
+    let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+    assert_eq!(pool.allocated_pages, pool.idle_pages);
+    assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+    eprintln!(
+        "HIP_RAM_PLACEMENT_GUARDS_PASS frontier={target} domains={} logits={} retired=true",
+        original.len(),
+        expected.1.len()
+    );
+}
+
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+async fn qualify_ram_pool_trim(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+) {
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+    let pci = "/sys/bus/pci/devices/0000:c6:00.0";
+    let read = |name: &str| {
+        std::fs::read_to_string(format!("{pci}/{name}"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+    };
+    let sample = || {
+        let rss = std::fs::read_to_string("/proc/self/smaps_rollup")
+            .ok()
+            .and_then(|s| {
+                s.lines().find_map(|line| {
+                    line.strip_prefix("Rss:")
+                        .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
+                })
+            });
+        (read("mem_info_vram_used"), read("mem_info_gtt_used"), rss)
+    };
+    let host_arbiter = ResourceArbiter::process_shared();
+    let host_key = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let host = || host_arbiter.snapshot(&host_key).unwrap().reserved;
+    let targets = std::env::var("ZG_HOST_IMAGE_FRONTIERS").unwrap_or_else(|_| "8192,16384".into());
+    for target in targets.split(',').map(|s| s.parse::<usize>().unwrap()) {
+        let ids = &tokens[..target + 17];
+        let mut source = model.session().await.unwrap();
+        reference64_state_only_until(&mut source, plan, ids, target).await;
+        let original = domains(&source, target, plan).await;
+        let snapshot = source.snapshot().unwrap();
+        let before_active = model.paged_pool_snapshot().unwrap().unwrap();
+        assert!(model.diagnostic_trim_idle_paged_backing(1, 1).is_err());
+        assert_eq!(model.paged_pool_snapshot().unwrap().unwrap(), before_active);
+        let image = snapshot.export_host_image().await.unwrap();
+        let expected = reference64_finish(&mut source, plan, ids).await;
+        drop(source);
+        // Keep an independent original reader alive while A is demoted.
+        let mut peer = model.session().await.unwrap();
+        let peer_ids = &tokens[128..128 + 2048 + 17];
+        reference64_state_only_until(&mut peer, plan, peer_ids, 2048).await;
+        let peer_expected = domains(&peer, 2048, plan).await;
+        let peer_snapshot = peer.snapshot().unwrap();
+        drop(peer);
+        let before = model.paged_pool_snapshot().unwrap().unwrap();
+        let before_sample = sample();
+        drop(snapshot);
+        let idle = model.paged_pool_snapshot().unwrap().unwrap();
+        let idle_sample = sample();
+        let pages = idle.idle_pages - before.idle_pages;
+        let vectors = idle.vector_idle_sets - before.vector_idle_sets;
+        assert!(pages > 0 && vectors == 1);
+        let bytes = model.resident_bytes().unwrap();
+        let host_before = host();
+        let start = Instant::now();
+        let trimmed = model
+            .diagnostic_trim_idle_paged_backing(pages, vectors)
+            .unwrap();
+        let trim_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(trimmed, (pages, vectors));
+        let after = model.paged_pool_snapshot().unwrap().unwrap();
+        let after_sample = sample();
+        let freed = pages * idle.page_bytes + vectors * idle.vector_set_bytes;
+        assert_eq!(bytes - model.resident_bytes().unwrap(), freed);
+        assert_eq!(after.allocated_pages, idle.allocated_pages - pages);
+        assert_eq!(after.idle_pages, idle.idle_pages - pages);
+        assert_eq!(
+            after.vector_allocated_sets,
+            idle.vector_allocated_sets - vectors
+        );
+        assert_eq!(after.vector_idle_sets, idle.vector_idle_sets - vectors);
+        assert_eq!(host(), host_before);
+        let mut peer = model.session().await.unwrap();
+        peer.fork_shared_prefix(&peer_snapshot).unwrap();
+        assert_eq!(domains(&peer, 2048, plan).await, peer_expected);
+        drop((peer, peer_snapshot));
+        let mut receiving = model.session().await.unwrap();
+        let start = Instant::now();
+        receiving
+            .restore_host_image(&image, Some(&AtomicBool::new(false)))
+            .await
+            .unwrap();
+        let restore_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(domains(&receiving, target, plan).await, original);
+        assert_eq!(
+            reference64_finish(&mut receiving, plan, ids).await,
+            expected
+        );
+        drop((receiving, image));
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+        eprintln!(
+            "HIP_RAM_TRIM_PASS target={target} pages={pages} vectors={vectors} ledger_bytes={freed} trim_ms={trim_ms:.3} restore_ms={restore_ms:.3} before={before_sample:?} idle={idle_sample:?} trimmed={after_sample:?} pinned_peer_exact=true all_domains={} logits={} retired=true",
+            original.len(),
+            expected.1.len()
+        );
+    }
 }

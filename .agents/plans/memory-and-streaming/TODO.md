@@ -39,9 +39,13 @@ refusals, owner replacement and submitted-write quarantine).
 [H2a idle RAM placement](../../docs/ROCM_IDLE_RAM_PREFIX_PLACEMENT_2026-12-12.md):
 opt-in quota/soft resident target, idle-only transfers, one semantic
 owner; 8K both models22/22 exact, same work, 50% fewer occupied pool
-pages. Actual placement economics, scope/fault/capacity and physical
-trim/fairness remain [H2 follow-up](LOCAL_PREFIX_TIERS.md) before H3.
-Whole-image staging admitted separately; no net memory claim.
+pages; all13 H2a workspace gates recovered.
+[H2b physical transfer guards and cold trim](../../docs/ROCM_RAM_PLACEMENT_GUARDS_AND_TRIM_2026-12-13.md):
+actual export/Ready revoke/replace/expire/cancel and vector/page
+pressure exact both models; cold trim native backing retired,
+RSS falls but driver VRAM/GTT near unchanged. Keep trim diagnostic,
+no net UMA claim. Next [H2c concurrent promotion economics/fairness](LOCAL_PREFIX_TIERS.md)
+before H3; whole-image staging separately admitted.
 
 ### Elastic context and residency — 28 Nov
 

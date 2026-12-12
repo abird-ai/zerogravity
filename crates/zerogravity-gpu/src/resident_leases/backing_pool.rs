@@ -438,6 +438,44 @@ impl ResidentPool {
         }
         Ok(leases)
     }
+    /// Explicit cold diagnostic: retire only complete idle backing sets
+    /// using their original destructor/ledger. No live lease is revoked.
+    /// Driver-visible memory release requires the original allocator cleanup.
+    #[cfg(all(
+        feature = "hardware-abort-probe",
+        feature = "hip-source",
+        feature = "hip"
+    ))]
+    pub(crate) fn diagnostic_trim_idle(&self, max_sets: usize) -> Result<usize> {
+        self.service.ensure_usable()?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| Error::State("resident pool poisoned".into()))?;
+        let count = max_sets.min(state.idle.len());
+        // The final PoolUse returned these sets only after logical retirement.
+        // Check that no view or duplicate backing owner has escaped.
+        if state
+            .idle
+            .iter()
+            .rev()
+            .take(count)
+            .flatten()
+            .any(|plane| Arc::strong_count(plane) != 1)
+        {
+            return Err(Error::State(
+                "resident trim idle backing owner differs".into(),
+            ));
+        }
+        for _ in 0..count {
+            let planes = state.idle.pop().expect("selected idle backing");
+            drop(planes);
+            state.created -= 1;
+            self.service.ensure_usable()?;
+        }
+        Ok(count)
+    }
+
     pub(crate) fn snapshot(&self) -> Result<ResidentPoolSnapshot> {
         let state = self
             .state
