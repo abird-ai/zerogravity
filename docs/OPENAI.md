@@ -295,6 +295,20 @@ registry. Auto arithmetic, disabled retention, unscoped and short
 requests retain their existing execution. This is not a general
 mixed-shape or all-context numerical equivalence guarantee.
 
+On this qualified Reference64 route, a pristine miss against a
+compatible retained history may also learn one earlier full-chunk
+checkpoint. Retention is opportunistic: enough existing logical
+entry and weight headroom must remain for the extra checkpoint and
+ordinary prompt/continuation entries, and the original computation
+must actually reach the checkpoint. The first historical edit may
+still miss completely; later edits can restore the learned state
+while retained. No additional cache or reservation is implied.
+
+Consumed generated-history snapshots can have different arithmetic
+history from a fresh prefill of the same tokens. The current measured
+Reference64 contract does not establish decode-to-prefill numerical
+equivalence; do not assume bit-identical fresh execution.
+
 ### Ordinary serving benchmarks
 
 Benchmark the same public listener rather than a separate execution

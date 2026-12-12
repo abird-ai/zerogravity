@@ -16,11 +16,13 @@ Measurements below retain their original scopes and chronology.
 [Report](ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md). Reference64
 learned one compatible earlier full64 target with spare logical
 headroom;147 engine,13/13 tested gate,4 physical arms. Historical
-42/42 exact, fixed diagnostic14/14. Later edit7040/14016 reused.
+28/28 adaptive,14/14 matched tight,14/14 sparse,22/22 capacity,
+10/10 previous enabled generated exact. Later edit7040/14016 reused.
 Fixed wins edit-rich work; adaptive preserves slots before edit.
-Generated-history7/10 exact vs cold, three differences; previous
-runtime control blocked by other GPU owner. Next numerical
-attribution. L5 checkpoint only; no push.
+Both old/new generated-history7/10 exact vs fresh, same inherited
+three differences. Next physical decode/prefill numerical attribution.
+88/88 matched exact,161 requests/23 HTTP lifetimes; all retired.
+Implementation2824a615; no push.
 
 ## 12 Dec — bounded common-frontier reuse
 

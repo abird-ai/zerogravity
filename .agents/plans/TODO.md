@@ -8,7 +8,7 @@ Current source, tests, and this queue are authoritative; Git retains retired his
 
 **Active user-selected workstream (11 Dec):** [prefix reuse and cache retention](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention). Explicitly activated after the signed kernel checkpoint `6a0bf4eb`. Preserve the parked kernel baseline and all open parity work. Deliver practical resident prefix/multi-turn reuse, practical reference-aware eviction, improved prefix reuse/indexing/scheduling, then improved per-tier retention/eviction. The serving TODO owns the ordered checklist; memory/residency follows it.
 
-**12 Dec latest:** [historical miss adaptation](serving-and-speculation/TODO.md#12-dec--historical-miss-adaptation-generated-history-discrepancy-open) selected;13/13 tested gate, historical42/42 exact. Generated-history7/10 exact vs cold, previous-runtime attribution pending. Next numerical attribution. L5 checkpoint; X2 sync deferred.
+**12 Dec latest:** [historical miss adaptation](serving-and-speculation/TODO.md#12-dec--historical-miss-adaptation-generated-history-discrepancy-open) selected in2824a615;13/13 tested gate,88/88 matched exact. Generated-history new/previous enabled10/10, both7/10 vs fresh, inherited discrepancy. Next full-domain decode/prefill numerical attribution before widening generated-history reuse.
 
 **12 Dec latest:** [bounded common-frontier sharing](serving-and-speculation/TODO.md#12-dec--bounded-common-frontier-branch-reuse-selected) selected;146 engine tests,13/13 gates,42 exact paired HTTP responses at8K/Long cap256. Next historical demand/cadence and generated-history reuse, not premature index replacement.
 

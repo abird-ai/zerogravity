@@ -186,9 +186,12 @@ qualification precede branching and generated-history reuse.
 [Measured report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
 One earlier compatible pristine miss target, retained only with observed
 spare headroom. Fixed75% wins measured edit-rich work, adaptive
-preserves slots before edits. Next resolve actual consumed-history
-numerical discrepancy (7/10 exact vs cold, previous control pending)
-before widening partial-hit cadence. No premature index or new owner.
+preserves slots before edits. Matched tight4 and independent-history
+capacity guards complete. Actual consumed-history discrepancy is
+inherited (10/10 exact vs prior enabled, both7/10 vs fresh).
+Next compare complete decoded vs prefilled state at matched frontier,
+qualify exact continuation or conservative fallback before widening
+partial-hit cadence. No premature index or new owner.
 
 ### Common-frontier sharing selected (12 Dec)
 

@@ -833,14 +833,25 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   fixed diagnostic14/14. Later 8K7040 and Long14016; tight4 skips.
   Fixed75% wins edit-rich total work12160 vs7040 but occupies6/8
   vs4/8 slots before edits. Adaptive conservative selection.
-- Actual generated-history20 requests,7/10 exact vs cold; consumed
-  history8304 restore, 0.8B next/sibling and2B next differ. Previous
-  runtime attribution UNVERIFIED: other GPU owner, idle guard refusal.
-  Next previous binary and full-domain generation-vs-prefill replay
-  comparison, qualified restore before partial-hit cadence.
-- Other L5 commits74705206/84a22f35 changed only eight CI/Nix/release
-  paths after gate; inference tested source unchanged. L5 checkpoint
-  only, defer X2 sync while busy. All owned lifetimes retired. No push.
+- Recovery confirms actual generated-history10/10 new vs previous
+  enabled exact, including cache counts. Both enabled vs fresh7/10:
+  consumed8304 restore, same0.8B next/sibling and2B next differ
+  (first emitted indices9/0/46). Prior control safely completed
+  after original idle guard refusal. Inherited numerical boundary,
+  not a regression. Next full-domain consumed-generation vs fresh
+  prefill at matched frontier and first divergence attribution;
+  qualify exact continuation or conservative compatibility fallback
+  before widening partial-hit/generated-history cadence.
+- Matched tight4 controls14/14 exact with same work/entry/page counts;
+  0.8B four unrelated histories and churn, adaptive/sparse11/11 each
+  exact, same hits/work; sparse temporarily+2 entries/+12 pages,
+  no extra misses observed. Conservative adaptive selection retained.
+  Total88/88 matched prior/policy-control exact; separate fresh7/10.
+  161 requests/23 graceful HTTP lifetimes and four physical arms,
+  sampled272351232B KFD0/busy0 restored. Recovered exact source
+  signed2824a615, full13 phases on tested candidate; build commits
+  74705206/84a22f35 retained, not independently requalified here.
+  Evidence recovery-summary.json and raw X2 logs. No push.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

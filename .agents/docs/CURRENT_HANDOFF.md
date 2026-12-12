@@ -17,14 +17,17 @@ not instructions to redo their completed work.
 # 12 Dec — historical adaptation and generated-history numerical follow-up
 
 Read [report](ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md) and owning TODO.
-Adaptive compatible miss with spare headroom selected;42/42 exact
-historical, fixed comparator14/14,147 engine/13 gates/four physical
-arms. Generated-history7/10 exact vs cold; three consumed-history hit
-differences, previous-runtime attribution open. Next safe f5f51439
-control and full-domain generation-vs-prefill attribution before
-widening cadence. X2 remains f5f51439, other workload active. Transfer
-signed L5 bundle only after safe idle check. Scratch
-tmp/zg-historical-prefix-20261212. No push; archives/providers open.
+Adaptive compatible miss with spare headroom selected in signed
+2824a615;147 engine/13 tested gates/four physical arms. Recovered
+88/88 exact matched controls,161 requests/23 graceful HTTP arms;
+historical28/28, tight4 matched14/14, sparse14/14, independent
+capacity22/22, generated previous enabled10/10. Both old/new
+generated-history7/10 vs fresh, same three inherited differences
+at consumed8304. Next full-domain generation-vs-prefill attribution
+and qualified exact continuation/fallback before widening cadence.
+All owned X2 runs retired272351232B, KFD0/busy0. Scratch
+tmp/zg-historical-prefix-20261212; recovery-summary.json.
+Build commits74705206/84a22f35 preserved. No push; archives/providers open.
 
 # 12 Dec — bounded common-frontier reuse
 
