@@ -860,6 +860,28 @@ Keep all historical results and the ordered checklist intact.
   74705206/84a22f35 retained, not independently requalified here.
   Evidence recovery-summary.json and raw X2 logs. No push.
 
+#### 12 Dec — generated-history Reference64 compatibility fallback
+
+- [Physical witness and scoped fallback report](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+  Both original small models diverge before fork: first observed
+  recurrent0 at8179; decoded/fresh at8304 2/42 domains exact.
+  Fork/independent continuation exact. Canonical aligned8128 restore
+  and full replay8330 all42 domains and248320 logits exact.
+  Restrict admitted Reference64 shared roots to aligned state-only
+  prefill; private completion roots not reusable as fresh prefill.
+  Generated-history10/10 exact vs disabled, next TTFT127/182ms vs
+  fresh2924/5363ms. Additional176 replay tokens. No arithmetic change.
+- [~] Source/GPU/CPU gate passed; SDK and later phases need recovery.
+  Both one-entry producer/follower cancellation/scope/pressure tests pass.
+  First arithmetic edge: 0.8B layer0 GatedDelta, identical operands/prior,
+  different recurrent state (internal primitive unisolated). No claim of
+  exact decode-origin replay, stock arithmetic, other providers or broad
+  workload coverage.
+  Keep learning headroom conservative; measure capacity/churn under
+  the new publication cadence before broad acceptance. Next canonical
+  generated-history reuse and partial-hit adaptation, then measured
+  indexing; advanced retention/tiering remains later.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

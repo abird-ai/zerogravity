@@ -444,10 +444,22 @@ impl Executor for SourceText {
         demanded: bool,
         sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
     ) -> Result<(), ServiceError> {
-        // Keep CUDA's original prompt-only cadence. For the bounded direct
-        // HIP cache retain the last complete state-only prompt checkpoint
-        // and the eventual completed continuation. A live common-frontier
-        // dependency can request an additional original committed checkpoint.
+        // Keep the original state-only prompt cadence. Reference64 shares
+        // only the canonical full-chunk prefill partition; completion roots
+        // may have used a private tail or different decode arithmetic.
+        // A live common-frontier dependency can request an additional
+        // original committed checkpoint.
+        if !prefix.len().is_multiple_of(64)
+            && state.session.supports_cached_continuations()
+            && reference64_prefix_geometry(
+                &state
+                    .session
+                    .state_identity()
+                    .map_err(ServiceError::inference)?,
+            )
+        {
+            return Ok(());
+        }
         let historical = state.session.supports_cached_continuations()
             && !demanded
             && remaining > model.source.plan.max_chunk_rows();
@@ -479,6 +491,18 @@ impl Executor for SourceText {
                     "completed continuation frontier differs from token history",
                 )
             })?;
+        // The same token history does not establish identical state across
+        // decode and fresh prefill. Until that arithmetic is qualified, keep
+        // Reference64 completion roots private and reuse the earlier aligned
+        // state-only checkpoint instead. Preserve the stock cache contract.
+        if reference64_prefix_geometry(
+            &state
+                .session
+                .state_identity()
+                .map_err(ServiceError::inference)?,
+        ) {
+            return Ok(());
+        }
         retain_prefix(model, state, prompt, &generated[..consumed], sharing, false)
     }
 

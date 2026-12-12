@@ -24,6 +24,12 @@ separate authoritative parked continuation and dispensable prefix
 cache semantics. Existing elastic/tier work below supplies the shared
 contracts; this note is not a second execution checklist.
 
+Reference64 numerical compatibility: see the serving owner’s
+[12 Dec witness and fallback](../../docs/ROCM_DECODE_PREFILL_COMPATIBILITY_2026-12-12.md).
+Complete-domain fork itself is exact; decode-origin arithmetic is not
+fresh prefill. Restrict publication at the source boundary, not the
+physical pool. No new eviction policy or physical admission owner.
+
 ### Elastic context and residency — 28 Nov
 
 User-approved [design](ELASTIC_CONTEXT_AND_RESIDENCY.md), reconciled with the
