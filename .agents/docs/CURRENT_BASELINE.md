@@ -11,6 +11,42 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — practical retained capacity and LRU
+
+Original BF16 0.8B/2B on X2, context18432, R64, active8/cohort8,
+24GiB device/16GiB host, direct paged128/max-append64. Native HIP
+retention defaults to successful-complete-fork LRU. Existing CUDA
+FIFO unchanged. Auto increases the admitted cache from two to up to
+8 complete checkpoints, only after reserving selected execution
+requirements. Same 24-root bound / 5931270144B vector+page reserve
+for both policies/models (18 roots / 4448452608B previously).
+Required model inventory 9826059424B/12145317024B; host upper
+14667100256B/14667702368B. No new eager device allocation.
+
+Four independent original histories, actual token counts, first observed
+SDK token (ms; includes original request/worker latency):
+
+| Model / policy | Input:reused | Cold ms (four histories) | Warm ms (four histories) | Hot oldest revisit reused / ms |
+|---|---|---|---|---|
+| 0.8B LRU | 2063:2048,2046:1984,2046:1984,2040:1984 | 612.38,597.54,597.23,597.02 | 25.93,27.28,26.75,25.90 | 2048 / 24.47 |
+| 0.8B FIFO | same | 659.72,606.56,601.13,597.29 | 24.38,27.77,27.36,27.16 | 0 / 619.28 |
+| 2B LRU | same | 1206.07,1177.51,1181.02,1183.17 | 34.39,48.06,48.14,47.75 | 2048 / 34.23 |
+| 2B FIFO | same | 1566.96,1179.52,1180.98,1183.67 | 33.76,48.68,48.91,48.34 | 0 / 1206.95 |
+
+After warming four histories, revisit oldest then introduce a fifth;
+LRU retains hot earlier state-only checkpoint, FIFO evicts it. Exact
+singleton generated IDs, text, usage and finish match cold references;
+no broad cross-schedule numerical or throughput claim. In both LRU
+arms, original shared-reader eviction witness: 300->288 occupied
+pages, seven sibling completions and one independent cancellation.
+Rotated scope misses. Final clear leaves zero occupied pages and
+all vector sets idle; idle bytes remain physically owned until model
+retirement, not reclaimed by index removal. All four initial runs
+return to sampled VRAM272363520B (KFD0/busy0). Logs X2
+`tmp/zg-retention-20261212/run.log` and per-model/policy logs.
+Final recheck and gate closure are in the owning serving TODO.
+
+
 ## 11 Dec — 0.8B C8 direct-paged cohort candidate
 
 Accepted base a4f31139 synchronized; recovered2B Extended pair

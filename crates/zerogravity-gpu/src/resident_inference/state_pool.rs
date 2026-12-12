@@ -44,6 +44,13 @@ pub(crate) struct DirectStatePoolAdmission {
     page_metadata: zerogravity_core::resource_arbiter::HostWorkspace,
 }
 
+#[cfg(all(feature = "hip-source", target_os = "linux"))]
+impl DirectStatePoolAdmission {
+    pub(crate) fn root_count(&self) -> usize {
+        self.plan.roots
+    }
+}
+
 #[allow(
     dead_code,
     reason = "hybrid inventory is consumed by the next ordinary paged-session selection slice"
@@ -305,6 +312,33 @@ impl HybridStateInventoryPlan {
         ResidentPool::metadata_bytes(self.vector_layout.len(), self.roots)?
             .checked_add(ResidentPagePool::metadata_bytes(self.max_pages)?)
             .ok_or_else(|| Error::Limit("direct paged metadata extent".into()))
+    }
+
+    /// Maximum host bytes of one complete retained direct-paged snapshot.
+    /// Match the original snapshot's domain/lease/generation/table clones;
+    /// no device backing is copied or counted here.
+    #[cfg(all(feature = "hip-source", target_os = "linux"))]
+    pub(crate) fn direct_snapshot_bytes(&self) -> Result<usize> {
+        let domains = self.vector_layout.len() + self.staging_layout.len() / 2;
+        let leases = self
+            .vector_layout
+            .len()
+            .checked_add(self.pages_per_committed_root)
+            .ok_or_else(|| Error::Limit("direct snapshot lease count".into()))?;
+        let pages =
+            zerogravity_core::paged_state::PagedBlockTable::<ResidentLease>::cloned_page_bytes_for(
+                self.pages_per_committed_root,
+            )?;
+        domains
+            .checked_mul(std::mem::size_of::<Domain>())
+            .and_then(|n| {
+                n.checked_add(leases.checked_mul(
+                    std::mem::size_of::<ResidentLease>() + std::mem::size_of::<u64>(),
+                )?)
+            })
+            .and_then(|n| n.checked_add(pages))
+            .and_then(|n| n.checked_add(super::resident_text::CONTROL_BYTES))
+            .ok_or_else(|| Error::Limit("direct snapshot metadata extent".into()))
     }
 
     #[cfg(all(feature = "hip-source", target_os = "linux"))]

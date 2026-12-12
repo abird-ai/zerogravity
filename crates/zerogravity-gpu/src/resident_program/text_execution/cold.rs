@@ -109,6 +109,7 @@ impl Admission {
             0,
             Default::default(),
             zerogravity_core::provider::ResidentStatePolicy::Contiguous,
+            2,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -121,7 +122,11 @@ impl Admission {
         cohort_width: usize,
         binding_limits: crate::hip::native::SourceBindingLimits,
         state_policy: zerogravity_core::provider::ResidentStatePolicy,
+        max_prefix_checkpoints: usize,
     ) -> Result<Self> {
+        if !(2..=8).contains(&max_prefix_checkpoints) {
+            return Err(Error::Limit("direct prefix checkpoint population".into()));
+        }
         if !(1..=64).contains(&max_sessions)
             || (cohort_width != 0 && !zerogravity_core::provider::is_cohort_width(cohort_width))
             || cohort_width > max_sessions
@@ -224,7 +229,7 @@ impl Admission {
                 layout::sum([layout.preflight.workspace_bytes, layout::sum(sizes)?])?;
         }
         let source_weight_bytes = layout.preflight.source_bytes;
-        let root_count = 2 * max_sessions + 2;
+        let mut root_count = 2 * max_sessions + 2;
         let root_bytes = layout.preflight.prior_state_bytes;
         use zerogravity_core::provider::ResidentStatePolicy;
         let direct = match state_policy {
@@ -296,7 +301,7 @@ impl Admission {
                 })
             }
         };
-        let state_reserve_bytes = if let Some(direct) = &direct {
+        let mut state_reserve_bytes = if let Some(direct) = &direct {
             direct.pool.resident_bytes()?
         } else {
             root_bytes
@@ -629,17 +634,100 @@ impl Admission {
         let prefetch_bytes = weight_upload_window.prefetch_host_bytes();
         let prefetch_weights = prefetch_bytes != 0
             && host_limit.saturating_sub(host_upper_bytes as u64) >= prefetch_bytes as u64;
-        let host_upper_bytes = layout::sum([
+        let mut host_upper_bytes = layout::sum([
             host_upper_bytes,
             if prefetch_weights { prefetch_bytes } else { 0 },
         ])?;
-        let model_device_upper_bytes = layout::sum([
+        let mut model_device_upper_bytes = layout::sum([
             cold_device_bytes,
             weight_padding_bytes,
             cohort_gdn_scratch_bytes,
             lookup * SILU_TABLE_BYTES,
             packed_query_bytes,
         ])?;
+        // Extra retained checkpoints are an optional subdivision of the
+        // original direct pool. Price worst-case disjoint complete roots only
+        // after protecting every selected execution extension and feedback.
+        // Metadata reservations are real, before GPU creation; a Resource
+        // refusal falls back to a smaller population, never a different kernel.
+        let direct = direct
+            .map(|d| -> Result<_> {
+                let page_tokens = d.pool.page_tokens;
+                let host = Arc::new(
+                    source
+                        .reserve_backend_workspace(d.host_bytes)?
+                        .into_host_workspace()?,
+                );
+                let base_metadata = d.pool.direct_metadata_bytes()?;
+                let snapshot_bytes = d.pool.direct_snapshot_bytes()?;
+                let remaining = available - weight_padding_bytes - packed_query_bytes;
+                let mut admitted = None;
+                for extra in (1..=max_prefix_checkpoints - 2).rev() {
+                    let candidate =
+                        crate::resident_inference::HybridStateInventoryPlan::analyze_direct(
+                            &layout.preflight.states,
+                            root_bytes,
+                            root_count + extra,
+                            max_sessions,
+                            page_tokens,
+                            d.pool.max_append_tokens,
+                            binding_limits.alignment,
+                        )?;
+                    let candidate_bytes = candidate.resident_bytes()?;
+                    let extra_device = candidate_bytes
+                        .checked_sub(state_reserve_bytes)
+                        .ok_or_else(|| Error::State("direct retention reserve decreased".into()))?;
+                    if !layout.immutable_fits(
+                        cohort_width,
+                        max_sessions,
+                        remaining,
+                        extra_device,
+                    )? {
+                        continue;
+                    }
+                    let extra_host = layout::sum([
+                        candidate
+                            .direct_metadata_bytes()?
+                            .checked_sub(base_metadata)
+                            .ok_or_else(|| {
+                                Error::State("direct retention metadata decreased".into())
+                            })?,
+                        snapshot_bytes.checked_mul(extra).ok_or_else(|| {
+                            Error::Limit("direct retention snapshot extent".into())
+                        })?,
+                    ])?;
+                    let candidate_host = layout::sum([host_upper_bytes, extra_host])?;
+                    if candidate_host as u64 > host_limit {
+                        continue;
+                    }
+                    match candidate.admit_direct(&source) {
+                        Ok(pool) => {
+                            root_count += extra;
+                            state_reserve_bytes = candidate_bytes;
+                            host_upper_bytes = candidate_host;
+                            model_device_upper_bytes =
+                                layout::sum([model_device_upper_bytes, extra_device])?;
+                            layout.consume_headroom(extra_device);
+                            admitted = Some(pool);
+                            break;
+                        }
+                        Err(Error::Resource(_)) => (),
+                        Err(error) => return Err(error),
+                    }
+                }
+                let pool = match admitted {
+                    Some(pool) => pool,
+                    None => d.pool.admit_direct(&source)?,
+                };
+                Ok(DirectPagedAdmission {
+                    pool: Some(pool),
+                    page_tokens,
+                    member_limit: d.member_limit,
+                    table_bytes: d.table_bytes,
+                    host,
+                })
+            })
+            .transpose()?;
         let layout = Arc::new(layout);
         let (context_device_bytes, physical_device_upper_bytes) =
             budget.inventory(model_device_upper_bytes)?;
@@ -660,24 +748,6 @@ impl Admission {
             context_device_bytes,
             host_upper_bytes,
         };
-        let direct = direct
-            .map(|d| -> Result<_> {
-                let page_tokens = d.pool.page_tokens;
-                let pool = d.pool.admit_direct(&source)?;
-                let host = Arc::new(
-                    source
-                        .reserve_backend_workspace(d.host_bytes)?
-                        .into_host_workspace()?,
-                );
-                Ok(DirectPagedAdmission {
-                    pool: Some(pool),
-                    page_tokens,
-                    member_limit: d.member_limit,
-                    table_bytes: d.table_bytes,
-                    host,
-                })
-            })
-            .transpose()?;
         Ok(Self {
             direct,
             budget,

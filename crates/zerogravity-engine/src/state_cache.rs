@@ -175,17 +175,34 @@ fn gcd(mut left: usize, mut right: usize) -> usize {
     left
 }
 
+/// Replacement policy for a bounded semantic cache, not a physical allocator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrefixCachePolicy {
+    Fifo,
+    #[default]
+    Lru,
+}
+impl PrefixCachePolicy {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fifo => "fifo",
+            Self::Lru => "lru",
+        }
+    }
+}
+
 /// Small bounded cache for complete-domain prefix candidates.
 ///
-/// Insertion order is the eviction order. Lookup is a bounded linear scan with no
-/// allocation; the longest exact prefix wins and the newest entry wins an equal
-/// frontier. This keeps the first implementation simple and predictable while the
-/// physical payload remains owned and validated by the backend.
+/// The deque is in eviction order. Lookup is a bounded linear scan with no
+/// allocation; the longest exact prefix wins. Under LRU, only a successful
+/// restore (not a lookup) moves the still-retained entry to the newest end.
+/// Physical payload ownership and reclamation remain with the backend.
 pub struct PrefixCache<U, T, K> {
     entries: VecDeque<PrefixEntry<U, T, K>>,
     max_entries: usize,
     max_weight: usize,
     weight: usize,
+    policy: PrefixCachePolicy,
 }
 
 impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
@@ -211,6 +228,14 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
     }
 
     pub fn new(max_entries: usize, max_weight: usize) -> Result<Self> {
+        Self::with_policy(max_entries, max_weight, PrefixCachePolicy::default())
+    }
+
+    pub fn with_policy(
+        max_entries: usize,
+        max_weight: usize,
+        policy: PrefixCachePolicy,
+    ) -> Result<Self> {
         if max_entries == 0 || max_weight == 0 {
             return Err(Error::Limit(
                 "prefix cache requires positive entry and weight bounds".into(),
@@ -221,7 +246,12 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             max_entries,
             max_weight,
             weight: 0,
+            policy,
         })
+    }
+
+    pub fn policy(&self) -> PrefixCachePolicy {
+        self.policy
     }
 
     pub fn len(&self) -> usize {
@@ -325,6 +355,29 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         })
     }
 
+    /// Called only after the destination has restored the original hit. A
+    /// concurrent invalidation or replacement may have removed it meanwhile;
+    /// never recreate an entry or promote a different payload by token match.
+    pub fn record_reuse(
+        &mut self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+        hit: &PrefixHit<T>,
+    ) {
+        if self.policy != PrefixCachePolicy::Lru {
+            return;
+        }
+        if let Some(index) = self.entries.iter().position(|entry| {
+            &entry.compatibility == compatibility
+                && entry.units.len() == hit.frontier
+                && request.starts_with(&entry.units)
+                && Arc::ptr_eq(&entry.payload, &hit.payload)
+        }) {
+            let entry = self.entries.remove(index).expect("retained prefix index");
+            self.entries.push_back(entry);
+        }
+    }
+
     pub fn invalidate_scope(&mut self, sharing: PrefixSharingScope) -> PrefixCacheEviction {
         let mut eviction = PrefixCacheEviction::default();
         self.entries.retain(|entry| {
@@ -392,7 +445,12 @@ mod tests {
     #[test]
     fn duplicate_refresh_and_fifo_bounds_are_exact() {
         let scope = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
-        let mut cache = PrefixCache::<u32, &'static str, SourceIdentity>::new(2, 10).unwrap();
+        let mut cache = PrefixCache::<u32, &'static str, SourceIdentity>::with_policy(
+            2,
+            10,
+            PrefixCachePolicy::Fifo,
+        )
+        .unwrap();
         cache
             .insert(scope, Arc::from([1]), Arc::new("old"), 4)
             .unwrap();
@@ -441,6 +499,51 @@ mod tests {
         cache.clear();
         assert!(cache.is_empty());
         assert_eq!(cache.weight(), 0);
+    }
+
+    #[test]
+    fn recency_requires_successful_reuse_and_preserves_exact_hit_identity() {
+        let key = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        for policy in [PrefixCachePolicy::Fifo, PrefixCachePolicy::Lru] {
+            let mut cache = PrefixCache::with_policy(2, 10, policy).unwrap();
+            cache
+                .insert(key, Arc::from([1]), Arc::new("one"), 5)
+                .unwrap();
+            cache
+                .insert(key, Arc::from([2]), Arc::new("two"), 5)
+                .unwrap();
+            let hit = cache.lookup(&key, &[1, 9]).unwrap();
+            cache.record_reuse(&key, &[1, 9], &hit);
+            cache
+                .insert(key, Arc::from([3]), Arc::new("three"), 5)
+                .unwrap();
+            assert_eq!(
+                cache.lookup(&key, &[1]).is_some(),
+                policy == PrefixCachePolicy::Lru
+            );
+            assert_eq!(
+                cache.lookup(&key, &[2]).is_some(),
+                policy == PrefixCachePolicy::Fifo
+            );
+            // A reader pins its actual immutable payload through eviction.
+            assert_eq!(*hit.payload, "one");
+            cache.invalidate_scope(PrefixSharingScope::new(20).unwrap());
+            cache.record_reuse(&key, &[1], &hit);
+            assert!(cache.is_empty());
+            cache
+                .insert(key, Arc::from([1]), Arc::new("replacement"), 5)
+                .unwrap();
+            cache
+                .insert(key, Arc::from([2]), Arc::new("two"), 5)
+                .unwrap();
+            cache.record_reuse(&key, &[1], &hit);
+            let _unrestored = cache.lookup(&key, &[1]).unwrap();
+            cache
+                .insert(key, Arc::from([3]), Arc::new("three"), 5)
+                .unwrap();
+            assert!(cache.lookup(&key, &[1]).is_none());
+            assert_eq!(cache.weight(), 10);
+        }
     }
 
     #[test]

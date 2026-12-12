@@ -1013,6 +1013,43 @@ fn native_hip_shared_prefix_fork_matches_replay() {
         .source_seal()
         .build_plan_with_rows(512, 64)
         .unwrap();
+    // On the same authenticated source, check cold capacity fallback without
+    // creating a second physical model. Keep the original eight-lane plan.
+    let long = plan.source_seal().build_plan_with_rows(18432, 64).unwrap();
+    let tight_gib = if long.model_profile().hidden_size() == 1024 {
+        12
+    } else {
+        14
+    };
+    let state = ResidentStatePolicy::Paged {
+        page_tokens: 128,
+        max_append_tokens: 64,
+    };
+    let budget = crate::gpu::HipSourceBudget::new(tight_gib * 1024 * 1024 * 1024).unwrap();
+    for max_checkpoints in [2, 8] {
+        let admitted = ResidentModel::admit_hip_forward_source_with_prefix_capacity(
+            Device::Hip(Default::default()),
+            long.source().clone(),
+            long.plan().clone(),
+            8,
+            8,
+            budget,
+            state,
+            max_checkpoints,
+            None,
+        )
+        .unwrap();
+        let actual = admitted.retained_prefix_capacity().unwrap();
+        assert!((2..=max_checkpoints).contains(&actual));
+        assert!(
+            actual < 8,
+            "tight admission must not displace execution reserve"
+        );
+        eprintln!(
+            "HIP_RETENTION_TIGHT_COLD_PASS gib={tight_gib} requested={max_checkpoints} admitted={actual}"
+        );
+    }
+    drop(long);
     let prompts: serde_json::Value = serde_json::from_slice(
         &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
     )
@@ -1127,16 +1164,26 @@ fn native_hip_shared_prefix_fork_matches_replay() {
 #[test]
 #[ignore = "approved original HIP source; scoped concurrent prefix ownership and eviction"]
 fn native_hip_scoped_prefix_pressure() {
+    qualify_native_hip_retention(zerogravity_engine::state_cache::PrefixCachePolicy::Lru);
+}
+
+#[test]
+#[ignore = "approved original HIP source; equal-budget FIFO retention control"]
+fn native_hip_fifo_retention() {
+    qualify_native_hip_retention(zerogravity_engine::state_cache::PrefixCachePolicy::Fifo);
+}
+
+fn qualify_native_hip_retention(policy: zerogravity_engine::state_cache::PrefixCachePolicy) {
     use std::time::{Duration, Instant};
     use zerogravity_engine::{
         router::{Request, RequestEvents, ResponseEvent, TokenMetricsRequest},
-        state_cache::PrefixSharingScope,
+        state_cache::{PrefixCachePolicy, PrefixSharingScope},
     };
     if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
         crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
     }
     let snapshot = std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap();
-    let mut router = load_router(
+    let mut router = load_router_with_prefix_policy(
         vec!["source".into()],
         CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
         snapshot,
@@ -1152,6 +1199,7 @@ fn native_hip_scoped_prefix_pressure() {
             NumericalContract::HipRocBlasBf16MixedV2,
         ),
         &crate::operational::Log::default(),
+        policy,
     )
     .unwrap();
     let corpus: serde_json::Value = serde_json::from_slice(
@@ -1159,7 +1207,12 @@ fn native_hip_scoped_prefix_pressure() {
     )
     .unwrap();
     let prompt = corpus["requests"][0]["prompt"].as_str().unwrap();
-    let other = corpus["requests"][1]["prompt"].as_str().unwrap();
+    let histories = corpus["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|request| request["prompt"].as_str().unwrap())
+        .collect::<Vec<_>>();
     let idle = |router: &Router| {
         let deadline = Instant::now() + Duration::from_secs(30);
         while router.active_sessions() != 0
@@ -1194,7 +1247,33 @@ fn native_hip_scoped_prefix_pressure() {
             )
             .unwrap()
     };
-    fn finish(events: &RequestEvents) -> Result<(String, usize, usize, usize), String> {
+    // Retain actual observed tokens and the first delivered token time.
+    struct Outcome {
+        text: String,
+        input: usize,
+        cached: usize,
+        output: usize,
+        ids: Vec<u32>,
+        finish: &'static str,
+        ttft_ms: Option<f64>,
+    }
+    impl Outcome {
+        fn assert_same(&self, other: &Self) {
+            assert_eq!(
+                (&self.text, self.input, self.output, &self.ids, self.finish),
+                (
+                    &other.text,
+                    other.input,
+                    other.output,
+                    &other.ids,
+                    other.finish
+                )
+            );
+        }
+    }
+    fn finish(events: &RequestEvents, started: Instant) -> Result<Outcome, String> {
+        let mut ids = Vec::new();
+        let mut ttft_ms = None;
         loop {
             match events.events.recv_timeout(Duration::from_secs(60)).unwrap() {
                 ResponseEvent::Done {
@@ -1202,111 +1281,181 @@ fn native_hip_scoped_prefix_pressure() {
                     prompt_tokens,
                     cached_prompt_tokens,
                     completion_tokens,
-                    ..
+                    finish_reason,
                 } => {
-                    return Ok((
-                        output,
-                        prompt_tokens,
-                        cached_prompt_tokens,
-                        completion_tokens,
-                    ));
+                    return Ok(Outcome {
+                        text: output,
+                        input: prompt_tokens,
+                        cached: cached_prompt_tokens,
+                        output: completion_tokens,
+                        ids,
+                        finish: finish_reason,
+                        ttft_ms,
+                    });
                 }
                 ResponseEvent::Error(error) => return Err(error.code.to_string()),
+                ResponseEvent::TokenText { token, .. } => {
+                    ttft_ms.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
+                    ids.push(token.id);
+                }
                 _ => {}
             }
         }
     }
     let run = |router: &Router, scope, text: &str| {
+        let started = Instant::now();
         let events = request(router, scope, text, 16);
-        let outcome = finish(&events).unwrap();
+        let outcome = finish(&events, started).unwrap();
         idle(router);
         outcome
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let a = PrefixSharingScope::fresh().unwrap();
-        let b = PrefixSharingScope::fresh().unwrap();
-        let cold = run(&router, a, prompt);
-        assert_eq!(cold.2, 0);
-        assert!(cold.3 > 0);
-        let warm = run(&router, a, prompt);
-        assert!(warm.2 > 0);
-        assert_eq!((&warm.0, warm.1, warm.3), (&cold.0, cold.1, cold.3));
-        let isolated = run(&router, b, prompt);
-        assert_eq!(isolated.2, 0);
-        assert_eq!((&isolated.0, isolated.3), (&cold.0, cold.3));
-        router.invalidate_prefix_scope(b).unwrap();
-        router.invalidate_prefix_scope(a).unwrap();
-        assert_eq!(occupied(&router), 0, "no cache or active owners");
-        let producer = run(&router, a, prompt);
-        assert_eq!(producer.2, 0);
-        let mut rows = Vec::new();
-        for _ in 0..8 {
-            rows.push(request(&router, a, prompt, 128));
-        }
-        // Every reader has advanced the retained prefix before eviction.
-        // The bounded event channel parks long-running readers independently.
-        for events in &rows {
-            match events.events.recv_timeout(Duration::from_secs(60)).unwrap() {
-                ResponseEvent::TokenText { .. } => {}
-                ResponseEvent::Error(error) => panic!("first token refused: {error:?}"),
-                ResponseEvent::Text(text) => panic!("missing token observation: {text:?}"),
-                ResponseEvent::Done {
-                    completion_tokens, ..
-                } => panic!("early terminal: {completion_tokens}"),
+        let initial = report(&router);
+        let capacity = initial["prefix_cache"]["max_entries"].as_u64().unwrap() as usize;
+        assert_eq!(initial["prefix_cache"]["policy"], policy.as_str());
+        assert_eq!(
+            capacity, 8,
+            "normal 24GiB profile must retain several histories"
+        );
+        let fit = &initial["preparation"];
+        let roots = fit["root_count"].as_u64().unwrap();
+        let root_bytes = fit["root_bytes"].as_u64().unwrap();
+        assert_eq!(roots, 16 + capacity as u64);
+        assert_eq!(fit["state_reserve_bytes"], roots * root_bytes);
+        assert_eq!(initial["paged_pool"]["max_vector_sets"], roots);
+        let pool_bytes = initial["paged_pool"]["max_pages"].as_u64().unwrap()
+            * initial["paged_pool"]["page_bytes"].as_u64().unwrap()
+            + roots * initial["paged_pool"]["vector_set_bytes"].as_u64().unwrap();
+        assert_eq!(pool_bytes, roots * root_bytes);
+        assert!(
+            fit["model_required_bytes"].as_u64().unwrap()
+                <= fit["admitted_model_capacity_bytes"].as_u64().unwrap()
+        );
+        if policy == PrefixCachePolicy::Lru {
+            let a = PrefixSharingScope::fresh().unwrap();
+            let b = PrefixSharingScope::fresh().unwrap();
+            let cold = run(&router, a, prompt);
+            assert_eq!(cold.cached, 0);
+            assert!(cold.output > 0);
+            let warm = run(&router, a, prompt);
+            assert!(warm.cached > 0);
+            warm.assert_same(&cold);
+            let isolated = run(&router, b, prompt);
+            assert_eq!(isolated.cached, 0);
+            isolated.assert_same(&cold);
+            router.invalidate_prefix_scope(b).unwrap();
+            router.invalidate_prefix_scope(a).unwrap();
+            assert_eq!(occupied(&router), 0, "no cache or active owners");
+            let producer = run(&router, a, prompt);
+            assert_eq!(producer.cached, 0);
+            let mut rows = Vec::new();
+            for _ in 0..8 {
+                rows.push(request(&router, a, prompt, 128));
             }
-        }
-        assert!(router.active_sessions() >= 2, "need outstanding readers");
-        let before = occupied(&router);
-        let evicted = router.invalidate_prefix_scope(a).unwrap();
-        let after = occupied(&router);
-        assert!(evicted.entries > 0);
-        assert!(after > 0, "cache eviction cannot retire live readers");
-        assert_eq!(report(&router)["prefix_cache"]["entries"], 0);
-        rows[0].cancel();
-        let outcomes = std::thread::scope(|scope| {
-            let jobs = rows
+            // Every reader has advanced the retained prefix before eviction.
+            // The bounded event channel parks long-running readers independently.
+            for events in &rows {
+                match events.events.recv_timeout(Duration::from_secs(60)).unwrap() {
+                    ResponseEvent::TokenText { .. } => {}
+                    ResponseEvent::Error(error) => panic!("first token refused: {error:?}"),
+                    ResponseEvent::Text(text) => panic!("missing token observation: {text:?}"),
+                    ResponseEvent::Done {
+                        completion_tokens, ..
+                    } => panic!("early terminal: {completion_tokens}"),
+                }
+            }
+            assert!(router.active_sessions() >= 2, "need outstanding readers");
+            let before = occupied(&router);
+            let evicted = router.invalidate_prefix_scope(a).unwrap();
+            let after = occupied(&router);
+            assert!(evicted.entries > 0);
+            assert!(after > 0, "cache eviction cannot retire live readers");
+            assert_eq!(report(&router)["prefix_cache"]["entries"], 0);
+            rows[0].cancel();
+            let outcomes = std::thread::scope(|scope| {
+                let jobs = rows
+                    .iter()
+                    .map(|row| scope.spawn(move || finish(row, Instant::now())))
+                    .collect::<Vec<_>>();
+                jobs.into_iter()
+                    .map(|job| job.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(outcomes[0].as_ref().err().unwrap(), "cancelled");
+            for value in &outcomes[1..] {
+                let value = value.as_ref().unwrap();
+                assert_eq!(value.input, cold.input);
+                assert!(value.cached > 0 && value.cached < value.input);
+            }
+            let counts = outcomes[1..]
                 .iter()
-                .map(|row| scope.spawn(move || finish(row)))
+                .map(|x| {
+                    let v = x.as_ref().unwrap();
+                    (v.cached, v.output)
+                })
                 .collect::<Vec<_>>();
-            jobs.into_iter()
-                .map(|job| job.join().unwrap())
-                .collect::<Vec<_>>()
-        });
-        assert_eq!(outcomes[0].as_ref().unwrap_err(), "cancelled");
-        for value in &outcomes[1..] {
-            let value = value.as_ref().unwrap();
-            assert_eq!(value.1, cold.1);
-            assert!(value.2 > 0 && value.2 < value.1);
+            drop(rows);
+            idle(&router);
+            // Invalidation is an eviction operation, not permanent revocation.
+            // Retire old authorization by rotating scope; clear any late completed
+            // immutable entries after its in-flight requests have retired.
+            router.invalidate_prefix_scope(a).unwrap();
+            assert_eq!(occupied(&router), 0);
+            let rotated = run(&router, b, prompt);
+            assert_eq!(rotated.cached, 0);
+            rotated.assert_same(&cold);
+            router.invalidate_prefix_scope(b).unwrap();
+            assert_eq!(occupied(&router), 0);
+            eprintln!(
+                "HIP_PREFIX_PRESSURE_PASS cold={} warm={} siblings={counts:?} cancelled=1 invalidated={} occupied_before={} occupied_after={} rotated_miss=true final_occupied=0",
+                cold.input, warm.cached, evicted.entries, before, after
+            );
         }
-        let counts = outcomes[1..]
-            .iter()
-            .map(|x| {
-                let v = x.as_ref().unwrap();
-                (v.2, v.3)
-            })
-            .collect::<Vec<_>>();
-        drop(rows);
-        idle(&router);
-        // Invalidation is an eviction operation, not permanent revocation.
-        // Retire old authorization by rotating scope; clear any late completed
-        // immutable entries after its in-flight requests have retired.
-        router.invalidate_prefix_scope(a).unwrap();
-        assert_eq!(occupied(&router), 0);
-        let rotated = run(&router, b, prompt);
-        assert_eq!(rotated.2, 0);
-        assert_eq!((&rotated.0, rotated.3), (&cold.0, cold.3));
-        let unrelated = run(&router, b, other);
-        assert_eq!(unrelated.2, 0);
-        let replay = run(&router, b, prompt);
-        assert_eq!((&replay.0, replay.3), (&cold.0, cold.3));
+        // Fill all retained slots with independent original prompt/continuation
+        // pairs, then alternate them. Replay the oldest prompt before a new
+        // history arrives; its completion is refreshed under either policy,
+        // but only LRU refreshes the actually restored state-only checkpoint.
+        let scope = PrefixSharingScope::fresh().unwrap();
+        let count = capacity / 2;
+        let mut cold = Vec::new();
+        for text in &histories[..count] {
+            let observed = run(&router, scope, text);
+            assert_eq!(observed.cached, 0);
+            assert_eq!(observed.ids.len(), observed.output);
+            cold.push(observed);
+        }
+        assert_eq!(report(&router)["prefix_cache"]["entries"], capacity);
+        let mut alternating = Vec::new();
+        for (index, text) in histories[..count].iter().enumerate() {
+            let warm = run(&router, scope, text);
+            assert!(warm.cached > 0);
+            warm.assert_same(&cold[index]);
+            alternating.push((warm.input, warm.cached, cold[index].ttft_ms, warm.ttft_ms));
+        }
+        let hot = run(&router, scope, histories[0]);
+        assert!(hot.cached > 0);
+        hot.assert_same(&cold[0]);
+        let newcomer = run(&router, scope, histories[count]);
+        assert_eq!(newcomer.cached, 0);
+        let replay = run(&router, scope, histories[0]);
+        replay.assert_same(&cold[0]);
+        assert_eq!(replay.cached > 0, policy == PrefixCachePolicy::Lru);
         let bound = report(&router)["prefix_cache"].clone();
-        assert!(bound["entries"].as_u64().unwrap() <= 2);
+        assert!(bound["entries"].as_u64().unwrap() <= capacity as u64);
         assert!(bound["weight"].as_u64().unwrap() <= bound["max_weight"].as_u64().unwrap());
-        router.invalidate_prefix_scope(b).unwrap();
-        assert_eq!(occupied(&router), 0);
+        let before = report(&router)["paged_pool"].clone();
+        router.invalidate_prefix_scope(scope).unwrap();
+        let after = report(&router)["paged_pool"].clone();
+        assert_eq!(after["occupied_pages"], 0);
+        assert_eq!(after["vector_allocated_sets"], after["vector_idle_sets"]);
+        // Idle pool bytes remain charged and reusable, not physically freed.
+        assert_eq!(before["allocated_pages"], after["allocated_pages"]);
         eprintln!(
-            "HIP_PREFIX_PRESSURE_PASS cold={} warm={} siblings={counts:?} cancelled=1 invalidated={} occupied_before={} occupied_after={} rotated_miss=true alternating_reuse={} final_occupied=0",
-            cold.1, warm.2, evicted.entries, before, after, replay.2
+            "HIP_RETENTION_PASS policy={} capacity={capacity} root_bytes={root_bytes} pool_bytes={pool_bytes} fit={fit} alternating={alternating:?} hot_replay={}/{} ttft_ms={:?} pool_before={before} pool_after={after}",
+            policy.as_str(),
+            replay.cached,
+            replay.input,
+            replay.ttft_ms
         );
     }));
     let closed = router.shutdown();

@@ -213,6 +213,12 @@ impl<H> PagedBlockTable<H> {
         std::mem::size_of_val(self.pages.as_slice())
     }
 
+    pub fn cloned_page_bytes_for(page_count: usize) -> Result<usize> {
+        page_count
+            .checked_mul(std::mem::size_of::<PageEntry<H>>())
+            .ok_or_else(|| Error::Limit("paged snapshot metadata extent".into()))
+    }
+
     pub const fn page_bytes(&self) -> usize {
         self.geometry.page_bytes
     }

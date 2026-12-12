@@ -7,6 +7,7 @@ pub(super) fn hip(
     inventory: &ResidentTextInventory,
     max_sessions: usize,
     cohort_width: usize,
+    expected_roots: usize,
 ) -> Result<ResidentTextAdmission> {
     let report = ResidentTextAdmission {
         device: service.physical_key(),
@@ -37,7 +38,7 @@ pub(super) fn hip(
             "HIP source original context partition differs".into(),
         ));
     }
-    require_service(&report, service)?;
+    require_service(&report, service, expected_roots)?;
     Ok(report)
 }
 
@@ -64,11 +65,15 @@ pub(super) fn cuda(
         max_sessions,
         cohort_width: inventory.cohort_width,
     };
-    require_service(&report, service)?;
+    require_service(&report, service, 2 * max_sessions + 2)?;
     Ok(report)
 }
 
-fn require_service(report: &ResidentTextAdmission, service: &ResidentService) -> Result<()> {
+fn require_service(
+    report: &ResidentTextAdmission,
+    service: &ResidentService,
+    expected_roots: usize,
+) -> Result<()> {
     if report.device != service.physical_key()
         || report.admitted_model_capacity_bytes as u64 != service.budget().provider_capacity()
         || report.physical_limit_bytes != service.budget().device_capacity()
@@ -81,11 +86,12 @@ fn require_service(report: &ResidentTextAdmission, service: &ResidentService) ->
         || report.state_reserve_bytes > report.model_required_bytes
         || report.resident_weight_bytes > report.source_weight_bytes
         || report.root_bytes == 0
+        || report.root_count != expected_roots
         || report
             .max_sessions
             .checked_mul(2)
             .and_then(|n| n.checked_add(2))
-            != Some(report.root_count)
+            .is_none_or(|minimum| expected_roots < minimum)
         || report.cohort_width > report.max_sessions
     {
         return Err(Error::State(

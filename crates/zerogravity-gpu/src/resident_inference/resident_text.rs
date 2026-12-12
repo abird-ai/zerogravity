@@ -48,7 +48,7 @@ mod admission;
 mod checkpoint;
 pub use zerogravity_core::provider::ResidentTextAdmission;
 
-const CONTROL_BYTES: usize = 64 * 1024;
+pub(super) const CONTROL_BYTES: usize = 64 * 1024;
 const CALL_HOST_BYTES: usize = 32 * 1024 * 1024;
 
 use zerogravity_core::provider::ResidentStatePolicy;
@@ -59,6 +59,8 @@ pub use zerogravity_core::provider::ResidentStatePolicy as CudaSourceStatePolicy
 pub struct ResidentTextPagedPoolSnapshot {
     pub vector_allocated_sets: usize,
     pub vector_idle_sets: usize,
+    pub max_vector_sets: usize,
+    pub vector_set_bytes: usize,
     pub staging_allocated_sets: usize,
     pub staging_idle_sets: usize,
     pub allocated_pages: usize,
@@ -434,6 +436,33 @@ impl ResidentModel {
         state_policy: ResidentStatePolicy,
         cancelled: Option<&AtomicBool>,
     ) -> Result<HipTextAdmission> {
+        Self::admit_hip_forward_source_with_prefix_capacity(
+            device,
+            source,
+            plan,
+            max_sessions,
+            cohort_width,
+            budget,
+            state_policy,
+            2,
+            cancelled,
+        )
+    }
+
+    /// Bound optional complete prefix checkpoints at cold admission. The actual
+    /// admitted count may be smaller; never displace configured execution work.
+    #[allow(clippy::too_many_arguments)]
+    pub fn admit_hip_forward_source_with_prefix_capacity(
+        device: Device,
+        source: VerifiedTensorSource,
+        plan: Arc<ForwardPlan>,
+        max_sessions: usize,
+        cohort_width: usize,
+        budget: crate::hip::native::HipSourceBudget,
+        state_policy: ResidentStatePolicy,
+        max_prefix_checkpoints: usize,
+        cancelled: Option<&AtomicBool>,
+    ) -> Result<HipTextAdmission> {
         use zerogravity_core::numerics::NumericalProfile;
         let contract = match plan.numerical_profile() {
             NumericalProfile::TorchCpuAvx2Bf16MixedV1 => NumericalContract::TorchCpuAvx2Bf16MixedV1,
@@ -464,6 +493,7 @@ impl ResidentModel {
             cohort_width,
             binding_limits,
             state_policy,
+            max_prefix_checkpoints,
         )?;
         Ok(HipTextAdmission {
             device,
@@ -480,10 +510,16 @@ impl ResidentModel {
 
 #[cfg(all(feature = "hip-source", feature = "hip"))]
 impl HipTextAdmission {
-    /// The direct paged pool already reserves two complete extra roots.
+    /// The direct paged pool reserves complete extra roots for retention.
     pub fn supports_shared_prefix(&self) -> bool {
         self.contract == NumericalContract::HipRocBlasBf16MixedV2
             && matches!(self.state_policy, ResidentStatePolicy::Paged { .. })
+    }
+
+    /// Actual cold-admitted checkpoint capacity, excluding active/candidate roots.
+    pub fn retained_prefix_capacity(&self) -> Option<usize> {
+        self.supports_shared_prefix()
+            .then(|| self.cold.inventory().root_count - 2 * self.max_sessions)
     }
 
     pub async fn prepare(
@@ -503,6 +539,9 @@ impl HipTextAdmission {
             state_policy,
         } = self;
         let direct_pool = cold.take_direct_pool();
+        let expected_roots = direct_pool
+            .as_ref()
+            .map_or(2 * max_sessions + 2, |pool| pool.root_count());
         let source = executable.model().source().clone();
         let capacity = executable.model().program().prefix_capacity();
         let prepared = program::prepare(device, cold, source_owner, cancelled).await?;
@@ -512,6 +551,7 @@ impl HipTextAdmission {
             &prepared.inventory,
             max_sessions,
             cohort_width,
+            expected_roots,
         )?;
         let preflight = prepared.program.budget().clone();
         let vocabulary = prepared.program.plan().values()[prepared
@@ -845,7 +885,7 @@ impl ResidentTextModel {
     }
 
     /// Unlike CUDA's gathered-page envelope, direct HIP reserves complete
-    /// extra roots. Retain no more than those two independently cached roots.
+    /// extra roots. Retention is bounded by the actual cold-admitted population.
     pub fn supports_cached_continuations(&self) -> bool {
         self.supports_shared_prefix() && self.prepared.selected().provider == ProviderKind::Hip
     }
@@ -1072,6 +1112,8 @@ impl ResidentTextModel {
         Ok(Some(ResidentTextPagedPoolSnapshot {
             vector_allocated_sets: vector.allocated_sets,
             vector_idle_sets: vector.idle_sets,
+            max_vector_sets: pools.plan.roots,
+            vector_set_bytes: pools.plan.vector_max_bytes / pools.plan.roots,
             staging_allocated_sets: staging.allocated_sets,
             staging_idle_sets: staging.idle_sets,
             allocated_pages: pages.allocated_pages,

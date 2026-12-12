@@ -246,6 +246,9 @@ impl Executor for SourceText {
                 .fork_shared_prefix(&hit.payload)
                 .map_err(ServiceError::inference)?;
             state.feedback = None;
+            if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
+                cache.cache.record_reuse(&compatibility, prior, &hit);
+            }
             return Ok(hit.frontier);
         }
         Ok(0)
@@ -813,7 +816,7 @@ impl Executor for SourceText {
                 .lock()
                 .map_err(|_| poison())?
                 .as_ref()
-                .map(|cache| cache.cache.snapshot());
+                .map(|cache| (cache.cache.snapshot(), cache.cache.policy()));
             // Snapshot the actual prepared owner, not the earlier smart
             // candidate estimate. Alias rows describe shared ownership; they
             // must not be summed as separate reservations.
@@ -857,8 +860,9 @@ impl Executor for SourceText {
             });
             {
                 model_report["prefix_cache"] = prefix_cache
-                    .map(|cache| {
+                    .map(|(cache, policy)| {
                         serde_json::json!({
+                            "policy": policy.as_str(),
                             "entries": cache.entries,
                             "weight": cache.weight,
                             "max_entries": cache.max_entries,
@@ -874,6 +878,10 @@ impl Executor for SourceText {
                             "occupied_pages": pool.allocated_pages - pool.idle_pages,
                             "max_pages": pool.max_pages,
                             "page_bytes": pool.page_bytes,
+                            "vector_allocated_sets": pool.vector_allocated_sets,
+                            "vector_idle_sets": pool.vector_idle_sets,
+                            "max_vector_sets": pool.max_vector_sets,
+                            "vector_set_bytes": pool.vector_set_bytes,
                         })
                     })
                     .unwrap_or(serde_json::Value::Null);

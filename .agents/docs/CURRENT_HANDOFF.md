@@ -14,6 +14,18 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — practical retained capacity and LRU
+
+Live [serving TODO](../plans/serving-and-speculation/TODO.md#12-dec--practical-retained-capacity-and-lru-first-slice)
+records the current incremental implementation and qualification. Native
+HIP direct-paged serving now selects successful-fork LRU and admits up to
+eight retained checkpoints beyond active/candidate roots. Equal-budget FIFO
+control, four alternating histories, hot-history churn, scope isolation,
+concurrent cancellation, original exact full-domain COW, and tight cold
+admission fallback pass on original 0.8B/2B. Final gate status and remaining
+work are in that live checklist. Do not redo successful physical runs merely
+to recover the workspace gate. Preserve the parked kernel baseline; no push.
+
 # 11 Dec — active prefix reuse and retention
 
 User explicitly parked kernel optimization after `6a0bf4eb` and authorized

@@ -519,6 +519,32 @@ pub(crate) fn load_router(
     backend: SourceBackend,
     _operational: &crate::operational::Log,
 ) -> Result<Router, ServiceError> {
+    load_router_with_prefix_policy(
+        aliases,
+        cache,
+        snapshot,
+        profile,
+        backend,
+        _operational,
+        if cfg!(feature = "hip") && backend.contract() == NumericalContract::HipRocBlasBf16MixedV2 {
+            zerogravity_engine::state_cache::PrefixCachePolicy::Lru
+        } else {
+            zerogravity_engine::state_cache::PrefixCachePolicy::Fifo
+        },
+    )
+}
+
+// Replacement is a model-owned policy, not a request-provided authorization
+// scope. Keep FIFO available at the same capacity for the physical comparison.
+fn load_router_with_prefix_policy(
+    aliases: Vec<String>,
+    cache: CacheOptions,
+    snapshot: String,
+    profile: QwenServingProfile,
+    backend: SourceBackend,
+    _operational: &crate::operational::Log,
+    prefix_policy: zerogravity_engine::state_cache::PrefixCachePolicy,
+) -> Result<Router, ServiceError> {
     #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
     let (profile, backend) = normalize_cuda_smart_input(profile, backend);
     backend.validate(profile)?;
@@ -622,23 +648,21 @@ pub(crate) fn load_router(
             },
         ),
     };
-    // Retain the CUDA cache's accepted bounds. Direct HIP has two extra
-    // complete root slots beyond active and private candidate roots.
+    // Retain the CUDA cache's accepted bounds. Native direct HIP uses the
+    // actual optional complete-root capacity admitted by the original pool.
     let cache_bounds = match &policy {
         #[cfg(all(feature = "model-qwen35", feature = "cuda"))]
-        ResidentTextPolicy::Cuda {
-            state: crate::gpu::CudaSourceStatePolicy::Paged { .. },
-            ..
-        } => Some((profile.active * 2, profile.context * profile.active)),
+        ResidentTextPolicy::Cuda { state, .. } => match state {
+            crate::gpu::CudaSourceStatePolicy::Paged { .. } => {
+                Some((profile.active * 2, profile.context * profile.active))
+            }
+            crate::gpu::CudaSourceStatePolicy::Contiguous => None,
+        },
         #[cfg(all(feature = "model-qwen35", feature = "hip"))]
-        ResidentTextPolicy::Hip(_)
-            if hip_admission
-                .as_ref()
-                .is_some_and(|a| a.supports_shared_prefix()) =>
-        {
-            Some((2, profile.context * 2))
-        }
-        _ => None,
+        ResidentTextPolicy::Hip(_) => hip_admission
+            .as_ref()
+            .and_then(|a| a.retained_prefix_capacity())
+            .map(|entries| (entries, profile.context * entries)),
     };
     let prefix_cache = if let Some((max_entries, max_weight)) = cache_bounds {
         // Bound retained token history plus the incoming assembled history.
@@ -654,7 +678,7 @@ pub(crate) fn load_router(
             bytes as u64,
         ) {
             Ok(storage) => Some(CachedPrefixes {
-                cache: TextPrefixCache::new(max_entries, max_weight)
+                cache: TextPrefixCache::with_policy(max_entries, max_weight, prefix_policy)
                     .map_err(ServiceError::inference)?,
                 _storage: storage,
             }),
@@ -849,7 +873,7 @@ fn open_source_for_serving(
             let long_capacity = context >= 16 * 1024 && context.is_multiple_of(128);
             let long_pages = long_capacity && geometry.supports_hip_paged_singleton();
             let admit = |candidate: &QwenForwardPlan, state| {
-                crate::gpu::ResidentModel::admit_hip_forward_source_with_state_policy(
+                crate::gpu::ResidentModel::admit_hip_forward_source_with_prefix_capacity(
                     Device::Hip(Default::default()),
                     candidate.source().clone(),
                     candidate.plan().clone(),
@@ -857,6 +881,7 @@ fn open_source_for_serving(
                     profile.cohort_width,
                     budget,
                     state,
+                    8, // Auto: at most four prompt/continuation pairs; shrink to fit.
                     None,
                 )
             };

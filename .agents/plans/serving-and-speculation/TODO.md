@@ -106,7 +106,7 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   history. Preserve scoped CUDA capability. Start with existing bounded
   FIFO; validate actual skipped prefill, exact history/continuation,
   cache miss/recompute and retirement. Useful backend/model cells first.
-- [ ] **2 — Practical eviction:** simple physically byte-bounded,
+- [~] **2 — Practical eviction:** simple physically byte-bounded,
   reference-aware LRU default, FIFO selectable, bounded metadata,
   sensible automatic capacity and optional idle expiry. Make several
   alternating sessions work well under pressure. Account for actual
@@ -236,6 +236,63 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   rotate scope and clear after old producers retire. Remaining listener
   retirement/reload and fresh CUDA/27B, larger-context and peer-cached
   qualification stay open. No new push.
+
+#### 12 Dec — practical retained capacity and LRU (first slice)
+
+- Complete-domain index supports deterministic FIFO and LRU. Native HIP
+  direct-paged serving uses LRU; CUDA retains the existing FIFO default.
+  Update recency only after a successful fork, and only for the original
+  still-present payload, not a replacement or invalidated key. No allocation
+  in lookup. Typed FIFO selection currently internal to model loading and
+  qualification; public policy controls remain open.
+- Auto maximum eight retained complete roots; original two-root minimum
+  and `2*active` active/candidate population preserved. Select execution
+  inventory first; price additional vector/page population, pool metadata
+  and maximum snapshot clones with existing owners. Reduce the optional
+  population before device preparation if byte/metadata fit refuses. No
+  second allocator or speculative credit. Low-level model admission keeps
+  its original two-checkpoint default. Actual snapshot metadata still
+  needs the original host reservation on each insert; optional retention
+  remains dispensable. Lazy backing is distinct from maximum admission.
+- X2 actual BF16 0.8B/2B, context18432/R64, page128, C8/active8,
+  24GiB device/16GiB host. Both FIFO/LRU at the same eight-checkpoint
+  capacity and exact state reserve5931270144B (24 roots, previously18 /
+  4448452608B). Four independent histories retain and reuse; after touching
+  the oldest and introducing a fifth, its replay hits2048/2063 with LRU
+  versus0 with FIFO. All alternating/replayed singleton IDs, text, usage
+  and finish exact against cold. First observed SDK token, not HTTP SSE:
+  0.8B FIFO619.28ms/LRU24.47ms; 2B FIFO1206.95ms/LRU34.23ms.
+  Concurrent sibling and scope-rotation witnesses pass in both LRU
+  arms; invalidation300->288 occupied pages, seven siblings complete
+  and one independently cancels. Final scope clear leaves zero occupied
+  pages and all vector sets idle. Four arms return to sampled
+  VRAM272363520B, KFD0/busy0. Initial run logs X2
+  `tmp/zg-retention-20261212/{run,08-lru,08-fifo,2b-lru,2b-fifo}.log`.
+- Five focused engine cache tests pass. Final source recheck: remove the
+  unreachable HIP-only match arm, explicitly preserve CUDA contiguous
+  absence and paged bounds. Reuse the existing full-state COW witness
+  with two tight cold plans: 0.8B12GiB and 2B14GiB, context18432/C8/R64;
+  requested2 and8 both admit2, no device load during the tight check.
+  Both original physical COW cases (512 context,127+17 tokens) match
+  every state domain and full logits. Final six X2 arms pass; each
+  returns to the exact sampled baseline272363520B, KFD0/busy0. Oldest
+  revisit independently reproduces FIFO616.15/1204.21ms and LRU24.40/
+  34.16ms (0.8B/2B). Final logs `tmp/zg-retention-final-20261212`.
+  Assembled gate pending: source/GPU/CPU/SDK/cache/references/
+  CPU-product/serving passed; 850s execution deadline interrupted
+  native-protocol, no test failure reported. Final source phase,
+  CUDA-only serving compile and default strict Clippy pass; final
+  HIP build and physical arms pass. Resume native-protocol, native-ui,
+  acquisition, portable-release and tooling on unchanged source; do not
+  repeat successful physical arms. No phase acceptance until closure.
+  L5 logs `tmp/zg-retention-20261212/assembled-gate.log` and
+  `tmp/zg-retention-final-20261212/{source-gate,feature-recheck}.log`.
+- Remaining in milestones 1–2: pressure-triggered victim selection using
+  actual unique/reclaimable backing and safe completion (aggregate pool
+  accounting is not per-entry reclaim proof), public policy/capacity and
+  optional idle-expiry controls, listener stop/reload retirement after old
+  producers finish, cold/disabled performance and additional context/model
+  qualification. No tier/radix or kernel changes in this slice.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
