@@ -495,6 +495,11 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
         None,
     )?;
     add(
+        "serve.prefix_cache_live_promotion",
+        yaml(serve.prefix_cache_live_promotion.unwrap_or(false)),
+        None,
+    )?;
+    add(
         "serve.prefix_cache_resident_entries",
         serve
             .prefix_cache_resident_entries

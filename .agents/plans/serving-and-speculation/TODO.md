@@ -928,11 +928,15 @@ Keep all historical results and the ordered checklist intact.
   same original admission and Ready; physical8K/16320 restore~10/
   18–19ms, both models exact, pressure/abort guards and13/13 gates.
   No live probe in production.
-- [ ] H2d qualify at most one bounded already-idle-backed host
-  promotion as selected fair prefill work, actual original allocation
-  and scope/entry/Ready checks, replay fallback; multi-arrival max
-  ITL, goodput and coverage before broadening. Then H3 local SSD
-  and measured advanced policies. No numerical/default/kernel change.
+- [~] [H2d bounded selected fair-prefill RAM promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
+  separate opt-in, one bounded idle-backed attempt in selected quantum,
+  actual idle-only original checkout, private Ready and exact scope
+  commit, safe replay. Both models physical guards and8K pairs30/30
+  exact, multi13/13 exact, first no-idle refusal then warm restore.
+  Long15/15 exact, steps16736→416; final assembled gate in report. No default,
+  fresh-allocation or concurrent DMA claim. Next H3 local SSD and
+  measured advanced policies after remaining qualification; defer
+  broader allocation/transfer cohorts until justified.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

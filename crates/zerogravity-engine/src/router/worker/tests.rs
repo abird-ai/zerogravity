@@ -30,6 +30,7 @@ struct Control {
     compatibility: Mutex<Option<Compatibility>>,
     prefix_reuse: AtomicBool,
     published_prefix: AtomicUsize,
+    selected_prefix: AtomicUsize,
     log: Log,
 }
 struct Model {
@@ -162,6 +163,27 @@ impl Executor for StatusOnly {
         } else {
             Ok(0)
         }
+    }
+    fn restore_selected_prefix(
+        model: &Self::Model,
+        state: &mut State,
+        _: &[u32],
+        sharing: Option<PrefixSharingScope>,
+        _: &AtomicBool,
+    ) -> Result<Option<usize>, ServiceError> {
+        let frontier = model.control.selected_prefix.load(Ordering::Acquire);
+        if sharing.is_none() || frontier == 0 {
+            return Ok(None);
+        }
+        assert_eq!(state.frontier, 0);
+        model
+            .control
+            .log
+            .lock()
+            .unwrap()
+            .push(format!("promote:{}", state.id));
+        state.frontier = frontier;
+        Ok(Some(frontier))
     }
     fn selected(_: &mut State) -> Result<u32, ServiceError> {
         Err(refusal())
@@ -330,6 +352,7 @@ impl Rig {
                 compatibility: Mutex::new(None),
                 prefix_reuse: AtomicBool::new(false),
                 published_prefix: AtomicUsize::new(0),
+                selected_prefix: AtomicUsize::new(0),
                 log: log.clone(),
             }),
         });
@@ -892,6 +915,46 @@ fn invalid_wave_controls_refuse_before_worker_or_session_creation() {
     }
     assert!(operations(&log).is_empty());
     drop(model);
+    rig.close();
+}
+
+#[test]
+fn selected_prefix_promotion_consumes_one_quantum_without_model_work() {
+    let mut rig = Rig::new();
+    let log = Arc::default();
+    let mut policy = policy(4, RetryOrder::Regroup);
+    policy.cohorts = Cohorts::None;
+    let mut rows = rig.rows(1, 3, vec![], policy, &log);
+    let scope = PrefixSharingScope::fresh().unwrap();
+    rows[0]
+        .model
+        .control
+        .selected_prefix
+        .store(1, Ordering::Release);
+    for row in &mut rows {
+        row.prefix_sharing = Some(scope);
+    }
+    turn(&mut rows, &rig, policy);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cursor, 1);
+    assert_eq!(rows[0].state.frontier, 1);
+    assert_eq!(rig.stats.snapshot().model_tokens, 0);
+    assert_eq!(
+        operations(&log)
+            .iter()
+            .filter(|x| x.starts_with("promote:"))
+            .count(),
+        1
+    );
+    turn(&mut rows, &rig, policy);
+    assert!(rows.is_empty());
+    assert_eq!(
+        operations(&log)
+            .iter()
+            .filter(|x| x.starts_with("promote:"))
+            .count(),
+        1
+    );
     rig.close();
 }
 

@@ -6,7 +6,7 @@ use zerogravity_engine::state_cache::PrefixSharingScope;
 
 fn capacity_refusal(error: &crate::Error) -> bool {
     matches!(error, crate::Error::Resource(_))
-        || matches!(error, crate::Error::Limit(reason) if reason == "resident pool exhausted")
+        || matches!(error, crate::Error::Limit(reason) if matches!(reason.as_str(), "resident pool exhausted" | "resident pool idle backing unavailable" | "resident pool busy"))
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), ServiceError> {
@@ -231,6 +231,78 @@ pub(super) fn restore_idle(
         demote_cold(model, cancel)?;
     }
     SourceText::restore_prefix(model, state, prompt, Some(sharing))
+}
+
+/// Selected prefill only: no live demotion, no fresh backing. Bound the
+/// whole native operation to the physically measured small-model scale.
+/// A successful hit uses the exact same original publication function.
+pub(super) fn restore_selected(
+    model: &Arc<Model>,
+    state: &mut State,
+    prompt: &[u32],
+    sharing: Option<PrefixSharingScope>,
+    cancel: &AtomicBool,
+) -> Result<Option<usize>, ServiceError> {
+    const MAX_FRONTIER: usize = 16384;
+    const MAX_PAYLOAD: usize = 224 * 1024 * 1024;
+    check_cancel(cancel)?;
+    let (Some(sharing), Some((_, prior))) = (sharing, prompt.split_last()) else {
+        return Ok(None);
+    };
+    if state.session.binding().frontier() != 0 || !state.session.supports_cached_continuations() {
+        return Ok(None);
+    }
+    let identity = state
+        .session
+        .state_identity()
+        .map_err(ServiceError::inference)?;
+    if !reference64_prefix_geometry(&identity) {
+        return Ok(None);
+    }
+    let compatibility = PrefixCompatibility::new(identity, sharing);
+    let hit = {
+        let mut guard = model.prefix_cache.lock().map_err(|_| poison())?;
+        let Some(cache) = guard.as_mut() else {
+            return Ok(None);
+        };
+        let Some(hit) = cache.cache.lookup(&compatibility, prior) else {
+            return Ok(None);
+        };
+        let TextPrefixPayload::Host(image) = hit.payload.as_ref() else {
+            return Ok(None);
+        };
+        if image.frontier() != hit.frontier || image.state_identity() != identity {
+            return Err(ServiceError::new(
+                500,
+                "prefix_cache",
+                "native host image differs from original key/frontier",
+            ));
+        }
+        if hit.frontier > MAX_FRONTIER || image.payload_bytes() > MAX_PAYLOAD {
+            return Ok(None);
+        }
+        cache.placement.selected_attempts = cache.placement.selected_attempts.saturating_add(1);
+        hit
+    };
+    let TextPrefixPayload::Host(image) = hit.payload.as_ref() else {
+        unreachable!("selected host image");
+    };
+    let pending = match block_on(state.session.prepare_host_image_idle(image, Some(cancel))) {
+        Ok(pending) => pending,
+        Err(error) if capacity_refusal(&error) => return Ok(Some(0)),
+        Err(error) => {
+            check_cancel(cancel)?;
+            return Err(ServiceError::inference(error));
+        }
+    };
+    if publish_host_restore(model, state, &compatibility, prior, &hit, pending, cancel)? {
+        if let Some(cache) = model.prefix_cache.lock().map_err(|_| poison())?.as_mut() {
+            cache.placement.selected_restores = cache.placement.selected_restores.saturating_add(1);
+        }
+        Ok(Some(hit.frontier))
+    } else {
+        Ok(Some(0))
+    }
 }
 
 fn publish_host_restore(

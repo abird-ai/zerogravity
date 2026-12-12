@@ -145,7 +145,16 @@ impl ResidentPagedTable {
     /// Private candidate only. The returned plan pins every source/target page
     /// needed by physical COW/write work; neither object is a Ready witness.
     pub(crate) fn fork_for_append(&self, bytes: usize) -> Result<ResidentPagedAppend> {
-        let (table, plan) = self.table.fork_for_append(bytes, || self.pool.checkout())?;
+        self.fork_for_append_with_policy(bytes, false)
+    }
+    fn fork_for_append_with_policy(
+        &self,
+        bytes: usize,
+        idle_only: bool,
+    ) -> Result<ResidentPagedAppend> {
+        let (table, plan) = self
+            .table
+            .fork_for_append(bytes, || self.pool.checkout_with_policy(idle_only))?;
         Ok(ResidentPagedAppend {
             candidate: Self {
                 pool: self.pool.clone(),
@@ -741,6 +750,13 @@ impl ResidentPagedKvDomain {
     }
 
     pub(crate) fn fork_for_append(&self, tokens: usize) -> Result<ResidentPagedKvAppend> {
+        self.fork_for_append_with_policy(tokens, false)
+    }
+    pub(crate) fn fork_for_append_with_policy(
+        &self,
+        tokens: usize,
+        idle_only: bool,
+    ) -> Result<ResidentPagedKvAppend> {
         if tokens == 0
             || self
                 .tokens()?
@@ -754,8 +770,8 @@ impl ResidentPagedKvDomain {
         let bytes = tokens
             .checked_mul(self.row_bytes)
             .ok_or_else(|| Error::Limit("paged KV append byte extent overflow".into()))?;
-        let keys = self.keys.fork_for_append(bytes)?;
-        let values = match self.values.fork_for_append(bytes) {
+        let keys = self.keys.fork_for_append_with_policy(bytes, idle_only)?;
+        let values = match self.values.fork_for_append_with_policy(bytes, idle_only) {
             Ok(values) => values,
             Err(error) => {
                 drop(keys);

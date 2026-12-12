@@ -200,6 +200,18 @@ pub trait Executor: Sized + Send + Sync + 'static {
     ) -> Result<usize> {
         Self::restore_prefix(model, state, prompt, sharing)
     }
+    /// One optional promotion in already-selected fair prefill work. None
+    /// means no attempt; Some(0) a safe refusal; positive cursor requires
+    /// actual successful publication. No separate work or admission owner.
+    fn restore_selected_prefix(
+        _model: &Self::Model,
+        _state: &mut Self::State,
+        _prompt: &[u32],
+        _sharing: Option<PrefixSharingScope>,
+        _cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<usize>> {
+        Ok(None)
+    }
     /// Opt in to refreshing pristine rows before their first prefill. The adapter still validates every actual restore. A true
     /// result requires an admitted cache and immutable complete-domain fork.
     fn fresh_prefix_reuse(_model: &Self::Model, _state: &Self::State) -> bool {

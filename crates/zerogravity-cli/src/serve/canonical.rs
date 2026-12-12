@@ -198,6 +198,18 @@ impl Invocation {
                     p.settings.prefix_cache_host_mib = Some(parse_usize(value, flag)?);
                     p.canonical = true;
                 }
+                "--prefix-cache-live-promotion" => {
+                    p.settings.prefix_cache_live_promotion = Some(match value {
+                        "true" => true,
+                        "false" => false,
+                        _ => {
+                            return Err(invalid(
+                                "prefix cache live promotion must be true or false",
+                            ));
+                        }
+                    });
+                    p.canonical = true;
+                }
                 "--prefix-cache-resident-entries" => {
                     p.prefix_resident_entries = Some(if value == "auto" {
                         None
@@ -348,6 +360,7 @@ impl Invocation {
             prefix_cache,
             prefix_cache_idle_secs,
             prefix_cache_host_mib,
+            prefix_cache_live_promotion,
             projection_arithmetic
         );
         settings.prefix_cache_policy = p.prefix_policy.unwrap_or(settings.prefix_cache_policy);
@@ -535,6 +548,8 @@ serve:
                 "512",
                 "--prefix-cache-resident-entries",
                 "2",
+                "--prefix-cache-live-promotion",
+                "true",
             ])
             .unwrap() else {
                 panic!("RAM controls");
@@ -544,6 +559,8 @@ serve:
                 512 * 1024 * 1024
             );
             assert_eq!(ram.settings.prefix_retention().resident_target(4), 2);
+            assert!(ram.settings.prefix_retention().live_promotion);
+            assert!(parse(&["--config", path, "--prefix-cache-live-promotion", "true"]).is_err());
             assert!(parse(&["--config", path, "--prefix-cache-resident-entries", "2"]).is_err());
 
             let Invocation::Canonical(native) = parse(&[

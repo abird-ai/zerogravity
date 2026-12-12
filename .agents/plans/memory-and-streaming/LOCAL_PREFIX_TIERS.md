@@ -285,20 +285,39 @@ guards pass, all13 exact-source workspace phases. Live probe
 8K physical17–25ms fresh/10ms warm, reduced single-gap cost
 but no live scheduling claim. No numerical/default change.
 
-Next H2d: qualify one bounded host promotion as selected prefill
-work in existing fair_round, not arbitrary blocking live ingress.
-Initially require complete already-idle backing, actual original
-allocation authority checks, conservative measured8K/16K payload
-bound, one selected pristine row per round, no stacked transfers
-or live demotion. Preserve immediate resident lookup and existing
-scope/entry recheck, actual Ready before cached cursor update,
-ordinary tail next round and safe replay fallback. Measure
-multi-arrival coverage, max ITL and goodput; if fresh backing
-or whole-image gaps still matter, qualify bounded private
-allocation/transfer cohorts with actual complete-domain coverage
-before broadening. No detached worker, second cache/queue or
-increase in physical active slots. Then H3 local SSD and measured
-per-tier policies.
+### H2d — selected fair-prefill RAM promotion, 13 Dec
+
+[Physical and serving evidence](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md).
+Separate explicit live-promotion opt-in, false/default preserves
+idle-only RAM. One actual attempt in already selected pristine
+scoped prefill work after decode priority, bounded to16384 tokens/
+224MiB native payload. No live demotion, no new backing: actual
+idle-only checkout policy enforced in original page/vector pools
+and preflight under original allocation authority. Safe refusal
+runs ordinary prefill; successful actual Ready publication consumes
+one quantum, private tail next round, cached counts only after
+commit. No new worker, physical slot or cache owner.
+
+Both small models physical2K exact42 domains/248320 logits;
+4 idle pages despite41268 fresh-capacity pages refuses unchanged,
+successful retry no newly allocated backing. Existing real
+publication/pressure guards pass. 8K matched pairs30/30 exact,
+first no-idle refusal, second8128 hit, model steps8496→368.
+0.8B multi13/13 exact, one selected restore8192, other replay,
+steps16817→8625. Lower sustained decode p95 with remaining
+possible individual gap; not hard ITL bound or universal fairness.
+2B Long15/15 exact, first refusal, later16320 hit steps16736→416,
+TTFT18.79s→272ms, leader p95 67→30ms; max69→76ms.
+Final assembled gate evidence in report.
+
+Keep this initial bounded path. Do not default-enable, promise
+all host hits or expand fresh allocation/parallel transfer.
+Further bounded private allocation/transfer cohorts and multiple
+eligible host rows are later measured improvements if coverage/
+tail latency warrant them. Next H3 local SSD using existing
+semantic owner and opt-in admission after H2d workspace/Long
+qualification. No detached worker, second cache/queue or increase
+in physical active slots.
 
 ## H3 — local SSD, then measured advanced policies
 

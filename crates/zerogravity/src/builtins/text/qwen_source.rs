@@ -168,6 +168,8 @@ type TextPrefixCache = PrefixCache<u32, TextPrefixPayload, crate::gpu::ResidentT
 struct PrefixPlacementStats {
     demotions: u64,
     restores: u64,
+    selected_attempts: u64,
+    selected_restores: u64,
     observed_idle_pages: u64,
     observed_idle_vector_sets: u64,
 }

@@ -49,8 +49,12 @@ actual live probe33/33 paired exact, far less prefill/TTFT and better
 p95, but max single gap. Selected immutable host shared Bytes,
 no repeated scan/copy, original admission unchanged; physical8K/
 16320 restore~10/18–19ms, pressure/abort guards and13/13 gates pass.
-Next [H2d bounded selected prefill promotion](LOCAL_PREFIX_TIERS.md),
-already-idle backing first; no live enable or net memory claim.
+[H2d bounded selected fair-prefill promotion](../../docs/ROCM_SELECTED_RAM_PROMOTION_2026-12-13.md):
+explicit opt-in, actual idle-only checkout, one selected quantum.
+Both models exact physical guard and8K matched pairs, multi exact.
+No automatic fresh allocation, trim, default or net memory claim.
+Next [H3 local SSD](LOCAL_PREFIX_TIERS.md) after final H2d gates;
+broader transfer cohorts only as measured follow-up.
 
 ### Elastic context and residency — 28 Nov
 

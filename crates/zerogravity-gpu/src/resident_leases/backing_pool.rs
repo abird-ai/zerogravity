@@ -381,6 +381,15 @@ impl ResidentPool {
     /// Snapshot/Pending/Ready/flight clones all retain the same checked-out use.
     /// No initialization flag or old logical identity is transferred on reuse.
     pub(crate) fn checkout(self: &Arc<Self>) -> Result<Vec<ResidentLease>> {
+        self.checkout_with_policy(false)
+    }
+
+    /// Cold restore may consume only already-retired backing. The checkout,
+    /// not the preceding idle inventory observation, enforces that limit.
+    pub(crate) fn checkout_with_policy(
+        self: &Arc<Self>,
+        idle_only: bool,
+    ) -> Result<Vec<ResidentLease>> {
         self.service.ensure_usable()?;
         let planes = {
             let mut state = match self.state.try_lock() {
@@ -396,6 +405,11 @@ impl ResidentPool {
             if let Some(planes) = state.idle.pop() {
                 planes
             } else {
+                if idle_only {
+                    return Err(Error::Limit(
+                        "resident pool idle backing unavailable".into(),
+                    ));
+                }
                 if state.created == self.max_sets {
                     return Err(Error::Limit("resident pool exhausted".into()));
                 }
@@ -544,7 +558,10 @@ impl ResidentPagePool {
     /// Fresh logical page identity over a charged backing page. Reuse occurs
     /// only after every clone/reader/Ready owner of the prior logical use drops.
     pub(crate) fn checkout(self: &Arc<Self>) -> Result<ResidentLease> {
-        let mut leases = self.pool.checkout()?;
+        self.checkout_with_policy(false)
+    }
+    pub(crate) fn checkout_with_policy(self: &Arc<Self>, idle_only: bool) -> Result<ResidentLease> {
+        let mut leases = self.pool.checkout_with_policy(idle_only)?;
         if leases.len() != 1 {
             return Err(Error::State(
                 "resident page pool checkout must contain one plane".into(),

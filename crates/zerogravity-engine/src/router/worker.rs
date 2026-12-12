@@ -786,6 +786,7 @@ pub fn advance_round<A: Executor>(
         row.prefill_wait_rounds = row.prefill_wait_rounds.saturating_add(1);
         active.push_back(row);
     }
+    let mut promotion_attempted = false;
     for wave in round.waves {
         for &index in &wave.indices {
             pending[index]
@@ -810,17 +811,63 @@ pub fn advance_round<A: Executor>(
             }
             continue;
         }
-        stats.groups.fetch_add(1, Ordering::Relaxed);
-        if wave.indices.len() > 1 {
-            stats
-                .co_scheduled
-                .fetch_add(wave.indices.len() as u64, Ordering::Relaxed);
-        }
-        let rows = wave
+        let mut rows = wave
             .indices
             .iter()
             .map(|&i| pending[i].take().expect("unique scheduler wave row"))
             .collect::<Vec<_>>();
+        // Decode waves have already been selected first by fair_round.
+        // A successful promotion consumes this row's selected quantum;
+        // its private prompt tail is planned afresh in the next round.
+        if !promotion_attempted {
+            for index in 0..rows.len() {
+                let row = &mut rows[index];
+                if row.cursor != 0
+                    || row.prefix_sharing.is_none()
+                    || row.cancelled.load(Ordering::Acquire)
+                {
+                    continue;
+                }
+                let result = A::restore_selected_prefix(
+                    &row.model,
+                    &mut row.state,
+                    &row.prompt,
+                    row.prefix_sharing,
+                    &row.cancelled,
+                )
+                .and_then(|cursor| {
+                    if let Some(cursor) = cursor {
+                        Active::<A>::validate_restored(&row.state, row.prompt.len(), cursor)?;
+                    }
+                    Ok(cursor)
+                });
+                match result {
+                    Ok(None) => continue,
+                    Ok(Some(0)) => {}
+                    Ok(Some(cursor)) => {
+                        row.cursor = cursor;
+                        row.output.set_cached_prefix(cursor);
+                        row.cold_prefix = prefixes::ColdPrefix::Off;
+                        active.push_back(rows.remove(index));
+                    }
+                    Err(error) => {
+                        let row = rows.remove(index);
+                        fail(&row, stats, error);
+                    }
+                }
+                promotion_attempted = true;
+                break;
+            }
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        stats.groups.fetch_add(1, Ordering::Relaxed);
+        if rows.len() > 1 {
+            stats
+                .co_scheduled
+                .fetch_add(rows.len() as u64, Ordering::Relaxed);
+        }
         cohorts::advance(rows, active, stats, policy.cohorts, policy.cohort_width);
     }
     debug_assert!(pending.iter().all(Option::is_none));

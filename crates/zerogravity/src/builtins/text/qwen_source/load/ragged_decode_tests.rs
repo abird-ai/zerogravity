@@ -2659,6 +2659,7 @@ async fn qualify_ram_placement(
             max_entries: Some(8),
             host_mib: 512,
             resident_entries: Some(2),
+            live_promotion: true,
             ..Default::default()
         },
         source: parts.source.clone(),

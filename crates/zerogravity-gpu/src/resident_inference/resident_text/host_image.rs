@@ -228,6 +228,27 @@ impl ResidentTextSession {
         image: &ResidentTextHostImage,
         cancel: Option<&AtomicBool>,
     ) -> Result<ResidentTextHostImageReady> {
+        self.prepare_host_image_with_policy(image, cancel, false)
+            .await
+    }
+
+    /// Selected fair-prefill promotion may use complete idle backing only.
+    /// Refusal happens before submission and preserves the pristine root.
+    pub async fn prepare_host_image_idle(
+        &self,
+        image: &ResidentTextHostImage,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<ResidentTextHostImageReady> {
+        self.prepare_host_image_with_policy(image, cancel, true)
+            .await
+    }
+
+    async fn prepare_host_image_with_policy(
+        &self,
+        image: &ResidentTextHostImage,
+        cancel: Option<&AtomicBool>,
+        idle_only: bool,
+    ) -> Result<ResidentTextHostImageReady> {
         let model = self.model.clone();
         let image = &image.0;
         let identity = model.state_identity()?;
@@ -246,7 +267,6 @@ impl ResidentTextSession {
         cancelled(cancel)?;
         self.inner.authority.preflight_replacement()?;
         let count = image.domains.iter().map(|d| d.planes.len()).sum();
-        let staging = model.reader_scope(staging_bytes(image.payload_bytes, count)?)?;
         let pools = match &model
             .inner
             .state_pool
@@ -257,9 +277,33 @@ impl ResidentTextSession {
             state_pool::PooledStateStorage::Hybrid(pools) => pools,
             _ => return Err(Error::State("native host image pool differs".into())),
         };
-        let _allocation = model.inner.allocation.lock().await;
+        let _allocation = if idle_only {
+            model
+                .inner
+                .allocation
+                .try_lock()
+                .ok_or_else(|| Error::Limit("resident pool busy".into()))?
+        } else {
+            model.inner.allocation.lock().await
+        };
         cancelled(cancel)?;
-        let (mut candidate, _) = state_pool::allocate_hybrid_empty_domains(&model.inner, pools)?;
+        if idle_only {
+            let pages = image
+                .frontier
+                .div_ceil(pools.plan.page_tokens)
+                .checked_mul(pools.plan.staging_layout.len())
+                .ok_or_else(|| Error::Limit("native host image page extent".into()))?;
+            if pools.page_pool.snapshot()?.idle_pages < pages
+                || pools.vector_pool.snapshot()?.idle_sets == 0
+            {
+                return Err(Error::Limit(
+                    "resident pool idle backing unavailable".into(),
+                ));
+            }
+        }
+        let staging = model.reader_scope(staging_bytes(image.payload_bytes, count)?)?;
+        let (mut candidate, _) =
+            state_pool::allocate_hybrid_empty_domains(&model.inner, pools, idle_only)?;
         let mut appends = Vec::with_capacity(candidate.len());
         let mut uploads = Vec::with_capacity(count);
         let mut payload = 0usize;
@@ -272,7 +316,7 @@ impl ResidentTextSession {
                 ));
             }
             let (append, planes) = if let Some(paged) = &domain.paged_kv {
-                let append = paged.fork_for_append(image.frontier)?;
+                let append = paged.fork_for_append_with_policy(image.frontier, idle_only)?;
                 let planes = append.private_planes()?;
                 (Some(append), planes)
             } else {

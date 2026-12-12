@@ -206,6 +206,8 @@ pub struct PrefixRetention {
     pub host_mib: usize,
     /// Soft resident placement target, bounded by the total entry limit.
     pub resident_entries: Option<usize>,
+    /// Explicit bounded promotion in selected fair prefill work.
+    pub live_promotion: bool,
 }
 impl PrefixRetention {
     pub const MAX_EXPLICIT_ENTRIES: usize = 8;
@@ -222,6 +224,7 @@ impl PrefixRetention {
         if self.host_mib.checked_mul(1024 * 1024).is_none()
             || self.host_mib > 1_048_576
             || (self.host_mib != 0 && self.max_entries == Some(0))
+            || (self.live_promotion && self.host_mib == 0)
             || self.resident_entries.is_some_and(|n| {
                 self.host_mib == 0
                     || n == 0

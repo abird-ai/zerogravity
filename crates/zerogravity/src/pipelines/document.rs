@@ -292,6 +292,8 @@ pub struct ServeDoc {
     /// Soft resident target within the total retained entry bound.
     #[serde(default, deserialize_with = "auto_usize")]
     pub prefix_cache_resident_entries: Option<usize>,
+    /// Opt-in selected fair-prefill RAM promotion, idle backing only.
+    pub prefix_cache_live_promotion: Option<bool>,
     /// Explicit cold source projection arithmetic, independent of retention.
     pub projection_arithmetic: Option<crate::models::ProjectionArithmetic>,
 }
@@ -303,6 +305,7 @@ impl ServeDoc {
             idle_secs: self.prefix_cache_idle_secs.unwrap_or(0),
             host_mib: self.prefix_cache_host_mib.unwrap_or(0),
             resident_entries: self.prefix_cache_resident_entries,
+            live_promotion: self.prefix_cache_live_promotion.unwrap_or(false),
         }
     }
 }

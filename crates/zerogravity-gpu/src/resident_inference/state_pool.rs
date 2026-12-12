@@ -849,9 +849,10 @@ impl HybridPooledStates {
 pub(super) fn allocate_hybrid_empty_domains(
     model: &ResidentModel,
     pools: &HybridPooledStates,
+    idle_only: bool,
 ) -> Result<(Vec<Domain>, Vec<ResidentLease>)> {
     model.service.ensure_usable()?;
-    let vector_leases = pools.vector_pool.checkout()?;
+    let vector_leases = pools.vector_pool.checkout_with_policy(idle_only)?;
     let mut vectors = vector_leases.iter();
     let mut domains = Vec::with_capacity(model.states.len());
     for requirement in &model.states {
@@ -905,7 +906,7 @@ where
 {
     check_cancel(cancelled)?;
     model.service.ensure_usable()?;
-    let (domains, vector_leases) = allocate_hybrid_empty_domains(model, pools)?;
+    let (domains, vector_leases) = allocate_hybrid_empty_domains(model, pools, false)?;
     let vector_root_bytes = pools
         .plan
         .vector_layout

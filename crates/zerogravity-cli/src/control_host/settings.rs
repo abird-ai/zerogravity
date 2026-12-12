@@ -134,6 +134,9 @@ fn help(key: &str) -> &'static str {
         "serve.prefix_cache_host_mib" => {
             "Opt-in retained RAM quota in MiB, zero off; native ROCm Reference64 only."
         }
+        "serve.prefix_cache_live_promotion" => {
+            "Opt-in bounded RAM promotion as selected fair prefill work, only with already-idle backing."
+        }
         "serve.prefix_cache_resident_entries" => {
             "Soft GPU-resident target inside the total cache entry limit; auto uses half when RAM is enabled."
         }

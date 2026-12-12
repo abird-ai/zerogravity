@@ -466,6 +466,20 @@ impl Executor for SourceText {
         let _ = cancel;
         Self::restore_prefix(model, state, prompt, sharing)
     }
+    fn restore_selected_prefix(
+        model: &Self::Model,
+        state: &mut State,
+        prompt: &[u32],
+        sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+        cancel: &AtomicBool,
+    ) -> Result<Option<usize>, ServiceError> {
+        #[cfg(all(feature = "model-qwen35", feature = "hip"))]
+        if model.prefix_retention.live_promotion {
+            return placement::restore_selected(model, state, prompt, sharing, cancel);
+        }
+        let _ = (model, state, prompt, sharing, cancel);
+        Ok(None)
+    }
     fn fresh_prefix_reuse(_: &Self::Model, state: &State) -> bool {
         state.prefix_publication.is_some() && state.session.supports_cached_continuations()
     }
@@ -1112,6 +1126,8 @@ impl Executor for SourceText {
                             "host_limit_bytes": model.prefix_retention.host_bytes(),
                             "demotions": cache.placement.demotions,
                             "restores": cache.placement.restores,
+                            "selected_attempts": cache.placement.selected_attempts,
+                            "selected_restores": cache.placement.selected_restores,
                             "observed_idle_pages": cache.placement.observed_idle_pages,
                             "observed_idle_vector_sets": cache.placement.observed_idle_vector_sets,
                         })),

@@ -257,6 +257,32 @@ pub(in crate::builtins::text::qwen_source) async fn run(
         // Leave four physical pages available: the full-frontier import
         // must roll back a partial private append checkout transaction.
         let pool = resident.paged_pool_snapshot().unwrap().unwrap();
+        // Real unused envelope capacity is not idle backing. Hold all but
+        // four idle pages, leaving thousands of possible new allocations.
+        assert!(pool.idle_pages > 4 && pool.allocated_pages < pool.max_pages);
+        let idle_pressure = resident
+            .diagnostic_hold_paged_pages(pool.idle_pages - 4)
+            .unwrap();
+        let idle_before = resident.paged_pool_snapshot().unwrap().unwrap();
+        let host_before = host();
+        assert_eq!(idle_before.idle_pages, 4);
+        assert_eq!(
+            SourceText::restore_selected_prefix(model, &mut receiving, ids, Some(scope), &cancel)
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(receiving.session.binding(), base);
+        assert_eq!(
+            resident.paged_pool_snapshot().unwrap().unwrap(),
+            idle_before
+        );
+        assert_eq!(host(), host_before);
+        drop(idle_pressure);
+        assert_eq!(resident.paged_pool_snapshot().unwrap().unwrap(), pool);
+        eprintln!(
+            "HIP_SELECTED_IDLE_REFUSAL_PASS idle=4 fresh_available={} unchanged=true",
+            pool.max_pages - pool.allocated_pages
+        );
         let available = pool.max_pages - (pool.allocated_pages - pool.idle_pages);
         let pressure = resident.diagnostic_hold_paged_pages(available - 4).unwrap();
         let full = occupied(&resident);
@@ -285,14 +311,35 @@ pub(in crate::builtins::text::qwen_source) async fn run(
     // A real capacity miss did not evict the RAM image. Retry in a fresh row
     // (same admitted session is pristine; reset only the lookup hint).
     receiving.prefix_publication = None;
+    let before_selected = resident.paged_pool_snapshot().unwrap().unwrap();
     assert_eq!(
-        SourceText::restore_idle_prefix(model, &mut receiving, ids, Some(scope), &cancel).unwrap(),
-        target
+        SourceText::restore_selected_prefix(model, &mut receiving, ids, Some(scope), &cancel)
+            .unwrap(),
+        Some(target)
+    );
+    let after_selected = resident.paged_pool_snapshot().unwrap().unwrap();
+    assert_eq!(
+        before_selected.allocated_pages,
+        after_selected.allocated_pages
+    );
+    assert_eq!(
+        before_selected.vector_allocated_sets,
+        after_selected.vector_allocated_sets
     );
     with_cache(model, |c| {
         assert_eq!(c.placement.restores, 1);
+        assert_eq!(c.placement.selected_restores, 1);
+        assert_eq!(
+            c.placement.selected_attempts,
+            if cfg!(feature = "qwen35-hip-checkpoint-qualification") {
+                2
+            } else {
+                1
+            }
+        );
         c.cache.clear();
     });
+    eprintln!("HIP_SELECTED_IDLE_RESTORE_PASS frontier={target} no_new_backing=true");
     eprintln!(
         "HIP_RAM_BOUNDARY_PASS export_revoke=true export_cancel=true export_expire=true export_replace=true restore_revoke=true restore_replace=true restore_expire=true restore_cancel=true vector_pool_refused={available} retry=true"
     );
