@@ -1903,8 +1903,8 @@ impl ResidentInitialization<'_> {
     /// One admitted owned payload, moved into the existing H2D path. The
     /// original caller retains its host workspace through actual completion.
     #[cfg(all(
-        feature = "state-checkpoint",
         feature = "hip-source",
+        any(feature = "state-checkpoint", feature = "hip"),
         target_os = "linux"
     ))]
     pub(crate) fn upload_owned_into(

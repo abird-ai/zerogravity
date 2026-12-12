@@ -1977,16 +1977,45 @@ fn qualify_native_hip_retention(
 #[test]
 #[ignore = "approved original HIP source; typed reference64 admission and actual matched prefix roots"]
 fn native_hip_reference64_prefix_matches_across_widths() {
-    qualify_reference64(false);
+    qualify_reference64(Reference64Check::Widths);
 }
 
 #[test]
 #[ignore = "approved original HIP Reference64 source; complete-domain divergent branch replay"]
 fn native_hip_reference64_branch_matches_replay() {
-    qualify_reference64(true);
+    qualify_reference64(Reference64Check::Branch);
 }
 
-fn qualify_reference64(branch: bool) {
+#[test]
+#[ignore = "approved original HIP Reference64; actual native host-image roundtrip"]
+fn native_hip_reference64_host_image_roundtrip() {
+    qualify_reference64(Reference64Check::HostImage);
+}
+
+#[test]
+#[ignore = "approved original HIP Reference64; native host image rejects replacement owner"]
+fn native_hip_reference64_host_image_owner_replacement() {
+    qualify_reference64(Reference64Check::HostImageOwner);
+}
+
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+#[test]
+#[ignore = "approved original HIP Reference64; submitted host-image restore cancellation"]
+fn native_hip_reference64_host_image_submitted_abort() {
+    qualify_reference64(Reference64Check::HostImageAbort);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reference64Check {
+    Widths,
+    Branch,
+    HostImage,
+    HostImageOwner,
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    HostImageAbort,
+}
+
+fn qualify_reference64(check: Reference64Check) {
     use crate::models::ProjectionArithmetic;
     use zerogravity_core::provider::ResidentStatePolicy;
     if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
@@ -2067,17 +2096,115 @@ fn qualify_reference64(branch: bool) {
         &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
     )
     .unwrap();
-    let ids = parts
-        .tokenizer
-        .prompt_tokens(corpus["requests"][5]["prompt"].as_str().unwrap(), false)
-        .unwrap();
+    let ids = if check == Reference64Check::HostImage {
+        corpus["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|request| {
+                parts
+                    .tokenizer
+                    .prompt_tokens(request["prompt"].as_str().unwrap(), false)
+                    .unwrap()
+            })
+            .max_by_key(Vec::len)
+            .unwrap()
+    } else {
+        parts
+            .tokenizer
+            .prompt_tokens(corpus["requests"][5]["prompt"].as_str().unwrap(), false)
+            .unwrap()
+    };
     assert!(ids.len() > 1024 && ids.len() < profile.context);
     // Full 64-token state-only checkpoint cadence used by the actual
     // scheduler. A private final tail and teacher readout stay independent.
     let boundary = (ids.len() - 1) / 64 * 64;
+    if check == Reference64Check::HostImageOwner {
+        let arbiter = ResourceArbiter::process_shared();
+        let host = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+        let image = block_on(async {
+            use crate::resource_arbiter::{AllocationClass, AllocationRequest};
+            let mut source = model.session().await.unwrap();
+            reference64_state_only_until(&mut source, plan, &ids, 2048).await;
+            let snapshot = source.snapshot().unwrap();
+            let before = arbiter.snapshot(&host).unwrap();
+            let hold = arbiter
+                .admit(
+                    &host,
+                    ResourceOwner::new("reference64", "export-pressure").unwrap(),
+                    &[AllocationRequest {
+                        kind: AllocationClass::Scratch,
+                        bytes: before.remaining,
+                    }],
+                )
+                .unwrap();
+            assert!(matches!(
+                snapshot.export_host_image().await,
+                Err(crate::Error::Resource(_))
+            ));
+            drop(hold);
+            assert_eq!(arbiter.snapshot(&host).unwrap().reserved, before.reserved);
+            snapshot.export_host_image().await.unwrap()
+        });
+        let original_identity = image.state_identity();
+        block_on(model.shutdown()).unwrap();
+        // Same original source and geometry, different live prepared owner.
+        let replacement = block_on(
+            ResidentModel::admit_hip_forward_source_with_state_policy(
+                Device::Hip(Default::default()),
+                plan.source().clone(),
+                plan.plan().clone(),
+                8,
+                8,
+                budget,
+                ResidentStatePolicy::Paged {
+                    page_tokens: 128,
+                    max_append_tokens: 64,
+                },
+                None,
+            )
+            .unwrap()
+            .prepare(parts.source.clone(), None),
+        )
+        .unwrap();
+        assert_ne!(original_identity, replacement.state_identity().unwrap());
+        block_on(async {
+            let mut session = replacement.session().await.unwrap();
+            let base = session.binding();
+            let pool = replacement.paged_pool_snapshot().unwrap().unwrap();
+            let before = arbiter.snapshot(&host).unwrap().reserved;
+            assert!(matches!(
+                session.restore_host_image(&image, None).await,
+                Err(crate::Error::State(_))
+            ));
+            assert_eq!(session.binding(), base);
+            assert_eq!(replacement.paged_pool_snapshot().unwrap().unwrap(), pool);
+            assert_eq!(arbiter.snapshot(&host).unwrap().reserved, before);
+            let charge = image.reserved_host_bytes();
+            drop(image);
+            assert_eq!(
+                before - arbiter.snapshot(&host).unwrap().reserved,
+                charge as u64
+            );
+        });
+        block_on(replacement.shutdown()).unwrap();
+        eprintln!(
+            "HIP_HOST_IMAGE_OWNER_PASS old_model_retired_with_image=true foreign_refused=true export_capacity_refused=true unchanged=true"
+        );
+        return;
+    }
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
-            if branch {
+            #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+            if check == Reference64Check::HostImageAbort {
+                qualify_host_image_abort(&model, plan, &ids).await;
+                return;
+            }
+            if check == Reference64Check::HostImage {
+                qualify_host_image(&model, plan, &ids).await;
+                return;
+            }
+            if check == Reference64Check::Branch {
                 let corpus: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(std::env::var("ZG_BRANCH_CORPUS").unwrap()).unwrap(),
                 )
@@ -2200,12 +2327,85 @@ fn qualify_reference64(branch: bool) {
             }
         })
     }));
+    #[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+    if check == Reference64Check::HostImageAbort && checked.is_ok() {
+        // Unknown submission retains the original quarantine owners. The
+        // separate physical test process must retire, not reuse the service.
+        drop(model);
+        return;
+    }
     let closed = block_on(model.shutdown());
     if let Err(error) = checked {
         eprintln!("reference64 shutdown {closed:?}");
         std::panic::resume_unwind(error);
     }
     closed.unwrap();
+}
+
+async fn reference64_state_only_until(
+    session: &mut ResidentTextSession,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+    end: usize,
+) {
+    let start = session.binding().frontier() as usize;
+    assert!(start.is_multiple_of(64) && end.is_multiple_of(64) && end < tokens.len());
+    for base in (start..end).step_by(64) {
+        let call = plan
+            .bind_invocation(
+                InvocationPhase::Prefill,
+                base,
+                Arc::from(&tokens[base..base + 64]),
+                false,
+            )
+            .unwrap();
+        let ResidentTextPreparation::Ready(pending) = session
+            .prepare(
+                call.bound_invocation(),
+                InvocationPhase::Prefill,
+                ResidentOutput::StateOnly,
+                None,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("branch prefill refused")
+        };
+        let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+            panic!("branch prefill discarded")
+        };
+        assert_eq!(read.state_only_steps, 1);
+    }
+}
+async fn reference64_finish(
+    session: &mut ResidentTextSession,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+) -> (Domains, Vec<u32>) {
+    let end = (tokens.len() - 1) / 64 * 64;
+    reference64_state_only_until(session, plan, tokens, end).await;
+    let phase = if tokens.len() - end == 1 {
+        InvocationPhase::Decode
+    } else {
+        InvocationPhase::Prefill
+    };
+    let call = plan
+        .bind_invocation(phase, end, Arc::from(&tokens[end..]), true)
+        .unwrap();
+    let ResidentTextPreparation::Ready(pending) = session
+        .prepare(call.bound_invocation(), phase, ResidentOutput::Logits, None)
+        .await
+        .unwrap()
+    else {
+        panic!("branch tail refused")
+    };
+    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+        panic!("branch tail discarded")
+    };
+    (
+        domains(session, tokens.len(), plan).await,
+        read.logits.iter().map(|v| v.to_bits()).collect(),
+    )
 }
 
 /// Real original roots and full vocabulary readout after a divergent suffix.
@@ -2217,75 +2417,10 @@ async fn qualify_branch_fork(
     edited: &[u32],
     target: usize,
 ) {
-    async fn state_only_until(
-        session: &mut ResidentTextSession,
-        plan: &QwenForwardPlan,
-        tokens: &[u32],
-        end: usize,
-    ) {
-        let start = session.binding().frontier() as usize;
-        assert!(start.is_multiple_of(64) && end.is_multiple_of(64) && end < tokens.len());
-        for base in (start..end).step_by(64) {
-            let call = plan
-                .bind_invocation(
-                    InvocationPhase::Prefill,
-                    base,
-                    Arc::from(&tokens[base..base + 64]),
-                    false,
-                )
-                .unwrap();
-            let ResidentTextPreparation::Ready(pending) = session
-                .prepare(
-                    call.bound_invocation(),
-                    InvocationPhase::Prefill,
-                    ResidentOutput::StateOnly,
-                    None,
-                )
-                .await
-                .unwrap()
-            else {
-                panic!("branch prefill refused")
-            };
-            let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
-                panic!("branch prefill discarded")
-            };
-            assert_eq!(read.state_only_steps, 1);
-        }
-    }
-    async fn finish(
-        session: &mut ResidentTextSession,
-        plan: &QwenForwardPlan,
-        tokens: &[u32],
-    ) -> (Domains, Vec<u32>) {
-        let end = (tokens.len() - 1) / 64 * 64;
-        state_only_until(session, plan, tokens, end).await;
-        let phase = if tokens.len() - end == 1 {
-            InvocationPhase::Decode
-        } else {
-            InvocationPhase::Prefill
-        };
-        let call = plan
-            .bind_invocation(phase, end, Arc::from(&tokens[end..]), true)
-            .unwrap();
-        let ResidentTextPreparation::Ready(pending) = session
-            .prepare(call.bound_invocation(), phase, ResidentOutput::Logits, None)
-            .await
-            .unwrap()
-        else {
-            panic!("branch tail refused")
-        };
-        let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
-            panic!("branch tail discarded")
-        };
-        (
-            domains(session, tokens.len(), plan).await,
-            read.logits.iter().map(|v| v.to_bits()).collect(),
-        )
-    }
     let mut producer = model.session().await.unwrap();
     let mut reference = model.session().await.unwrap();
-    state_only_until(&mut producer, plan, original, target).await;
-    state_only_until(&mut reference, plan, edited, target).await;
+    reference64_state_only_until(&mut producer, plan, original, target).await;
+    reference64_state_only_until(&mut reference, plan, edited, target).await;
     let common = domains(&producer, target, plan).await;
     assert_eq!(common, domains(&reference, target, plan).await);
     let checkpoint = producer.snapshot().unwrap();
@@ -2293,9 +2428,12 @@ async fn qualify_branch_fork(
     follower.fork_shared_prefix(&checkpoint).unwrap();
     assert_eq!(domains(&follower, target, plan).await, common);
     drop(checkpoint);
-    let original_end = finish(&mut producer, plan, original).await;
-    let expected = finish(&mut reference, plan, edited).await;
-    assert_eq!(finish(&mut follower, plan, edited).await, expected);
+    let original_end = reference64_finish(&mut producer, plan, original).await;
+    let expected = reference64_finish(&mut reference, plan, edited).await;
+    assert_eq!(
+        reference64_finish(&mut follower, plan, edited).await,
+        expected
+    );
     assert_eq!(
         domains(&producer, original.len(), plan).await,
         original_end.0
@@ -2311,5 +2449,159 @@ async fn qualify_branch_fork(
         edited.len(),
         expected.0.len(),
         expected.1.len()
+    );
+}
+
+async fn qualify_host_image(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+) {
+    use crate::resource_arbiter::{AllocationClass, AllocationRequest};
+    use std::{sync::atomic::AtomicBool, time::Instant};
+    let arbiter = ResourceArbiter::process_shared();
+    let host = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let host_reserved = || arbiter.snapshot(&host).unwrap().reserved;
+    let targets = std::env::var("ZG_HOST_IMAGE_FRONTIERS").unwrap_or_else(|_| "2048,2112".into());
+    for target in targets.split(',').map(|n| n.parse::<usize>().unwrap()) {
+        assert!(target.is_multiple_of(64) && target + 17 <= tokens.len());
+        let ids = &tokens[..target + 17];
+        let mut source = model.session().await.unwrap();
+        reference64_state_only_until(&mut source, plan, ids, target).await;
+        let original = domains(&source, target, plan).await;
+        let snapshot = source.snapshot().unwrap();
+        let before = host_reserved();
+        let start = Instant::now();
+        let image = snapshot.export_host_image().await.unwrap();
+        let export_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(image.frontier(), target);
+        assert_eq!(image.state_identity(), model.state_identity().unwrap());
+        assert_eq!(host_reserved() - before, image.reserved_host_bytes() as u64);
+        let payload = image.payload_bytes();
+        let reserved = image.reserved_host_bytes();
+        let mut fork = model.session().await.unwrap();
+        fork.fork_shared_prefix(&snapshot).unwrap();
+        assert_eq!(domains(&fork, target, plan).await, original);
+        let expected = reference64_finish(&mut fork, plan, ids).await;
+        drop((source, snapshot, fork));
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+
+        let mut restored = model.session().await.unwrap();
+        let base = restored.binding();
+        let before_refusal = host_reserved();
+        let cancel = AtomicBool::new(true);
+        assert!(
+            restored
+                .restore_host_image(&image, Some(&cancel))
+                .await
+                .is_err()
+        );
+        assert_eq!(restored.binding(), base);
+        assert_eq!(host_reserved(), before_refusal);
+        // Real admission refusal from the same original host budget, no
+        // physical allocation or change to the model's declared limit.
+        let remaining = arbiter.snapshot(&host).unwrap().remaining;
+        let hold = arbiter
+            .admit(
+                &host,
+                ResourceOwner::new("reference64", "host-image-pressure").unwrap(),
+                &[AllocationRequest {
+                    kind: AllocationClass::Scratch,
+                    bytes: remaining,
+                }],
+            )
+            .unwrap();
+        assert!(matches!(
+            restored.restore_host_image(&image, None).await,
+            Err(crate::Error::Resource(_))
+        ));
+        assert_eq!(restored.binding(), base);
+        drop(hold);
+        assert_eq!(host_reserved(), before_refusal);
+        let start = Instant::now();
+        restored.restore_host_image(&image, None).await.unwrap();
+        let restore_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(restored.binding().frontier(), target as u64);
+        assert_eq!(domains(&restored, target, plan).await, original);
+        assert_eq!(host_reserved(), before_refusal);
+        let previous = restored.binding();
+        assert!(restored.restore_host_image(&image, None).await.is_err());
+        assert_eq!(restored.binding(), previous);
+        let before_drop = host_reserved();
+        drop(image);
+        assert_eq!(before_drop - host_reserved(), reserved as u64);
+        assert_eq!(reference64_finish(&mut restored, plan, ids).await, expected);
+        drop(restored);
+
+        let mut fresh = model.session().await.unwrap();
+        let start = Instant::now();
+        reference64_state_only_until(&mut fresh, plan, ids, target).await;
+        let prefill_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(domains(&fresh, target, plan).await, original);
+        assert_eq!(reference64_finish(&mut fresh, plan, ids).await, expected);
+        drop(fresh);
+        let pool = model.paged_pool_snapshot().unwrap().unwrap();
+        assert_eq!(pool.allocated_pages, pool.idle_pages);
+        assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+        eprintln!(
+            "HIP_HOST_IMAGE_PASS frontier={target} payload={payload} reserved_host={reserved} export_ms={export_ms:.3} restore_ms={restore_ms:.3} prefill_ms={prefill_ms:.3} domains={} logits={} original_dropped=true host_refusal=true cancellation=true retired=true",
+            original.len(),
+            expected.1.len()
+        );
+    }
+}
+
+#[cfg(feature = "qwen35-hip-checkpoint-qualification")]
+async fn qualify_host_image_abort(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    tokens: &[u32],
+) {
+    use std::time::{Duration, Instant};
+    let arbiter = ResourceArbiter::process_shared();
+    let host = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    let reserved = || arbiter.snapshot(&host).unwrap().reserved;
+    let image = {
+        let mut source = model.session().await.unwrap();
+        reference64_state_only_until(&mut source, plan, tokens, 2048).await;
+        source
+            .snapshot()
+            .unwrap()
+            .export_host_image()
+            .await
+            .unwrap()
+    };
+    let mut receiving = model.session().await.unwrap();
+    let base = receiving.binding();
+    let host_before = reserved();
+    model.diagnostic_pause_next_launch().unwrap();
+    let mut restore = Box::pin(receiving.restore_host_image(&image, None));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(
+            futures_lite::future::poll_once(restore.as_mut())
+                .await
+                .is_none(),
+            "restore completed before submitted fault"
+        );
+        if model.diagnostic_launch_handles() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        futures_lite::future::yield_now().await;
+    }
+    let launched = model.diagnostic_launch_handles();
+    assert!(model.diagnostic_pending_events().unwrap() > 0);
+    let retained = reserved();
+    assert!(retained > host_before);
+    drop(restore);
+    assert_eq!(receiving.binding(), base);
+    assert!(!model.diagnostic_service_usable());
+    drop(image);
+    assert!(reserved() >= retained);
+    eprintln!(
+        "HIP_HOST_IMAGE_ABORT_PASS launched={launched} prior_unchanged=true image_and_staging_retained=true fenced=true process_retirement_required=true"
     );
 }

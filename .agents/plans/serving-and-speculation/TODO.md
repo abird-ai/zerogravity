@@ -899,11 +899,20 @@ Keep all historical results and the ordered checklist intact.
   sibling. Index CPU stress measured (five-entry partial-hit path
   14.54us at8K,30.15us16K,120.79us64K); retain bounded scan.
   Stage3 accepted in this measured native HIP Reference64 scope.
-- [~] Next local prefix tiers: [H1→H2→H3 implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md).
-  Qualify explicit native paged host image and rehydrate with original
-  pool/Ready/session authority first; then bounded opt-in RAM placement,
-  then local SSD and measured advanced per-tier policies. No new
-  persistent storage grant, index, numerical default or kernel work.
+- [x] [H1 native paged host image](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md):
+  explicit same-owner native byte export/restore via original pool,
+  Ready and session authority;12/12 roundtrips exact at six 2K/8K/16K
+  frontiers both small models, host pressure/prelaunch cancel,
+  replacement owner refusal and submitted228-write quarantine pass.
+  16K restore51–53ms, retained212.518MiB + transient426.695MiB
+  whole-native-image host envelope. No automatic placement yet.
+- [~] Next [H2 bounded RAM placement](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
+  one original semantic cache entry/scope, explicit opt-in byte quota,
+  one bounded in-flight transfer, physical eligibility and safe fallback.
+  Qualify actual pool capacity/refusal, scope/entry generation,
+  cancellation and economics, then H3 local SSD and measured advanced
+  policies. No new persistent storage grant, index, numerical default
+  or kernel work.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

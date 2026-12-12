@@ -549,7 +549,7 @@ fn words(bytes: &Bytes) -> Result<Vec<f32>> {
         .map(|b| f32::from_bits(u32::from_ne_bytes(b.try_into().unwrap())))
         .collect())
 }
-fn resident_plane_finite(bytes: &Bytes, layout: ResidentBufferLayout) -> Result<bool> {
+fn resident_plane_finite(bytes: &[u8], layout: ResidentBufferLayout) -> Result<bool> {
     if bytes.len() != layout.bytes()? {
         return Err(Error::State(
             "resident typed snapshot physical byte extent differs".into(),
@@ -594,7 +594,7 @@ fn resident_plane_values(
 }
 
 fn resident_plane_tail_zero(
-    bytes: &Bytes,
+    bytes: &[u8],
     layout: ResidentBufferLayout,
     active_elements: usize,
 ) -> Result<bool> {
@@ -2834,26 +2834,19 @@ fn bind_domains(
         })
         .collect()
 }
-impl ResidentSnapshot {
-    pub async fn read_domains(&self) -> Result<Vec<(StateSlot, Vec<f32>)>> {
-        self.read_domains_retaining(None).await
-    }
-    async fn read_domains_retaining(
-        &self,
-        owner: Option<crate::physical_quarantine::CompletionOwner>,
-    ) -> Result<Vec<(StateSlot, Vec<f32>)>> {
-        #[derive(Clone)]
-        struct SnapshotPlane {
-            lease: ResidentLease,
-            layout: ResidentBufferLayout,
-            active_elements: usize,
-            zero_tail: bool,
-        }
+#[derive(Clone)]
+struct SnapshotPlane {
+    lease: ResidentLease,
+    layout: ResidentBufferLayout,
+    active_elements: usize,
+    zero_tail: bool,
+}
 
+impl ResidentSnapshot {
+    fn snapshot_planes(&self) -> Result<Vec<Vec<SnapshotPlane>>> {
         let frontier = usize::try_from(self.binding.frontier())
             .map_err(|_| Error::Limit("resident snapshot frontier".into()))?;
-        let domain_planes = self
-            .domains
+        self.domains
             .iter()
             .map(|domain| {
                 if matches!(domain.buffers, StateBuffers::PagedKv) {
@@ -2925,8 +2918,15 @@ impl ResidentSnapshot {
                     })
                     .collect::<Result<Vec<_>>>()
             })
-            .collect::<Result<Vec<_>>>()?;
-        let planes = domain_planes.iter().flatten().cloned().collect::<Vec<_>>();
+            .collect()
+    }
+
+    async fn read_snapshot_planes(
+        &self,
+        domain_planes: &[Vec<SnapshotPlane>],
+        owner: Option<crate::physical_quarantine::CompletionOwner>,
+    ) -> Result<Vec<Bytes>> {
+        let planes = domain_planes.iter().flatten().collect::<Vec<_>>();
         let service = self
             .domains
             .iter()
@@ -2990,6 +2990,18 @@ impl ResidentSnapshot {
             })
             .await?;
         slot.finish()?;
+        Ok(read)
+    }
+
+    pub async fn read_domains(&self) -> Result<Vec<(StateSlot, Vec<f32>)>> {
+        self.read_domains_retaining(None).await
+    }
+    async fn read_domains_retaining(
+        &self,
+        owner: Option<crate::physical_quarantine::CompletionOwner>,
+    ) -> Result<Vec<(StateSlot, Vec<f32>)>> {
+        let domain_planes = self.snapshot_planes()?;
+        let read = self.read_snapshot_planes(&domain_planes, owner).await?;
         let mut cursor = 0;
         let mut output = Vec::new();
         for (domain, planes) in self.domains.iter().zip(&domain_planes) {
@@ -3607,7 +3619,7 @@ impl ResidentSession {
     #[cfg(any(
         feature = "portable-checkpoint",
         all(
-            feature = "state-checkpoint",
+            any(feature = "state-checkpoint", feature = "hip"),
             feature = "hip-source",
             target_os = "linux"
         )
@@ -3630,7 +3642,9 @@ impl ResidentSession {
                 a.id() != b.id() || a.allocation_generation() != b.allocation_generation()
             })
         {
-            return Err(Error::State("checkpoint actual Ready coverage".into()));
+            return Err(Error::State(
+                "resident replacement actual Ready coverage".into(),
+            ));
         }
         publish_domain_swap(
             &self.model.service,
@@ -4063,4 +4077,4 @@ pub use resident_text::{ResidentTextFinalReader, ResidentTextReaderObservation};
 pub(crate) mod source_native_probe;
 
 #[cfg(all(feature = "hip-source", feature = "hip", target_os = "linux"))]
-pub use resident_text::{HipTextAdmission, ResidentTextInventory};
+pub use resident_text::{HipTextAdmission, ResidentTextHostImage, ResidentTextInventory};

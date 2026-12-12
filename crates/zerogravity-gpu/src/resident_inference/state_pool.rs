@@ -844,16 +844,12 @@ impl HybridPooledStates {
     }
 }
 
-pub(crate) async fn allocate_hybrid_initial_state<F>(
+// Allocate the original private vector root and empty canonical KV tables.
+// No initialization or publication is implied.
+pub(super) fn allocate_hybrid_empty_domains(
     model: &ResidentModel,
-    pools: &Arc<HybridPooledStates>,
-    cancelled: Option<&AtomicBool>,
-    retain: F,
-) -> Result<Vec<Domain>>
-where
-    F: FnOnce(&mut crate::resident_leases::ResidentInitialization<'_>) -> Result<()>,
-{
-    check_cancel(cancelled)?;
+    pools: &HybridPooledStates,
+) -> Result<(Vec<Domain>, Vec<ResidentLease>)> {
     model.service.ensure_usable()?;
     let vector_leases = pools.vector_pool.checkout()?;
     let mut vectors = vector_leases.iter();
@@ -895,6 +891,21 @@ where
         ));
     }
     model.validate_domains(&domains, false)?;
+    Ok((domains, vector_leases))
+}
+
+pub(crate) async fn allocate_hybrid_initial_state<F>(
+    model: &ResidentModel,
+    pools: &Arc<HybridPooledStates>,
+    cancelled: Option<&AtomicBool>,
+    retain: F,
+) -> Result<Vec<Domain>>
+where
+    F: FnOnce(&mut crate::resident_leases::ResidentInitialization<'_>) -> Result<()>,
+{
+    check_cancel(cancelled)?;
+    model.service.ensure_usable()?;
+    let (domains, vector_leases) = allocate_hybrid_empty_domains(model, pools)?;
     let vector_root_bytes = pools
         .plan
         .vector_layout

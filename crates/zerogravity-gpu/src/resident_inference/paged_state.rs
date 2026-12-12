@@ -631,34 +631,7 @@ impl ResidentPagedKvDomain {
     pub(crate) fn snapshot_planes(
         &self,
     ) -> Result<Vec<(ResidentLease, ResidentBufferLayout, usize)>> {
-        let width = self.physical.byte_width();
-        let page_bytes = self.keys.geometry().page_bytes();
-        if page_bytes != self.values.geometry().page_bytes() || !page_bytes.is_multiple_of(width) {
-            return Err(Error::State(
-                "paged KV snapshot page/physical geometry differs".into(),
-            ));
-        }
-        let layout = ResidentBufferLayout::new(self.physical, page_bytes / width)?;
-        let mut planes = Vec::with_capacity(self.keys.page_count() + self.values.page_count());
-        for table in [&self.keys, &self.values] {
-            for index in 0..table.page_count() {
-                let (lease, valid) = table
-                    .page(index)
-                    .ok_or_else(|| Error::State("paged KV snapshot page absent".into()))?;
-                if valid == 0
-                    || valid > page_bytes
-                    || !valid.is_multiple_of(width)
-                    || !valid.is_multiple_of(self.row_bytes)
-                    || lease.bytes() != page_bytes
-                {
-                    return Err(Error::State(
-                        "paged KV snapshot valid page extent differs".into(),
-                    ));
-                }
-                planes.push((lease.clone(), layout, valid / width));
-            }
-        }
-        Ok(planes)
+        snapshot_table_planes(&self.keys, &self.values, self.physical, self.row_bytes)
     }
 
     pub(crate) fn required_write_leases_from(
@@ -997,7 +970,55 @@ impl ResidentPagedKvDomain {
     }
 }
 
+fn snapshot_table_planes(
+    keys: &ResidentPagedTable,
+    values: &ResidentPagedTable,
+    physical: ResidentPhysicalType,
+    row_bytes: usize,
+) -> Result<Vec<(ResidentLease, ResidentBufferLayout, usize)>> {
+    let width = physical.byte_width();
+    let page_bytes = keys.geometry().page_bytes();
+    if page_bytes != values.geometry().page_bytes() || !page_bytes.is_multiple_of(width) {
+        return Err(Error::State(
+            "paged KV snapshot page/physical geometry differs".into(),
+        ));
+    }
+    let layout = ResidentBufferLayout::new(physical, page_bytes / width)?;
+    let mut planes = Vec::with_capacity(keys.page_count() + values.page_count());
+    for table in [keys, values] {
+        for index in 0..table.page_count() {
+            let (lease, valid) = table
+                .page(index)
+                .ok_or_else(|| Error::State("paged KV snapshot page absent".into()))?;
+            if valid == 0
+                || valid > page_bytes
+                || !valid.is_multiple_of(width)
+                || !valid.is_multiple_of(row_bytes)
+                || lease.bytes() != page_bytes
+            {
+                return Err(Error::State(
+                    "paged KV snapshot valid page extent differs".into(),
+                ));
+            }
+            planes.push((lease.clone(), layout, valid / width));
+        }
+    }
+    Ok(planes)
+}
+
 impl ResidentPagedKvAppend {
+    #[cfg(all(feature = "hip-source", feature = "hip"))]
+    pub(crate) fn private_planes(
+        &self,
+    ) -> Result<Vec<(ResidentLease, ResidentBufferLayout, usize)>> {
+        snapshot_table_planes(
+            self.keys.candidate(),
+            self.values.candidate(),
+            self.physical,
+            self.row_bytes,
+        )
+    }
+
     pub(crate) fn accesses(&self) -> Result<Vec<(ResidentLease, DeviceAccess)>> {
         let mut accesses = BTreeMap::new();
         for append in [&self.keys, &self.values] {

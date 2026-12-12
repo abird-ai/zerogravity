@@ -10,9 +10,10 @@ implementation/measurement follow-ups through 12 Dec below.
 Stages1–3 accepted in measured native HIP scopes; Reference64
 decoded completion roots remain private (canonical prefill fallback).
 [Final partial-hit guards and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
-Next [local prefix tier implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
-native host image roundtrip, bounded RAM placement, then local SSD
-and advanced policies. Original design/pending language below
+[H1 native host-image roundtrip](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md)
+implemented/qualified in measured small-model HIP scope. Next
+[local prefix tier implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
+bounded RAM placement, then local SSD and advanced policies. Original design/pending language below
 retains historical context; live TODO/newer checkpoints supersede it.
 
 ## Activation and scope

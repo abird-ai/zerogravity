@@ -31,11 +31,15 @@ fresh prefill. Restrict publication at the source boundary, not the
 physical pool. No new eviction policy or physical admission owner.
 
 [Stage3 final qualification and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md):
-bounded resident scan remains appropriate. Next
-[local prefix tiers H1→H2→H3](LOCAL_PREFIX_TIERS.md), starting with
-explicit native paged host-image transfer/restore through original
-pool and publication authority. No tier enabled until actual
-roundtrip, staging, compatibility and retirement qualification.
+bounded resident scan remains appropriate.
+[H1 native paged host image](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md)
+implemented and physically qualified in measured small-model HIP
+Reference64 scope (12/12 full-state/logit roundtrips, actual host
+refusals, owner replacement and submitted-write quarantine).
+Next [local prefix tiers H2→H3](LOCAL_PREFIX_TIERS.md): bounded
+opt-in RAM placement with original semantic scope, physical capacity
+and staged transfer ownership. Whole-image staging admitted
+separately, no claim of net memory savings from pool-idle slots.
 
 ### Elastic context and residency — 28 Nov
 

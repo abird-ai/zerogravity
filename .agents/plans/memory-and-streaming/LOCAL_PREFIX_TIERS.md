@@ -139,6 +139,28 @@ H1 exit: original model can reproduce a canonical committed prefix
 from admitted host bytes without a live source device root. Explicit
 operation only. No transparent tier or policy change until qualified.
 
+### H1 measured result (12 Dec)
+
+[Physical report](../../docs/ROCM_NATIVE_HOST_IMAGE_2026-12-12.md).
+Explicit native image implemented using the original typed readback,
+pool checkout, private append plan, owned upload and complete Ready.
+Both original small models six frontiers2048/2112/8128/8192/16320/
+16384, all12 roundtrips exact all42 domains/248320 logits. Source
+GPU roots dropped before restore. Original host refusal, nonpristine
+and cancelled destination unchanged; old model retires while host
+image lives, replacement refuses; submitted unknown writes retain
+image/staging and fence, both physically retire. No serving callsite.
+Physical image identity is not scope or canonical-prefix authority;
+H2 uses the original cache key and source publication boundary.
+
+At16K restore51–53ms versus original independent prefill7.5/12.3s,
+export68–71ms. At8K restore25–28ms. Host retained charge116.143/
+212.518MiB at8K/16K, plus transient233.195/426.695MiB. This is
+explicit whole-native-image staging, not a chunked spill. The
+physical readback/initialization owner must retain the peak through
+actual completion. Pool-idle is not retired VRAM. No new default,
+persistent storage, broader model/provider claim or live parking.
+
 ## H2 — bounded RAM placement in the existing cache
 
 Keep one semantic entry and one compatibility/scope namespace; a
@@ -169,6 +191,35 @@ cancelled waiter cannot cancel other valid use. Recheck revocation
 and tier drain generation on completion. Start with single bounded
 transfer operation using existing completion/operation owner; extend
 concurrency/single-flight only where measured need exists.
+
+H2 initial slice: keep the current total logical cache entry limit,
+resident-only defaults and qualified Reference64 canonical publication.
+Explicit host byte quota (zero/disabled by default), no new logical
+index. Distinguish retained host budget from transfer peak; begin
+with at most one in-flight image operation. Choose a cold cache-only
+victim at the existing pressure boundary using original physical
+lease/pool eligibility; never hold the cache lock during export/
+restore or spend credit until original backing actually becomes
+available. A source-level promotion must preserve the original
+scope and entry publication, grant no hit until the exact private
+session replacement succeeds. If asynchronous placement integration
+or staging peaks require a separate bounded slice, qualify that
+before making any automatic policy claim. The H1 cold import holds
+the original per-model allocation guard through completion; measure
+or safely shorten that ownership boundary before claiming decode
+fairness during host transfers.
+
+The existing worker's ExecutionAdapter::restore_prefix and cache_prefix
+hooks are synchronous (initial row open and first-prefill refresh),
+and SourceText::reclaim_prefix_pressure sits inside the original
+preparation/retry boundary. Do not hide whole-image async IO in a
+cache lock or unconditional block_on on these hot worker paths.
+First design a bounded placement operation at the existing admission/
+scheduler ownership boundary; preserve resident lookup fast path and
+publication-triggered refresh. Measure a synchronous explicit cold
+qualification separately if useful, not as automatic serving fairness
+evidence. Avoid a second cache registry or general IO scheduler until
+the actual bounded operation needs one.
 
 H2 exit: same frozen repeated/edited histories, mixed unrelated churn,
 scope rotation, pressure and cancellation; compare resident-only,
