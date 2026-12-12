@@ -238,6 +238,20 @@ the first divergence. Keep the original numerical contract and measure
 actual avoided work, without padding or a second producer registry.
 See the [owning checkpoint](TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
 
+**12 Dec attribution and follow-up:** [complete physical/HTTP witness](../../docs/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
+Stock singleton/cohort differences originate at the first observed
+projection, before any reuse. Existing authenticated Reference64
+makes sampled complete states/logits exact across widths in both
+models; stock C8 digests change. Same-canonical independent versus
+coalesced 96/96 exact across 2K/8K. Keep stock default, and integrate
+an explicit cold typed plan arithmetic contract with actual provider
+capability and exact cache identity before production selection.
+No permanent diagnostic env control, second producer table, padded
+work or silent numerical default change. Compare against same
+arithmetic, keep stock comparison separate, qualify cancellation,
+pressure, fairness, mixed tails, 16K and cold/disabled/warm overhead.
+See [owning checkpoint](TODO.md#12-dec--prefix-projection-shape-attribution-and-canonical-reuse-candidate).
+
 ## 4. Better eviction and retention — per-tier policy and economics
 
 Extend the simple resident policy incrementally. Policy ranks eligible

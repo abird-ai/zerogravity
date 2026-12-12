@@ -600,6 +600,51 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   rewrite radix indexing to bypass this issue. Kernel optimization
   otherwise remains parked; independent provider/context work open.
 
+#### 12 Dec — prefix projection shape attribution and canonical reuse candidate
+
+- [Physical/HTTP evidence and exact hashes](../../docs/ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
+  Selected runtime remains 88a9eafd; diagnostic overlays only, no
+  stock arithmetic change or permanent environment switch. Stage3 active.
+- Same-owner native R64/paged128 state-only frontier64/128/512/2048,
+  full logits teacher readout2049/2050. Widths1/2/4/8/1/8, all lanes.
+  Repeated same-shape exact. At64, 0.8B C2/C4/C8 all42 domains differ;
+  2B C2 exact throughout, C4 36/42, C8 42/42 differ. Original materialized
+  lane0 bounded trace: embedding/RMS exact, first differing QKV/Z
+  for 0.8B all cohorts and 2B C8, node32 layer3 attention projection
+  for 2B C4. Earliest observed edge, omitted fused FFN intermediates
+  not claimed traced. Not caused by cache/COW.
+- Isolated existing authenticated Reference64 selection yields exact
+  all sampled complete states and two full-logits readouts across
+  widths on both models. Singleton original16/16 digests each preserved;
+  C8 stock vs canonical0/16 each, so not a drop-in stock equivalence.
+- Same-canonical HTTP independent vs coalesced: eight lifetimes,
+  192 requests,96/96 output comparisons exact (2K28/model,8K20/model),
+  all step counts exact. Actual cold C8 steps17408->3072 at2049:128,
+  66432->9536 at8177:128. 0.8B median TTFT2321->706ms/14493->3039ms,
+  output227.26->370.22/58.15->183.85tok/s; 2B3470->1381ms/
+  18525->5628ms,145.16->214.95/44.25->106.84tok/s. Mixed duplicate
+  2K steps17328->9328, output215.19->298.60/142.90->187.53tok/s.
+  2K canonical vs prior stock4/20 exact per model, concurrent outputs
+  differ. 8K prior common serial4/4 each; no stock C8 pair. Warm2B
+  2K284.97->275.49 single pass. All arms retired to272363520B,
+  KFD0/busy0; no new production acceptance or broad perf promise.
+  Scratch evidence L5/X2 tmp/zg-prefix-shape-20261212.
+- Next implement explicit typed cold plan arithmetic selection and
+  admission, reuse existing reference64 and state identity. R64
+  physical / flattened cohort arithmetic needs explicit semantics;
+  keep stock default, avoid permanent env policy. Validate actual
+  admitted capability; no cross-contract hit/coalescing. Qualify
+  mixed tails/longer contexts, actual independent continuations,
+  cancellation/refusal/stall, missed/evicted checkpoint, listener
+  retirement, pressure/fairness, cold/disabled/warm cost. Only then
+  select common-work optimization under qualified policy; don't
+  conflate new canonical equality with original stock equality.
+- Selected runtime gate recovery:10/13 covered (source prior,
+  gpu/cpu/sdk/cache/references/cpu-product/serving; native-protocol
+  and tooling recovered after first timeout). Remaining native-ui,
+  acquisition, portable-release on unchanged runtime. No new
+  inference code or new provider qualification. Kernel parked.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

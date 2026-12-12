@@ -11,6 +11,24 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — prefix arithmetic attribution, diagnostic canonical coalescing
+
+[Detailed evidence](ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).
+Selected runtime88a9eafd unchanged. Stock C8 differs from singleton
+by frontier64 in all42 domains for both models; actual producer
+readbacks locate first observed divergence at QKV/Z projection.
+Existing authenticated Reference64 yields exact sampled all-domain
+and full-logit comparisons at widths1/2/4/8 through2048+2, preserves
+singleton digests but not stock C8. Isolated canonical policy
+independent vs coalesced HTTP96/96 exact,192 requests/eight lifetimes.
+Cold C8 steps17408->3072 (2K),66432->9536 (8K); 0.8B output
+227.26->370.22/58.15->183.85tok/s, 2B145.16->214.95/
+44.25->106.84. Mixed 2K17328->9328. Stock policy not replaced.
+All physical/HTTP arms return272363520B KFD0/busy0.
+Selected gate10/13; remaining native-ui/acquisition/portable-release.
+Next typed admitted arithmetic plan and qualified coalescing; no
+radix/tier work or broad numerical/performance acceptance.
+
 ## 12 Dec — first-prefill refresh and cold-producer numerical screen
 
 [Owning serving checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).

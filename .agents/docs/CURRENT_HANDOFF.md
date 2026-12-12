@@ -14,6 +14,24 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — prefix arithmetic attribution and canonical reuse screen
+
+[Complete evidence](ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md) and
+[owning next boundary](../plans/serving-and-speculation/TODO.md#12-dec--prefix-projection-shape-attribution-and-canonical-reuse-candidate).
+Selected runtime88a9eafd unchanged, stage3 active. Stock shape drift
+reproduced before cache use, actual first producer divergence
+localized to projection. Existing Reference64 diagnostic all sampled
+complete states/logits exact across widths; changes stock C8, not a
+default replacement. 96/96 exact same-canonical coalescing comparisons
+across192 HTTP requests (2K/8K), eight lifetimes; all X2 physical
+owners retired. Cold C8 steps17408->3072 /66432->9536.
+Next explicit typed cold admitted arithmetic selection, preserve stock
+default, exact plan/cache identity, then qualified bounded producer
+reuse. No permanent env switches. Scratch four overlays and evidence
+tmp/zg-prefix-shape-20261212. Selected gate10/13, resume only
+native-ui/acquisition/portable-release. Historical archive incomplete;
+no new push or runtime change.
+
 # 12 Dec — first-prefill refresh and cold-producer numerical screen
 
 Read [owning serving checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--first-prefill-refresh-and-rejected-cold-producer-coalescing).
