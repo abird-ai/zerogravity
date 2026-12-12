@@ -882,7 +882,7 @@ Keep all historical results and the ordered checklist intact.
   First arithmetic edge: 0.8B layer0 GatedDelta, identical operands/prior,
   different recurrent state (internal primitive unisolated). No claim
   of exact decode-origin replay, stock, other providers or broad coverage.
-- [~] [Canonical partial-hit adaptation](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
+- [x] [Canonical partial-hit adaptation](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
   one aligned hint strictly beyond actual restored cursor, original
   spare headroom, no decoded root/new index/eviction policy. All13
   formatted workspace phases pass; generated sibling20/20 and
@@ -890,9 +890,20 @@ Keep all historical results and the ordered checklist intact.
   8256 vs8128 (0.8B/2B 116.58→63.07/180.28→90.51ms);
   Long2B14016 vs7808,7517.82→2335.99ms,6208 steps avoided.
   Long fresh last two recovered after deadline, no incomplete response
-  counted. Candidate lifetime tests not reached; next sync and qualify
-  them, tight4/unrelated/churn, then measured indexing. Advanced
-  retention/tiering remains later.
+  counted. Subsequent exact committed-source qualification731d1b31:
+  [stage3 final guards and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
+  Both one-entry physical lifetime tests pass; unrelated churn44/44
+  and tight generated10/10 candidate responses exact vs disabled and
+  matched fallback, same cached frontiers/work/entries. Freshly rebuilt
+  eight-entry generated10/10 exact, restores8256,63.58/90.56ms third
+  sibling. Index CPU stress measured (five-entry partial-hit path
+  14.54us at8K,30.15us16K,120.79us64K); retain bounded scan.
+  Stage3 accepted in this measured native HIP Reference64 scope.
+- [~] Next local prefix tiers: [H1→H2→H3 implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md).
+  Qualify explicit native paged host image and rehydrate with original
+  pool/Ready/session authority first; then bounded opt-in RAM placement,
+  then local SSD and measured advanced per-tier policies. No new
+  persistent storage grant, index, numerical default or kernel work.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

@@ -7,12 +7,13 @@ Owner: @pvl
 11 Dec 2026 — original user-directed delivery plan; selected
 implementation/measurement follow-ups through 12 Dec below.
 [Current comprehensive master](../../docs/FULL_COMPREHENSIVE_HANDOFF_2026-12-12_HISTORICAL_PREFIX_REUSE.md).
-Stages1/2 accepted in measured native HIP scope. Stage3 historical
-adaptation selected; generated-history decode-origin vs prefill-replay
-exactness remains open. See the owning TODO and
-[actual numerical witness and next investigation](../../docs/ROCM_PREFIX_RETENTION_HISTORY_AND_OPEN_WORK_2026-12-12.md#g-open--generated-assistant-history-decode-origin-vs-prefill-replay).
-Original design/pending language below retains historical context;
-the live TODO and newer measured checkpoints supersede it.
+Stages1–3 accepted in measured native HIP scopes; Reference64
+decoded completion roots remain private (canonical prefill fallback).
+[Final partial-hit guards and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md).
+Next [local prefix tier implementation order](../memory-and-streaming/LOCAL_PREFIX_TIERS.md):
+native host image roundtrip, bounded RAM placement, then local SSD
+and advanced policies. Original design/pending language below
+retains historical context; live TODO/newer checkpoints supersede it.
 
 ## Activation and scope
 
@@ -218,8 +219,9 @@ one earlier full64 frontier strictly beyond an actual partial hit.
 learn one compatible canonical full64 target beyond restored frontier
 when spare headroom permits. Both small models generated-sibling and
 2B Long hierarchical edited histories exact vs fresh, all13 gate
-phases pass. Lifetime/tight-capacity follow-up remains open. No
-decode-origin reuse or new index; measure before indexing changes.
+phases pass. [Final guards](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md)
+passed on exact731d1b31 source; resident index scan retained after
+measurement. No decode-origin reuse or new index.
 
 ### Common-frontier sharing selected (12 Dec)
 

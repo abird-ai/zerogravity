@@ -1,0 +1,198 @@
+# Local prefix tiers — staged implementation
+
+Owner: existing serving + memory owners. 12 Dec 2026.
+Continuation of [prefix reuse and retention §4](../serving-and-speculation/PREFIX_REUSE_AND_RETENTION.md#4-better-eviction-and-retention--per-tier-policy-and-economics)
+and [elastic residency §5](ELASTIC_CONTEXT_AND_RESIDENCY.md#5-tiered-state-cache-and-configurable-storage-providers).
+Kernel optimization remains parked at6a0bf4eb. This is the next
+implementation order, not authority to enable persistent storage, widen
+numerical/provider eligibility or change the current defaults.
+
+## Scope and constraints
+
+Keep the practical resident cache, exact semantic index, model-local
+scope, original resource/lease/session authorities and FIFO/LRU
+policies. Improve placement first with local RAM; SSD and other
+policies follow measured economics. The current <=8-entry scan is
+sufficient at admitted resident scale. See the qualification report
+for measured CPU cost; revisit indexing when a larger lower tier
+actually changes lookup cost or branching behavior.
+
+A reusable prefix is dispensable, not an authoritative parked session.
+First qualify only in-process same-model native HIP Reference64
+canonical full64 prompt roots with paged128 geometry, original small
+BF16 models. Do not export private decode completion roots, sampler
+state, request or output state. No new persisted format, external IO,
+cross-process restore, encryption/secret management or network grant.
+Host spill starts explicit/opt-in under the existing host admission;
+resident-only behavior and existing Auto defaults remain unchanged.
+
+### Measured starting geometry (X2)
+
+Both original small models' admitted resident preparation has
+131072-byte physical K/V pages and 20643840-byte vector sets.
+Observed drained inventory per independent canonical root:
+
+| Frontier | Occupied K/V pages | Page backing MiB | Vector set MiB | Total native backing MiB |
+|---|---:|---:|---:|---:|
+|8192|768|96|19.6875|115.6875|
+|16384|1536|192|19.6875|211.6875|
+
+This is unique-root physical backing, not serialized bytes, host peak,
+or guaranteed reclaim credit. Related roots may share pages; copying a
+second root into RAM may cost bytes without releasing any device
+backing. 16K evidence here is2B; no new 64K geometry or fit claim.
+UMA shares underlying DRAM: separate device/host budget labels cannot
+manufacture extra physical memory. Measure actual placement/retirement
+and account overlap before selecting a default.
+
+At 8K previous measured median fresh/retained TTFT ~2905/39ms (0.8B)
+and5324/50ms (2B); these establish a large recompute margin, not a
+measured host transfer rate. At16K the later independent edit
+fresh TTFT ~12362ms. Restore economics must include actual copy,
+validation, admission, queueing and publication; amortize spill only
+over real reuse. Never spend transfer cost just to improve a hit-rate
+counter.
+
+## Existing implementation seams
+
+- `ResidentTextSnapshot` wraps the original `ResidentSnapshot` and
+  reader scope; the model-local cache stores its Arc. Existing typed
+  `ResidentTextStateIdentity` describes the actual prepared program,
+  numerical and state geometry. `ResidentSession::fork_shared_prefix`
+  accepts same-model immutable roots only into a pristine destination.
+- `ResidentSnapshot::read_domains_retaining` already enumerates typed
+  vector/KV planes, validates frontier, extent, finite values and zero
+  inactive tails, submits real read-only flight and retains completion
+  owner. It reads all backing then expands active elements to f32 for
+  diagnostics. Do not use expanded data as the host cache representation.
+  `ResidentPagedKvDomain::snapshot_planes` exposes native K then V
+  page order, typed layout and valid extent; original table/lease/geometry
+  checks remain the sole authority.
+- `resident_text/checkpoint.rs` demonstrates bounded host reservation,
+  validation, `ResidentInitialization::upload_owned_into`, real completion
+  and `publish_initialized_replacement` under the original authority.
+  It is restricted to native contiguous F32, with whole-plane staging.
+  `ResidentModel::allocate_uninitialized_state` deliberately rejects
+  hybrid storage; it cannot be reused blindly for paged restore.
+- Hybrid pool and paged state owners already allocate vector sets and
+  page leases. `allocate_hybrid_initial_state` is the existing vector
+  checkout/domain construction template; `ResidentPagedKvDomain::empty_for_contract`
+  binds original geometry. `fork_for_append(frontier)` on an empty
+  private table checks full capacity and obtains exact new pages from
+  the pool in one plan (no prior COW). Investigate reusing that plan and
+  its initialized-candidate check for import, not a model forward or
+  repeated append-copy chain. No new unpooled pages, externally
+  constructible binding or second allocator.
+- `reclaim_prefix_slots` uses `prefix_pressure_victims` and original
+  pool-fit observation; eviction order is not a guarantee of physical
+  credit. Preserve real retirement and one bounded retry.
+
+## H1 — native committed snapshot transfer primitive (physical first)
+
+1. Derive the ordered native plane/page extent from original immutable
+   domain requirements and current canonical snapshot. Factor common
+   enumeration with diagnostics only if doing so removes duplication
+   cleanly; keep diagnostics unchanged. For initial same-process
+   witness, preserve exact full page bytes including verified zero
+   tail and native vector planes, no f32 expansion, compression or
+   layout conversion. Store an immutable validated host image with
+   frontier, actual model identity and scope provenance; no usable
+   GPU lease or old RootBinding in that image. It owns admitted
+   host bytes/metadata through the existing budget; source owner and
+   transfer staging remain pinned through actual completion.
+2. Price destination host bytes and metadata before copy. Preserve
+   native per-plane/page representation, not a flattened whole-context
+   copy. For the first explicit witness it is acceptable to admit one
+   complete native-image transfer with its actual full staging peak
+   through the existing read/initialization operation; do not call
+   this bounded-chunk staging. Check ownership of returned bytes and
+   host reservation lifetime; moving a raw Vec must not drop its
+   credit. Retain original source through uncertain submission.
+   No allocation or I/O under cache/global management lock.
+3. Import into a private fresh candidate using existing vector and
+   page pool checkout, exact table geometry and valid extents. Validate
+   compatible prepared owner, numerical profile and canonical frontier
+   before allocating. Use existing initialization/ready completion and
+   sole `SessionAuthority::begin_validated_replacement` publication;
+   invalidate derived state. `publish_initialized_replacement` checks
+   one actual Ready's ordered lease/allocation-generation coverage of
+   all candidate domains. Preserve that check for the first witness;
+   do not synthesize or weaken Ready to permit chunked transfers.
+   If whole-image staging is too costly for H2, qualify bounded
+   cohort transfers with original complete-coverage authority first.
+   Do not reuse source binding or publish partial/incomplete tables.
+   Hold all image/transfer owners until physical completion even if
+   cancelled. Failure leaves the destination unchanged and the
+   dispensable host image can be dropped.
+4. Qualify explicit roundtrip with original native HIP0.8B/2B; compare
+   all42 domains and full248320 logits against independent same-canonical
+   replay and original fork. Start2K, then8K/16K including full and
+   partial physical page boundaries. Test actual refused capacity,
+   cancelled/failed transfer and wrong identity/extent/scope. Drop
+   source GPU snapshot before rehydrate in one arm, check actual page/
+   vector pool ownership and exact final device/host retirement.
+   Measure source/destination/staging peak, elapsed transfer and
+   verification, not just copy microbenchmarks. Existing physical
+   qualification helpers; no new generalized state framework.
+
+H1 exit: original model can reproduce a canonical committed prefix
+from admitted host bytes without a live source device root. Explicit
+operation only. No transparent tier or policy change until qualified.
+
+## H2 — bounded RAM placement in the existing cache
+
+Keep one semantic entry and one compatibility/scope namespace; a
+placement-aware immutable payload may own a resident snapshot, a
+verified host image, or temporarily both during an admitted move.
+Avoid a second index/retention registry. Define effective separate
+resident and host quotas without extending the existing logical
+unbounded history count; admit actual host metadata/backing and
+in-flight bytes. Begin with one optional small bounded host capacity,
+same LRU/FIFO and idle expiry. Exact controls and telemetry belong
+to existing serving SDK/runtime config. No new global daemon.
+
+Use bounded cold operations, not mandatory per-token callbacks. First
+demote a cold eligible cache-only resident root at a safe boundary,
+if host quota and original physical victim economics warrant it.
+Transfer retains source; verified destination is published only if
+entry and scope/generation remain current. Drop resident reference
+then verify actual original-pool credit; active readers may prevent
+retirement. Do not spill every logical eviction, demote a shared root
+that frees nothing, or wait on storage while holding the cache lock.
+No extra authority over live session state.
+
+Host hit chooses restore versus recompute using observed costs.
+Promotion is a private admitted replacement; grant no hit until actual
+successful restore. Cache miss on unavailable/corrupt/stale host state.
+Preserve scheduler fairness and bounded cancellation/pressure; a
+cancelled waiter cannot cancel other valid use. Recheck revocation
+and tier drain generation on completion. Start with single bounded
+transfer operation using existing completion/operation owner; extend
+concurrency/single-flight only where measured need exists.
+
+H2 exit: same frozen repeated/edited histories, mixed unrelated churn,
+scope rotation, pressure and cancellation; compare resident-only,
+RAM-enabled and disabled, actual work avoided, TTFT, byte budgets,
+copy overhead, physical credit, peak and retirement. Do not promote
+RAM automatically on X2 merely because the logical device cap is
+full. Default changes require real benefit and appropriate hardware
+qualification.
+
+## H3 — local SSD, then measured advanced policies
+
+After native host image + placement owner proven, add opt-in bounded
+local SSD consumer with exact typed extent/manifest integrity, unique
+immutable publication, owned orphan cleanup, minimum free space and
+explicit expiry/deletion. Use existing verified storage primitives
+where compatible, not model cache paths or last-rename-wins persistence
+as a shared-object authority. Reuse native image transfer and one
+logical cache record; host staging must remain bounded. Local-only
+before external provider, no persistence implied by RAM grant.
+
+Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
+Only then test size/reclaimable-byte and recompute-value policies,
+frequency/admission/scan resistance, and optional adaptive algorithms.
+Separate replacement, expiry, admission, placement and physical safety.
+No new scoring framework or exotic default without measured gain.
+Parked authoritative sessions, process restart and cross-device
+migration are later distinct contracts.

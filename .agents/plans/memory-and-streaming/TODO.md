@@ -30,6 +30,13 @@ Complete-domain fork itself is exact; decode-origin arithmetic is not
 fresh prefill. Restrict publication at the source boundary, not the
 physical pool. No new eviction policy or physical admission owner.
 
+[Stage3 final qualification and measured index](../../docs/ROCM_PREFIX_STAGE3_QUALIFICATION_2026-12-12.md):
+bounded resident scan remains appropriate. Next
+[local prefix tiers H1→H2→H3](LOCAL_PREFIX_TIERS.md), starting with
+explicit native paged host-image transfer/restore through original
+pool and publication authority. No tier enabled until actual
+roundtrip, staging, compatibility and retirement qualification.
+
 ### Elastic context and residency — 28 Nov
 
 User-approved [design](ELASTIC_CONTEXT_AND_RESIDENCY.md), reconciled with the
