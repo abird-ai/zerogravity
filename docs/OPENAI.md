@@ -244,6 +244,40 @@ authorization or live policy mutation. The measured native HIP
 direct-paged paths support the practical reference-aware pressure
 mechanism. CUDA retains its independently qualified backing behavior.
 
+### Source projection arithmetic
+
+The cold model option `--projection-arithmetic auto|reference64` (YAML
+`serve.projection_arithmetic`, SDK
+`QwenServingProfile::projection_arithmetic`) is independent of listener
+sharing and retention capacity. Use `ProjectionArithmetic::Auto` or
+`Default::default()` for the existing stock/backend-selected behavior.
+
+`reference64` explicitly retains the original 64-row projection
+reference partition in the small original Qwen native ROCm cohort plan.
+The initial serving scope is 0.8B/2B, eight active slots and eight
+cohort slots, context >=16384 aligned to 128, direct paged128/R64 state.
+Actual authenticated native projection and ordered FP32 provider
+capabilities and resource admission are mandatory; incompatible
+backend/model/geometry/capacity refuses, not a silent stock fallback.
+
+~~~sh
+zerogravity serve --offline --model local=qwen3.5-0.8b \
+    --backend rocm --numerical native --active-per-worker 8 \
+    --cohort-width 8 --max-context 18432 --max-output 128 \
+    --projection-arithmetic reference64 --prefix-cache
+~~~
+
+The plan's `projection_reference_rows` appears in source-model
+admission diagnostics and participates in its existing resident state
+identity. This is a cold load option; reload to change it. Reference64
+can change generated tokens compared with stock cohorts. It is not a
+global deterministic-execution guarantee. The measured independent
+complete-prefix and private-tail witnesses qualify the indicated
+physical scope, not arbitrary mixed shapes or every backend.
+Selecting Reference64 does not enable concurrent cold-prefix
+coalescing; that requires separate scheduler/lifetime qualification.
+Cache-disabled execution may use the same explicit arithmetic.
+
 ### Ordinary serving benchmarks
 
 Benchmark the same public listener rather than a separate execution

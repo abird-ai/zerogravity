@@ -107,6 +107,7 @@ impl Harness {
             max_pending: Some(pending),
             cohort_width,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         };
         let aliases = vec!["source".into(), "alias".into()];
         let cache = CacheOptions::new(None, 96 * 1024 * 1024 * 1024);

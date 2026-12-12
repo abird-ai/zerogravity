@@ -30,8 +30,33 @@ pub struct QwenServingProfile {
     pub cohort_width: usize,
     /// Cold retention policy. Authorization is still supplied by a trusted caller.
     pub prefix_retention: crate::models::PrefixRetention,
+    /// Cold projection arithmetic; not a permission to coalesce requests.
+    pub projection_arithmetic: crate::models::ProjectionArithmetic,
 }
 impl QwenServingProfile {
+    /// Refuse an explicit reference partition before source transfer or
+    /// model preparation. Device/provider admission remains independent.
+    pub(crate) fn validate_projection_arithmetic(
+        self,
+        native_hip: bool,
+        target: &str,
+    ) -> Result<(), ServiceError> {
+        if self.projection_arithmetic == crate::models::ProjectionArithmetic::Reference64
+            && (!native_hip
+                || self.active != 8
+                || self.cohort_width != 8
+                || self.context < 16384
+                || !self.context.is_multiple_of(128)
+                || !matches!(target, "qwen3.5-0.8b" | "qwen3.5-2b"))
+        {
+            return Err(ServiceError::new(
+                400,
+                "projection_arithmetic_unsupported",
+                "reference64 requires original Qwen 0.8B/2B native ROCm, active/cohort 8 and aligned paged context >=16384",
+            ));
+        }
+        Ok(())
+    }
     pub fn validate_base(self) -> Result<(), ServiceError> {
         use crate::qwen35::plan::{FORWARD_SOURCE_MAX_CONTEXT, FORWARD_SOURCE_MIN_CONTEXT};
         self.prefix_retention
@@ -211,6 +236,7 @@ mod tests {
             max_pending: Some(4),
             cohort_width: 0,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         };
         let valid = |profile: QwenServingProfile| {
             profile
@@ -296,6 +322,7 @@ mod tests {
             max_pending: Some(4),
             cohort_width: 0,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         };
         let load = |profile, page_tokens, max_append_tokens| {
             load::load_router(

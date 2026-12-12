@@ -303,6 +303,7 @@ pub(super) fn help() {
              Direct GGUF CPU or one approved original GPU source shared by aliases.\n\
              Original GPU: --numerical source|native (native ROCm), --cohort-width auto|0|2|4|8 (2: ROCm).\n\
              Original ROCm: optional --device-mib auto|MiB sets an exact admission envelope within live headroom.\n\
+             Original native ROCm: --projection-arithmetic auto|reference64 (cold plan, independent of cache).\n\
              Original paged source: --prefix-cache-policy auto|lru|fifo, --prefix-cache-entries auto|0..8, --prefix-cache-idle-secs SECONDS (0 off).\n\
              Legacy explicit local/diagnostic serving: --model ID=MODEL.gguf [--listen 127.0.0.1:8000] \
              [--backend cpu|cuda|vulkan-nvidia|vulkan-amd|rocm] \

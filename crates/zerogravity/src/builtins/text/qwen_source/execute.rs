@@ -982,6 +982,7 @@ impl Executor for SourceText {
                 "hidden_width": metadata.hidden_width,
                 "context": model.max_context(),
                 "prefill_rows": model.source.plan.max_chunk_rows(),
+                "projection_reference_rows": model.source.plan.plan().source_plan_geometry().and_then(|g| g.projection_reference_rows()),
                 "numerical_contract": format!("{:?}", model.source.plan.source_seal().numerical_contract()),
                 "preparation": preparation,
             });

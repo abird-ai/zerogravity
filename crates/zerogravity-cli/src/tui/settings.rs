@@ -24,6 +24,7 @@ pub(super) fn choices(key: &str) -> Option<&'static [&'static str]> {
         "run.speculation" => &["auto", "off", "mtp"],
         "serve.cohort_width" => &["auto", "0", "4", "8"],
         "serve.prefix_cache_policy" => &["auto", "lru", "fifo"],
+        "serve.projection_arithmetic" => &["auto", "reference64"],
         "run.task.raw"
         | "run.diagnostics.explain"
         | "run.diagnostics.dry_run"

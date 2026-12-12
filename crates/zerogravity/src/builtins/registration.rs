@@ -289,6 +289,7 @@ mod tests {
             max_pending: Some(1),
             cohort_width,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         }
     }
 
@@ -396,6 +397,7 @@ fn unapproved_snapshot_refuses_before_cache_or_physical_preparation() {
         max_pending: Some(1),
         cohort_width: 0,
         prefix_retention: Default::default(),
+        projection_arithmetic: Default::default(),
     };
     let requests = [
         #[cfg(feature = "cuda")]

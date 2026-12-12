@@ -5,6 +5,24 @@ use super::*;
 mod geometry;
 use crate::source::binding::{ForwardSourceSeal, QwenMatrixRole, QwenParameterRole};
 pub use geometry::QwenForwardGeometry;
+use zerogravity_core::numerics::ProjectionArithmetic;
+
+/// Immutable source plan choices; none grants execution or physical capacity.
+#[derive(Clone, Copy, Debug)]
+pub struct QwenForwardOptions {
+    pub context: usize,
+    pub rows: usize,
+    pub projection_arithmetic: ProjectionArithmetic,
+}
+impl QwenForwardOptions {
+    pub const fn new(context: usize, rows: usize) -> Self {
+        Self {
+            context,
+            rows,
+            projection_arithmetic: ProjectionArithmetic::Auto,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct QwenForwardPlanOwner {
@@ -198,8 +216,7 @@ struct RecordedForwardPlan {
 
 pub(crate) fn build_forward_plan(
     source: &ForwardSourceSeal,
-    context_capacity_tokens: usize,
-    region_rows: usize,
+    options: QwenForwardOptions,
     matrix: impl FnMut(QwenMatrixRole) -> Result<SourceTensor>,
     parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
 ) -> Result<QwenForwardPlan> {
@@ -208,8 +225,7 @@ pub(crate) fn build_forward_plan(
         source.source_identity(),
         profile,
         source.numerical_contract(),
-        context_capacity_tokens,
-        region_rows,
+        options,
         matrix,
         parameter,
     )?;
@@ -237,12 +253,16 @@ fn record_forward_plan(
     identity: SourceIdentity,
     profile: impl Into<QwenForwardGeometry>,
     numerical: NumericalContract,
-    context_capacity_tokens: usize,
-    region_rows: usize,
+    options: QwenForwardOptions,
     mut matrix: impl FnMut(QwenMatrixRole) -> Result<SourceTensor>,
     mut parameter: impl FnMut(QwenParameterRole) -> Result<SourceParameter>,
 ) -> Result<RecordedForwardPlan> {
     let profile = profile.into();
+    let QwenForwardOptions {
+        context: context_capacity_tokens,
+        rows: region_rows,
+        projection_arithmetic,
+    } = options;
     let max_context =
         forward_source_context_limit(numerical).min(profile.max_position_embeddings());
     if !(FORWARD_SOURCE_MIN_CONTEXT..=max_context).contains(&context_capacity_tokens) {
@@ -260,15 +280,27 @@ fn record_forward_plan(
             "Qwen original prefill region geometry".into(),
         ));
     }
+    let reference64 = projection_arithmetic == ProjectionArithmetic::Reference64;
+    if reference64
+        && (numerical != NumericalContract::HipRocBlasBf16MixedV2
+            || region_rows != FORWARD_SOURCE_MAX_CHUNK_ROWS
+            || QwenModelVariant::try_from(profile).is_err()
+            || !profile.supports_hip_paged_cohort(context_capacity_tokens))
+    {
+        return Err(Error::Unsupported(
+            "reference64 requires original small-model native HIP R64 paged cohort geometry".into(),
+        ));
+    }
     let geometry = SourcePlanGeometry::new(
         identity,
         profile.vocabulary_size(),
         context_capacity_tokens,
         region_rows,
     )?;
-    let geometry = if region_rows > FORWARD_SOURCE_MAX_CHUNK_ROWS
-        && (region_rows > FORWARD_HIP_NATIVE_PREFILL_ROWS
-            || profile != QwenForwardGeometry::from(QwenModelVariant::Qwen2B))
+    let geometry = if reference64
+        || (region_rows > FORWARD_SOURCE_MAX_CHUNK_ROWS
+            && (region_rows > FORWARD_HIP_NATIVE_PREFILL_ROWS
+                || profile != QwenForwardGeometry::from(QwenModelVariant::Qwen2B)))
     {
         geometry.with_projection_reference_rows(FORWARD_SOURCE_MAX_CHUNK_ROWS)?
     } else {
@@ -696,8 +728,7 @@ pub fn diagnostic_forward_plan(
         source,
         profile,
         NumericalContract::CudaSm86Bf16ReferenceV1,
-        context_capacity_tokens,
-        FORWARD_SOURCE_MAX_CHUNK_ROWS,
+        QwenForwardOptions::new(context_capacity_tokens, FORWARD_SOURCE_MAX_CHUNK_ROWS),
         |role| Ok(diagnostic_matrix(source, profile, role)),
         |role| Ok(diagnostic_parameter(source, profile, role)),
     )?;
@@ -844,8 +875,7 @@ pub(crate) fn build_test_forward_plan(
     let profile = source.model_profile();
     build_forward_plan(
         source,
-        context_capacity_tokens,
-        FORWARD_SOURCE_MAX_CHUNK_ROWS,
+        QwenForwardOptions::new(context_capacity_tokens, FORWARD_SOURCE_MAX_CHUNK_ROWS),
         |role| Ok(tests::matrix(identity, profile, role)),
         |role| Ok(tests::parameter(identity, profile, role)),
     )

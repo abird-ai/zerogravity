@@ -66,6 +66,7 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
         set("serve.cohort_width", "8"),
         set("serve.device_mib", "0"),
         set("serve.prefix_cache_policy", "unknown"),
+        set("serve.projection_arithmetic", "unknown"),
         set("serve.prefix_cache_entries", "9"),
         set("serve.prefix_cache_idle_secs", "-1"),
         set("run.api_key", "never-persist"),
@@ -99,6 +100,18 @@ fn typed_documents_and_atomic_profile_edits_share_the_same_owner() {
     let retention = b"schema: zerogravity.pipeline.v2\nserve: {prefix_cache: true, prefix_cache_policy: fifo, prefix_cache_entries: 4, prefix_cache_idle_secs: 60}\n";
     let doc = cfg::validate(&path, retention).unwrap().serve.unwrap();
     assert_eq!(doc.prefix_cache, Some(true));
+    assert_eq!(doc.projection_arithmetic, None);
+    let reference = cfg::validate(
+        &path,
+        b"schema: zerogravity.pipeline.v2\nserve: {projection_arithmetic: reference64}\n",
+    )
+    .unwrap()
+    .serve
+    .unwrap();
+    assert_eq!(
+        reference.projection_arithmetic,
+        Some(zerogravity::models::ProjectionArithmetic::Reference64)
+    );
     assert_eq!(
         doc.prefix_retention(),
         zerogravity::models::PrefixRetention {
@@ -166,6 +179,7 @@ serve:
   prefix_cache_policy: lru
   prefix_cache_entries: 4
   prefix_cache_idle_secs: 120
+  projection_arithmetic: reference64
 ui:
   color: never
 downloads:
@@ -183,6 +197,10 @@ downloads:
         Some("lru")
     );
     assert_eq!(report["serve.prefix_cache_entries"].value.as_u64(), Some(4));
+    assert_eq!(
+        report["serve.projection_arithmetic"].value.as_str(),
+        Some("reference64")
+    );
     assert_eq!(
         report["serve.prefix_cache_idle_secs"].value.as_u64(),
         Some(120)

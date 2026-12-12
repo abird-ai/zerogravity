@@ -1,7 +1,9 @@
 //! Authenticated forward original-HF source seal and static plan factory.
 //! No native backend, session root, invocation IDs or completion authority.
 use super::*;
-use crate::plan::{QwenForwardGeometry, QwenForwardPlan, QwenModelVariant, build_forward_plan};
+use crate::plan::{
+    QwenForwardGeometry, QwenForwardOptions, QwenForwardPlan, QwenModelVariant, build_forward_plan,
+};
 use zerogravity_core::numerics::NumericalContract;
 
 struct ForwardSourceOwner {
@@ -112,11 +114,17 @@ impl ForwardSourceSeal {
         context_capacity_tokens: usize,
         region_rows: usize,
     ) -> Result<QwenForwardPlan> {
+        self.build_plan_with_options(QwenForwardOptions::new(
+            context_capacity_tokens,
+            region_rows,
+        ))
+    }
+
+    pub fn build_plan_with_options(&self, options: QwenForwardOptions) -> Result<QwenForwardPlan> {
         let model = &self.source.0.model;
         build_forward_plan(
             self,
-            context_capacity_tokens,
-            region_rows,
+            options,
             |role| {
                 let descriptor = model.matrix_descriptor(role)?;
                 model.validate_matrix(role, &descriptor)?;

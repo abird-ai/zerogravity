@@ -276,6 +276,7 @@ fn public_native_hip_listener_prefix_retirement_and_reload() {
                     max_pending: Some(16),
                     cohort_width: 8,
                     prefix_retention: Default::default(),
+                    projection_arithmetic: Default::default(),
                 },
                 budget: zerogravity::models::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
             })

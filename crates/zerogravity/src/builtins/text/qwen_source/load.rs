@@ -535,6 +535,10 @@ pub(crate) fn load_router(
     validate_aliases(&aliases)?;
     let host_bytes = backend.host_bytes()?;
     let spec = select_snapshot(&snapshot).map_err(ServiceError::inference)?;
+    profile.validate_projection_arithmetic(
+        backend.contract() == NumericalContract::HipRocBlasBf16MixedV2,
+        spec.target,
+    )?;
     let arbiter = ResourceArbiter::process_shared();
     // Explicit larger logical caps may exceed current free bytes, but not
     // the actual OS/cgroup ceiling. Every actual allocation remains subject
@@ -879,6 +883,15 @@ fn open_source_for_serving(
         )) = _serving
         {
             let geometry = seal.model_profile();
+            let reference64 =
+                profile.projection_arithmetic == crate::models::ProjectionArithmetic::Reference64;
+            if reference64 && !geometry.supports_hip_paged_cohort(context) {
+                return Err(ServiceError::new(
+                    400,
+                    "projection_arithmetic_unsupported",
+                    "reference64 requires qualified small-model paged geometry",
+                ));
+            }
             let long_capacity = context >= 16 * 1024 && context.is_multiple_of(128);
             let long_pages = long_capacity && geometry.supports_hip_paged_singleton();
             let admit = |candidate: &QwenForwardPlan, state| {
@@ -906,7 +919,13 @@ fn open_source_for_serving(
                 && profile.active == 8
                 && profile.cohort_width == 8
             {
-                let candidate = seal.build_plan(context).map_err(ServiceError::inference)?;
+                let candidate = seal
+                    .build_plan_with_options(crate::qwen35::plan::QwenForwardOptions {
+                        context,
+                        rows: crate::qwen35::plan::FORWARD_SOURCE_MAX_CHUNK_ROWS,
+                        projection_arithmetic: profile.projection_arithmetic,
+                    })
+                    .map_err(ServiceError::inference)?;
                 match admit(
                     &candidate,
                     ResidentStatePolicy::Paged {
@@ -915,8 +934,10 @@ fn open_source_for_serving(
                     },
                 ) {
                     Ok(admitted) => selected = Some((candidate, admitted)),
-                    // The ordinary default plan below keeps contiguous state.
-                    Err(crate::Error::Resource(_) | crate::Error::Unsupported(_)) => (),
+                    // Only automatic arithmetic may use the existing
+                    // contiguous fallback; never silently discard Reference64.
+                    Err(crate::Error::Resource(_) | crate::Error::Unsupported(_))
+                        if !reference64 => {}
                     Err(error) => return Err(ServiceError::inference(error)),
                 }
             } else if profile.active == 1
@@ -1007,6 +1028,69 @@ mod ragged_decode_tests;
 mod tests {
     use super::*;
     use crate::gpu::ResidentModel;
+    #[test]
+    fn reference64_refuses_unqualified_route_before_source_io() {
+        use crate::models::ProjectionArithmetic;
+        let profile = QwenServingProfile {
+            active: 8,
+            context: 18432,
+            output: 128,
+            max_pending: Some(16),
+            cohort_width: 8,
+            prefix_retention: Default::default(),
+            projection_arithmetic: ProjectionArithmetic::Reference64,
+        };
+        assert!(
+            profile
+                .validate_projection_arithmetic(true, "qwen3.5-2b")
+                .is_ok()
+        );
+        assert!(
+            profile
+                .validate_projection_arithmetic(true, "qwen3.5-0.8b")
+                .is_ok()
+        );
+        assert_eq!(
+            profile
+                .validate_projection_arithmetic(false, "qwen3.5-2b")
+                .unwrap_err()
+                .code,
+            "projection_arithmetic_unsupported"
+        );
+        assert_eq!(
+            profile
+                .validate_projection_arithmetic(true, "qwen3.8-27b")
+                .unwrap_err()
+                .code,
+            "projection_arithmetic_unsupported"
+        );
+        for bad in [
+            QwenServingProfile {
+                active: 4,
+                cohort_width: 4,
+                ..profile
+            },
+            QwenServingProfile {
+                cohort_width: 0,
+                ..profile
+            },
+            QwenServingProfile {
+                context: 8192,
+                ..profile
+            },
+            QwenServingProfile {
+                context: 18433,
+                ..profile
+            },
+        ] {
+            assert_eq!(
+                bad.validate_projection_arithmetic(true, "qwen3.5-2b")
+                    .unwrap_err()
+                    .code,
+                "projection_arithmetic_unsupported"
+            );
+        }
+    }
     #[test]
     #[ignore = "approved canonical cache snapshot; host-only, no GPU"]
     fn canonical_source_and_tokenizer_keep_original_cache_and_host_owners() {
@@ -2892,6 +2976,7 @@ mod cuda_paged_tests {
                 max_pending: Some(4),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
             SourceBackend::Cuda {
                 provider_bytes: PROVIDER_BYTES,
@@ -3024,6 +3109,7 @@ mod cuda_paged_tests {
                 max_pending: Some(2),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
             SourceBackend::Cuda {
                 provider_bytes: PROVIDER_BYTES,

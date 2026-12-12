@@ -304,6 +304,7 @@ fn original_source_public_sdk_completion_cancellation_and_retirement() {
                 max_pending: Some(4),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
         })
         .unwrap();

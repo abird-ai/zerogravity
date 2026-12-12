@@ -11,6 +11,21 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — typed admitted Reference64 arithmetic
+
+[Owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--typed-admitted-reference64-arithmetic-stage3-foundation).
+Prior88a9eafd all13 phases recovered. Auto unchanged; explicit
+Reference64 uses authenticated HIP V2 R64/paged128 cohort plan,
+original0.8B/2B, active8/cohort8, aligned context >=16384.
+Existing immutable geometry/state identity includes reference partition.
+Four physical arms 2K/8K exact across widths1/2/4/8, private1/49 tails.
+Eight completed HTTP arms192 requests,176/176 comparisons exact;
+8K disabled preserves outputs and zero hits. Cold/warm8K reference64
+58.15/366.58 and44.17/234.17tok/s, steps66432/1408.
+No production coalescing or new cold sharing speedup. Source/GPU final
+gate pass; remaining workspace coverage and Long guard below owning TODO.
+All X2 backing retires; next bounded canonical producer sharing.
+
 ## 12 Dec — prefix arithmetic attribution, diagnostic canonical coalescing
 
 [Detailed evidence](ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md).

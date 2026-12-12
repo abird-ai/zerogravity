@@ -689,6 +689,11 @@ listener joins its own producers and purges only its retained prefixes;
 a new listener has a fresh scope. Other sessions remain independent.
 Changes to cold model settings require load/reload; changing a running
 listener does not resize its model.
+[Source projection arithmetic](OPENAI.md#source-projection-arithmetic)
+is a separate cold setting: Auto preserves the existing route;
+Reference64 is an explicit qualified native ROCm reference partition,
+not a cache-sharing switch or a silent numerical default change.
+
 The existing [ordinary benchmark client](OPENAI.md#ordinary-serving-benchmarks)
 measures Chat, Responses or raw Completions through this same listener.
 

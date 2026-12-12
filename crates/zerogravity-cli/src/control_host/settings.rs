@@ -122,6 +122,9 @@ fn help(key: &str) -> &'static str {
         "serve.prefix_cache" => {
             "Opt-in resident reuse within one authenticated inference listener."
         }
+        "serve.projection_arithmetic" => {
+            "Cold original source projection selection: auto or reference64; native ROCm paged cohort only."
+        }
         "serve.prefix_cache_policy" => {
             "Original paged model replacement: auto, lru or fifo; not an authorization grant."
         }

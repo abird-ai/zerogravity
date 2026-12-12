@@ -496,9 +496,28 @@ impl Admission {
         // Whole-region native projections retain the qualified stock
         // reduction order only on the admitted original provider closure.
         // Refuse before any physical preparation, allowing a smaller plan.
-        if layout.region_rows > layout::GDN_CHUNK_ROWS && (!full_k || !ordered_f32_products) {
+        let reference64_cohort = matches!(projection_order, ProjectionOrder::Reference64)
+            && layout.region_rows == layout::GDN_CHUNK_ROWS;
+        if reference64_cohort
+            && (!matches!(
+                state_policy,
+                zerogravity_core::provider::ResidentStatePolicy::Paged {
+                    page_tokens: 128,
+                    max_append_tokens: 64
+                }
+            ) || !zerogravity_core::provider::is_cohort_width(cohort_width)
+                || cohort_width > 8)
+        {
             return Err(Error::Unsupported(
-                "larger prefill requires qualified stock projection order".into(),
+                "reference64 cohort requires direct paged R64 state and bounded cohort width"
+                    .into(),
+            ));
+        }
+        if (layout.region_rows > layout::GDN_CHUNK_ROWS || reference64_cohort)
+            && (!full_k || !ordered_f32_products)
+        {
+            return Err(Error::Unsupported(
+                "reference or larger prefill requires qualified stock projection order".into(),
             ));
         }
         // A single original tied head, not a repacked or duplicated tensor.

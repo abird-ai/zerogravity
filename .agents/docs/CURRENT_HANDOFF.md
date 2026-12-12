@@ -14,6 +14,22 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — typed admitted Reference64 arithmetic
+
+Read [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--typed-admitted-reference64-arithmetic-stage3-foundation).
+Stage3 active. Prior88a9eafd all13 phases recovered. Typed explicit
+Reference64 admitted only on qualified small native HIP V2 R64/paged128
+route; Auto preserves original arithmetic. CLI/YAML/SDK explicit choice,
+existing geometry/state identity, no environment switch. Physical four
+2K/8K arms exact across widths1/2/4/8; eight HTTP arms192 requests,
+176/176 comparable exact, including cache-disabled. Final source/GPU
+gate pass, Long guard and remaining phases not yet accepted.
+No production cold coalescing yet. Next use bounded existing active
+producer/row lifetimes with admitted reference64 identity, shared
+state-only64 prefix and independent final tails; qualify fairness,
+cancellation, pressure and retirement. Evidence
+tmp/zg-prefix-arithmetic-20261212. No push; archive remains incomplete.
+
 # 12 Dec — prefix arithmetic attribution and canonical reuse screen
 
 [Complete evidence](ROCM_PREFIX_SHAPE_ATTRIBUTION_2026-12-12.md) and

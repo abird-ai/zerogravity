@@ -645,6 +645,56 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   acquisition, portable-release on unchanged runtime. No new
   inference code or new provider qualification. Kernel parked.
 
+#### 12 Dec — typed admitted Reference64 arithmetic (stage3 foundation)
+
+- Prior selected runtime 88a9eafd all13 workspace phases recovered on
+  unchanged source. Preserve the diagnostic attribution and canonical
+  coalescing evidence above; do not treat that overlay as production.
+- Cold `ProjectionArithmetic::{Auto, Reference64}` in the existing source
+  plan and serving profile; CLI `--projection-arithmetic auto|reference64`,
+  YAML `serve.projection_arithmetic`. Auto remains the default and preserves
+  stock/wide plan choices. SDK profile literals need the new field
+  (default Auto). Explicit Reference64 accepts only the admitted original
+  small-model HIP V2 active8/cohort8 R64/paged128 route, aligned context
+  capacity >=16384 and authenticated full-K/ordered-FP32 capability.
+  Reject incompatible requests rather than silently falling back. Projection
+  reference rows are part of the immutable plan geometry and existing
+  resident state identity; no duplicate cache key or runtime env switch.
+  Retention is independent of arithmetic. No producer coalescing enabled.
+- X2 physical: both 0.8B/2B at 2049/8177 input tokens; four lifetimes,
+  widths1/2/4/8 all lanes exact in sampled complete domains at64/128/512
+  and2048/8128, including full logits after private 1/49-token tails.
+  Explicit contiguous admission refused. All backing retires.
+- HTTP eight completed lifetimes,192 requests,176/176 comparable exact:
+  2K Auto20/model vs prior stock (mixed extra8/model unmatched);
+  typed Reference64 28/model at2K and20/model at8K vs diagnostic
+  canonical independent control, cached counts and executed steps exact.
+  8K disabled20/model vs enabled exact outputs, disabled zero cached.
+  2K cold/warm/mixed steps17408/1024/17328; 8K cold66432 and warm1408
+  enabled,66432 disabled. 2K cold Auto/Reference64 throughput0.8B
+  227.36/226.14,2B142.44/144.78tok/s; 8K Ref64 cold/warm
+  58.15/366.58 and44.17/234.17tok/s. No new coalescing speedup.
+  Interrupted last2B disabled arm hit phase budget, clean retirement;
+  single fresh retry completed. Exact original VRAM272363520B, KFD0/busy0.
+- Evidence L5/X2 tmp/zg-prefix-arithmetic-20261212 (physical-tested.patch,
+  final.patch, run.log, medium2k.log, medium8k.log,
+  medium8k-recovery.log, X2 summary.json). Physical patch
+  11fc01c59bf859bd3a2a3b44b22faa02d23c074d5362e1d2c64baea03d0307ba;
+  final patch 8994942e418cfce9389fce32b7d4994bf21df3c1e8ad4ed3e3dabc2236fb8d29
+  removes only redundant unit expression after strict Clippy. Source/GPU
+  gates passed on final source (2/13); the bounded CPU phase timed out
+  during tests, not a completed phase. Resume CPU and remaining phases.
+  Configuration and CLI parsing tests passed.
+  Long guard prepared but deferred to next bounded phase; no claim of
+  arbitrary mixed shape, Long/Extended or stock/canonical equivalence.
+- Next implement bounded canonical cold-prefix sharing on existing active
+  producer/row lifetimes only when actual admitted arithmetic identity
+  supports it. Preserve Auto, scope isolation, independent continuations,
+  full64 state-only frontier/private final tail; qualify cancellation,
+  refusal, stall, eviction, fairness, pressure, listener retirement and
+  mixed tails/Long. Measure actual work and latency, no duplicate registry.
+  Finish remaining workspace phases before broadening the selected scope.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

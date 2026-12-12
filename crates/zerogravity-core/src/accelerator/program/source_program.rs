@@ -200,9 +200,10 @@ impl SourcePlanGeometry {
             projection_reference_rows: None,
         })
     }
-    /// A wider physical region must retain the original projection row partition.
+    /// Reference partition for physical projection rows. A cohort can flatten
+    /// several invocations, so the reference may equal the per-call row bound.
     pub fn with_projection_reference_rows(mut self, rows: usize) -> Result<Self> {
-        if rows == 0 || rows >= self.max_rows {
+        if rows == 0 || rows > self.max_rows {
             return Err(Error::Malformed(
                 "source projection reference row bound".into(),
             ));

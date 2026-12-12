@@ -126,6 +126,7 @@ pub(super) fn run(
             max_pending: Some(1),
             cohort_width: 0,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         };
         let load = load_request(
             &request,

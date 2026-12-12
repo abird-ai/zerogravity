@@ -162,6 +162,19 @@ impl Invocation {
                         Some(parse_usize(value, flag)?)
                     });
                 }
+                "--projection-arithmetic" => {
+                    use zerogravity::models::ProjectionArithmetic;
+                    p.settings.projection_arithmetic = Some(match value {
+                        "auto" => ProjectionArithmetic::Auto,
+                        "reference64" => ProjectionArithmetic::Reference64,
+                        _ => {
+                            return Err(invalid(
+                                "projection arithmetic must be auto or reference64",
+                            ));
+                        }
+                    });
+                    p.canonical = true;
+                }
                 "--prefix-cache-policy" => {
                     use zerogravity::models::PrefixCachePolicy;
                     p.prefix_policy = Some(match value {
@@ -320,7 +333,8 @@ impl Invocation {
             enable_per_request_metrics,
             enable_error_details,
             prefix_cache,
-            prefix_cache_idle_secs
+            prefix_cache_idle_secs,
+            projection_arithmetic
         );
         settings.prefix_cache_policy = p.prefix_policy.unwrap_or(settings.prefix_cache_policy);
         settings.prefix_cache_entries = p.prefix_entries.unwrap_or(settings.prefix_cache_entries);
@@ -431,6 +445,7 @@ serve:
   prefix_cache_policy: fifo
   prefix_cache_entries: 4
   prefix_cache_idle_secs: 60
+  projection_arithmetic: reference64
 "#,
             )
             .unwrap();
@@ -460,6 +475,10 @@ serve:
                     idle_secs: 60,
                 }
             );
+            assert_eq!(
+                doc.settings.projection_arithmetic,
+                Some(zerogravity::models::ProjectionArithmetic::Reference64)
+            );
             let Invocation::Canonical(retention) = parse(&[
                 "--config",
                 path,
@@ -469,6 +488,8 @@ serve:
                 "0",
                 "--prefix-cache-idle-secs",
                 "0",
+                "--projection-arithmetic",
+                "auto",
             ])
             .unwrap() else {
                 panic!("retention overrides")
@@ -481,6 +502,11 @@ serve:
                     idle_secs: 0,
                 }
             );
+            assert_eq!(
+                retention.settings.projection_arithmetic,
+                Some(zerogravity::models::ProjectionArithmetic::Auto)
+            );
+            assert!(parse(&["by-name:tiny", "--projection-arithmetic", "unknown"]).is_err());
             assert!(parse(&["by-name:tiny", "--prefix-cache-entries", "9"]).is_err());
             assert!(parse(&["by-name:tiny", "--prefix-cache-policy", "unknown"]).is_err());
             let Invocation::Canonical(native) = parse(&[

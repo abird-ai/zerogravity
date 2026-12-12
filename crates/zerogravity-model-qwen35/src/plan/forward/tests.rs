@@ -124,8 +124,7 @@ fn plan(
         source,
         profile,
         NumericalContract::CudaSm86Bf16ReferenceV1,
-        capacity,
-        FORWARD_SOURCE_MAX_CHUNK_ROWS,
+        QwenForwardOptions::new(capacity, FORWARD_SOURCE_MAX_CHUNK_ROWS),
         |role| Ok(matrix(source, profile, role)),
         |role| Ok(parameter(source, profile, role)),
     )
@@ -161,8 +160,7 @@ fn wider_prefill_is_an_explicit_original_source_region() {
             source,
             profile,
             numerical,
-            512,
-            rows,
+            QwenForwardOptions::new(512, rows),
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -207,8 +205,7 @@ fn wider_prefill_is_an_explicit_original_source_region() {
             source,
             profile,
             native,
-            512,
-            128,
+            QwenForwardOptions::new(512, 128),
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -251,6 +248,57 @@ fn wider_prefill_is_an_explicit_original_source_region() {
 }
 
 #[test]
+fn reference64_cohort_partition_is_explicit_and_source_bound() {
+    let source = SourceIdentity::for_new_allocation().unwrap();
+    let profile = QwenModelVariant::Qwen2B;
+    let record = |numerical, options| {
+        record_forward_plan(
+            source,
+            profile,
+            numerical,
+            options,
+            |role| Ok(matrix(source, profile, role)),
+            |role| Ok(parameter(source, profile, role)),
+        )
+    };
+    let options = QwenForwardOptions {
+        context: 18432,
+        rows: 64,
+        projection_arithmetic: ProjectionArithmetic::Reference64,
+    };
+    let auto = record(
+        NumericalContract::HipRocBlasBf16MixedV2,
+        QwenForwardOptions::new(18432, 64),
+    )
+    .unwrap();
+    let explicit = record(NumericalContract::HipRocBlasBf16MixedV2, options).unwrap();
+    let a = auto.plan.source_plan_geometry().unwrap();
+    let b = explicit.plan.source_plan_geometry().unwrap();
+    assert_eq!(a.projection_reference_rows(), None);
+    assert_eq!(b.projection_reference_rows(), Some(64));
+    assert_eq!(a.max_rows(), b.max_rows());
+    assert_ne!(a, b);
+    for numerical in [
+        NumericalContract::CudaSm86Bf16ReferenceV1,
+        NumericalContract::HipRocBlasBf16MixedV1,
+    ] {
+        assert!(record(numerical, options).is_err());
+    }
+    for bad in [
+        QwenForwardOptions {
+            rows: 128,
+            ..options
+        },
+        QwenForwardOptions {
+            context: 8192,
+            ..options
+        },
+    ] {
+        assert!(record(NumericalContract::HipRocBlasBf16MixedV2, bad).is_err());
+    }
+}
+
+#[test]
 fn native_hip_larger_context_keeps_other_contract_bounds() {
     let source = SourceIdentity::for_new_allocation().unwrap();
     let profile = QwenModelVariant::Qwen2B;
@@ -265,8 +313,7 @@ fn native_hip_larger_context_keeps_other_contract_bounds() {
                 source,
                 profile,
                 numerical,
-                capacity,
-                64,
+                QwenForwardOptions::new(capacity, 64),
                 |role| Ok(matrix(source, profile, role)),
                 |role| Ok(parameter(source, profile, role)),
             )
@@ -508,8 +555,7 @@ fn forward_plan_refuses_bad_context_chunk_frontier_ids_and_source_descriptors() 
             source,
             profile,
             NumericalContract::CudaSm86Bf16ReferenceV1,
-            512,
-            FORWARD_SOURCE_MAX_CHUNK_ROWS,
+            QwenForwardOptions::new(512, FORWARD_SOURCE_MAX_CHUNK_ROWS),
             |role| Ok(matrix(foreign, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -520,8 +566,7 @@ fn forward_plan_refuses_bad_context_chunk_frontier_ids_and_source_descriptors() 
             source,
             profile,
             NumericalContract::CudaSm86Bf16ReferenceV1,
-            512,
-            FORWARD_SOURCE_MAX_CHUNK_ROWS,
+            QwenForwardOptions::new(512, FORWARD_SOURCE_MAX_CHUNK_ROWS),
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(foreign, profile, role)),
         )
@@ -538,8 +583,7 @@ fn cpu_source_plan_reuses_family_traversal_with_distinct_gdn_arithmetic() {
             source,
             profile,
             numerical,
-            514,
-            FORWARD_SOURCE_MAX_CHUNK_ROWS,
+            QwenForwardOptions::new(514, FORWARD_SOURCE_MAX_CHUNK_ROWS),
             |role| Ok(matrix(source, profile, role)),
             |role| Ok(parameter(source, profile, role)),
         )
@@ -638,8 +682,7 @@ fn source_geometry_extends_the_same_plan_without_extending_captured_cuda() {
             source,
             profile,
             numerical,
-            1024,
-            FORWARD_SOURCE_MAX_CHUNK_ROWS,
+            QwenForwardOptions::new(1024, FORWARD_SOURCE_MAX_CHUNK_ROWS),
             |role| Ok(matrix(source, profile, role)),
             |role| {
                 let mut p = parameter(source, profile, role);

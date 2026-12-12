@@ -218,6 +218,7 @@ fn public_source_32k_capacity_refuses_before_native_creation() {
                 max_pending: Some(4),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
         })
         .unwrap_err();

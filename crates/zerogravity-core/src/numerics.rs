@@ -79,6 +79,26 @@ pub enum ProjectionContract {
     TorchCpuBf16Avx2,
 }
 
+/// Cold source projection selection, independent of cache policy or admission.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "snake_case"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProjectionArithmetic {
+    #[default]
+    Auto,
+    /// Preserve the original 64-row projection reference partition.
+    /// Provider capability and actual plan shape must independently qualify.
+    Reference64,
+}
+impl ProjectionArithmetic {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Reference64 => "reference64",
+        }
+    }
+}
+
 /// Exact historical arithmetic identity, independent of a model's source roles.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

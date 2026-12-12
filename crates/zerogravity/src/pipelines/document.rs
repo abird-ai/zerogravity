@@ -287,6 +287,8 @@ pub struct ServeDoc {
     pub prefix_cache_entries: Option<usize>,
     /// Lazy idle expiry; zero (default) disables expiry.
     pub prefix_cache_idle_secs: Option<u64>,
+    /// Explicit cold source projection arithmetic, independent of retention.
+    pub projection_arithmetic: Option<crate::models::ProjectionArithmetic>,
 }
 impl ServeDoc {
     pub fn prefix_retention(&self) -> crate::models::PrefixRetention {

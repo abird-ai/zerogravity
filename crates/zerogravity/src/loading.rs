@@ -485,6 +485,7 @@ fn prepare_routes(
                 max_pending: pending,
                 cohort_width: 0,
                 prefix_retention: settings.prefix_retention(),
+                projection_arithmetic: settings.projection_arithmetic.unwrap_or_default(),
             };
             profile.validate_base()?;
             let target = crate::models::qwen_target_for_snapshot(&digest).expect("approved digest");
@@ -492,6 +493,15 @@ fn prepare_routes(
                 qwen_source::require_source_backend(&request, &inventory, target).map_err(core)?;
             qwen_source::validate_host_override(&request, selected, settings.host_mib)
                 .map_err(core)?;
+            if profile.projection_arithmetic != crate::models::ProjectionArithmetic::Auto {
+                profile
+                    .with_cohort(settings.cohort_width)?
+                    .validate_projection_arithmetic(
+                        selected == qwen_source::SelectedBackend::Hip
+                            && request.numerical.as_deref() == Some("native"),
+                        target,
+                    )?;
+            }
             // Record the selected route before device budget/weight admission.
             // The loaded registration remains authoritative for physical placement.
             observe_route(match selected {
@@ -585,6 +595,13 @@ fn prepare_routes(
         }
     }
 
+    if settings.projection_arithmetic.unwrap_or_default()
+        != crate::models::ProjectionArithmetic::Auto
+    {
+        return Err(invalid(
+            "reference64 requires original native ROCm source serving",
+        ));
+    }
     if settings.prefix_retention().requires_cache() {
         return Err(invalid(
             "explicit prefix retention requires an eligible original paged GPU source",

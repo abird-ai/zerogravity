@@ -480,6 +480,11 @@ pub fn explain(path: &Path, bytes: &[u8]) -> Result<BTreeMap<String, Setting>> {
         None,
     )?;
     add(
+        "serve.projection_arithmetic",
+        yaml(serve.projection_arithmetic.unwrap_or_default().as_str()),
+        None,
+    )?;
+    add(
         "serve.prefix_cache_idle_secs",
         yaml(serve.prefix_cache_idle_secs.unwrap_or(0)),
         None,

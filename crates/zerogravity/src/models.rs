@@ -11,6 +11,7 @@ pub use crate::builtins::text::QwenServingProfile;
 pub use crate::gpu::HipSourceBudget;
 
 pub use crate::smart_config::{SmartConfig, SmartConfigMode};
+pub use zerogravity_core::numerics::ProjectionArithmetic;
 pub use zerogravity_engine::state_cache::{PrefixCachePolicy, PrefixRetention};
 
 #[cfg(all(feature = "model-qwen35", feature = "cuda", target_os = "linux"))]

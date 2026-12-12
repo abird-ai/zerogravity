@@ -1501,6 +1501,7 @@ fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
             max_pending: Some(16),
             cohort_width: 8,
             prefix_retention: retention,
+            projection_arithmetic: Default::default(),
         },
         SourceBackend::Hip(
             crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
@@ -1815,6 +1816,214 @@ fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
     let closed = router.shutdown();
     if let Err(error) = result {
         eprintln!("prefix pressure retirement: {closed:?}");
+        std::panic::resume_unwind(error);
+    }
+    closed.unwrap();
+}
+
+#[test]
+#[ignore = "approved original HIP source; typed reference64 admission and actual matched prefix roots"]
+fn native_hip_reference64_prefix_matches_across_widths() {
+    use crate::models::ProjectionArithmetic;
+    use zerogravity_core::provider::ResidentStatePolicy;
+    if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
+        crate::gpu::register_hiprtc_worker(std::path::Path::new(&worker)).unwrap();
+    }
+    let arbiter = ResourceArbiter::process_shared();
+    let resource = PhysicalDeviceKey::new("host", "system-ram").unwrap();
+    arbiter
+        .register_matching(resource.clone(), 16 * 1024 * 1024 * 1024)
+        .unwrap();
+    let admission = TransferAdmission {
+        arbiter,
+        resource,
+        owner: ResourceOwner::new("reference64", "shape").unwrap(),
+    };
+    let host = ServingHost::from_process_admission(&admission).unwrap();
+    let _bootstrap = crate::tokenize_admission::approve_arbiter(&admission, "bootstrap").unwrap();
+    let profile = QwenServingProfile {
+        active: 8,
+        context: 18432,
+        output: 128,
+        max_pending: Some(16),
+        cohort_width: 8,
+        prefix_retention: Default::default(),
+        projection_arithmetic: ProjectionArithmetic::Reference64,
+    };
+    let budget = crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap();
+    let backend = SourceBackend::Hip(budget, NumericalContract::HipRocBlasBf16MixedV2);
+    backend.validate(profile).unwrap();
+    let parts = open_source_for_serving(
+        "reference64",
+        CacheOptions::new(None, 96 * 1024 * 1024 * 1024),
+        select_snapshot(&std::env::var("ZG_QWEN_SOURCE_SNAPSHOT").unwrap()).unwrap(),
+        profile.context,
+        &host,
+        backend.contract(),
+        Some((profile, backend)),
+    )
+    .unwrap();
+    let plan = &parts.source.plan;
+    let geometry = plan.plan().source_plan_geometry().unwrap();
+    assert_eq!(geometry.projection_reference_rows(), Some(64));
+    assert_eq!(geometry.max_rows(), 64);
+    let old = plan.source_seal().build_plan(profile.context).unwrap();
+    assert_ne!(geometry, old.plan().source_plan_geometry().unwrap());
+    // Equal physical row bounds do not make different projection plans
+    // compatible. Contiguous (including durable checkpoint routes) refuses
+    // this new explicit cohort contract instead of accepting a fallback.
+    assert!(matches!(
+        ResidentModel::admit_hip_forward_source_with_state_policy(
+            Device::Hip(Default::default()),
+            plan.source().clone(),
+            plan.plan().clone(),
+            8,
+            8,
+            budget,
+            ResidentStatePolicy::Contiguous,
+            None
+        ),
+        Err(crate::Error::Unsupported(_))
+    ));
+    let model = block_on(
+        parts
+            .hip_admission
+            .unwrap()
+            .prepare(parts.source.clone(), None),
+    )
+    .unwrap();
+    assert_eq!(model.state_identity().unwrap().geometry(), geometry);
+    assert_eq!(
+        model.state_policy(),
+        ResidentStatePolicy::Paged {
+            page_tokens: 128,
+            max_append_tokens: 64
+        }
+    );
+    let corpus: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::env::var("ZG_SMALL_MODEL_PROMPTS").unwrap()).unwrap(),
+    )
+    .unwrap();
+    let ids = parts
+        .tokenizer
+        .prompt_tokens(corpus["requests"][5]["prompt"].as_str().unwrap(), false)
+        .unwrap();
+    assert!(ids.len() > 1024 && ids.len() < profile.context);
+    // Full 64-token state-only checkpoint cadence used by the actual
+    // scheduler. A private final tail and teacher readout stay independent.
+    let boundary = (ids.len() - 1) / 64 * 64;
+    let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block_on(async {
+            let mut reference = BTreeMap::<usize, Domains>::new();
+            let mut tail_reference = None;
+            for width in [1, 2, 4, 8] {
+                let mut sessions = Vec::new();
+                for _ in 0..width {
+                    sessions.push(model.session().await.unwrap());
+                }
+                for base in (0..boundary).step_by(64) {
+                    let call = plan
+                        .bind_invocation(
+                            InvocationPhase::Prefill,
+                            base,
+                            Arc::from(&ids[base..base + 64]),
+                            false,
+                        )
+                        .unwrap();
+                    if width == 1 {
+                        let ResidentTextPreparation::Ready(pending) = sessions[0]
+                            .prepare(
+                                call.bound_invocation(),
+                                InvocationPhase::Prefill,
+                                ResidentOutput::StateOnly,
+                                None,
+                            )
+                            .await
+                            .unwrap()
+                        else {
+                            panic!("singleton refused")
+                        };
+                        let ResidentTextPublication::Committed(read) =
+                            sessions[0].commit(pending).unwrap()
+                        else {
+                            panic!("singleton discarded")
+                        };
+                        assert_eq!(read.state_only_steps, 1);
+                    } else {
+                        let inputs = sessions
+                            .iter()
+                            .map(|s| (s, call.bound_invocation()))
+                            .collect::<Vec<_>>();
+                        let ResidentTextCohortPreparation::Ready(pending) = model
+                            .prepare_prefill_cohort_admitted(&inputs)
+                            .await
+                            .unwrap()
+                        else {
+                            panic!("cohort refused")
+                        };
+                        assert!(pending.fused_dispatches() > 0);
+                        let reads = pending
+                            .commit(&mut sessions.iter_mut().collect::<Vec<_>>())
+                            .unwrap();
+                        assert!(reads.iter().all(|r| r.state_only_steps == 1));
+                    }
+                    let frontier = base + 64;
+                    if ![64, 128, 512, boundary].contains(&frontier) {
+                        continue;
+                    }
+                    for session in &sessions {
+                        let actual = domains(session, frontier, plan).await;
+                        if width == 1 {
+                            reference.insert(frontier, actual);
+                        } else {
+                            assert_eq!(actual, reference[&frontier], "width {width} at {frontier}");
+                        }
+                    }
+                }
+                let tail = ids.len() - boundary;
+                let phase = if tail == 1 {
+                    InvocationPhase::Decode
+                } else {
+                    InvocationPhase::Prefill
+                };
+                let call = plan
+                    .bind_invocation(phase, boundary, Arc::from(&ids[boundary..]), true)
+                    .unwrap();
+                for session in &mut sessions {
+                    let ResidentTextPreparation::Ready(pending) = session
+                        .prepare(call.bound_invocation(), phase, ResidentOutput::Logits, None)
+                        .await
+                        .unwrap()
+                    else {
+                        panic!("private tail refused")
+                    };
+                    let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap()
+                    else {
+                        panic!("private tail discarded")
+                    };
+                    let actual = (
+                        domains(session, ids.len(), plan).await,
+                        read.logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                    );
+                    if width == 1 {
+                        tail_reference = Some(actual);
+                    } else {
+                        assert_eq!(&actual, tail_reference.as_ref().unwrap());
+                    }
+                }
+                eprintln!(
+                    "HIP_REFERENCE64_PASS width={width} checkpoint={boundary} tail={tail} all_domains_and_logits=exact"
+                );
+                drop(sessions);
+                let pool = model.paged_pool_snapshot().unwrap().unwrap();
+                assert_eq!(pool.allocated_pages, pool.idle_pages);
+                assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+            }
+        })
+    }));
+    let closed = block_on(model.shutdown());
+    if let Err(error) = checked {
+        eprintln!("reference64 shutdown {closed:?}");
         std::panic::resume_unwind(error);
     }
     closed.unwrap();

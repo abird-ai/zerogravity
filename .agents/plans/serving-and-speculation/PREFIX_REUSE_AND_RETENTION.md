@@ -167,6 +167,18 @@ real reuse beyond the initial sequential path with exact independent
 continuations. Establish the improved prefix architecture before adding
 advanced retention algorithms.
 
+### Typed arithmetic foundation (12 Dec)
+
+The typed Reference64 cold plan is now admitted in the qualified native
+small-model route; Auto remains stock, and original immutable plan
+geometry is the compatibility authority. See the [owning checkpoint](TODO.md#12-dec--typed-admitted-reference64-arithmetic-stage3-foundation)
+for physical/HTTP evidence. Production coalescing remains the next
+bounded step: existing active producer/row lifetimes, complete state-only
+64-token checkpoints, private independent final tails, no second registry.
+Require actual admitted Reference64 capability, not requested settings.
+Qualify mixed tails, cancellation/refusal/stall, eviction, pressure,
+fairness and listener retirement before selection. Long guard outstanding.
+
 ### Measured follow-up after practical resident qualification (12 Dec)
 
 The ordinary HTTP comparison at `a5874f1a` gives a clear first

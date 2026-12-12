@@ -48,6 +48,7 @@ fn qwen_cuda_native_runtime(paged: bool) -> Runtime {
         max_pending: Some(16),
         cohort_width: 0,
         prefix_retention: Default::default(),
+        projection_arithmetic: Default::default(),
     };
     let load = if paged {
         ModelLoadRequest::QwenCudaWithStatePolicy {
@@ -107,6 +108,7 @@ fn qwen_cuda_context_runtime(model: &str, context: usize, output: usize) -> Runt
         max_pending: Some(1),
         cohort_width: 0,
         prefix_retention: Default::default(),
+        projection_arithmetic: Default::default(),
     };
     let request = if std::env::var_os("ZG_QWEN_CUDA_PAGED").is_some() {
         ModelLoadRequest::QwenCudaWithStatePolicy {
@@ -170,6 +172,7 @@ fn qwen_cuda_population_runtime(model: &str) -> Runtime {
                 max_pending: Some(128),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
             provider_bytes: 4608 * MIB,
             device_bytes: 5120 * MIB as u64,
@@ -495,6 +498,7 @@ fn qwen_cuda_source_preadmission_refuses_peer_then_retries() {
                 max_pending: Some(4),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
         )
     };
@@ -890,6 +894,7 @@ fn qwen_cuda_paged_scoped_http_skips_replay() {
                 max_pending: Some(4),
                 cohort_width: 0,
                 prefix_retention: Default::default(),
+                projection_arithmetic: Default::default(),
             },
             provider_bytes: 4608 * MIB,
             device_bytes: 5120 * MIB as u64,
@@ -1019,6 +1024,7 @@ fn canonical_hip_registration_checks_runtime_limits_and_aliases_before_source_io
             max_pending: Some(1),
             cohort_width: 0,
             prefix_retention: Default::default(),
+            projection_arithmetic: Default::default(),
         },
     };
     let error = runtime
