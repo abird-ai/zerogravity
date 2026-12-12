@@ -882,11 +882,17 @@ Keep all historical results and the ordered checklist intact.
   First arithmetic edge: 0.8B layer0 GatedDelta, identical operands/prior,
   different recurrent state (internal primitive unisolated). No claim
   of exact decode-origin replay, stock, other providers or broad coverage.
-- [~] Canonical generated-history reuse and partial-hit adaptation next:
-  one useful aligned demand beyond actual restored cursor, original
-  spare headroom, no decoded root, new index or eviction policy. Compare
-  generated sibling and hierarchical edited histories, then measured
-  indexing; advanced retention/tiering remains later.
+- [~] [Canonical partial-hit adaptation](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
+  one aligned hint strictly beyond actual restored cursor, original
+  spare headroom, no decoded root/new index/eviction policy. All13
+  formatted workspace phases pass; generated sibling20/20 and
+  Long hierarchical edits10/10 exact vs fresh. Third sibling restores
+  8256 vs8128 (0.8B/2B 116.58→63.07/180.28→90.51ms);
+  Long2B14016 vs7808,7517.82→2335.99ms,6208 steps avoided.
+  Long fresh last two recovered after deadline, no incomplete response
+  counted. Candidate lifetime tests not reached; next sync and qualify
+  them, tight4/unrelated/churn, then measured indexing. Advanced
+  retention/tiering remains later.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

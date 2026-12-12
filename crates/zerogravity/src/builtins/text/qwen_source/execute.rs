@@ -72,8 +72,8 @@ pub(super) struct State {
     // Last semantic lookup against this model's original cache. No new
     // payload can match a previous miss until an insertion publishes.
     prefix_publication: Option<u64>,
-    // One optional historical demand, computed on an authorized pristine
-    // miss. Never a snapshot, restore authority or extra retained owner.
+    // One optional historical demand beyond an authorized restored
+    // frontier. Never a snapshot, restore authority or extra retained owner.
     historical_checkpoint: Option<usize>,
 }
 fn cancelled() -> ServiceError {
@@ -130,11 +130,14 @@ fn historical_checkpoint(
     cache: &TextPrefixCache,
     compatibility: &PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
     prior: &[u32],
+    restored: usize,
     context: usize,
 ) -> Option<usize> {
     const CHUNK: usize = 64;
     const MIN_PREFIX: usize = 1024;
-    if !reference64_prefix_geometry(compatibility.state())
+    let last_prompt = prior.len() - prior.len() % CHUNK;
+    if restored >= last_prompt
+        || !reference64_prefix_geometry(compatibility.state())
         || !historical_headroom(cache, MIN_PREFIX, context)
     {
         return None;
@@ -143,7 +146,8 @@ fn historical_checkpoint(
     let target = common - common % CHUNK;
     // The ordinary last-prompt checkpoint already covers this frontier.
     (target >= MIN_PREFIX
-        && target < prior.len() - prior.len() % CHUNK
+        && target > restored
+        && target < last_prompt
         && historical_headroom(cache, target, context))
     .then_some(target)
 }
@@ -385,17 +389,17 @@ impl Executor for SourceText {
                 sharing,
             );
             let hit = cache.cache.lookup(&compatibility, prior);
-            state.historical_checkpoint =
-                if hit.is_none() && state.session.supports_cached_continuations() {
-                    historical_checkpoint(
-                        &cache.cache,
-                        &compatibility,
-                        prior,
-                        model.source.plan.context_capacity_tokens(),
-                    )
-                } else {
-                    None
-                };
+            state.historical_checkpoint = if state.session.supports_cached_continuations() {
+                historical_checkpoint(
+                    &cache.cache,
+                    &compatibility,
+                    prior,
+                    hit.as_ref().map_or(0, |hit| hit.frontier),
+                    model.source.plan.context_capacity_tokens(),
+                )
+            } else {
+                None
+            };
             (compatibility, hit)
         };
         if let Some(hit) = hit {

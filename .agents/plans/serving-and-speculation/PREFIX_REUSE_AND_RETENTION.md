@@ -212,6 +212,15 @@ checks pass. One root per ordinary history makes four-entry retention
 useful for four histories. Keep conservative spare headroom; next learn
 one earlier full64 frontier strictly beyond an actual partial hit.
 
+### Canonical partial-hit adaptation (12 Dec)
+
+[Measured candidate](../../docs/ROCM_PARTIAL_HIT_ADAPTATION_2026-12-12.md):
+learn one compatible canonical full64 target beyond restored frontier
+when spare headroom permits. Both small models generated-sibling and
+2B Long hierarchical edited histories exact vs fresh, all13 gate
+phases pass. Lifetime/tight-capacity follow-up remains open. No
+decode-origin reuse or new index; measure before indexing changes.
+
 ### Common-frontier sharing selected (12 Dec)
 
 [Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
