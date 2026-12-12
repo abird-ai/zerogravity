@@ -743,6 +743,41 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   beyond identical cold prompts. Next branch/generated-history reuse,
   only then measure need for indexing; no tier changes.
 
+#### 12 Dec — recovered production sharing qualification and edited-history baseline
+
+- Selected runtime b57bf8fc signed and synchronized. Full new
+  workspace13/13 passed: original exact source/strict Clippy, all12
+  remaining phases on committed runtime (L5
+  tmp/zg-cold-prefix-20261212/assembled-gate.log). No repeat of passed
+  physical lifetimes merely for gate recovery.
+- [Complete measured evidence](../../docs/ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md).
+  Original Long guard actual16386:cap256 C8, same typed arithmetic,
+  fresh independent/shared controls: both16/16 exact. 0.8B output214
+  each,132800->18112 steps,TTFT42160->8021ms,34.29->129.06tok/s;
+  2B output121 each,132056->17368 steps,50368->12762ms,
+  17.27->56.36tok/s. Both seven waits/hits,114688 steps avoided.
+  Full16384:1024 and Extended not claimed. Fresh Auto2K56/56 exact,
+  unchanged cached/work counters and zero waits/hits. Fresh disabled
+  8K40/40 exact, cache/waits/hits0,66432 steps per C8 wave unchanged.
+  Staggered actual8K peer already decoding, later identical follower
+  after original cold producer advances, unrelated cold request:
+  four active on deferral, one wait/hit, restore8128, original peer
+  finishes while follower still waiting. Both five responses exact
+  including prime peer. Total234/234 comparable HTTP responses,
+  266 requests/14 graceful lifetimes including32 fresh Long control
+  requests; four earlier physical lifecycle arms also pass. All return
+  current idle272351232B, KFD0/busy0. Source unchanged since selection.
+- Next-stage branch baseline: approved tokenizer measured8177 original
+  and8167 edited tokens (one controlled line edit), common7054,
+  legal full64 target7040, original last checkpoint8128. First edit
+  cached0, TTFT2857/5277ms; repeat8128 cached,46/59ms. Both models
+  five enabled vs disabled exact,20 requests/four additional arms
+  retire cleanly. No branch optimization selected; measure demand-aware
+  earlier complete-domain publication and bounded active common
+  frontier using existing owners. See design's next reuse slice.
+  Preserve stock/default and all independent provider/longer-context
+  qualification. No push, no new kernel/tier/index owner.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

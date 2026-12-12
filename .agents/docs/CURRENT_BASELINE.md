@@ -11,6 +11,23 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — production sharing Long/fairness guards and branch baseline
+
+[Complete report](ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md).
+Selected b57bf8fc,13/13 workspace phases. Same canonical Long
+actual16386:cap256 C8 both exact; actual214/121 outputs/request,
+steps132800->18112 /132056->17368, TTFT42.16->8.02/50.37->12.76s,
+output34.29->129.06/17.27->56.36tok/s. Fresh stock Auto56/56 and
+disabled40/40 exact, zero waits/hits; staggered 8K live decoder
+finishes during later follower wait, restore8128; all10 exact.
+234/234 comparisons,266 requests/14 lifetimes including Long
+controls, all retire272351232B. Separate branch baseline10/10
+exact,20 requests/four lifetimes,7054 common tokens but cache0
+on first edit, legal full64 frontier7040, last checkpoint8128.
+Next demand-aware complete-domain branch publication, no index
+rewrite merely to match missing state. Full Long/Extended and
+other provider qualification remain open.
+
 ## 12 Dec — bounded production cold-prefix sharing
 
 [Owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3).

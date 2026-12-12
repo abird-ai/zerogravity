@@ -181,6 +181,47 @@ See [owning checkpoint](TODO.md#12-dec--bounded-production-cold-prefix-sharing-s
 Remaining Long, stock/disabled, broader fairness/staggered and gate
 qualification precede branching and generated-history reuse.
 
+### Next reuse slice: bounded branch frontiers (design only)
+
+After the identical-prompt qualification, prefer actual missed shared
+frontiers over replacing the small cache index. Current retained HIP
+cadence is the last state-only prompt checkpoint plus consumed
+continuation. An edited/sibling history can miss even with a long
+common prefix if no complete-domain checkpoint exists there.
+
+1. Measure exact token common prefixes of real edited and multi-turn
+   histories, and matched scope/no-scope controls. Record existing
+   retained frontier, actual restore and recomputed tokens. Distinguish
+   completed-history reuse (already implemented) from a true branch miss.
+2. For concurrently admitted divergent prompts, consider extending the
+   existing one-wait active-row relation with an explicit common full64
+   target, bounded by each request's nonterminal prompt extent. No
+   partially processed or incompatible row joins the initial cold
+   contract. Producer has to reach the target on original full-chunk
+   cadence; leave suffix and final readout private. Use exact token
+   comparison and existing scope/model/plan identity; no approximate
+   matching. An earlier legal frontier must still have complete-domain
+   physical state, not just a KV page or matching hash.
+3. Evaluate publication only at a currently demanded target using the
+   existing retained checkpoint path. Keep the default two-checkpoint
+   cadence for unrelated work; do not retain every token or introduce
+   a second table. Price any extra retained entry under existing host
+   and physical pool bounds. Missing/refused/evicted publication releases
+   the follower; no repeated elections. If an ephemeral direct fork
+   would be simpler, require proof that it uses the same original
+   snapshot/physical ownership and authorization before choosing it.
+   Compare against simple existing cache insert/lookup first.
+4. Qualify actual branch-specific full-domain state/logits, divergent
+   final tails and natural output, cancellation, scope and bounded
+   pressure, and unrelated live decode. Retained historical branches
+   (without active producers) may need a different cadence policy;
+   measure that separately, especially long contexts. Keep existing
+   logical/physical accounting and independent final generation.
+
+No implementation selected for this next slice. Small eight-entry
+lookup remains the control. Only consider radix/compressed indexing
+after measured branching population/cost warrants it.
+
 ### Typed arithmetic foundation (12 Dec)
 
 The typed Reference64 cold plan is now admitted in the qualified native

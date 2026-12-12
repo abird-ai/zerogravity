@@ -14,6 +14,21 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — production cold-prefix qualification recovered and expanded
+
+Read [complete physical/HTTP report](ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md)
+and [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--recovered-production-sharing-qualification-and-edited-history-baseline).
+Selected b57bf8fc all13 workspace phases passed. Both original small
+models exact 2K/8K/Long16386:cap256 C8, Auto/disabled unaffected,
+staggered live peer finishes during follower wait.234/234 comparable
+responses,266 requests/14 lifetimes; four earlier lifecycle arms pass.
+Separate edit baseline20 requests/10 exact,7054 common but no retained
+earlier complete checkpoint (target7040 vs existing8128). Next implement
+bounded common frontier/earlier checkpoint reuse after measured
+baseline, no second state owner or premature radix. All X2 idle;
+unrelated L5 workflow/nix/release changes preserved. No push; other
+providers/full Long/Extended and historical archive remain open.
+
 # 12 Dec — bounded production cold-prefix sharing
 
 Read [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3).
