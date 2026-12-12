@@ -275,19 +275,25 @@ global deterministic-execution guarantee. The measured independent
 complete-prefix and private-tail witnesses qualify the indicated
 physical scope, not arbitrary mixed shapes or every backend.
 On the qualified Reference64 route, the scheduler may share cold
-prefix production for identical tokenized prompts of at least 1024
-tokens, within the same original prepared model and trusted sharing
-scope. Model retention must be enabled. It waits only on a live
-progressing producer and restores a complete committed checkpoint;
-the private final prompt span and generation remain independent.
-Cancellation, missing or evicted publications, and stalled producers
-release followers to their ordinary execution path. Existing fair
-decode/prefill scheduling and admitted request owners remain in force.
-The scheduler's cold_prefix_waits and cold_prefix_hits counters expose
-actual deferrals and successful restores. No additional ingress wait
-or producer registry. Auto arithmetic, disabled retention, unscoped
-and short requests retain their existing execution. This is not a
-general mixed-shape or all-context numerical equivalence guarantee.
+prefix production at an exact common full-64-token frontier of at
+least 1024 tokens, within the same original prepared model and trusted
+scope. Model retention must be enabled. Already-admitted groups of
+identical cold prompts preserve their own suffix producer. Other
+pristine requests may wait on an earlier progressing producer and
+request publication at their common frontier. The ordinary retained
+cache owns this complete committed checkpoint, subject to its existing
+admission, eviction and expiry bounds. Each suffix, final readout and
+generation remains private. Later edits can restore the demanded
+checkpoint while it remains retained; no arbitrary historical edit
+hit is promised. Cancellation, missing or evicted publications, and
+stalled producers release followers to their ordinary execution path,
+without another wait. Existing fair decode/prefill scheduling and
+admitted request owners remain in force. The scheduler's
+cold_prefix_waits and cold_prefix_hits counters expose actual deferrals
+and successful restores. No additional ingress wait or producer
+registry. Auto arithmetic, disabled retention, unscoped and short
+requests retain their existing execution. This is not a general
+mixed-shape or all-context numerical equivalence guarantee.
 
 ### Ordinary serving benchmarks
 

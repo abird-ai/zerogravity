@@ -364,12 +364,15 @@ impl Executor for SourceText {
         state: &State,
         prefix: &[u32],
         remaining: usize,
+        demanded: bool,
         sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
     ) -> Result<(), ServiceError> {
         // Keep CUDA's original prompt-only cadence. For the bounded direct
         // HIP cache retain the last complete state-only prompt checkpoint
-        // and the eventual completed continuation, not every intermediate root.
+        // and the eventual completed continuation. A live common-frontier
+        // dependency can request an additional original committed checkpoint.
         if state.session.supports_cached_continuations()
+            && !demanded
             && remaining > model.source.plan.max_chunk_rows()
         {
             return Ok(());

@@ -1,5 +1,5 @@
 //! Reuse the existing ready/active queues and original checkpoint owner.
-//! Wait only on a live producer of an identical scoped cold prompt.
+//! Wait only on a live producer of an exact scoped common cold frontier.
 use super::*;
 
 // Prefer real-workload prefill savings over changing short-request latency.
@@ -9,9 +9,12 @@ const MIN_PROMPT: usize = 1024;
 pub(super) enum ColdPrefix {
     Off,
     Candidate,
-    Producer,
+    Producer {
+        checkpoint: Option<usize>,
+    },
     Waiting {
         producer: u64,
+        target: usize,
         frontier: usize,
         stalled: usize,
     },
@@ -37,6 +40,10 @@ impl ColdPrefix {
             Self::Off
         }
     }
+    /// The next original committed state-only chunk is demanded by a peer.
+    pub(super) fn demands(self, frontier: usize) -> bool {
+        matches!(self,Self::Producer{checkpoint:Some(target)} if frontier==target)
+    }
     fn waiting(self) -> bool {
         matches!(self, Self::Waiting { .. })
     }
@@ -44,11 +51,39 @@ impl ColdPrefix {
 /// Only a full, nonterminal chunk of the original cold producer. Restored
 /// histories (even aligned ones) are not nominated as cold producers.
 fn can_produce<A: Executor>(row: &Active<A>) -> bool {
-    matches!(row.cold_prefix, ColdPrefix::Producer)
+    matches!(row.cold_prefix, ColdPrefix::Producer { .. })
         && !row.cancelled.load(Ordering::Acquire)
         && matches!(A::prefill(&row.model),Prefill::Chunks(n)
             if n!=0 && row.cursor.is_multiple_of(n)
             && row.prefill_count()==n && row.prefill_has_successor())
+}
+fn same_owner_scope<A: Executor>(a: &Active<A>, b: &Active<A>) -> bool {
+    a.prefix_sharing == b.prefix_sharing && std::ptr::eq(a.model.model(), b.model.model())
+}
+
+/// Largest future full chunk common to both prompts, leaving at least
+/// one private token on each side. Exact token comparisons only.
+fn common_target<A: Executor>(leader: &Active<A>, follower: &Active<A>) -> Option<usize> {
+    if !can_produce(leader) || !same_owner_scope(leader, follower) {
+        return None;
+    }
+    let Prefill::Chunks(chunk) = A::prefill(&leader.model) else {
+        return None;
+    };
+    let cap = leader
+        .prompt
+        .len()
+        .min(follower.prompt.len())
+        .saturating_sub(1);
+    let common = leader
+        .prompt
+        .iter()
+        .zip(&follower.prompt)
+        .take(cap)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let target = common - common % chunk;
+    (target >= MIN_PROMPT && target > leader.cursor).then_some(target)
 }
 pub(super) fn refresh_and_defer<A: Executor>(
     ready: &mut VecDeque<Active<A>>,
@@ -56,6 +91,11 @@ pub(super) fn refresh_and_defer<A: Executor>(
     stats: &WorkStats,
     fairness: Fairness,
 ) {
+    for row in ready.iter_mut() {
+        if let ColdPrefix::Producer { checkpoint } = &mut row.cold_prefix {
+            *checkpoint = None;
+        }
+    }
     // Preserve the existing first-prefill refresh for all adapters. A
     // waiting row tries once when released, not after every publication.
     if ready
@@ -105,33 +145,53 @@ pub(super) fn refresh_and_defer<A: Executor>(
         let next = match old {
             ColdPrefix::Candidate => {
                 let follower = &ready[i];
+                // Preserve existing identical-prompt groups. A distinct
+                // history with identical cold peers must not lose suffix
+                // sharing by making all of them wait on another branch.
+                let identical_peer = ready.iter().any(|peer| {
+                    peer.request_id != follower.request_id
+                        && !matches!(peer.cold_prefix, ColdPrefix::Off)
+                        && peer.cursor < peer.prompt.len()
+                        && !peer.cancelled.load(Ordering::Acquire)
+                        && same_owner_scope(peer, follower)
+                        && peer.prompt == follower.prompt
+                });
                 // Acyclic: only previously nominated producers, never a
-                // follower. Exact full prompt comparison happens once.
-                match ready.iter().take(i).find(|leader| {
-                    can_produce(leader)
-                        && leader.prefix_sharing == follower.prefix_sharing
-                        && std::ptr::eq(leader.model.model(), follower.model.model())
-                        && leader.prompt == follower.prompt
-                }) {
-                    Some(leader) => {
+                // follower. Prefer the largest useful exact frontier.
+                let best = ready
+                    .iter()
+                    .take(i)
+                    .filter(|leader| !identical_peer || leader.prompt == follower.prompt)
+                    .filter_map(|leader| {
+                        common_target(leader, follower).map(|target| (leader, target))
+                    })
+                    .max_by_key(|(_, target)| *target);
+                match best {
+                    Some((leader, target)) => {
                         stats.cold_prefix_waits.fetch_add(1, Ordering::Relaxed);
                         ColdPrefix::Waiting {
                             producer: leader.request_id,
+                            target,
                             frontier: leader.cursor,
                             stalled: 0,
                         }
                     }
-                    None => ColdPrefix::Producer,
+                    None => ColdPrefix::Producer { checkpoint: None },
                 }
             }
             ColdPrefix::Waiting {
                 producer,
+                target,
                 frontier,
                 stalled,
             } => {
                 let leader = ready.iter().find(|row| row.request_id == producer);
                 match leader {
-                    Some(leader) if can_produce(leader) && leader.cursor >= frontier => {
+                    Some(leader)
+                        if can_produce(leader)
+                            && leader.cursor >= frontier
+                            && leader.cursor < target =>
+                    {
                         let stalled = if leader.cursor > frontier {
                             0
                         } else {
@@ -140,6 +200,7 @@ pub(super) fn refresh_and_defer<A: Executor>(
                         if stalled < stall_limit {
                             ColdPrefix::Waiting {
                                 producer,
+                                target,
                                 frontier: leader.cursor,
                                 stalled,
                             }
@@ -168,6 +229,25 @@ pub(super) fn refresh_and_defer<A: Executor>(
             row.prefill_wait_rounds = row.prefill_wait_rounds.max(fairness.prefill_age_rounds);
         }
         i += 1;
+    }
+    // Only live dependencies at the next full-chunk boundary demand
+    // publication. Multiple followers at that frontier cost one checkpoint.
+    // If fair scheduling defers the producer, recompute next round.
+    for index in 0..ready.len() {
+        let ColdPrefix::Waiting {
+            producer, target, ..
+        } = ready[index].cold_prefix
+        else {
+            continue;
+        };
+        if let Some(leader) = ready.iter_mut().find(|row| row.request_id == producer)
+            && can_produce(leader)
+            && leader.cursor.checked_add(leader.prefill_count()) == Some(target)
+        {
+            leader.cold_prefix = ColdPrefix::Producer {
+                checkpoint: Some(target),
+            };
+        }
     }
     // Move waiting rows back to the original active deque. Unrelated and
     // decode rows go through the unchanged fair planner in their order.

@@ -778,6 +778,50 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   Preserve stock/default and all independent provider/longer-context
   qualification. No push, no new kernel/tier/index owner.
 
+#### 12 Dec — bounded common-frontier branch reuse selected
+
+- [Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
+  Existing inline one-wait relation carries exact full64 target >=1024
+  before both private tails and ahead of original producer; admitted
+  Reference64 + scope + owner required. Next-chunk demand recomputed
+  from waiting peers, original optional cache publication only at the
+  actual committed target. Multiple targets release independently.
+  Existing identical-prompt groups preserve separate suffix producers
+  (current admitted peers only). No chained waits, new state owner,
+  additional ingress delay or cache/index redesign. No ordinary cadence
+  change absent demand. Executor cache_prefix hook gains demanded bool.
+- Final overlay12e6317e, CLI bdb8f894. Initial physical candidate
+  qualified, refined duplicate-group preservation; original gate
+  stopped before edits, final13/13 phases pass. Engine146/146.
+  Real physical original8177/edit8167 fork7040 all42 domains and
+ 248320 logits exact independent replay; original producer unchanged.
+  Both models branch replay and original cancellation/one-entry eviction/
+  listener stop witnesses pass, six final lifetimes. Control tests cover
+  branch demand cancellation, multiple targets and past-frontier refusal.
+  No separate actual branch-specific cancellation or fresh Auto/disabled
+  physical rerun here; prior guards retained.
+- Same admitted Reference64 previous b57bf8fc control, frozen edits and
+  actual EOS. 42/42 paired outputs exact,84 requests/eight lifetimes.
+  8K branch pair16598->9558 steps; later edit8293->1253 (7040 saved
+  each), multiple frontiers4544/6464 (24951->13943); duplicate groups
+ 17608 unchanged with6 waits/hits. Later edit TTFT0.8B2885->479ms,
+  2B5330->803ms. Long input16386/16402/16401 cap256,common14029
+  target14016, cold pair saves14016 each, later same; later TTFT
+  7889->1566/12657->2306ms, actual output214/199/201 and121/80/126.
+  All pool work counters exact. Post-drain8K branch pair entries6->7,
+  occupied pages2364->1704 each; later8->8,3156->1824. Long pair
+  4668->3372/4644->3348. Not peak/freed VRAM. All arms retire original
+  sampled272351232B, KFD0/busy0. Raw X2 tmp/zg-branch-frontier-20261212;
+  L5 final-gate.log. No claim of full Long16384:1024/Extended or
+  arbitrary mixed shape/provider acceptance.
+- Next historical edited-history misses and generated-history reuse:
+  consider learning one aligned earlier checkpoint demand from actual
+  compatible later retained histories, publish only when genuinely
+  computed, compare fixed sparse cadence and session-capacity cost.
+  First historical edit without earlier checkpoint remains cold.
+  No radix rewrite until measured index cost warrants it; advanced
+  tier/eviction and kernel optimization remain parked.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

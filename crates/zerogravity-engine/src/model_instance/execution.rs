@@ -201,11 +201,14 @@ pub trait Executor: Sized + Send + Sync + 'static {
     }
     /// Retain an already-published state-only prompt prefix for future authorized
     /// requests. This runs only after the worker has advanced its committed cursor.
+    /// A demanded intermediate frontier has a live waiting peer, but retention
+    /// remains optional and subject to the original physical/cache bounds.
     fn cache_prefix(
         _model: &Self::Model,
         _state: &Self::State,
         _prefix: &[u32],
         _remaining: usize,
+        _demanded: bool,
         _sharing: Option<PrefixSharingScope>,
     ) -> Result<()> {
         Ok(())

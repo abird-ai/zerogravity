@@ -181,6 +181,23 @@ See [owning checkpoint](TODO.md#12-dec--bounded-production-cold-prefix-sharing-s
 Remaining Long, stock/disabled, broader fairness/staggered and gate
 qualification precede branching and generated-history reuse.
 
+### Common-frontier sharing selected (12 Dec)
+
+[Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
+Live pristine divergent singleton requests now share an exact aligned
+future frontier with an existing original producer. Demand only at
+the next committed full64 chunk, ordinary cache owner; retain separate
+identical cold groups, one wait/no chains. 42/42 paired outputs exact
+at8K and Long cap256,146 engine tests and13 workspace phases pass.
+Later edit can restore the earlier demanded checkpoint while retained.
+First historical edit without actual earlier state remains cold.
+
+Next measure historical misses and learn an earlier bounded demand
+from compatible retained histories rather than storing a checkpoint
+every chunk. Compare against a simple sparse cadence, actual
+generated-history replay and session retention cost. Keep the original
+bounded index/owners. Do not change advanced tiers or stock arithmetic.
+
 ### Next reuse slice: bounded branch frontiers (design only)
 
 After the identical-prompt qualification, prefer actual missed shared

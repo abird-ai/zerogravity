@@ -8,6 +8,8 @@ Current source, tests, and this queue are authoritative; Git retains retired his
 
 **Active user-selected workstream (11 Dec):** [prefix reuse and cache retention](serving-and-speculation/TODO.md#deferred-prefix-reuse-and-cache-retention). Explicitly activated after the signed kernel checkpoint `6a0bf4eb`. Preserve the parked kernel baseline and all open parity work. Deliver practical resident prefix/multi-turn reuse, practical reference-aware eviction, improved prefix reuse/indexing/scheduling, then improved per-tier retention/eviction. The serving TODO owns the ordered checklist; memory/residency follows it.
 
+**12 Dec latest:** [bounded common-frontier sharing](serving-and-speculation/TODO.md#12-dec--bounded-common-frontier-branch-reuse-selected) selected;146 engine tests,13/13 gates,42 exact paired HTTP responses at8K/Long cap256. Next historical demand/cadence and generated-history reuse, not premature index replacement.
+
 **12 Dec latest:** [production sharing qualification and branch baseline](serving-and-speculation/TODO.md#12-dec--recovered-production-sharing-qualification-and-edited-history-baseline) complete in measured scope. b57bf8fc13/13 gates,234 exact HTTP comparisons incl Long16386:cap256/stock/disabled/staggered. Separate edited-history baseline common7054/cache0. Next bounded branch frontiers; no new runtime changes or push.
 
 **12 Dec latest:** [bounded production cold-prefix sharing](serving-and-speculation/TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3) selected in measured Reference64 scope. Four lifecycle witnesses,96/96 HTTP exact at2K/8K. Prior13/13 gates; new source/strict Clippy pass. Remaining Long/stock/disabled guards and new full gate before improved branching reuse.

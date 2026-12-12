@@ -14,6 +14,21 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — bounded common-frontier reuse
+
+Read [complete report](ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md)
+and [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--bounded-common-frontier-branch-reuse-selected).
+Stage3 active. Selected explicit Reference64 common full64 target,
+demanded original checkpoint, independent suffix; preserve admitted
+identical groups. Engine146, real branch state/logits and original
+cancellation/listener tests both models, final13/13 gates. 42/42
+paired HTTP responses exact,84 requests/eight arms at8K/Long cap256;
+earlier demand reused by later edit. All X2 idle. Next historical
+edit miss adaptation, bounded earlier checkpoint cadence and
+generated-history measurements; no new index or tier work yet.
+First historical edit remains cold if no earlier checkpoint exists.
+Full Long/Extended/other provider and archive work open. No push.
+
 # 12 Dec — production cold-prefix qualification recovered and expanded
 
 Read [complete physical/HTTP report](ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md)

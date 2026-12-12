@@ -386,6 +386,7 @@ impl<A: Executor> Active<A> {
                 &self.state,
                 &self.prompt[..self.cursor],
                 self.prompt.len() - self.cursor,
+                self.cold_prefix.demands(self.cursor),
                 self.prefix_sharing,
             )?;
         }

@@ -1977,6 +1977,16 @@ fn qualify_native_hip_retention(
 #[test]
 #[ignore = "approved original HIP source; typed reference64 admission and actual matched prefix roots"]
 fn native_hip_reference64_prefix_matches_across_widths() {
+    qualify_reference64(false);
+}
+
+#[test]
+#[ignore = "approved original HIP Reference64 source; complete-domain divergent branch replay"]
+fn native_hip_reference64_branch_matches_replay() {
+    qualify_reference64(true);
+}
+
+fn qualify_reference64(branch: bool) {
     use crate::models::ProjectionArithmetic;
     use zerogravity_core::provider::ResidentStatePolicy;
     if let Some(worker) = std::env::var_os("ZG_RTC_TEST_WORKER") {
@@ -2067,6 +2077,22 @@ fn native_hip_reference64_prefix_matches_across_widths() {
     let boundary = (ids.len() - 1) / 64 * 64;
     let checked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         block_on(async {
+            if branch {
+                let corpus: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(std::env::var("ZG_BRANCH_CORPUS").unwrap()).unwrap(),
+                )
+                .unwrap();
+                let edited = parts
+                    .tokenizer
+                    .prompt_tokens(corpus["edited"].as_str().unwrap(), false)
+                    .unwrap();
+                let common = ids.iter().zip(&edited).take_while(|(a, b)| a == b).count();
+                assert_eq!(common, corpus["common_tokens"].as_u64().unwrap() as usize);
+                let target = corpus["aligned_target"].as_u64().unwrap() as usize;
+                assert_eq!(target, common - common % 64);
+                qualify_branch_fork(&model, plan, &ids, &edited, target).await;
+                return;
+            }
             let mut reference = BTreeMap::<usize, Domains>::new();
             let mut tail_reference = None;
             for width in [1, 2, 4, 8] {
@@ -2180,4 +2206,110 @@ fn native_hip_reference64_prefix_matches_across_widths() {
         std::panic::resume_unwind(error);
     }
     closed.unwrap();
+}
+
+/// Real original roots and full vocabulary readout after a divergent suffix.
+/// Uses the same admitted Reference64 plan as ordinary serving.
+async fn qualify_branch_fork(
+    model: &Arc<ResidentTextModel>,
+    plan: &QwenForwardPlan,
+    original: &[u32],
+    edited: &[u32],
+    target: usize,
+) {
+    async fn state_only_until(
+        session: &mut ResidentTextSession,
+        plan: &QwenForwardPlan,
+        tokens: &[u32],
+        end: usize,
+    ) {
+        let start = session.binding().frontier() as usize;
+        assert!(start.is_multiple_of(64) && end.is_multiple_of(64) && end < tokens.len());
+        for base in (start..end).step_by(64) {
+            let call = plan
+                .bind_invocation(
+                    InvocationPhase::Prefill,
+                    base,
+                    Arc::from(&tokens[base..base + 64]),
+                    false,
+                )
+                .unwrap();
+            let ResidentTextPreparation::Ready(pending) = session
+                .prepare(
+                    call.bound_invocation(),
+                    InvocationPhase::Prefill,
+                    ResidentOutput::StateOnly,
+                    None,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("branch prefill refused")
+            };
+            let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+                panic!("branch prefill discarded")
+            };
+            assert_eq!(read.state_only_steps, 1);
+        }
+    }
+    async fn finish(
+        session: &mut ResidentTextSession,
+        plan: &QwenForwardPlan,
+        tokens: &[u32],
+    ) -> (Domains, Vec<u32>) {
+        let end = (tokens.len() - 1) / 64 * 64;
+        state_only_until(session, plan, tokens, end).await;
+        let phase = if tokens.len() - end == 1 {
+            InvocationPhase::Decode
+        } else {
+            InvocationPhase::Prefill
+        };
+        let call = plan
+            .bind_invocation(phase, end, Arc::from(&tokens[end..]), true)
+            .unwrap();
+        let ResidentTextPreparation::Ready(pending) = session
+            .prepare(call.bound_invocation(), phase, ResidentOutput::Logits, None)
+            .await
+            .unwrap()
+        else {
+            panic!("branch tail refused")
+        };
+        let ResidentTextPublication::Committed(read) = session.commit(pending).unwrap() else {
+            panic!("branch tail discarded")
+        };
+        (
+            domains(session, tokens.len(), plan).await,
+            read.logits.iter().map(|v| v.to_bits()).collect(),
+        )
+    }
+    let mut producer = model.session().await.unwrap();
+    let mut reference = model.session().await.unwrap();
+    state_only_until(&mut producer, plan, original, target).await;
+    state_only_until(&mut reference, plan, edited, target).await;
+    let common = domains(&producer, target, plan).await;
+    assert_eq!(common, domains(&reference, target, plan).await);
+    let checkpoint = producer.snapshot().unwrap();
+    let mut follower = model.session().await.unwrap();
+    follower.fork_shared_prefix(&checkpoint).unwrap();
+    assert_eq!(domains(&follower, target, plan).await, common);
+    drop(checkpoint);
+    let original_end = finish(&mut producer, plan, original).await;
+    let expected = finish(&mut reference, plan, edited).await;
+    assert_eq!(finish(&mut follower, plan, edited).await, expected);
+    assert_eq!(
+        domains(&producer, original.len(), plan).await,
+        original_end.0
+    );
+    assert_ne!(original_end.0, expected.0);
+    drop((producer, reference, follower));
+    let pool = model.paged_pool_snapshot().unwrap().unwrap();
+    assert_eq!(pool.allocated_pages, pool.idle_pages);
+    assert_eq!(pool.vector_allocated_sets, pool.vector_idle_sets);
+    eprintln!(
+        "HIP_BRANCH_REPLAY_PASS target={target} original={} edited={} domains={} logits={} independent=true retired=true",
+        original.len(),
+        edited.len(),
+        expected.0.len(),
+        expected.1.len()
+    );
 }

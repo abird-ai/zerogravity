@@ -931,8 +931,14 @@ fn pristine_prefix_refresh_preserves_existing_frontier_and_fairness() {
     rig.close();
 }
 
-fn cold_rows(rig: &mut Rig, count: usize, policy: WavePolicy) -> VecDeque<Active<StatusOnly>> {
-    let mut rows = rig.rows_with_prompt(1, count, vec![], policy, &Arc::default(), (64, 1025));
+fn cold_rows(
+    rig: &mut Rig,
+    count: usize,
+    policy: WavePolicy,
+    prompt_len: usize,
+) -> VecDeque<Active<StatusOnly>> {
+    let mut rows =
+        rig.rows_with_prompt(1, count, vec![], policy, &Arc::default(), (64, prompt_len));
     let scope = PrefixSharingScope::fresh().unwrap();
     rows[0]
         .model
@@ -958,10 +964,10 @@ fn cold_rows(rig: &mut Rig, count: usize, policy: WavePolicy) -> VecDeque<Active
 fn cold_prefix_waits_only_for_original_scoped_producer_and_restores_once() {
     let mut rig = Rig::new();
     let policy = policy(8, RetryOrder::Regroup);
-    let mut ready = cold_rows(&mut rig, 4, policy);
+    let mut ready = cold_rows(&mut rig, 4, policy, 1025);
     let control = ready[0].model.control.clone();
     ready[2].prefix_sharing = Some(PrefixSharingScope::fresh().unwrap());
-    ready[3].prompt[1024] = 0;
+    ready[3].prompt[0] = 0;
     let mut waiting = VecDeque::new();
     prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
     assert_eq!(
@@ -998,7 +1004,7 @@ fn cold_prefix_waits_release_on_loss_stall_or_missing_publication() {
     for case in ["missing", "cancelled", "stalled", "unpublished"] {
         let mut rig = Rig::new();
         let policy = policy(8, RetryOrder::Regroup);
-        let mut ready = cold_rows(&mut rig, 3, policy);
+        let mut ready = cold_rows(&mut rig, 3, policy, 1025);
         let mut waiting = VecDeque::new();
         prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
         assert_eq!((ready.len(), waiting.len()), (1, 2));
@@ -1044,7 +1050,7 @@ fn cold_prefix_waits_release_on_loss_stall_or_missing_publication() {
 fn cold_prefix_waiting_follower_cancellation_does_not_cancel_producer() {
     let mut rig = Rig::new();
     let policy = policy(8, RetryOrder::Regroup);
-    let mut ready = cold_rows(&mut rig, 3, policy);
+    let mut ready = cold_rows(&mut rig, 3, policy, 1025);
     let mut waiting = VecDeque::new();
     prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
     waiting[0].cancelled.store(true, Ordering::Release);
@@ -1058,6 +1064,119 @@ fn cold_prefix_waiting_follower_cancellation_does_not_cancel_producer() {
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].request_id, 3);
     assert_eq!(rig.stats.snapshot().cancelled, 1);
+    drop((ready, waiting));
+    rig.close();
+}
+
+#[test]
+fn branch_frontiers_release_independently_and_only_demand_next_chunk() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut ready = cold_rows(&mut rig, 4, policy, 2049);
+    let control = ready[0].model.control.clone();
+    ready[1].prompt[1030] = 0;
+    ready[2].prompt[1550] = 0;
+    let mut waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert_eq!((ready.len(), waiting.len()), (1, 3));
+    assert!(!ready[0].cold_prefix.demands(64));
+    let mut released = Vec::new();
+    for (target, id) in [(1024, 2), (1536, 3), (2048, 4)] {
+        let mut leader = ready.pop_front().unwrap();
+        leader.cursor = target - 64;
+        leader.state.frontier = leader.cursor;
+        waiting.push_back(leader);
+        ready = waiting;
+        waiting = VecDeque::new();
+        prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+        assert_eq!(ready.len(), 1);
+        assert!(ready[0].cold_prefix.demands(target));
+        assert!(!ready[0].cold_prefix.demands(target + 64));
+        ready[0].cursor = target;
+        ready[0].state.frontier = target;
+        control.published_prefix.store(target, Ordering::Release);
+        waiting.append(&mut ready);
+        ready = waiting;
+        waiting = VecDeque::new();
+        prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+        let index = ready.iter().position(|row| row.request_id == id).unwrap();
+        let follower = ready.remove(index).unwrap();
+        assert_eq!(follower.cursor, target);
+        assert_eq!(
+            follower.prefill_wait_rounds,
+            policy.fairness.prefill_age_rounds
+        );
+        assert!(matches!(follower.cold_prefix, prefixes::ColdPrefix::Off));
+        assert!(!ready[0].cold_prefix.demands(target));
+        released.push(follower);
+    }
+    assert!(waiting.is_empty());
+    assert_eq!(rig.stats.snapshot().cold_prefix_hits, 3);
+    drop((ready, released));
+    rig.close();
+}
+
+#[test]
+fn branch_demand_is_removed_on_cancel_and_past_frontier_is_not_nominated() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut ready = cold_rows(&mut rig, 3, policy, 2049);
+    ready[1].prompt[1030] = 0;
+    ready[2].prompt[0] = 0;
+    let mut waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert_eq!(waiting.len(), 1);
+    ready[0].cursor = 960;
+    ready[0].state.frontier = 960;
+    waiting.append(&mut ready);
+    ready = waiting;
+    waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert!(ready[0].cold_prefix.demands(1024));
+    waiting[0].cancelled.store(true, Ordering::Release);
+    waiting.append(&mut ready);
+    ready = waiting;
+    waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert!(waiting.is_empty());
+    assert!(!ready[0].cold_prefix.demands(1024));
+    // A late fresh branch cannot wait for a frontier already passed.
+    ready[0].cursor = 1088;
+    ready[0].state.frontier = 1088;
+    let mut late = ready.pop_back().unwrap();
+    late.cold_prefix = prefixes::ColdPrefix::Candidate;
+    late.prompt[0] = 1;
+    late.prompt[1030] = 0;
+    ready.push_back(late);
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert!(waiting.is_empty());
+    assert_eq!(rig.stats.snapshot().cold_prefix_waits, 1);
+    drop(ready);
+    rig.close();
+}
+
+#[test]
+fn distinct_duplicate_groups_keep_their_own_suffix_producers() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut ready = cold_rows(&mut rig, 8, policy, 2049);
+    for row in ready.iter_mut().skip(4) {
+        row.prompt[1100] = 0;
+    }
+    let mut waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert_eq!(
+        ready.iter().map(|row| row.request_id).collect::<Vec<_>>(),
+        [1, 5]
+    );
+    assert_eq!(waiting.len(), 6);
+    for row in &waiting {
+        let producer = if row.request_id < 5 { 1 } else { 5 };
+        assert!(
+            matches!(row.cold_prefix,prefixes::ColdPrefix::Waiting{producer:p,target:2048,..} if p==producer)
+        );
+    }
+    assert_eq!(rig.stats.snapshot().cold_prefix_waits, 6);
     drop((ready, waiting));
     rig.close();
 }

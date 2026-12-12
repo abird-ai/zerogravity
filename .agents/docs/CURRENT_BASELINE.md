@@ -11,6 +11,19 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — bounded common-frontier reuse
+
+[Measured report](ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).
+Selected exact Reference64 divergent common-frontier demand, preserve
+duplicate groups. Engine146/146,6 physical arms,13/13 workspace.
+42/42 HTTP comparisons exact,84 requests/eight arms. 8K shared
+7040 and later edit7040; multi4544/6464; duplicate steps17608 unchanged.
+Later edit TTFT2885->479/5330->803ms. Long cap256 shares14016,
+later TTFT7889->1566/12657->2306ms. Post-drain8K pair entries6->7,
+occupied pages2364->1704; Long4668->3372/4644->3348. All return
+272351232B. Not arbitrary historical hit, peak/freed VRAM or general
+provider/performance claim. Next historical/consumed-history cadence.
+
 ## 12 Dec — production sharing Long/fairness guards and branch baseline
 
 [Complete report](ROCM_COLD_PREFIX_PRODUCTION_2026-12-12.md).
