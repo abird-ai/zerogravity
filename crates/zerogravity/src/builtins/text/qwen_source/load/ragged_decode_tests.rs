@@ -1449,38 +1449,65 @@ fn native_hip_shared_prefix_fork_matches_replay() {
 #[test]
 #[ignore = "approved original HIP source; scoped concurrent prefix ownership and eviction"]
 fn native_hip_scoped_prefix_pressure() {
-    qualify_native_hip_retention(crate::models::PrefixRetention::default());
+    qualify_native_hip_retention(
+        crate::models::PrefixRetention::default(),
+        Default::default(),
+    );
 }
 
 #[test]
 #[ignore = "approved original HIP source; equal-budget FIFO retention control"]
 fn native_hip_fifo_retention() {
-    qualify_native_hip_retention(crate::models::PrefixRetention {
-        policy: Some(crate::models::PrefixCachePolicy::Fifo),
-        ..Default::default()
-    });
+    qualify_native_hip_retention(
+        crate::models::PrefixRetention {
+            policy: Some(crate::models::PrefixCachePolicy::Fifo),
+            ..Default::default()
+        },
+        Default::default(),
+    );
 }
 
 #[test]
 #[ignore = "approved original HIP source; explicit bound and idle expiry"]
 fn native_hip_bounded_expiring_retention() {
-    qualify_native_hip_retention(crate::models::PrefixRetention {
-        max_entries: Some(4),
-        policy: Some(crate::models::PrefixCachePolicy::Fifo),
-        idle_secs: 5,
-    });
+    qualify_native_hip_retention(
+        crate::models::PrefixRetention {
+            max_entries: Some(4),
+            policy: Some(crate::models::PrefixCachePolicy::Fifo),
+            idle_secs: 5,
+        },
+        Default::default(),
+    );
 }
 
 #[test]
 #[ignore = "approved original HIP source; disabled retention preserves exact execution"]
 fn native_hip_disabled_retention() {
-    qualify_native_hip_retention(crate::models::PrefixRetention {
-        max_entries: Some(0),
-        ..Default::default()
-    });
+    qualify_native_hip_retention(
+        crate::models::PrefixRetention {
+            max_entries: Some(0),
+            ..Default::default()
+        },
+        Default::default(),
+    );
 }
 
-fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
+#[test]
+#[ignore = "original native HIP Reference64; cold producer cancellation, scope and pressure"]
+fn native_hip_cold_prefix_producer_lifetimes() {
+    qualify_native_hip_retention(
+        crate::models::PrefixRetention {
+            max_entries: Some(1),
+            ..Default::default()
+        },
+        crate::models::ProjectionArithmetic::Reference64,
+    );
+}
+
+fn qualify_native_hip_retention(
+    retention: crate::models::PrefixRetention,
+    arithmetic: crate::models::ProjectionArithmetic,
+) {
     use std::time::{Duration, Instant};
     use zerogravity_engine::{
         router::{Request, RequestEvents, ResponseEvent, TokenMetricsRequest},
@@ -1501,7 +1528,7 @@ fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
             max_pending: Some(16),
             cohort_width: 8,
             prefix_retention: retention,
-            projection_arithmetic: Default::default(),
+            projection_arithmetic: arithmetic,
         },
         SourceBackend::Hip(
             crate::gpu::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
@@ -1643,6 +1670,132 @@ fn qualify_native_hip_retention(retention: crate::models::PrefixRetention) {
             fit["model_required_bytes"].as_u64().unwrap()
                 <= fit["admitted_model_capacity_bytes"].as_u64().unwrap()
         );
+
+        if arithmetic == crate::models::ProjectionArithmetic::Reference64 {
+            // One retained entry deliberately allows a competing publication
+            // to evict the checkpoint before a waiting row can restore it.
+            assert_eq!(initial["projection_reference_rows"], 64);
+            let counters = || router.scheduler_snapshot().counters;
+            let wait_for = |target: u64| {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while counters().cold_prefix_waits < target {
+                    assert!(Instant::now() < deadline, "cold follower was not deferred");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            };
+            let compare = |rows: &[RequestEvents]| {
+                std::thread::scope(|s| {
+                    rows.iter()
+                        .map(|r| s.spawn(move || finish(r, Instant::now())))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|j| j.join().unwrap())
+                        .collect::<Vec<_>>()
+                })
+            };
+            let text = histories[5];
+            let a = PrefixSharingScope::fresh().unwrap();
+            let b = PrefixSharingScope::fresh().unwrap();
+            let expected = run(&router, a, text);
+            router.invalidate_prefix_scope(a).unwrap();
+            assert_eq!(occupied(&router), 0);
+            // Cancel one actual waiting follower. All other rows keep their
+            // original scopes and roots, including an independent peer.
+            let before = counters();
+            let mut rows = (0..4)
+                .map(|_| request(&router, a, text, 16))
+                .collect::<Vec<_>>();
+            rows.push(request(&router, b, text, 16));
+            wait_for(before.cold_prefix_waits + 3);
+            rows[1].cancel();
+            let outcomes = compare(&rows);
+            assert_eq!(outcomes[1].as_ref().err().unwrap(), "cancelled");
+            for index in [0, 2, 3, 4] {
+                outcomes[index].as_ref().unwrap().assert_same(&expected);
+            }
+            assert_eq!(outcomes[4].as_ref().unwrap().cached, 0);
+            // The peer may evict the single entry; either real hit or
+            // independent execution is allowed, never cross-scope reuse.
+            drop(rows);
+            idle(&router);
+            let after = counters();
+            assert_eq!(after.cold_prefix_waits - before.cold_prefix_waits, 3);
+            assert_eq!(after.cancelled - before.cancelled, 1);
+            router.invalidate_prefix_scope(a).unwrap();
+            router.invalidate_prefix_scope(b).unwrap();
+            assert_eq!(occupied(&router), 0);
+
+            // Cancel the actual first producer before its final publication.
+            // The three released rows cannot inherit cancellation or wait
+            // again; no retained root was published for this fresh scope.
+            let c = PrefixSharingScope::fresh().unwrap();
+            let before = counters();
+            let rows = (0..4)
+                .map(|_| request(&router, c, text, 16))
+                .collect::<Vec<_>>();
+            wait_for(before.cold_prefix_waits + 3);
+            assert!(counters().model_tokens - before.model_tokens < (expected.input - 1) as u64);
+            rows[0].cancel();
+            let outcomes = compare(&rows);
+            assert_eq!(outcomes[0].as_ref().err().unwrap(), "cancelled");
+            for value in &outcomes[1..] {
+                let value = value.as_ref().unwrap();
+                value.assert_same(&expected);
+                assert_eq!(value.cached, 0);
+            }
+            drop(rows);
+            idle(&router);
+            let after = counters();
+            assert_eq!(after.cold_prefix_waits - before.cold_prefix_waits, 3);
+            assert_eq!(after.cold_prefix_hits - before.cold_prefix_hits, 0);
+            router.invalidate_prefix_scope(c).unwrap();
+            assert_eq!(occupied(&router), 0);
+
+            // Four duplicate pairs with one entry: at least one publication
+            // is evicted by another producer, and all followers finish.
+            let scope = PrefixSharingScope::fresh().unwrap();
+            let histories = [histories[2], histories[3], histories[4], histories[6]];
+            let references = histories
+                .iter()
+                .map(|text| run(&router, scope, text))
+                .collect::<Vec<_>>();
+            router.invalidate_prefix_scope(scope).unwrap();
+            let before = counters();
+            let rows = histories
+                .iter()
+                .flat_map(|text| {
+                    [
+                        request(&router, scope, text, 16),
+                        request(&router, scope, text, 16),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            let outcomes = compare(&rows);
+            for (index, value) in outcomes.iter().enumerate() {
+                value.as_ref().unwrap().assert_same(&references[index / 2]);
+            }
+            drop(rows);
+            idle(&router);
+            let after = counters();
+            let waits = after.cold_prefix_waits - before.cold_prefix_waits;
+            let hits = after.cold_prefix_hits - before.cold_prefix_hits;
+            assert_eq!(waits, 4);
+            assert!(
+                hits < waits,
+                "one-entry cache must exercise publication loss"
+            );
+            router.invalidate_prefix_scope(scope).unwrap();
+            assert_eq!(occupied(&router), 0);
+            assert_eq!(
+                report(&router)["paged_pool"]["vector_allocated_sets"],
+                report(&router)["paged_pool"]["vector_idle_sets"]
+            );
+            eprintln!(
+                "HIP_COLD_PREFIX_LIFETIME_PASS input={} follower_cancel=true leader_cancel=true scope_isolated=true pressure_waits={waits} pressure_hits={hits} exact=true occupied=0",
+                expected.input
+            );
+            return;
+        }
         if retention.max_entries.is_some() {
             let scope = PrefixSharingScope::fresh().unwrap();
             let cold = run(&router, scope, prompt);

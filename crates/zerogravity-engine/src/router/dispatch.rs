@@ -659,6 +659,7 @@ impl PromptAdmission {
 }
 
 pub struct Scheduled {
+    pub id: u64,
     pub payload: Option<RequestLease>,
     pub metrics: MetricsLease,
     pub events: mpsc::SyncSender<ResponseEvent>,
@@ -1849,6 +1850,7 @@ impl Router {
             None => (None, None),
         };
         let scheduled = Scheduled {
+            id,
             payload: Some(RequestLease {
                 request: SemanticRequest {
                     max_tokens,

@@ -167,6 +167,20 @@ real reuse beyond the initial sequential path with exact independent
 continuations. Establish the improved prefix architecture before adding
 advanced retention algorithms.
 
+### Bounded cold-prefix sharing selected (12 Dec)
+
+The selected initial production policy coordinates only identical cold
+prompts >=1024 tokens, same original prepared Reference64 owner and
+trusted scope, with admitted retention. Inline active-row dependency
+to an existing progressing producer; complete state-only checkpoint,
+private final span; one wait and independent fallback. No additional
+ingress wait, registry, queue or state owner. Both cancellation roles,
+scope/eviction and listener stop physically qualified. 96/96 HTTP
+exact against independent Reference64 at2K/8K; not stock equivalence.
+See [owning checkpoint](TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3).
+Remaining Long, stock/disabled, broader fairness/staggered and gate
+qualification precede branching and generated-history reuse.
+
 ### Typed arithmetic foundation (12 Dec)
 
 The typed Reference64 cold plan is now admitted in the qualified native

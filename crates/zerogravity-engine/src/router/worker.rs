@@ -17,6 +17,7 @@ use std::{
 };
 
 mod cohorts;
+mod prefixes;
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SchedulerSnapshot {
@@ -50,6 +51,8 @@ pub struct Active<A: Executor> {
     pub output: GeneratedText,
     pub prompt: Vec<u32>,
     pub cursor: usize,
+    request_id: u64,
+    cold_prefix: prefixes::ColdPrefix,
     pub prefix_sharing: Option<PrefixSharingScope>,
     pub packet_presented: bool,
     /// Eligible prefill rounds deferred by decode protection.
@@ -79,6 +82,7 @@ impl<A: Executor> Active<A> {
         // refusal, not merely on successful Active construction.
         let scope_producer = job.scope_producer.take();
         let Scheduled {
+            id,
             payload,
             metrics,
             events,
@@ -126,6 +130,14 @@ impl<A: Executor> Active<A> {
         let (mut state, source_lease) = A::open(&model, &request.model, &cancelled, host)?;
         let cursor = A::restore_prefix(&model, &mut state, &prompt, prefix_sharing)?;
         Self::validate_restored(&state, prompt.len(), cursor)?;
+        let cold_prefix = prefixes::ColdPrefix::initial::<A>(
+            &model,
+            &state,
+            prompt.len(),
+            cursor,
+            prefix_sharing,
+            config.policy,
+        );
         let output = GeneratedText::new(
             tokenizer,
             events.clone(),
@@ -149,6 +161,8 @@ impl<A: Executor> Active<A> {
             output,
             prompt,
             cursor,
+            request_id: id,
+            cold_prefix,
             prefix_sharing,
             packet_presented: false,
             prefill_wait_rounds: 0,
@@ -707,23 +721,9 @@ pub fn advance_round<A: Executor>(
     stats: &WorkStats,
     policy: WavePolicy,
 ) {
-    // A committed prefix can arrive after admission but before this row's
-    // first real prefill. Refresh before forming wave frontiers and costs;
-    // never alter fairness or defer work in order to manufacture a hit.
-    if eligible_rows
-        .iter()
-        .any(|row| row.cursor == 0 && row.prefix_sharing.is_some())
-    {
-        eligible_rows.retain_mut(|row| match row.refresh_prefix() {
-            Ok(()) => true,
-            Err(error) => {
-                fail(row, stats, error);
-                false
-            }
-        });
-        if eligible_rows.is_empty() {
-            return;
-        }
+    prefixes::refresh_and_defer(eligible_rows, active, stats, policy.fairness);
+    if eligible_rows.is_empty() {
+        return;
     }
     let ready = eligible_rows.iter().map(Active::ready).collect::<Vec<_>>();
     let ages = eligible_rows

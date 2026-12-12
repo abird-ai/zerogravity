@@ -16,6 +16,8 @@ pub struct WorkStats {
     pub(crate) peak: AtomicUsize,
     pub(crate) groups: AtomicU64,
     pub(crate) co_scheduled: AtomicU64,
+    pub(crate) cold_prefix_waits: AtomicU64,
+    pub(crate) cold_prefix_hits: AtomicU64,
     pub(crate) cohort_publications: AtomicU64,
     pub(crate) cohort_rows: AtomicU64,
     pub(crate) kernel_dispatches: AtomicU64,
@@ -58,6 +60,12 @@ pub struct Counters {
     pub peak: usize,
     pub groups: u64,
     pub co_scheduled: u64,
+    /// Original cold rows deferred once for an exact scoped producer.
+    #[serde(default)]
+    pub cold_prefix_waits: u64,
+    /// Released followers that restored an admitted checkpoint.
+    #[serde(default)]
+    pub cold_prefix_hits: u64,
     pub cohort_publications: u64,
     pub cohort_rows: u64,
     pub kernel_dispatches: u64,
@@ -96,6 +104,8 @@ impl WorkStats {
             peak: self.peak.load(Ordering::Acquire),
             groups: self.groups.load(Ordering::Acquire),
             co_scheduled: self.co_scheduled.load(Ordering::Acquire),
+            cold_prefix_waits: self.cold_prefix_waits.load(Ordering::Acquire),
+            cold_prefix_hits: self.cold_prefix_hits.load(Ordering::Acquire),
             cohort_publications: self.cohort_publications.load(Ordering::Acquire),
             cohort_rows: self.cohort_rows.load(Ordering::Acquire),
             kernel_dispatches: self.kernel_dispatches.load(Ordering::Acquire),

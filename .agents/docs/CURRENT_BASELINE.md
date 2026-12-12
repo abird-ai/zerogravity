@@ -11,6 +11,22 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — bounded production cold-prefix sharing
+
+[Owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3).
+Prior59324371 all13 phases recovered. Selected identical cold >=1024
+token prompts, same original scoped Reference64 model with admitted
+cache; no additional queue or state owner. Engine143, source and
+strict engine/CLI Clippy, four actual lifecycle witnesses pass.
+96/96 HTTP exact vs independent Reference64. Cold C8 steps17408->3072
+and66432->9536, seven waits/hits each. 0.8B2K/8K output226.14->373.89/
+58.15->185.33,2B144.78->216.15/44.17->108.11tok/s. Mixed duplicate
+pairs17328->9328, four waits/hits. Warm wave no additional waiting.
+Both cancellation roles, scope/eviction and listener stop pass.
+Idle272351232B restored. New full workspace and Long/stock/disabled
+guard remain open; next branch/generated-history reuse after practical
+qualification. Evidence tmp/zg-cold-prefix-20261212.
+
 ## 12 Dec — typed admitted Reference64 arithmetic
 
 [Owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--typed-admitted-reference64-arithmetic-stage3-foundation).

@@ -244,6 +244,16 @@ fn public_source_populated_http_json_sse_disconnect_and_replay() {
 #[test]
 #[ignore = "approved original native HIP direct paging; private loopback; fresh release process"]
 fn public_native_hip_listener_prefix_retirement_and_reload() {
+    qualify_listener_prefix_retirement(Default::default());
+}
+
+#[test]
+#[ignore = "approved original HIP Reference64; private loopback cold producer stop"]
+fn public_native_hip_cold_prefix_listener_retirement() {
+    qualify_listener_prefix_retirement(zerogravity::models::ProjectionArithmetic::Reference64);
+}
+
+fn qualify_listener_prefix_retirement(arithmetic: zerogravity::models::ProjectionArithmetic) {
     use std::{
         io::{BufReader, Read},
         net::SocketAddr,
@@ -276,7 +286,7 @@ fn public_native_hip_listener_prefix_retirement_and_reload() {
                     max_pending: Some(16),
                     cohort_width: 8,
                     prefix_retention: Default::default(),
-                    projection_arithmetic: Default::default(),
+                    projection_arithmetic: arithmetic,
                 },
                 budget: zerogravity::models::HipSourceBudget::new(24 * 1024 * 1024 * 1024).unwrap(),
             })
@@ -369,6 +379,56 @@ fn public_native_hip_listener_prefix_retirement_and_reload() {
     };
     let a = server();
     let b = server();
+    if arithmetic == zerogravity::models::ProjectionArithmetic::Reference64 {
+        let peer = request(b.local_addr());
+        idle();
+        assert_eq!(cached(&peer), 0);
+        let before = runtime.scheduler_snapshot().unwrap().unwrap().counters;
+        let body = json!({"model":"source","prompt":prompt,"max_tokens":128,"stream":true});
+        let sockets = (0..4)
+            .map(|i| {
+                connect_with_key(
+                    a.local_addr(),
+                    "/v1/completions",
+                    &body,
+                    &format!("cold-stop-{i}"),
+                    Some("prefix-fixture"),
+                )
+            })
+            .collect::<Vec<_>>();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = runtime.scheduler_snapshot().unwrap().unwrap().counters;
+            if now.cold_prefix_waits >= before.cold_prefix_waits + 3 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "listener cold wait not observed");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        a.shutdown().unwrap();
+        drop(sockets);
+        idle();
+        assert_eq!(report()["prefix_cache"]["entries"], 2);
+        let peer_warm = request(b.local_addr());
+        idle();
+        assert_eq!(cached(&peer_warm), 2048);
+        exact(&peer, &peer_warm);
+        let replacement = server();
+        let rotated = request(replacement.local_addr());
+        idle();
+        assert_eq!(cached(&rotated), 0);
+        exact(&peer, &rotated);
+        replacement.shutdown().unwrap();
+        b.shutdown().unwrap();
+        assert_eq!(report()["prefix_cache"]["entries"], 0);
+        assert_eq!(report()["paged_pool"]["occupied_pages"], 0);
+        runtime.shutdown().unwrap();
+        assert!(runtime.status().closed);
+        eprintln!(
+            "HIP_COLD_PREFIX_LISTENER_STOP_PASS model={label} waits=3 peer_warm=2048 replacement_miss=0 occupied=0"
+        );
+        return;
+    }
     let cold = request(a.local_addr());
     idle();
     assert_eq!(cached(&cold), 0);

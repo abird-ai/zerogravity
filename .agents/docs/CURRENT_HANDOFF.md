@@ -14,6 +14,20 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — bounded production cold-prefix sharing
+
+Read [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--bounded-production-cold-prefix-sharing-stage3).
+Recovered exact tested overlay after conversation interruption. Prior
+59324371 all13 gates pass. Selected bounded identical cold prompt reuse
+on admitted Reference64 only; original Active rows, one wait, original
+checkpoint/fork, independent fallback/cancellation. Engine143, source/
+strict Clippy, four physical lifecycle witnesses and96/96 HTTP exact
+vs independent canonical at2K/8K. Both models cold C8 steps17408->3072
+and66432->9536. Exact new idle sample272351232B. Next close Long,
+Auto/disabled regression and new full workspace gate; broader fairness/
+staggered and branch/generated-history work remains. Evidence
+tmp/zg-cold-prefix-20261212. No push. Historical archive incomplete.
+
 # 12 Dec — typed admitted Reference64 arithmetic
 
 Read [owning checkpoint](../plans/serving-and-speculation/TODO.md#12-dec--typed-admitted-reference64-arithmetic-stage3-foundation).

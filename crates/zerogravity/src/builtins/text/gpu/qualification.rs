@@ -204,6 +204,7 @@ impl Fixture {
         let cancelled = Arc::clone(cancel.flag());
         let lane = Row::new(
             Scheduled {
+                id: 0, // direct unscoped qualification row
                 payload: Some(RequestLease {
                     request: Request {
                         model: "qualified".into(),

@@ -193,6 +193,12 @@ pub trait Executor: Sized + Send + Sync + 'static {
     fn fresh_prefix_reuse(_model: &Self::Model, _state: &Self::State) -> bool {
         false
     }
+    /// Opt in only for an actually admitted arithmetic contract that
+    /// supports independent full-chunk prefix production and restoration.
+    /// The scheduler still requires the same prepared owner, scope and tokens.
+    fn coalesce_cold_prefix(_model: &Self::Model, _state: &Self::State) -> bool {
+        false
+    }
     /// Retain an already-published state-only prompt prefix for future authorized
     /// requests. This runs only after the worker has advanced its committed cursor.
     fn cache_prefix(

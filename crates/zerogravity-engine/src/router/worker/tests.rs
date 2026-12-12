@@ -36,8 +36,9 @@ struct Model {
     source: SourceIdentity,
     control: Arc<Control>,
     prefill_chunk: usize,
+    prompt_len: usize,
 }
-struct Tokenizer;
+struct Tokenizer(usize);
 impl TextTokenizer for Tokenizer {
     fn eos(&self) -> u32 {
         0
@@ -46,10 +47,10 @@ impl TextTokenizer for Tokenizer {
         Err(Error::Unsupported("policy fixture has no decoder".into()))
     }
     fn prompt_tokens(&self, _: &str, _: bool) -> zerogravity_core::Result<Vec<u32>> {
-        Ok(vec![1, 1])
+        Ok(vec![1; self.0])
     }
     fn prompt_token_bound(&self, _: usize, _: bool) -> usize {
-        2
+        self.0
     }
     fn admitted_prompt_scratch_bound(&self, _: usize, _: bool) -> zerogravity_core::Result<u64> {
         Ok(0)
@@ -63,10 +64,10 @@ impl PreparedModel for Model {
         self.source
     }
     fn tokenizer(&self) -> Arc<dyn TextTokenizer> {
-        Arc::new(Tokenizer)
+        Arc::new(Tokenizer(self.prompt_len))
     }
     fn max_context(&self) -> usize {
-        512
+        512.max(self.prompt_len)
     }
     fn max_token_bytes(&self) -> usize {
         1
@@ -144,6 +145,9 @@ impl Executor for StatusOnly {
     }
     fn fresh_prefix_reuse(model: &Self::Model, _: &State) -> bool {
         model.control.prefix_reuse.load(Ordering::Acquire)
+    }
+    fn coalesce_cold_prefix(model: &Self::Model, state: &State) -> bool {
+        Self::fresh_prefix_reuse(model, state)
     }
     fn restore_prefix(
         model: &Self::Model,
@@ -302,9 +306,21 @@ impl Rig {
         log: &Log,
         prefill_chunk: usize,
     ) -> VecDeque<Active<StatusOnly>> {
+        self.rows_with_prompt(group, count, actions, policy, log, (prefill_chunk, 2))
+    }
+    fn rows_with_prompt(
+        &mut self,
+        group: usize,
+        count: usize,
+        actions: Vec<Action>,
+        policy: WavePolicy,
+        log: &Log,
+        (prefill_chunk, prompt_len): (usize, usize),
+    ) -> VecDeque<Active<StatusOnly>> {
         let model = Arc::new(Model {
             source: SourceIdentity::for_new_allocation().unwrap(),
             prefill_chunk,
+            prompt_len,
             control: Arc::new(Control {
                 group,
                 next: AtomicUsize::new(0),
@@ -325,6 +341,7 @@ impl Rig {
             self.receivers.push(receiver);
             let cancel = self.queue.cancel_token(None);
             let job = Scheduled {
+                id: self.receivers.len() as u64,
                 payload: Some(RequestLease {
                     request: Request {
                         model: "policy-test".into(),
@@ -357,7 +374,7 @@ impl Rig {
                     WorkerConfig {
                         workers: 1,
                         active: 8,
-                        context: 512,
+                        context: 512.max(prompt_len),
                         output: 1,
                         max_pending: Some(1),
                         policy: WorkPolicy::Waves(policy),
@@ -656,6 +673,7 @@ fn failed_selective_retirement_is_visible_and_never_reopens_admission() {
             source: SourceIdentity::for_new_allocation().unwrap(),
             control: Arc::default(),
             prefill_chunk: 1,
+            prompt_len: 2,
         })
     };
     let a = model();
@@ -910,5 +928,136 @@ fn pristine_prefix_refresh_preserves_existing_frontier_and_fairness() {
     rows[2].cancelled.store(true, Ordering::Release);
     assert_eq!(rows[2].refresh_prefix().unwrap_err().code, "cancelled");
     drop(rows);
+    rig.close();
+}
+
+fn cold_rows(rig: &mut Rig, count: usize, policy: WavePolicy) -> VecDeque<Active<StatusOnly>> {
+    let mut rows = rig.rows_with_prompt(1, count, vec![], policy, &Arc::default(), (64, 1025));
+    let scope = PrefixSharingScope::fresh().unwrap();
+    rows[0]
+        .model
+        .control
+        .prefix_reuse
+        .store(true, Ordering::Release);
+    for row in &mut rows {
+        row.prefix_sharing = Some(scope);
+        row.cold_prefix = prefixes::ColdPrefix::initial::<StatusOnly>(
+            &row.model,
+            &row.state,
+            row.prompt.len(),
+            row.cursor,
+            row.prefix_sharing,
+            row.policy,
+        );
+        assert!(matches!(row.cold_prefix, prefixes::ColdPrefix::Candidate));
+    }
+    rows
+}
+
+#[test]
+fn cold_prefix_waits_only_for_original_scoped_producer_and_restores_once() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut ready = cold_rows(&mut rig, 4, policy);
+    let control = ready[0].model.control.clone();
+    ready[2].prefix_sharing = Some(PrefixSharingScope::fresh().unwrap());
+    ready[3].prompt[1024] = 0;
+    let mut waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert_eq!(
+        ready.iter().map(|r| r.request_id).collect::<Vec<_>>(),
+        [1, 3, 4]
+    );
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].request_id, 2);
+    assert_eq!(rig.stats.snapshot().cold_prefix_waits, 1);
+    let mut producer = ready.pop_front().unwrap();
+    drop(ready);
+    producer.cursor = 1024;
+    producer.state.frontier = 1024;
+    control.published_prefix.store(1024, Ordering::Release);
+    waiting.push_back(producer);
+    let mut ready = waiting;
+    let mut deferred = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut deferred, &rig.stats, policy.fairness);
+    assert!(deferred.is_empty());
+    assert_eq!(ready[0].request_id, 2);
+    assert_eq!(ready[0].cursor, 1024);
+    assert_eq!(ready[0].prefill_count(), 1);
+    assert_eq!(
+        ready[0].prefill_wait_rounds,
+        policy.fairness.prefill_age_rounds
+    );
+    assert_eq!(rig.stats.snapshot().cold_prefix_hits, 1);
+    drop(ready);
+    rig.close();
+}
+
+#[test]
+fn cold_prefix_waits_release_on_loss_stall_or_missing_publication() {
+    for case in ["missing", "cancelled", "stalled", "unpublished"] {
+        let mut rig = Rig::new();
+        let policy = policy(8, RetryOrder::Regroup);
+        let mut ready = cold_rows(&mut rig, 3, policy);
+        let mut waiting = VecDeque::new();
+        prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+        assert_eq!((ready.len(), waiting.len()), (1, 2));
+        match case {
+            "missing" => {
+                drop(ready.pop_front());
+            }
+            "cancelled" => {
+                ready[0].cancelled.store(true, Ordering::Release);
+            }
+            "unpublished" => {
+                ready[0].cursor = 1024;
+                ready[0].state.frontier = 1024;
+            }
+            "stalled" => {}
+            _ => unreachable!(),
+        }
+        for _ in 0..(policy.fairness.prefill_age_rounds + 4) {
+            waiting.append(&mut ready);
+            ready = waiting;
+            waiting = VecDeque::new();
+            prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+        }
+        assert!(waiting.is_empty());
+        let followers = ready
+            .iter()
+            .filter(|r| r.request_id != 1)
+            .collect::<Vec<_>>();
+        assert_eq!(followers.len(), 2);
+        assert!(
+            followers
+                .iter()
+                .all(|r| r.cursor == 0 && matches!(r.cold_prefix, prefixes::ColdPrefix::Off))
+        );
+        assert_eq!(rig.stats.snapshot().cold_prefix_waits, 2);
+        assert_eq!(rig.stats.snapshot().cold_prefix_hits, 0);
+        drop(ready);
+        rig.close();
+    }
+}
+
+#[test]
+fn cold_prefix_waiting_follower_cancellation_does_not_cancel_producer() {
+    let mut rig = Rig::new();
+    let policy = policy(8, RetryOrder::Regroup);
+    let mut ready = cold_rows(&mut rig, 3, policy);
+    let mut waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    waiting[0].cancelled.store(true, Ordering::Release);
+    waiting.append(&mut ready);
+    ready = waiting;
+    waiting = VecDeque::new();
+    prefixes::refresh_and_defer(&mut ready, &mut waiting, &rig.stats, policy.fairness);
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].request_id, 1);
+    assert!(!ready[0].cancelled.load(Ordering::Acquire));
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].request_id, 3);
+    assert_eq!(rig.stats.snapshot().cancelled, 1);
+    drop((ready, waiting));
     rig.close();
 }

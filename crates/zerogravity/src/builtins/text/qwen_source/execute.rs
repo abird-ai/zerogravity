@@ -343,6 +343,22 @@ impl Executor for SourceText {
     fn fresh_prefix_reuse(_: &Self::Model, state: &State) -> bool {
         state.prefix_publication.is_some() && state.session.supports_cached_continuations()
     }
+    fn coalesce_cold_prefix(model: &Self::Model, state: &State) -> bool {
+        // Actual prepared identity, not a requested CLI setting. Only the
+        // admitted R64 reference partition has cross-width prefix evidence.
+        Self::fresh_prefix_reuse(model, state)
+            && state.session.state_identity().is_ok_and(|identity| {
+                let geometry = identity.geometry();
+                identity.selected().mode == zerogravity_core::provider::ExecutionMode::Native
+                    && geometry.max_rows() == 64
+                    && geometry.projection_reference_rows() == Some(64)
+                    && identity.state_policy()
+                        == (zerogravity_core::provider::ResidentStatePolicy::Paged {
+                            page_tokens: 128,
+                            max_append_tokens: 64,
+                        })
+            })
+    }
     fn cache_prefix(
         model: &Self::Model,
         state: &State,

@@ -695,6 +695,54 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   mixed tails/Long. Measure actual work and latency, no duplicate registry.
   Finish remaining workspace phases before broadening the selected scope.
 
+#### 12 Dec — bounded production cold-prefix sharing (stage3)
+
+- Recovered exact ten-file L5 candidate (including new worker/prefixes.rs);
+  X2 overlay SHA256 e44c88482e9e3db6b1d1e4e82a2560bc95d9e10065ecf52c6109e6130ef4ef5c,
+  CLI a4b97243121d70cbc067eb69bc79c3052e73f095c52f8c02955a68dcd8e5d7d2.
+  Prior59324371 all13 phases recovered. New source and strict engine/CLI
+  Clippy pass; new full workspace gate not assembled yet.
+- Actual prepared native R64/reference64/paged128 and retained cache
+  capability opt-in, same prepared owner + trusted scope + exact prompt,
+  pristine rows >=1024 tokens. Existing request ID and inline
+  Candidate/Producer/Waiting/Off state in admitted Active rows. Full
+  nonterminal chunks only. No additional ingress wait, queue, registry,
+  physical state authority or padding. Followers keep original charges,
+  use original semantic lookup/fork only on release, never re-elect a
+  dependency. Missing/cancelled/stalled/failed producer or missing/evicted
+  checkpoint resumes independent work, with existing finite prefill age.
+  Ordinary late hits are not nominated as cold producers. Existing
+  decode protection remains authoritative. Counters cold_prefix_waits/hits
+  count actual decisions and restored followers, not manufactured work.
+- Engine143/143. Physical native0.8B/2B one-entry cache witness:
+  actual leader and follower cancellation, independent scope, four
+  duplicate pairs with two successful restores and two misses, exact
+  survivors. Actual HTTP listener stop during three waiting followers,
+  peer warm2048 and replacement miss0. Four physical lifetimes pass;
+  final cache/pages0, original idle backing restored. Evidence
+  tmp/zg-cold-prefix-20261212/{build.log,08-lifetime.log,2b-lifetime.log,
+  08-listener.log,2b-listener.log}. Current sampled idle VRAM272351232B
+  (12KiB below previous turn's sample), no KFD/busy; all observed arms
+  return to their own baseline.
+- 96/96 actual HTTP outputs exact against prior typed Reference64
+  independent controls; four completed 2K/8K arms. Each cold C8 waits7,
+  hits7, actual steps17408->3072 or66432->9536. Cold TTFT0.8B
+  2324.3->709.9ms/14515.7->3030.6ms,2B3499.6->1368.8ms/
+  18611.9->5501.5ms; output tok/s226.14->373.89/58.15->185.33
+  and144.78->216.15/44.17->108.11. Mixed duplicate pairs 2K
+  waits4/hits4,17328->9328 steps,221.31->297.18 and144.58->191.22tok/s.
+  Warm wave unchanged work, zero additional waits; actual rates
+  472.48->477.07/366.58->377.57 and284.82->286.14/234.17->246.83.
+  Single-pass comparison, same explicit arithmetic, not stock-equivalence
+  or universal performance claim. Raw X2 medium2k.log/medium8k.log,
+  results and regenerated summary.json. Interrupted conversation
+  recovered exact source and finished evidence without repeat.
+- Select bounded sharing in measured scope. Remaining Long guard,
+  fresh Auto/disabled regression and new workspace gate. Further mixed
+  live-decode fairness/staggered/pressure qualification before widening
+  beyond identical cold prompts. Next branch/generated-history reuse,
+  only then measure need for indexing; no tier changes.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

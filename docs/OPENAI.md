@@ -274,9 +274,20 @@ can change generated tokens compared with stock cohorts. It is not a
 global deterministic-execution guarantee. The measured independent
 complete-prefix and private-tail witnesses qualify the indicated
 physical scope, not arbitrary mixed shapes or every backend.
-Selecting Reference64 does not enable concurrent cold-prefix
-coalescing; that requires separate scheduler/lifetime qualification.
-Cache-disabled execution may use the same explicit arithmetic.
+On the qualified Reference64 route, the scheduler may share cold
+prefix production for identical tokenized prompts of at least 1024
+tokens, within the same original prepared model and trusted sharing
+scope. Model retention must be enabled. It waits only on a live
+progressing producer and restores a complete committed checkpoint;
+the private final prompt span and generation remain independent.
+Cancellation, missing or evicted publications, and stalled producers
+release followers to their ordinary execution path. Existing fair
+decode/prefill scheduling and admitted request owners remain in force.
+The scheduler's cold_prefix_waits and cold_prefix_hits counters expose
+actual deferrals and successful restores. No additional ingress wait
+or producer registry. Auto arithmetic, disabled retention, unscoped
+and short requests retain their existing execution. This is not a
+general mixed-shape or all-context numerical equivalence guarantee.
 
 ### Ordinary serving benchmarks
 
