@@ -64,7 +64,12 @@ H3a all13 workspace phases recovered.
 explicit shared directory lock/quota/free floor, one semantic owner,
 actual post-sync/Ready guard/host pressure and both8K24/24 exact,
 tight12/12. No live disk read/write or restart persistence.
-Next practical three-tier policy measurements after final H3b gate.
+H3b all13 final-source gates recovered on8388dd84.
+[H3c matched policies](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
+LRU/FIFO both small8K20/20 exact, LRU preserves8192 touched tokens;
+lazy60s TTL validated on 0.8B. Total29/29 paired exact.
+No source/default change. Complete 2B TTL pair separately; Next mixed arrival/competing frontier
+cost comparisons, then measured physical capacity policies.
 
 ### Elastic context and residency — 28 Nov
 

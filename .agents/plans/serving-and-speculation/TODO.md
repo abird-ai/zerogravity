@@ -942,14 +942,21 @@ Keep all historical results and the ordered checklist intact.
   native roundtrip + final4/4, original replacement/host refusal,
   two16K extents under512MiB and third refused. No serving SSD yet.
   All13 workspace phases recovered on91ffed5f.
-- [~] [H3b idle-only SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
+- [x] [H3b idle-only SSD placement](../../docs/ROCM_IDLE_SSD_PREFIX_PLACEMENT_2026-12-13.md):
   explicit shared directory owner/quota/free floor, exact same
   semantic cache/Ready, no live disk read/write. Both models actual
   sync/Ready revoke/replace/expire/cancel/host-refusal guards,
   8K24/24 exact and tight12/12, five GPU/one RAM/two SSD at8
-  entries. Long12/12 exact; final-source suffix edit exact; gate evidence in report. Next measured
-  practical three-tier LRU/FIFO/TTL and physical capacity policies;
-  defer broader transfer cohorts until justified.
+  entries. Long12/12 exact; final-source suffix edit exact;
+  all13 final-source phases recovered on8388dd84.
+- [~] [H3c practical three-tier replacement/expiry](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md):
+  both small8K LRU/FIFO20/20 paired exact; LRU saves8192 steps on
+  touched-history reuse under same six-entry cap. Actual60s idle TTL
+  with61s hold, lazy expiry on access, 0.8B; total29/29
+  paired exact. Existing defaults unchanged; Complete 2B TTL pair separately; next mixed live/idle
+  policy arrivals and competing compatible frontier restore costs.
+  Size/reclaimable-byte and recompute-value choices only after
+  measurement; defer broader transfer cohorts until justified.
 
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.

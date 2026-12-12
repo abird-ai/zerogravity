@@ -317,3 +317,14 @@ portable-release and tooling on signed checkpoint before next
 policy changes. Do not count incomplete/older phases as exact
 final-source passes. All owned jobs terminal and acknowledged.
 No push, no default enable or kernel restart.
+
+## Signed H3b final gate recovery
+
+All13 exact final-source workspace phases now pass on8388dd84.
+Previous final-source5/13 plus recovered GPU/CPU-product/serving/
+native-protocol/native-UI/acquisition/portable-release/tooling, exit0.
+Both hosts verified at the signed source before policy measurement.
+L5 logs `tmp/zg-ssd-placement-20261213/gate-recovery.log` and
+`tmp/zg-tier-policy-20261213/h3b-gate.log`. No source correction.
+Independent audit and following matched policy work:
+[Three-tier retention policy](ROCM_THREE_TIER_POLICY_2026-12-13.md).

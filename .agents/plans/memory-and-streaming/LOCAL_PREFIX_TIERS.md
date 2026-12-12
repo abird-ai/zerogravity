@@ -391,9 +391,26 @@ No extra transfer on live path or strict drop/ITL bound.
 2B Long12/12 exact, occupied pages10728→7656, idle SSD333ms;
 Final-source suffix edit8192 reused/145 steps vs8337 fresh,
 exact output. Final gate evidence in report.
+All13 final-source H3b workspace phases recovered on8388dd84.
 Broader coverage/physical allocation/transfer cohorts only as
-measured follow-up. Next practical three-tier policy comparisons
-after remaining qualification; no persistent or external store.
+measured follow-up; no persistent or external store.
+
+### H3c — practical replacement and expiry measurements, 13 Dec
+
+[Measured policy comparison](../../docs/ROCM_THREE_TIER_POLICY_2026-12-13.md).
+Same six logical entries, host128MiB/SSD512MiB, resident target2.
+Both small models8K LRU/FIFO20/20 paired exact; LRU preserves8192
+tokens on a touched history through eviction pressure, FIFO misses;
+8192 fewer executed steps and final3840 vs4608 occupied pages.
+Idle TTL actual61s hold vs off, 0.8B; lazy access expiry,
+retained disk charge drops to zero on first replay, no background sweep.
+Total 29/29 matched exact; keep current LRU/FIFO/TTL choices.
+
+No default or source change. Complete 2B TTL pair separately; Next measure mixed live/idle
+policy arrivals and competing compatible tier-frontiers before
+size/reclaimable-byte/recompute-value refinement. See report.
+Do not change longest exact lookup or add a policy framework on
+unmeasured cost estimates.
 
 Compare same physical capacity and real reuse under LRU/FIFO/TTL first.
 Only then test size/reclaimable-byte and recompute-value policies,
