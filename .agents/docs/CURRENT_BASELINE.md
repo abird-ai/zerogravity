@@ -11,6 +11,17 @@ records the preceding runtime35c8d9d6 and all88 exact serving requests.
 Measurements below retain their original scopes and chronology.
 
 
+## 12 Dec — historical miss adaptation
+
+[Report](ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md). Reference64
+learned one compatible earlier full64 target with spare logical
+headroom;147 engine,13/13 tested gate,4 physical arms. Historical
+42/42 exact, fixed diagnostic14/14. Later edit7040/14016 reused.
+Fixed wins edit-rich work; adaptive preserves slots before edit.
+Generated-history7/10 exact vs cold, three differences; previous
+runtime control blocked by other GPU owner. Next numerical
+attribution. L5 checkpoint only; no push.
+
 ## 12 Dec — bounded common-frontier reuse
 
 [Measured report](ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).

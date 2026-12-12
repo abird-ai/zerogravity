@@ -14,6 +14,18 @@ no trust change. This handoff preserves all earlier documents and
 chronological evidence; the entries below are historical snapshots,
 not instructions to redo their completed work.
 
+# 12 Dec — historical adaptation and generated-history numerical follow-up
+
+Read [report](ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md) and owning TODO.
+Adaptive compatible miss with spare headroom selected;42/42 exact
+historical, fixed comparator14/14,147 engine/13 gates/four physical
+arms. Generated-history7/10 exact vs cold; three consumed-history hit
+differences, previous-runtime attribution open. Next safe f5f51439
+control and full-domain generation-vs-prefill attribution before
+widening cadence. X2 remains f5f51439, other workload active. Transfer
+signed L5 bundle only after safe idle check. Scratch
+tmp/zg-historical-prefix-20261212. No push; archives/providers open.
+
 # 12 Dec — bounded common-frontier reuse
 
 Read [complete report](ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md)

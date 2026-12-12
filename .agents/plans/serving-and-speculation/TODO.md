@@ -822,6 +822,26 @@ These are ordered end-to-end milestones, not separate gates for helpers.
   No radix rewrite until measured index cost warrants it; advanced
   tier/eviction and kernel optimization remain parked.
 
+#### 12 Dec — historical miss adaptation; generated-history discrepancy open
+
+- [Report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
+  Reference64 pristine compatible miss learns one earlier full64
+  target>=1024. Original committed retention, observed extra+two
+  ordinary-entry headroom checked twice, no learning eviction or
+  extra owner. No partial-hit learning. Engine147/full13 gate on
+  tested f5f51439 overlay, four physical arms. Historical42/42 exact,
+  fixed diagnostic14/14. Later 8K7040 and Long14016; tight4 skips.
+  Fixed75% wins edit-rich total work12160 vs7040 but occupies6/8
+  vs4/8 slots before edits. Adaptive conservative selection.
+- Actual generated-history20 requests,7/10 exact vs cold; consumed
+  history8304 restore, 0.8B next/sibling and2B next differ. Previous
+  runtime attribution UNVERIFIED: other GPU owner, idle guard refusal.
+  Next previous binary and full-domain generation-vs-prefill replay
+  comparison, qualified restore before partial-hit cadence.
+- Other L5 commits74705206/84a22f35 changed only eight CI/Nix/release
+  paths after gate; inference tested source unchanged. L5 checkpoint
+  only, defer X2 sync while busy. All owned lifetimes retired. No push.
+
 The first two milestones are the practical initial product boundary.
 Tiering and advanced index/policy experiments must not delay them.
 Current kernel optimization and all its open parity work stay intact.

@@ -181,6 +181,15 @@ See [owning checkpoint](TODO.md#12-dec--bounded-production-cold-prefix-sharing-s
 Remaining Long, stock/disabled, broader fairness/staggered and gate
 qualification precede branching and generated-history reuse.
 
+### Historical miss adaptation (12 Dec)
+
+[Measured report](../../docs/ROCM_HISTORICAL_PREFIX_REUSE_2026-12-12.md).
+One earlier compatible pristine miss target, retained only with observed
+spare headroom. Fixed75% wins measured edit-rich work, adaptive
+preserves slots before edits. Next resolve actual consumed-history
+numerical discrepancy (7/10 exact vs cold, previous control pending)
+before widening partial-hit cadence. No premature index or new owner.
+
 ### Common-frontier sharing selected (12 Dec)
 
 [Complete evidence](../../docs/ROCM_BRANCH_FRONTIER_REUSE_2026-12-12.md).

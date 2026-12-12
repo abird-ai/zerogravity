@@ -72,6 +72,9 @@ pub(super) struct State {
     // Last semantic lookup against this model's original cache. No new
     // payload can match a previous miss until an insertion publishes.
     prefix_publication: Option<u64>,
+    // One optional historical demand, computed on an authorized pristine
+    // miss. Never a snapshot, restore authority or extra retained owner.
+    historical_checkpoint: Option<usize>,
 }
 fn cancelled() -> ServiceError {
     ServiceError::new(499, "cancelled", "request cancelled")
@@ -101,12 +104,57 @@ fn completion(read: &InferenceReadback, consumed: usize, readout: bool) -> Compl
         ..Completion::default()
     }
 }
+fn reference64_prefix_geometry(identity: &crate::gpu::ResidentTextStateIdentity) -> bool {
+    let geometry = identity.geometry();
+    identity.selected().mode == zerogravity_core::provider::ExecutionMode::Native
+        && geometry.max_rows() == 64
+        && geometry.projection_reference_rows() == Some(64)
+        && identity.state_policy()
+            == (zerogravity_core::provider::ResidentStatePolicy::Paged {
+                page_tokens: 128,
+                max_append_tokens: 64,
+            })
+}
+
+// Reserve logical headroom for the extra checkpoint and the ordinary
+// last-prompt/consumed-continuation entries. This is only an observation;
+// the original admitted pool and snapshot reservation still decide capacity.
+fn historical_headroom(cache: &TextPrefixCache, target: usize, context: usize) -> bool {
+    context
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(target))
+        .is_some_and(|weight| cache.fits_without_eviction(3, weight))
+}
+
+fn historical_checkpoint(
+    cache: &TextPrefixCache,
+    compatibility: &PrefixCompatibility<crate::gpu::ResidentTextStateIdentity>,
+    prior: &[u32],
+    context: usize,
+) -> Option<usize> {
+    const CHUNK: usize = 64;
+    const MIN_PREFIX: usize = 1024;
+    if !reference64_prefix_geometry(compatibility.state())
+        || !historical_headroom(cache, MIN_PREFIX, context)
+    {
+        return None;
+    }
+    let common = cache.common_prefix_len(compatibility, prior);
+    let target = common - common % CHUNK;
+    // The ordinary last-prompt checkpoint already covers this frontier.
+    (target >= MIN_PREFIX
+        && target < prior.len() - prior.len() % CHUNK
+        && historical_headroom(cache, target, context))
+    .then_some(target)
+}
+
 fn retain_prefix(
     model: &Model,
     state: &State,
     prompt: &[u32],
     continuation: &[u32],
     sharing: Option<zerogravity_engine::state_cache::PrefixSharingScope>,
+    historical: bool,
 ) -> Result<(), ServiceError> {
     let Some(sharing) = sharing else {
         return Ok(());
@@ -131,6 +179,29 @@ fn retain_prefix(
     };
     // Retire expired cache-only metadata before admitting a new snapshot.
     cache.cache.expire_idle();
+    if historical {
+        // Capacity may have changed since lookup. Never evict solely for
+        // this speculative cadence improvement. A peer may also have
+        // published this exact frontier meanwhile.
+        let context = model.source.plan.context_capacity_tokens();
+        if !historical_headroom(&cache.cache, frontier, context) {
+            return Ok(());
+        }
+        let key = PrefixCompatibility::new(
+            state
+                .session
+                .state_identity()
+                .map_err(ServiceError::inference)?,
+            sharing,
+        );
+        if cache
+            .cache
+            .lookup(&key, prompt)
+            .is_some_and(|hit| hit.frontier == frontier)
+        {
+            return Ok(());
+        }
+    }
     let snapshot = match state.session.snapshot() {
         Ok(snapshot) => snapshot,
         Err(crate::Error::Resource(_)) if state.session.supports_cached_continuations() => {
@@ -248,6 +319,7 @@ impl Executor for SourceText {
                 session,
                 feedback: None,
                 prefix_publication: None,
+                historical_checkpoint: None,
             },
             model.clone(),
         ))
@@ -312,7 +384,19 @@ impl Executor for SourceText {
                     .map_err(ServiceError::inference)?,
                 sharing,
             );
-            (compatibility, cache.cache.lookup(&compatibility, prior))
+            let hit = cache.cache.lookup(&compatibility, prior);
+            state.historical_checkpoint =
+                if hit.is_none() && state.session.supports_cached_continuations() {
+                    historical_checkpoint(
+                        &cache.cache,
+                        &compatibility,
+                        prior,
+                        model.source.plan.context_capacity_tokens(),
+                    )
+                } else {
+                    None
+                };
+            (compatibility, hit)
         };
         if let Some(hit) = hit {
             if hit.payload.binding().frontier() != hit.frontier as u64
@@ -347,17 +431,10 @@ impl Executor for SourceText {
         // Actual prepared identity, not a requested CLI setting. Only the
         // admitted R64 reference partition has cross-width prefix evidence.
         Self::fresh_prefix_reuse(model, state)
-            && state.session.state_identity().is_ok_and(|identity| {
-                let geometry = identity.geometry();
-                identity.selected().mode == zerogravity_core::provider::ExecutionMode::Native
-                    && geometry.max_rows() == 64
-                    && geometry.projection_reference_rows() == Some(64)
-                    && identity.state_policy()
-                        == (zerogravity_core::provider::ResidentStatePolicy::Paged {
-                            page_tokens: 128,
-                            max_append_tokens: 64,
-                        })
-            })
+            && state
+                .session
+                .state_identity()
+                .is_ok_and(|identity| reference64_prefix_geometry(&identity))
     }
     fn cache_prefix(
         model: &Self::Model,
@@ -371,13 +448,13 @@ impl Executor for SourceText {
         // HIP cache retain the last complete state-only prompt checkpoint
         // and the eventual completed continuation. A live common-frontier
         // dependency can request an additional original committed checkpoint.
-        if state.session.supports_cached_continuations()
+        let historical = state.session.supports_cached_continuations()
             && !demanded
-            && remaining > model.source.plan.max_chunk_rows()
-        {
+            && remaining > model.source.plan.max_chunk_rows();
+        if historical && state.historical_checkpoint != Some(prefix.len()) {
             return Ok(());
         }
-        retain_prefix(model, state, prefix, &[], sharing)
+        retain_prefix(model, state, prefix, &[], sharing, historical)
     }
 
     fn cache_completed(
@@ -402,7 +479,7 @@ impl Executor for SourceText {
                     "completed continuation frontier differs from token history",
                 )
             })?;
-        retain_prefix(model, state, prompt, &generated[..consumed], sharing)
+        retain_prefix(model, state, prompt, &generated[..consumed], sharing, false)
     }
 
     fn invalidate_prefix_scope(
@@ -1053,6 +1130,7 @@ pub(super) fn qualify_late_restore(
         session: fresh,
         feedback: None,
         prefix_publication: None,
+        historical_checkpoint: None,
     };
     let scope = PrefixSharingScope::fresh().unwrap();
     assert_eq!(

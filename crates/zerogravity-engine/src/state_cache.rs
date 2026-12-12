@@ -367,6 +367,19 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
         }
     }
 
+    /// Advisory logical headroom for optional retention. Does not reserve
+    /// physical backing, metadata, or any future insertion.
+    pub fn fits_without_eviction(&self, entries: usize, weight: usize) -> bool {
+        self.entries
+            .len()
+            .checked_add(entries)
+            .is_some_and(|n| n <= self.max_entries)
+            && self
+                .weight
+                .checked_add(weight)
+                .is_some_and(|n| n <= self.max_weight)
+    }
+
     pub fn insert(
         &mut self,
         compatibility: PrefixCompatibility<K>,
@@ -453,6 +466,31 @@ impl<U: Eq, T, K: Eq> PrefixCache<U, T, K> {
             frontier: entry.units.len(),
             payload: entry.payload.clone(),
         })
+    }
+
+    /// Longest exact common semantic prefix in the current compatible
+    /// entries. A caller may use this after a miss to request a future
+    /// checkpoint; it does not imply that any earlier state is restorable.
+    /// As with payloads(), this borrows the current entries without
+    /// promoting, pinning, or expiring them. Expire via lookup first.
+    pub fn common_prefix_len(
+        &self,
+        compatibility: &PrefixCompatibility<K>,
+        request: &[U],
+    ) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| &entry.compatibility == compatibility)
+            .map(|entry| {
+                entry
+                    .units
+                    .iter()
+                    .zip(request)
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     /// Called only after the destination has restored the original hit. A
@@ -573,6 +611,37 @@ mod tests {
             *cache.lookup(&foreign, &[1, 2, 3, 4]).unwrap().payload,
             "foreign"
         );
+    }
+
+    #[test]
+    fn common_miss_is_a_hint_not_a_hit_or_recency_change() {
+        let source = SourceIdentity::for_new_allocation().unwrap();
+        let key = compatibility(source, 20);
+        let foreign = compatibility(source, 21);
+        let other = compatibility(SourceIdentity::for_new_allocation().unwrap(), 20);
+        let mut cache = PrefixCache::new(5, 40).unwrap();
+        cache
+            .insert(key, Arc::from([1, 2, 3, 8]), Arc::new(1), 4)
+            .unwrap();
+        cache
+            .insert(foreign, Arc::from([1, 2, 3, 4, 5]), Arc::new(2), 5)
+            .unwrap();
+        cache
+            .insert(other, Arc::from([1, 2, 3, 4, 6]), Arc::new(3), 5)
+            .unwrap();
+        let request = [1, 2, 3, 4, 7];
+        assert!(cache.lookup(&key, &request).is_none());
+        assert_eq!(cache.common_prefix_len(&key, &request), 3);
+        assert_eq!(cache.common_prefix_len(&key, &[1, 2]), 2);
+        assert_eq!(cache.publication(), 3);
+        assert_eq!(cache.payloads().map(|p| **p).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(cache.fits_without_eviction(2, 26));
+        assert!(!cache.fits_without_eviction(3, 1));
+        assert!(!cache.fits_without_eviction(2, 27));
+        assert!(!cache.fits_without_eviction(usize::MAX, usize::MAX));
+        cache.invalidate_scope(PrefixSharingScope::new(20).unwrap());
+        assert_eq!(cache.common_prefix_len(&key, &request), 0);
+        assert_eq!(cache.common_prefix_len(&foreign, &request), 4);
     }
 
     #[test]
